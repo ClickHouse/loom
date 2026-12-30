@@ -94,6 +94,7 @@ class _World:
             return hits
 
         patch_handler_name(monkeypatch, "guidance_heads", _heads)
+        patch_handler_name(monkeypatch, "judged_heads", _heads)
         monkeypatch.setattr(retrieval, "vector_search", _leg)
 
     def row(
@@ -523,7 +524,10 @@ async def test_under_the_postgres_authority_a_review_withdrawn_at_the_head_is_no
     }
     asked: list[tuple[str, ...]] = []
 
-    async def authority_heads(keys: Any, columns: tuple[str, ...]) -> dict[IdentityKey, Any]:
+    # The heads the request may read, under its label condition (`reads.guidance_heads`).
+    async def authority_heads(
+        org: str, keys: Any, columns: tuple[str, ...], **_: Any
+    ) -> dict[IdentityKey, Any]:
         asked.append(columns)
         return {k: heads[k] for k in keys}
 
@@ -531,7 +535,7 @@ async def test_under_the_postgres_authority_a_review_withdrawn_at_the_head_is_no
         raise AssertionError("the heads are read from the authority, not from ClickHouse")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "guidance_heads", authority_heads)
+    monkeypatch.setattr(pg_memory, "guidance_heads_in", authority_heads)
     monkeypatch.setattr(reads, "_default_client", projection)
     work: dict[str, Any] = {}
     input = MemorySearchInput(org="o", namespace=HOME, agent="a", query="q", reviewed_only=True)
@@ -671,6 +675,28 @@ async def _first_page(world: _World, **more: Any) -> Any:
     out = await _search(top_k=2, paging=True, **more)
     assert _keys(out) == ["row-0", "row-1"] and out.next_page
     return out
+
+
+@pytest.mark.parametrize("bodies", ["unit", "source"])
+@pytest.mark.parametrize("sent", [True, False, None])
+async def test_a_reviewed_page_refuses_text_from_another_source(
+    world: _World, bodies: str, sent: bool | None
+) -> None:
+    first = await _first_page(world, bodies="full")
+    fields: dict[str, Any] = {"page": first.next_page, "bodies": bodies}
+    if sent is not None:
+        fields["reviewed_only"] = sent
+    with pytest.raises(
+        ValidationError, match=f'reviewed_only cannot be combined with bodies "{bodies}"'
+    ):
+        await handler.handle_memory_search(
+            MemorySearchInput(
+                org="o", namespace=HOME, agent="a", query="what is my favorite color", **fields
+            )
+        )
+    # The same continuation is still usable for the reviewed text.
+    page = await _search(top_k=2, page=first.next_page, reviewed_only=False, bodies="full")
+    assert _keys(page) == ["row-2", "row-3"]
 
 
 async def test_a_review_revoked_between_pages_is_not_served_on_the_next_page(
@@ -908,6 +934,7 @@ async def test_a_named_result_must_still_pass_the_independent_review_rule(
         return rows
 
     monkeypatch.setattr(guidance, "guidance_heads", revised)
+    monkeypatch.setattr(guidance, "judged_heads", revised)
     out = await _search(**request)
     assert _keys(out) == ([key] if after in ("retained", "corrected") else [])
 
@@ -978,12 +1005,11 @@ async def test_the_next_call_keeps_the_reviewed_hit_and_its_output_options(
     from server.memory.app import search_pages
     from server.memory.app.loom_search import parked
     from server.memory.app.loom_search.handler import handle_search
-    from server.memory.domain.request_repo import set_request_repo, set_request_repos
+    from server.memory.domain.request_repo import set_request_repo
 
     monkeypatch.setattr(search_pages, "get_client", lambda: world.pages)
     monkeypatch.setattr(parked, "get_client", lambda: world.pages)
     set_request_repo("repo:aaaaaaaaaa")
-    set_request_repos("")
     tags = ["bills"]
     if scope == "repo":
         tags.append("repo:bbbbbbbbbb")

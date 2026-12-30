@@ -39,6 +39,10 @@ AGENT_READ = (
 )
 WORKER_PROTOCOL = "a worker subject's protocol with the server"
 SERVER_PAGE = "a page the server renders, not a dashboard view"
+PERSON_COMMAND = (
+    "a person's decision made with the command its worklist entry prints; the dashboard "
+    "lists the entry but cannot open the row it acts on, which reads for nobody"
+)
 # Interim only: an op a later change gives a control. Its reason is
 # f"{NOT_YET_IN_DASHBOARD}: <the control that will call it>", and the change that adds the
 # call site deletes the entry.
@@ -174,6 +178,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "task.pull",
             "task.updates",
             "working_memory.append",
+            "working_memory.compact",
             "working_memory.delete",
             "working_memory.get",
             "working_memory.render",
@@ -220,6 +225,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "usage.month",
         ),
         CLIENT_CALL,
+    ),
+    dict.fromkeys(
+        ("audit.mirror_purges",),
+        "an operator reads a namespace's mirror purges from the API or an SDK, to purge the "
+        "deployment's backups of the documents they name",
     ),
     # ---- an org's default retention
     dict.fromkeys(
@@ -271,6 +281,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "a PR description is edited on the forge; the CLI and plugins render the block"
         ),
     },
+    # ---- a row that reads for nobody, deleted from the worklist entry's command
+    {"memory.delete_unreadable": PERSON_COMMAND},
     # ---- a repository's instruction files, read from a checkout
     dict.fromkeys(("memory.instructions_plan", "memory.instructions_sync"), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op
@@ -364,7 +376,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "Documents page shows the copies as documents"
         ),
     },
-    {"code.repo.update": f"{NOT_YET_IN_DASHBOARD}: the Repositories page's settings"},
     {"live.query": AGENT_READ},
     # ---- a bot reading as a person
     {

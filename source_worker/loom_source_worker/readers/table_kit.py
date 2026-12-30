@@ -64,6 +64,8 @@ ADMITTED_TYPES: Final[Mapping[str, tuple[str, ...]]] = {
     "private": ("UInt8", "Bool", "Nullable(UInt8)", "Nullable(Bool)"),
     "fresh_until": ("DateTime", "DateTime64(3)"),
     "container": ("String",),
+    # Read as text; a NULL names no partition.
+    "partition": ("String", "Nullable(String)", "UInt32", "UInt64", "Int64"),
     "acl_emails": ("Array(String)",),
     "acl_groups": ("Array(String)",),
     "acl_domains": ("Array(String)",),
@@ -96,6 +98,9 @@ ADMITTED_TYPES: Final[Mapping[str, tuple[str, ...]]] = {
     "thread_author_email": ("String", "Nullable(String)"),
     "thread_comments": ("String", "Nullable(String)"),
     "thread_events": ("String", "Nullable(String)"),
+    # An email thread's mailbox and conversation id (`table._EmailThreadColumns`).
+    "thread_mailbox": ("String", "Nullable(String)"),
+    "thread_conversation_id": ("String", "Nullable(String)"),
 }
 # Not a setting: the skew a row's time may run ahead of the table server's clock, the
 # one an access list's check time may run ahead of the server's.

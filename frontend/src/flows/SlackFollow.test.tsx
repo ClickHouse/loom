@@ -33,7 +33,7 @@ import { useStore } from "../lib/state";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
-import { FOLLOW_CHANNELS_LABEL } from "./SourceRegistrationFields";
+import { FOLLOW_CHANNELS_LABEL } from "./sourceKinds/slack";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
@@ -66,7 +66,7 @@ const SYNC = {
   error: "",
 };
 const FOLLOW = { type: "follow", include: ["eng-*"], exclude: [] };
-const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
 const UPDATED = {
   name: "eng-slack",
   items: [],

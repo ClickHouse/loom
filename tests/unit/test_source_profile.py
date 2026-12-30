@@ -67,7 +67,12 @@ from server.knowledge.domain.source_profile import (
     is_profile_kind,
 )
 from server.knowledge.domain.source_rules import RULE_KINDS
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    OBSERVED_ACCESS,
+    KnowledgeSource,
+    mirror_uri,
+)
 from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store.documents import DocumentRow
 from server.observability import degradations
@@ -846,6 +851,39 @@ async def test_preview_leaves_out_an_item_written_again_since_its_head_was_read(
     assert moved not in got.model_dump_json() and "written again" not in got.model_dump_json()
 
 
+async def test_a_preview_reads_the_text_of_the_items_it_samples_and_of_no_item_past_them(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dry run of a source that is not mirrored reads the text of the items it samples,
+    in the sample's order, and of no item past the 200 it counts. Of 221 stored items the
+    second was written again since its head was read, so it is not counted and the reads
+    go one address further: eleven reads ask for the first 201 addresses, the last of
+    them for the 201st alone, and the first 50 items kept are listed. Fails when it reads
+    a text past the 200 it samples, asks for a text with no address, or counts another
+    number as sampled."""
+    # The sample answers these items in another order than that of their addresses.
+    uris = [f"https://tracker.example.com/acme/{n}" for n in range(320, 99, -1)]
+    rows = [_ticket(u, "no URL", parent="40") for u in uris]
+    moved = uris[1]
+    # a read of the text of an item past the 201st fails in the stand-in
+    _sampling(monkeypatch, rows, unread=frozenset(uris[201:]), rewritten=frozenset({moved}))
+    inner = source_profile.documents_store.get_many_by_uris
+    asked: list[list[str]] = []  # the addresses of each text read, in the order made
+
+    async def texts(org: str, ns: str, wanted: list[str], **kwargs: Any) -> list[DocumentRow]:
+        asked.append(list(wanted))
+        return await inner(org, ns, wanted, **kwargs)
+
+    monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", texts)
+    got = await source_profile.preview(SOURCE, _profile(links=[PARENT]))
+    assert got.sampled == source_profile.PREVIEW_ITEMS == 200
+    kept = [u for u in uris if u != moved]
+    assert [i.source_uri for i in got.items] == kept[: source_profile.PREVIEW_LISTED]
+    assert len(asked) == 11 and all(asked)
+    assert asked[-1] == [uris[200]]
+    assert [u for wanted in asked for u in wanted] == uris[:201]
+
+
 async def test_preview_leaves_out_an_item_the_visibility_check_admits_as_a_mirrored_copy(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -928,6 +966,7 @@ def _mirror(
         discoverable=lambda item: item.candidate["source_uri"] not in unlisted,
         discovery_sources={(MIRROR, DRIVE.source_id): DRIVE.namespace},
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
         selections=[],
         scoped=[],
     )
@@ -961,8 +1000,9 @@ def _stream(monkeypatch: pytest.MonkeyPatch, rows: list[DocumentRow]) -> None:
 
     @asynccontextmanager
     async def candidates(
-        org: str, sources: dict[tuple[str, str], str], coarse: Any
+        org: str, sources: dict[tuple[str, str], str], coarse: Any, observed_tags: list[str]
     ) -> AsyncIterator[AsyncIterator[dict[str, str]]]:
+        assert observed_tags == []  # the plan binds no observed source
         assert (org, sources) == (DRIVE.org, {(MIRROR, DRIVE.source_id): DRIVE.namespace})
 
         async def stream() -> AsyncIterator[dict[str, str]]:
@@ -1424,12 +1464,14 @@ def test_a_derivation_change_is_audited_with_its_action(action: str) -> None:
     assert row == {"org": "acme", "namespace": "eng", "name": "tickets", "derivation": action}
 
 
+@pytest.mark.parametrize("access", [MIRRORED_ACCESS, OBSERVED_ACCESS])
 async def test_an_apply_answers_no_backfill_for_a_mirrored_source_with_no_mirror(
-    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch, access: str
 ) -> None:
-    """A mirrored source in a namespace with no live mirror holds no copy, so no lap
-    runs for it: its apply answers no backfill."""
-    drive = replace(SOURCE, kind="gdrive", access=MIRRORED_ACCESS)
+    """A mirrored or observed source in a namespace with no live mirror holds no copy, so
+    no lap runs for it: its apply answers no backfill. Fails when an observed source's
+    registry row, which names no mirror, answers 500 after its profile is written."""
+    drive = replace(SOURCE, kind="gdrive", access=access)
     profile_world.source = drive
 
     async def registration(src: Any) -> dict[str, Any]:
@@ -1440,6 +1482,36 @@ async def test_an_apply_answers_no_backfill_for_a_mirrored_source_with_no_mirror
     applied = await _handled(monkeypatch, drive, profile={"links": [FIXED_BY]})
     assert applied.profile is not None and applied.profile.changed
     assert applied.derivation is None
+
+
+async def test_an_observed_sources_backfill_runs_in_the_mirror_keyed_by_its_id(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An observed source's copies live in its namespace's live mirror, as a mirrored
+    source's do, so its re-derivation rows sit there under its id, never its name, which
+    a source added again would share. Fails when the apply or the cancel reads the
+    registry row's missing mirror, or keys the rows by name."""
+    observed = replace(SOURCE, kind="gdrive", access=OBSERVED_ACCESS)
+    profile_world.source = observed
+    mirror = "acl-" + "1" * 24
+
+    async def registration(src: Any) -> dict[str, Any]:
+        return {}
+
+    async def live_mirrors(org: str, namespaces: Sequence[str], **_: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, mirror)
+
+    monkeypatch.setattr(sources, "card_update_registration", registration)
+    monkeypatch.setattr(mirrors, "live_mirror", AsyncMock(return_value=mirror))
+    monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
+    monkeypatch.setattr(item_derive, "writer_actor", lambda: "user:ops")
+    applied = await _handled(monkeypatch, observed, profile={"links": [FIXED_BY]})
+    assert applied.derivation is not None and applied.derivation.state == "backfill"
+    cancelled = await _handled(monkeypatch, observed, derivation="cancel")
+    assert cancelled.derivation is not None and cancelled.derivation.state == "cancelled"
+    assert list(profile_world.derive_rows) == [
+        (mirror, f"item_derive_control:{observed.source_id}")
+    ]
 
 
 async def test_a_derivation_change_needs_a_namespace_admin_and_the_gate(

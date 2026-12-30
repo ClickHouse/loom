@@ -951,6 +951,63 @@ def test_a_report_with_no_origin_below_the_gate_says_so() -> None:
     assert "by source" not in lines
 
 
+def test_a_report_that_counts_items_only_its_caller_is_admitted_to_says_so() -> None:
+    """Fails when a report's figures that count items and decisions the caller's access
+    admits and not every admin reads, per-item ones or those that carry a label, print as
+    the stored report, which leaves them out."""
+    lines = cli_suites_decisions.render_report("team", {**_report(), "caller_counted": 3})
+    assert lines[-2] == (
+        "these figures also count 3 items and decisions your access admits that not every "
+        "admin reads; the stored report leaves them out"
+    )
+    one = cli_suites_decisions.render_report("team", {**_report(), "caller_counted": 1})
+    assert one[-2] == (
+        "these figures also count 1 item or decision your access admits that not every "
+        "admin reads; the stored report leaves them out"
+    )
+    stored = cli_suites_decisions.render_report("team", {**_report(), "caller_counted": 0})
+    assert not any("also count" in line for line in stored)
+
+
+def test_an_answer_that_left_out_items_it_could_not_check_says_so() -> None:
+    """Fails when a report that left out items because a copy's access could not be checked
+    now prints as one that counted every item the caller may read, or a task's progress
+    that could not read decision reviews for that reason prints as if the lists had
+    refused them, or as if it left out the decisions, which it counts as drawn."""
+    lines = cli_suites_decisions.render_report("team", {**_report(), "caller_unchecked": 2})
+    assert lines[-2] == (
+        "2 items are left out because an access check could not be made now; run the report "
+        "again after the source syncs"
+    )
+    one = cli_suites_decisions.render_report("team", {**_report(), "caller_unchecked": 1})
+    assert one[-2] == (
+        "1 item is left out because an access check could not be made now; run the report "
+        "again after the source syncs"
+    )
+
+    def unread(meeting: int, chat: int) -> dict[str, Any]:
+        origins = {o: {**held, "precision_unread": n} for (o, held), n in zip(
+            PROGRESS.items(), (meeting, chat), strict=True
+        )}  # fmt: skip
+        return _sample(origins=origins)
+
+    task = cli_suites_decisions.render_task("team", unread(1, 0))
+    assert task[-2] == (
+        "  1 decision review could not be read because an access check could not be made "
+        "now; read the task again after the source syncs"
+    )
+    two = cli_suites_decisions.render_task("team", unread(1, 1))
+    assert two[-2].startswith("  2 decision reviews could not be read because")
+    # A report's `caller_unchecked` is not its progress: the task prints none for it.
+    for render in (cli_suites_decisions.render_report, cli_suites_decisions.render_task):
+        none = render("team", {**_report(), "caller_unchecked": 0})
+        assert not any("access check" in line for line in none)
+    assert not any(
+        "decision review" in line
+        for line in cli_suites_decisions.render_task("team", _sample(caller_unchecked=2))
+    )
+
+
 # --- every action -------------------------------------------------------------------------
 
 

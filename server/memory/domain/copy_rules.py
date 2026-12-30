@@ -17,6 +17,7 @@ from pydantic import Field, ValidationError, model_validator
 
 from server.core.datetimes import to_naive_utc_second
 from server.core.input_bounds import ClosedModel
+from server.core.principals import HUMAN_PREFIX
 from server.memory.domain import trust
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
@@ -67,9 +68,14 @@ SOURCE_FIELDS = ("from_namespace", "from_memory_id")
 # The arguments of such a call's ledger row that name the source: the request's
 # `from_namespace`, and a run answer's, which the ledger keeps as `out_from_namespace`.
 LEDGER_SOURCE_FIELDS = ("from_namespace", "out_from_namespace")
-# The ledger rows that name a source in those arguments: a copy's, and a skill fork's,
-# filed under the fork's namespace with the original's in `from_namespace`.
-LEDGER_SOURCE_EVENTS = SOURCE_NAMING_EVENTS | {"skill.fork"}
+# The ledger rows that name a source in those arguments: a copy's, and a skill fork's
+# and a procedure fork's, filed under the fork's namespace with the original's in
+# `from_namespace`.
+LEDGER_SOURCE_EVENTS = SOURCE_NAMING_EVENTS | {"skill.fork", "procedure.fork"}
+# The argument that names the org of the source: a copy's call sends its own org there,
+# and a `procedure.fork` can name a namespace of another org; blank or absent there is the
+# row's own org.
+LEDGER_SOURCE_ORG = "from_org"
 # The fields of a run's subject that record a write into the destination, and who and
 # what made the run: every reader of the destination reads them, but the source's name,
 # which `unnamed_source` blanks for a caller who does not read the source.
@@ -314,11 +320,11 @@ def served_to_enough(conditions: CopyRuleConditions, row: Any, readers: frozense
     """Whether `readers`, the readers the receipts name for the current content of
     `row` in lower case, meet the rule's `served_to`: enough of them besides the row's
     writer. A row's actor carries a kind and a receipt's reader does not, so the writer
-    is compared by subject; a pipeline's row has no writer to leave out. True for a rule
-    without the condition."""
+    is compared by subject, an operator's by its actor whole (`trust.author_of`); a
+    pipeline's row has no writer to leave out. True for a rule without the condition."""
     if conditions.served_to is None:
         return True
-    writer = trust.subject_of(row.actor or "").lower()
+    writer = trust.author_of(row.actor or "").lower()
     others = readers - {writer} if writer else readers
     return len(others) >= conditions.served_to.readers
 
@@ -331,7 +337,7 @@ def verified_by_another(row: Any) -> bool:
     by = row.verified_by or ""
     return (
         trust.attests(by, row.verified_sha256, row.content_sha256)
-        and by.startswith(trust.HUMAN_PREFIX)
+        and by.startswith(HUMAN_PREFIX)
         and trust.fold_principal(by) != trust.fold_principal(row.actor or "")
     )
 
@@ -361,3 +367,8 @@ def matches(conditions: CopyRuleConditions, row: Any, now: datetime) -> bool:
         and (since is None or to_naive_utc_second(row.updated_at) >= since)
         and (c.agent is None or row.agent == c.agent)
     )
+
+
+def rules_claim(org: str, namespace: str) -> str:
+    """Serialize publication consent checks with changes to the team's rules."""
+    return "copy-rules:" + json.dumps([org, namespace])

@@ -4,17 +4,50 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, field
 from keyword import iskeyword
 from pathlib import PurePosixPath
 from textwrap import dedent
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from loom.file_annotations import names_annotation
-from loom.file_intent import _COMMAND, command_text, sentences
+from loom.file_intent import (
+    _COMMAND,
+    _SEPARATOR,
+    cached_filter,
+    class_roles,
+    class_subject,
+    command_text,
+    coordinated_actions,
+    inline_names,
+    location_request,
+    pair_text,
+    registration_order,
+    sentences,
+    simple_report,
+)
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
+
+if TYPE_CHECKING:
+    from loom.file_sources import SourceCatalog
+
+
+class PreviewEvidence(NamedTuple):
+    """Function names and one-based source lines to inspect in one preview file."""
+
+    path: str
+    names: tuple[str, ...]
+    lines: tuple[int, ...]
+
+
+class LinkedPair(NamedTuple):
+    """One possible cross-file call. A unique name alone cannot establish binding."""
+
+    caller: str
+    target: str
+    basis: Literal["indexed_call", "unique_name"]
 
 
 @dataclass(frozen=True)
@@ -29,6 +62,186 @@ class FileSelection:
     definition: dict[str, Any] | None
     preview: dict[str, Any] | None
     shortlist: tuple[str, ...]
+    # Single-namespace replies can omit the namespace from every hit.
+    _namespace: str = field(default="", kw_only=True, compare=False, repr=False)
+
+    _request: tuple[str, bytes] | None = field(
+        default=None, kw_only=True, compare=False, repr=False
+    )
+
+    def linked_pair(
+        self, query: str, *, sources: SourceCatalog, expected_commit: str
+    ) -> LinkedPair | None:
+        """Suggest a caller and a possible target for two related questions.
+
+        Use the same reader's complete, authorized source catalog at the
+        preview commit. The pair guides inspection and may reach outside
+        the preview. It leaves the original shortlist and replies intact.
+        """
+        from loom.file_linked_preview import Assessment
+
+        preview = self._catalog_preview(query, sources, expected_commit)
+        return Assessment(query.strip(), sources, preview).pair if preview else None
+
+    def candidate_lines(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[tuple[str, tuple[int, ...]], ...]:
+        """Compare local implementation candidates on an open preview.
+
+        Supply the same authorized text used for the source catalog. Each
+        candidate has up to three one-based line numbers. The set can
+        include new files. Inspect them before making a selection.
+        """
+        return self._inspect_preview(query, sources, texts, expected_commit, pair_first=False)[1]
+
+    def inspect_preview(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[LinkedPair | None, tuple[tuple[str, tuple[int, ...]], ...]]:
+        """Try a linked pair first, then compare lines if the preview stays open.
+
+        Supply the same reader's complete catalog and source texts at the
+        preview commit. Rankings are shared only during this call. A pair
+        is a reading suggestion and takes precedence over candidate lines.
+        """
+        return self._inspect_preview(query, sources, texts, expected_commit, pair_first=True)
+
+    def _inspect_preview(
+        self,
+        query: str,
+        sources: SourceCatalog,
+        texts: Mapping[str, str],
+        expected_commit: str,
+        *,
+        pair_first: bool,
+    ) -> tuple[LinkedPair | None, tuple[tuple[str, tuple[int, ...]], ...]]:
+        from loom.file_candidate_lines import suggest
+        from loom.file_linked_preview import Assessment
+
+        if not isinstance(texts, Mapping):
+            return None, ()
+        preview = self._catalog_preview(query, sources, expected_commit, test_hits=True)
+        if not preview or not self.preview:
+            return None, ()
+        request = Assessment(query.strip(), sources, preview)
+        # A test-only preview can suggest implementation lines but never a pair.
+        if pair_first and not all(_TEST_PATH.search(p) for p in preview) and request.pair:
+            return request.pair, ()
+        openings = {row["path"]: dict(row) for row in self.preview["results"]}
+        if (
+            pair_first
+            and sources._declaration_sites
+            and not sources.catalog._links_omitted
+            and all(p.endswith(".py") and not _TEST_PATH.search(p) for p in preview)
+        ):
+            from loom import file_exception_preview, file_result_preview
+
+            if pair := file_exception_preview.suggest(request, texts, openings):
+                return pair, ()
+            if len(preview) >= 2 and (
+                pair := file_result_preview.suggest(request, texts, openings)
+            ):
+                return pair, ()
+        if (
+            pair_first
+            and len(preview) == 1
+            and next(iter(preview)).endswith(".go")
+            and sources.catalog._links
+        ):
+            from loom import file_callback_preview
+
+            if pair := file_callback_preview.suggest(request, texts, openings):
+                return pair, ()
+        result = suggest(request, texts, openings, pair_first=pair_first)
+        return (result, ()) if isinstance(result, LinkedPair) else (None, result)
+
+    def _catalog_preview(
+        self, query: str, sources: SourceCatalog, expected_commit: str, *, test_hits: bool = False
+    ) -> dict[str, str]:
+        from loom.file_preview_lines import _display_files
+        from loom.file_sources import SourceCatalog, _digest
+
+        if (
+            type(query) is not str
+            or not isinstance(sources, SourceCatalog)
+            or self.shortlist
+            or self.path is not None
+            or self.definition is not None
+            or not isinstance(self.preview, Mapping)
+            or not self._namespace
+            or sources.catalog.path_prefix
+            or self.preview.get("org", sources.catalog.org) != sources.catalog.org
+            or self.preview.get("namespace", self._namespace) != self._namespace
+            or self._namespace != sources.catalog.namespace
+            or sources.catalog.commit != expected_commit
+        ):
+            return {}
+        query = query.strip()
+        if not 1 <= len(query) <= 256 or not query.isprintable():
+            return {}
+        if self._request != (sources.catalog.org, _digest(query)):
+            return {}
+        files = _display_files(
+            self._namespace,
+            self.preview,
+            expected_commit,
+            org=sources.catalog.org,
+            test_hits=test_hits,
+        )
+        if test_hits and files and all(_TEST_PATH.search(p) for p in files):
+            return files
+        if (
+            not files
+            or any(not p.endswith(sources.catalog.extension) for p in files)
+            or not files.keys() <= {m.path for m in sources.catalog._modules}
+        ):
+            return {}
+        return files
+
+    def preview_evidence(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[PreviewEvidence, ...]:
+        """Compare functions and lines for two questions after an observation.
+
+        Use on an open preview with the same authorized text and commit as
+        the source catalog. The original candidate order stays intact.
+        Names and lines are independent reading hints, not a call chain.
+        """
+        from loom.file_preview_evidence import suggest
+
+        if not isinstance(texts, Mapping):
+            return ()
+        preview = self._catalog_preview(query, sources, expected_commit)
+        if not preview or not self.preview:
+            return ()
+        openings = {row["path"]: dict(row) for row in self.preview["results"]}
+        return suggest(query.strip(), sources, texts, tuple(preview), openings)
+
+    def preview_lines(
+        self,
+        query: str,
+        *,
+        namespace: str,
+        sources: Mapping[str, str],
+        expected_commit: str,
+    ) -> tuple[tuple[str, tuple[int, ...]], ...]:
+        """Suggest lines to display for an open choice, or () to keep the preview.
+
+        Supply the same reader's authorized source text at the specified commit.
+        The result keeps the implementation paths in rank order. Line numbers
+        start at one and can have gaps. The preview and shortlist stay intact.
+        """
+        if (
+            self.path is not None
+            or self.shortlist
+            or self.definition is not None
+            or not self.preview
+            or not namespace
+            or namespace != self._namespace
+        ):
+            return ()
+        from loom.file_preview_lines import suggest
+
+        return suggest(query, namespace, self.preview, sources, expected_commit)
 
 
 def definition_request(name: str) -> dict[str, Any]:
@@ -222,14 +435,70 @@ def _needs_context(query: str) -> bool:
     return _separate_request(query) or bool(_CONDITION.search(query))
 
 
+_LOCATE = re.compile(
+    r"(?:^|,\s+)(?:please\s+)?(?:find|locate|identify|show|list|point(?: me)? to)\s+", re.I
+)
+_LIST_REPORT = re.compile(
+    r"list [a-z]+ing(?: (?:for|of|in|on|with) (?:the )?[a-z]+)? "
+    r"(?:fails|failed|breaks|crashes|crashed|hangs|stalls)",
+    re.I,
+)
+_SECOND_ROLE = re.compile(
+    r"\band\s+(?:the|an?|its)\s+(?:[a-z_-]+\s+){0,3}"
+    r"(?:helper|method|function|class|constructor|manager|handler|caller|callback|definition"
+    r"|implementation|check|guard|logic|code|loop|branch)\s+(?:that|which|[a-z]+ing)\b",
+    re.I | re.ASCII,
+)
+_JOINED_INPUTS = re.compile(
+    r"\b(?:that|which|when|if|while|unless|taking|accepting|receiving)\b[^,]*\bboth "
+    r"(?:(?!and\b)[\w-]+ +)+$",
+    re.I,
+)
+
+
+def _partial_match(query: str, row: Mapping[str, Any]) -> bool:
+    """One opening must cover the request, even when the report names a file."""
+    parts = sentences(" ".join(query.split()) if len(query) <= 256 else query)
+    for index, part in enumerate(parts):
+        action = part.action
+        lead = ""
+        if command := _LOCATE.search(action):
+            # A method can take both a value and a callback. Only the first
+            # conjunction joins those inputs.
+            if any(
+                not _JOINED_INPUTS.search(action, command.end(), second.start())
+                for second in _SECOND_ROLE.finditer(action, command.end())
+            ):
+                return True
+            lead, action = action[: command.start()], action[command.start() :]
+        elif request := location_request(action):
+            lead, action = request
+        elif not (_QUESTION_START.match(action) or _COMMAND.match(action)):
+            before, comma, after = action.rpartition(",")
+            if not comma or not _QUESTION_START.match(after.lstrip()):
+                continue
+            lead, action = before, after
+        # A possessive can point back to the object named in the report.
+        if row["symbol"] or re.search(r"\b(?:its|their)\b", action, re.I):
+            continue
+        stem = PurePosixPath(row["path"]).stem.strip("_").lower()
+        report = " ".join([*(p.text for p in parts[:index]), lead])
+        if _mentions_stem(report, stem) and not _mentions_stem(action, stem):
+            return True
+    return False
+
+
 def _supports_question(query: str, rows: list[Any], path: str) -> bool:
     """A verified opening can corroborate both sides of one condition."""
+    row = next(row for row in rows if row["path"] == path)
+    if _partial_match(query, row):
+        return False
     if not _needs_context(query):
         return True
     parts = _CONDITION.split(query)
     if len(parts) != 2 or _separate_request(query):
         return False
-    opening = next(row["body"] for row in rows if row["path"] == path)
+    opening = row["body"]
     words = {word.lower() for word in re.findall("[a-zA-Z]{4,}", opening)} - _COMMON_WORDS
     left, right = (words & set(re.findall("[a-z]{4,}", part.lower())) for part in parts)
     return bool(left and right - left)
@@ -286,27 +555,101 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
     return not _mentions_stem(" ".join(subjects), stem)
 
 
+_CONNECTIVES = _COMMON_WORDS | frozenset("and the for per but via are has was its not nor".split())
+_REFERENCE_WORD = re.compile(
+    r"\b(?:it|its|they|their|them|this|that|those|these|there|such)\b", re.I
+)
+_ROLE_NOUN = r"(?:function|method|helper|check|guard|handler|code|file|module)"
+_OPERATION = re.compile(
+    rf"(?:(?:which|what) {_ROLE_NOUN} |"
+    rf"(?:(?:where )?is (?:there )?)?(?:(?:the|an?) )?{_ROLE_NOUN} (?:that|which|to) |"
+    r"(?:where|how) (?:does|did) (?:the|an?) (?:service|server|app|client|system|program) )"
+    r"([a-z]{3,}) (.+)",
+    re.I,
+)
+
+
+def _reported_operation(match: re.Match[str], names: set[str] | frozenset[str]) -> str:
+    """Compare an explicit verb, excluding the actor and the name of the file."""
+    verb = match[1].lower()
+    if len(verb) > 4 and verb.endswith("ies"):
+        verb = verb[:-3] + "y"
+    elif verb.endswith(("xes", "ches", "shes", "zzes")):
+        verb = verb[:-2]
+    verb = _root(verb)
+    objects = {_root(w) for w in re.findall("[a-z]{3,}", match[2].lower()) if w not in _CONNECTIVES}
+    return verb if objects and names.isdisjoint(objects | {verb}) else ""
+
+
 def _competing_declaration(
-    query: str, stem: str, names: set[str] | frozenset[str], others: Iterable[tuple[str, ...]]
+    query: str,
+    stem: str,
+    names: set[str] | frozenset[str],
+    others: Iterable[tuple[str, ...]],
 ) -> bool:
     """A filename can name the subject while a different declaration names the action."""
+    parts = sentences(query)
+    # "List" can name the subject of an opening report. A cache question
+    # still needs to rule out a second request before using that report.
+    cache_question = len(parts) > 1 and cached_filter(parts[-1].action) is not None
     requests = [
         part.action
-        for part in sentences(query)
-        if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
+        for part in parts
+        if part.asked
+        or _QUESTION_START.match(part.action)
+        or _COMMAND.match(part.action)
+        or (
+            _LOCATE.match(part.action)
+            and (part is parts[-1] or (cache_question and not _LIST_REPORT.fullmatch(part.text)))
+        )
     ]
+    if len(requests) > 1 and cache_question:
+        return True
     if len(requests) != 1 or _DEFINITION_QUESTION.fullmatch(requests[0]):
         return False
     action = requests[0]
-    if command := _COMMAND.match(action):
+    if command := _LOCATE.match(action) or _COMMAND.match(action):
         action = action[command.end() :]
     words = set(re.findall("[a-z]{4,}", action.lower())) - _COMMON_WORDS
     details = {_root(w) for w in words if not (len(stem) >= 4 and w.startswith(stem))}
     details.discard(_root(stem))
-    return (
-        len(details) >= 2
-        and details.isdisjoint(names)
-        and any(len(details.intersection(name)) >= 2 for name in others)
+    compound = len(details) >= 2 and details.isdisjoint(names)
+    verb = ""
+    if (
+        len(parts) == 2
+        and parts[1].action == requests[0]
+        and _mentions_stem(parts[0].text, stem)
+        and not _mentions_stem(action, stem)
+    ):
+        # A filename from the report cannot establish an order between
+        # actions. Require declaration evidence on both sides of the event.
+        action = re.sub(
+            r"^(?:(?:me|us) (?:to )?|to )", "", " ".join(action.split()), count=1, flags=re.I
+        )
+        # Shared nouns do not prove that the complete collection
+        # was cached before the filter ran.
+        if cache_question or (action != requests[0] and cached_filter(action)):
+            return True
+        # The relative pronoun in "the function that" refers to the
+        # requested function. Only its arguments can refer to the report.
+        operation = _OPERATION.fullmatch(action)
+        if not _REFERENCE_WORD.search(operation[2] if operation else action):
+            evidence = " ".join(operation.groups()) if operation else action
+            steps = re.split(r"\b(?:before|after)\b", evidence, flags=re.I)
+            if len(steps) == 2 and any(
+                names.isdisjoint(
+                    _root(w) for w in re.findall("[a-z]{3,}", step.lower()) if w not in _CONNECTIVES
+                )
+                for step in steps
+            ):
+                return True
+            # A filename from the report can compete with the requested verb
+            # itself. A single shared noun is insufficient.
+            if operation:
+                verb = _reported_operation(operation, names)
+    return bool(compound or verb) and any(
+        (compound and len(details.intersection(name)) >= 2) or (verb and name == (verb,))
+        for name in others
     )
 
 
@@ -363,8 +706,7 @@ def preview_opening(row: Mapping[str, Any]) -> list[str] | None:
 
 
 def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, str]:
-    candidates: dict[str, str] = {}
-    seen: set[str] = set()
+    files: dict[str, str] = {}
     for row in rows:
         if not isinstance(row, Mapping):
             return {}
@@ -375,15 +717,13 @@ def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, st
             or len(path) > 1024
             or not repository_path(path)
             or not isinstance(symbol, str)
-            or path in seen
+            or path in files
             or not preview_opening(row)
             or row.get("next") != f"code.read expected_commit={commit}"
         ):
             return {}
-        seen.add(path)
-        if implementation_path(path):
-            candidates[path] = symbol.replace("::", ".")
-    return candidates
+        files[path] = symbol.replace("::", ".")
+    return files
 
 
 def _ordered_anchors(query: str) -> tuple[str, ...]:
@@ -430,7 +770,9 @@ def _declarations(
     return (path,) if ("." + symbol).endswith("." + next(iter(anchors))) else ()
 
 
-def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]:
+def _checked_files(
+    namespace: str, preview: Mapping[str, Any], *, test_hits: bool = False
+) -> dict[str, str]:
     state = preview.get("as_of")
     rows = preview.get("results")
     if (
@@ -453,7 +795,10 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
     commit = state.get("commit")
     if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
         return {}
-    return _preview_files(rows, namespace, commit)
+    files = _preview_files(rows, namespace, commit)
+    if test_hits and all(_TEST_PATH.search(p) for p in files):
+        return files
+    return {p: symbol for p, symbol in files.items() if implementation_path(p)}
 
 
 _WHERE = re.compile(
@@ -497,6 +842,7 @@ def _requested_count(query: str) -> tuple[str, str] | None:
     return requested
 
 
+_ONE_LOCATION = re.compile(r"\b(?:single|same|one|1) (?:[\w-]+ ){0,2}(?:files?|paths?)\b", re.I)
 _OTHER_INTENT = re.compile(
     r"\b(?:tests?|testing|fixtures?|examples?|docs?|documentation|guides?|tutorials?|manuals?)\b",
     re.I,
@@ -510,15 +856,81 @@ _OTHER_OWNER = re.compile(
 )
 
 
+def class_request(text: str) -> bool:
+    """Catch a second request, including a passive one in the report."""
+    return bool(
+        re.search(
+            r"\b(?:i|we|should|could|must|shall|ought|require[ds]?|requested|"
+            r"necessary|needed|needs|wanted|desired|expected|mandatory|to|"
+            r"code|sources?|definitions?|declarations?|implementations?|locations?|requirements?|"
+            r"first|second|last|included|shown|listed|provided)\b",
+            text,
+            re.I,
+        )
+    )
+
+
+def class_report(text: str) -> bool:
+    """A first-person or passive request can name an additional location."""
+    if class_request(text):
+        return False
+    # Keep digit and underscore checks on the prose, outside identifiers.
+    anchors = _ordered_anchors(text)
+    masked = re.sub(r"\b\w+\b", lambda m: "Identifier" if m[0] in anchors else m[0], text)
+    # Only a pair of names sharing a predicate may form a coordinated
+    # subject. A list of separate noun groups could request both files.
+    if masked.startswith("Identifier "):
+        masked = "The " + masked
+    # Require a class subject. "The answer has to contain TicketLog"
+    # describes the requested output, even though it mentions a class.
+    subject = re.match(r"(?:[Tt]he|[Aa]n?|[Mm]y|[Oo]ur) Identifier ", masked)
+    if not subject:
+        return False
+    rest = re.sub(r"^and (?:the )?Identifier ", "", masked[subject.end() :], count=1)
+    shared = masked[: subject.end()] + rest
+    if _SEPARATOR.search(shared) or re.search(r"\b(?:then|also|followed)\b|  ", shared, re.I):
+        return False
+    # Require a predicate. A word ending in "s" can be part of a
+    # noun group such as "the TicketLog status fields".
+    if shared != masked:
+        predicate = re.fullmatch(
+            r"(?:classes )?(?:disagree|agree|differ|conflict|match|diverge)", rest
+        )
+    else:
+        # A relative clause can describe a target without reporting a problem.
+        predicate = re.match(
+            r"(?:(?!(?:that|which|where|whose|who)\b)[a-z]+ |"
+            r"class (?:in|under) (?:the )?[a-z]+ (?:module |package )?)?"
+            r"(?:(?:disagrees|agrees|conflicts|diverges) with |differs from |"
+            r"(?:is|was|has|had) |(?:shows|showed|returns|returned|reports|reported|"
+            r"displays|displayed|contains|contained|produces|produced|"
+            r"prints|printed|raises|raised|throws|threw) (?:a|an|the|its) )"
+            r"[a-zA-Z]",
+            rest,
+        )
+    return bool(predicate) and simple_report(shared)
+
+
 def _context_only(query: str) -> bool:
     """Named operations can be inputs to a request for another artifact."""
-    if len(query) > 256 or len(_ordered_anchors(query)) < 2:
+    if len(query) > 256 or len(anchors := _ordered_anchors(query)) < 2:
         return False
     # The report can name the operations or mention other artifacts.
     # When there is an explicit request, use it to determine their role.
+    parts = sentences(inline_names(query, anchors))
+    # A report can name another class without requesting its file. Never
+    # discard a command such as "open TicketLog" as background.
+    if (
+        len(parts) == 2
+        and not parts[0].asked
+        and class_report(parts[0].text)
+        and (role := class_subject(parts[1].action))
+        and not _ordered_anchors(role.action)
+    ):
+        return True
     questions = [
         part.action
-        for part in sentences(query)
+        for part in parts
         if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
     ]
     for part in questions or [query]:
@@ -532,6 +944,20 @@ def _context_only(query: str) -> bool:
         ):
             return True
     return False
+
+
+def join_locations(query: str) -> str:
+    """Only join requests when the original owner and count constraints hold."""
+    candidate = pair_text(query)
+    if candidate != query and (
+        _context_only(query) or _requested_count(query) != _requested_count(candidate)
+    ):
+        return query
+    return candidate
+
+
+def source_command(query: str, owners: Collection[str]) -> str:
+    return command_text(join_locations(inline_names(query, owners)))
 
 
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -595,30 +1021,105 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     )
 
 
+def _missing_action(query: str, stem: str, names: set[str] | frozenset[str]) -> bool:
+    if not (actions := coordinated_actions(query, report=True)):
+        return False
+    evidence = names | _parts(stem)
+    left, right = (_parts(step) - _CONNECTIVES for step in actions)
+    return evidence.isdisjoint(left - right) or evidence.isdisjoint(right - left)
+
+
+def _preview_conflict(
+    query: str,
+    rows: list[Any],
+    files: dict[str, str],
+    path: str,
+    *,
+    prose: bool = False,
+    named: bool = False,
+) -> bool:
+    stem = PurePosixPath(path).stem.strip("_").lower()
+    names = _parts(files[path].rsplit(".", 1)[-1])
+    first = next(row for row in rows if row["path"] == path)
+    if first["symbol"].count("::") > 1 and (declaration := _function_names(first, competing=True)):
+        names.update(_parts(declaration[0]))
+    if _missing_action(query, stem, names):
+        return True
+    if named:
+        return False
+    # A prose match can come from the owner alone. Check it as a
+    # filename only if the report actually names that file.
+    if prose:
+        parts = sentences(query)
+        if len(parts) != 2 or not _mentions_stem(parts[0].text, stem):
+            return False
+    rivals = (
+        _spelling(pair[1], all_words=True)
+        for row in rows
+        if row["path"] in files
+        and row["path"] != path
+        and (pair := _function_names(row, competing=True))
+    )
+    return _competing_declaration(query, stem, names, rivals)
+
+
+_ADDED_WRAPPERS = r"(?:i|we) (?:added|installed|registered|supplied|attached|configured)"
+
+
+def needs_wrapper_order(query: str, paths: Iterable[str]) -> bool:
+    """Neither a matching name nor a preview can establish how the wrappers nest."""
+    return (
+        len(query) <= 256
+        and re.match(_ADDED_WRAPPERS + " ", query, re.I) is not None
+        and len(re.findall(r"\bwhere\b", query, re.I)) == 2
+        and re.search(r"\b(?:wrap|chain|decorate|nesting|wrapping|composition)\b", query, re.I)
+        is not None
+        and re.search(r"\b(?:first|last)\b", query, re.I) is not None
+        and re.search(r"\b(?:outermost|innermost|outside|inside)\b", query, re.I) is not None
+        and any(p.endswith((".ts", ".tsx", ".mts", ".cts")) for p in paths)
+    )
+
+
+_OUTPUT_UNIT = r"(?:log|record|output|event|message)"
+_FIELD_OUTPUT = re.compile(rf"\b(?P<format>[a-z]+) (?P<unit>{_OUTPUT_UNIT})s?\b")
+_CUSTOM_FIELD = r"(?:custom|extra|user|user-provided|supplied|provided|existing|original)"
+_STANDARD_FIELD = r"(?:built[- ]in|standard|reserved|default|actual)"
+_FIELD_CONFLICT = r"(?:collides|clashes|conflicts)"
+_FIELD_MOVE = re.compile(
+    rf"where (?:are (?:the )?(?:collisions|clashes|conflicts) with (?:the )?{_STANDARD_FIELD} "
+    rf"([a-z]+)(?: field)?|is (?:the )?{_CUSTOM_FIELD} (?:([a-z]+) )?(?:field|value)) "
+    r"(?:renamed|moved(?: aside)?|prefixed|relocated)"
+)
+
+
+def needs_field_transfer(query: str, paths: Iterable[str]) -> bool:
+    """Two locations for a collision need the same key, even when names match."""
+    text = " ".join(query.lower().split())
+    return bool(
+        len(text) <= 256
+        and "field" in text
+        and _FIELD_OUTPUT.search(text)
+        and len(re.findall(r"\bwhere\b", text)) == 2
+        and (_FIELD_MOVE.search(text) or re.search(rf"\b{_FIELD_CONFLICT}\b", text))
+        and any(path.endswith(".go") for path in paths)
+    )
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
+    if needs_wrapper_order(query, files) or needs_field_transfer(query, files):
+        return None
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
     if len(chosen) == 1 and not _supports_question(query, rows, chosen[0]):
-        return ()
+        # Rejecting an incomplete answer cannot corroborate a lower ranked file.
+        return None
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
-    if not anchors and len(chosen) == 1 and len(files) > 1:
-        path = chosen[0]
-        stem = PurePosixPath(path).stem.strip("_").lower()
-        names = _parts(files[path].rsplit(".", 1)[-1])
-        first = next(row for row in rows if row["path"] == path)
-        if first["symbol"].count("::") > 1 and (declaration := _function_names(first)):
-            names.update(_parts(declaration[0]))
-        rivals = (
-            _spelling(pair[1])
-            for row in rows
-            if row["path"] in files and row["path"] != path and (pair := _function_names(row))
-        )
-        if _competing_declaration(query, stem, names, rivals):
-            # Falling through to prose matching could promote either side of the conflict.
-            return None
+    if len(chosen) == 1 and _preview_conflict(query, rows, files, chosen[0], named=bool(anchors)):
+        # Falling through to prose matching could promote either side of the conflict.
+        return None
     if len(chosen) == 1:
         row = next(r for r in rows if r["path"] == chosen[0])
         if _contract_only(query, row, named=bool(anchors)):
@@ -665,17 +1166,37 @@ def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     return (owner, leaf) if re.match(pattern, source.lstrip()) else None
 
 
-def _python_stub(lines: list[str], *, complete: bool) -> bool:
+def _python_method_owner(row: Mapping[str, Any]) -> str:
+    """Read a checked symbol even when the preview omits its long signature."""
+    if not row["path"].endswith(".py") or not implementation_path(row["path"]):
+        return ""
+    symbol: str = row["symbol"]
+    parts = symbol.rsplit("::", 2)
+    if len(parts) != 3:
+        return ""
+    # Nested classes have the same number of symbol parts. Their header
+    # can be omitted too. Only a visible method opening contradicts the kind.
+    if row.get("kind") in ("class", "class_skeleton") and not _python_names(
+        {**row, "kind": "method"}
+    ):
+        return ""
+    return parts[1]
+
+
+def _python_body(lines: list[str]) -> list[ast.stmt] | None:
     """Check the function's own statements after an optional docstring."""
     try:
         nodes = ast.parse(dedent("\n".join(lines))).body
     except (SyntaxError, ValueError, RecursionError):
         # A three-line preview can end inside a signature or expression.
-        return False
-    if not nodes or not isinstance(nodes[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
+        return None
+    if len(nodes) != 1 or not isinstance(nodes[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
     function = nodes[0]
-    body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    return function.body[1:] if ast.get_docstring(function) is not None else function.body
+
+
+def _python_stub(body: list[ast.stmt], *, complete: bool) -> bool:
     if not body:
         return complete
     if len(body) != 1:
@@ -717,7 +1238,7 @@ _TS_FUNCTION = re.compile(
 )
 
 
-def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
+def _function_names(row: Mapping[str, Any], *, competing: bool = False) -> tuple[str, str] | None:
     """Match the owner and function against the source opening."""
     if row.get("kind") not in ("function", "method"):
         return None
@@ -727,8 +1248,6 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     if number != str(row["start_line"]):
         return None  # The preview can omit a long first line.
     if path.endswith(".py"):
-        # Only the test-backed suggestion needs a complete opening. A partial
-        # declaration still competes with other matches in prose questions.
         if scope != path[:-3].replace("/", ".") or any(
             not name.isidentifier() or iskeyword(name) for name in leaf.split("::")
         ):
@@ -741,11 +1260,12 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
                 lines.pop(0).lstrip(),
             ):
                 return None
-        if (
-            not lines
-            or not lines[0].rstrip().endswith(":")
-            or _python_stub(lines, complete=complete)
-        ):
+        # A visible function name can challenge a filename even when
+        # the preview cuts off the parameters or the body is inline.
+        if not lines or (not competing and not lines[0].rstrip().endswith(":")):
+            return None
+        body = _python_body(lines)
+        if body is not None and _python_stub(body, complete=complete):
             return None
         return _python_names(row)
     if path.endswith(".go"):
@@ -1022,8 +1542,29 @@ def _exact_owner(
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
     """Suggest implementation files for triage. The caller keeps the full preview."""
     files = _checked_files(namespace, preview)
-    if not files:
+    if not files or (registration_order(query) and len(_ordered_anchors(query)) >= 2):
         return ()
+    choices = _suggest(query, namespace, preview, files)
+    if len(choices) == 1 and len(files) > 1 and (roles := class_roles(query)):
+        # A matching filename cannot hide another requested owner.
+        for row in preview["results"]:
+            if (
+                row["path"] not in files
+                or row["path"] == choices[0]
+                or not row["path"].endswith(".py")
+            ):
+                continue
+            owner = _python_method_owner(row)
+            if not owner and row.get("kind") in ("class", "class_skeleton"):
+                owner = row["symbol"].rsplit("::", 1)[-1]
+            if any(role.name == owner for role in roles):
+                return ()
+    return choices
+
+
+def _suggest(
+    query: str, namespace: str, preview: Mapping[str, Any], files: dict[str, str]
+) -> tuple[str, ...]:
     if (
         preview.get("route") == "symbol_exact"
         and query.isascii()
@@ -1051,7 +1592,10 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         proposed = _specific_module(query, rows, files)
     else:
         proposed = _prose_files(query, rows, files) or _tested_function(query, rows, files)
-    if len(proposed) == 1 and not _supports_question(query, rows, proposed[0]):
+    if len(proposed) == 1 and (
+        not _supports_question(query, rows, proposed[0])
+        or _preview_conflict(query, rows, files, proposed[0], prose=True)
+    ):
         return ()
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices

@@ -373,7 +373,8 @@ async def path_hint_links(
     until: float,
 ) -> list[dict[str, Any]]:
     """Current-revision metadata of the links at a definition in the files of one source
-    response, with what `code_change.standing` reads."""
+    response, with what `code_change.standing` reads, of the memories of `namespaces`, the
+    names their rows live in (a shadow row's links carry the shadow's)."""
     if not revisions or fitting(revisions) != revisions:
         return []
     return await _path_hint_rows(
@@ -403,11 +404,21 @@ async def path_hint_links(
 async def path_hint_heads(
     org: str, candidates: list[tuple[str, str]], *, until: float
 ) -> list[dict[str, Any]]:
-    """Eligible memory heads for the hint, without reading their values."""
+    """Eligible memory heads for the hint, without reading their values: those of
+    `candidates`, each a (namespace, memory_id) under the name its row lives in, that the
+    request's label scope of their targets serves on loom.memory (a shadow row the caller
+    wrote included), no version an open publication request lets in among them, as the
+    lesson read beside the code answer reads them."""
     if not candidates or fitting(candidates) != candidates:
         return []
     params: dict[str, Any] = {"org": org, "candidates": candidates}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in candidates})
+    names = await label_scope.where_stored(
+        params,
+        org=org,
+        stored=[ns for ns, _ in candidates],
+        table="loom.memory",
+        requested=False,
+    )
     return await _path_hint_rows(
         f"""
         SELECT namespace, user_id, toString(memory_id) AS mid,
@@ -716,11 +727,17 @@ async def served_heads(
 ) -> list[dict[str, Any]]:
     """The served memories at these (namespace, agent, user_id, session_id, memory_key)
     that lie inside the read scope `scope`, in `_SERVED_HEADS`' columns: read by the
-    identity, the table's sort key, a slice of the list at a time."""
+    identity, the table's sort key, a slice of the list at a time, under the request's
+    label scope of the targets of the names they are stored under
+    (`label_scope.where_stored`), the caller's own rows of a set it reads on its own rows
+    alone included and no version an open publication request lets in
+    (`label_scope.without_requested`)."""
     if not idents:
         return []
     params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
-    names = await label_scope.where(params, org=org, targets={i[0] for i in idents})
+    names = await label_scope.where_stored(
+        params, org=org, stored=[i[0] for i in idents], table="loom.memory", requested=False
+    )
     return await query_all_sliced(
         ch or _default_client(),
         _SERVED_HEADS + f"WHERE org = {{org:String}} AND {names} "
@@ -1037,12 +1054,16 @@ async def heads_by_identity(
 ) -> list[dict[str, Any]]:
     """The head rows of these memories that lie inside the read scope `scope`, each named
     by its identity without the org and then its memory_id, as `memory_heads` returns
-    them: read by the identity, the table's sort key, and kept only while it still holds
-    that memory_id."""
+    them: read by the identity, the table's sort key, under the request's label scope of
+    the targets of the names they are stored under (`label_scope.where_stored`, the
+    caller's own rows of a set it reads on its own rows alone included, no version an open
+    publication request lets in), and kept only while it still holds that memory_id."""
     if not memories:
         return []
     params: dict[str, Any] = {"org": org, "memories": sorted(set(memories))}
-    names = await label_scope.where(params, org=org, targets={m[0] for m in memories})
+    names = await label_scope.where_stored(
+        params, org=org, stored=[m[0] for m in memories], table="loom.memory", requested=False
+    )
     return await query_all_sliced(
         ch or _default_client(),
         _HEADS + f"WHERE org = {{org:String}} AND {names} "
@@ -1101,7 +1122,9 @@ async def stale_of_served(
     code, the newest checked of each memory, newest first; `total` counts their memories.
     A stale mark is left out once cleared: `code_change.standing`'s rule in SQL.
     A memory's code namespace is `trunk`, else that of the first (repo tag, namespace) of
-    `tag_namespaces` it is tagged."""
+    `tag_namespaces` it is tagged. A report of the namespace's rows: the caller's own are
+    read (`own`), and no version an open publication request lets in
+    (`label_scope.without_requested`)."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
     params: dict[str, Any] = {
         "org": org,
@@ -1116,7 +1139,9 @@ async def stale_of_served(
     }
     # The links hold no label column: they are read by the namespace's names, and each
     # is served only with its memory, whose read takes the whole condition after FINAL.
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     narrow = f"org = {{org:String}} AND {key} AND state IN {{states:Array(String)}} {keys}"
     cns_now = (
         "if({trunk:String} != '', {trunk:String}, arrayElement({tag_cns:Array(String)}, "
@@ -1168,10 +1193,13 @@ async def linkable_of_namespace(
     """Up to `limit` of the namespace's served memories the link pass may link (no raw
     tool observation: a key that starts `obs:`), those under `memory_keys` when given,
     the last written first: each one's identity, `mid`, value, tags, files, `sha` and
-    version."""
+    version. A report of the namespace's rows: the caller's own are read (`own`), and no
+    version an open publication request lets in (`label_scope.without_requested`)."""
     keys = "AND memory_key IN {mks:Array(String)} " if memory_keys is not None else ""
     params: dict[str, Any] = {"org": org, "mks": list(memory_keys or []), "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     return await (ch or _default_client()).query_all(
         "SELECT namespace, agent, user_id, session_id, memory_key, "
         "toString(memory_id) AS mid, value, tags, files, "
@@ -1184,9 +1212,14 @@ async def linkable_of_namespace(
 
 
 async def link_states(
-    org: str, namespace: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespaces: Sequence[str],
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The live links of these memories of `namespace`, each as its `mid`, code_namespace,
+    """The live links of these memories of `namespaces`, the names their rows live in (a
+    shadow row's links carry the shadow's), each as its `mid`, code_namespace,
     qualified_name, state and inputs_hash."""
     if not memory_ids:
         return []
@@ -1196,9 +1229,10 @@ async def link_states(
         "SELECT toString(memory_id) AS mid, code_namespace, qualified_name, "
         f"CAST(state AS String) AS state, inputs_hash {_LIVE}"
         + _by_index(
-            "org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}"
+            "org = {org:String} AND namespace IN {ns:Array(String)}"
+            " AND memory_id IN {ids:Array(UUID)}"
         ),
-        {"org": org, "ns": namespace, "ids": sorted(set(memory_ids))},
+        {"org": org, "ns": sorted(set(namespaces)), "ids": sorted(set(memory_ids))},
         "ids",
     )
 

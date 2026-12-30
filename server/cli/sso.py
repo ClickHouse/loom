@@ -4,12 +4,18 @@ single sign-on, and back off it (server/identity/app/account_admin.py)."""
 from __future__ import annotations
 
 import argparse
-import getpass
 import sys
 from typing import Any
 
 from server.cli._apply import add_apply_flags
-from server.cli._ch import OrgFree, dry_run_orgs, reads, revokes, run_connected
+from server.cli._ch import (
+    OrgFree,
+    dry_run_orgs,
+    operator_actor,
+    reads,
+    revokes,
+    run_connected,
+)
 
 _ADOPT_HELP = (
     "Let SSO sign-ins reach the password accounts whose email is at --domain: "
@@ -82,10 +88,6 @@ def register_sso_cli(sub: Any) -> None:
     p_password_link.set_defaults(func=_cmd_password_link)
 
 
-def _by() -> str:
-    return f"operator:{getpass.getuser()}"
-
-
 def _cmd_adopt(args: argparse.Namespace) -> int:
     from server.identity.app import account_admin
 
@@ -109,7 +111,9 @@ def _cmd_adopt(args: argparse.Namespace) -> int:
         if args.dry_run:
             return 0
         try:
-            linked = await account_admin.adopt(plan, by=_by(), keep_tokens=args.keep_tokens)
+            linked = await account_admin.adopt(
+                plan, by=operator_actor(), keep_tokens=args.keep_tokens
+            )
         except ValueError as e:
             print(f"  ✗ {e}", file=sys.stderr)
             return 2
@@ -148,7 +152,7 @@ def _cmd_link(args: argparse.Namespace) -> int:
                 return 0
             # What the link read under the account and email claims, not the plan above.
             was, carried, elsewhere = await account_admin.link_account(
-                args.email, args.org, args.namespace, by=_by()
+                args.email, args.org, args.namespace, by=operator_actor()
             )
             if carried:
                 print(_carried_line(was, owner, carried, elsewhere, dry_run=False))
@@ -172,7 +176,7 @@ def _cmd_unlink(args: argparse.Namespace) -> int:
             print(f"  {org}/{namespace}")
         if not accounts or args.dry_run:
             return 0
-        await account_admin.unlink(args.email, by=_by())
+        await account_admin.unlink(args.email, by=operator_actor())
         print(
             f"unlinked {len(accounts)} account(s): new SSO sign-ins no longer reach them, "
             f"and grants under {args.email} stop admitting them; "
@@ -189,7 +193,9 @@ def _cmd_password_link(args: argparse.Namespace) -> int:
 
     async def _run(ch: Any) -> int:
         try:
-            code, namespaces = await account_admin.password_link(args.email, args.org, by=_by())
+            code, namespaces = await account_admin.password_link(
+                args.email, args.org, by=operator_actor()
+            )
         except ValueError as e:
             print(f"  ✗ {e}", file=sys.stderr)
             return 2

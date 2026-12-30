@@ -12,13 +12,16 @@ is sent, through the option's own `OptionSpec.gate`. A credential's form is gate
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Final
 
 from server.auth import machines
 from server.clients import linear
 from server.core import ch
 from server.knowledge.domain import kinds, recording_scope
+from server.knowledge.domain.access_list import LIST_ORIGIN_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
+from server.knowledge.domain.observed import OBSERVED_MIGRATION
 from server.knowledge.domain.sources import (
     BACKFILL_GATED_ABOVE,
     GDRIVE_FORMATS,
@@ -29,8 +32,10 @@ from server.knowledge.domain.sources import (
     KIND_OPTIONS_MIGRATION,
     LINEAR_APP_CREDENTIAL_MIGRATION,
     LINEAR_ISSUES_MIGRATION,
+    MIRRORED_ACCESS,
     NOTION_EXCLUSIONS,
     NOTION_WORKSPACE_MIGRATION,
+    OBSERVED_ACCESS,
     SLACK_BACKFILL_MIGRATION,
     SLACK_FOLLOW_MIGRATION,
     SLACK_NAME_RULES_MIGRATION,
@@ -44,6 +49,12 @@ from server.knowledge.domain.sources import (
 # with the legacy `kind` empty waits until every live process runs it.
 ITEMS_MIGRATION = 96
 
+# The migration an add's `access` waits for: an older build stores a mirrored source for
+# every reader of the namespace, and serves no observed source.
+_ACCESS_GATES: Final[Mapping[str, int]] = MappingProxyType(
+    {MIRRORED_ACCESS: LIST_ORIGIN_MIGRATION, OBSERVED_ACCESS: OBSERVED_MIGRATION}
+)
+
 
 async def require_fleet(at: int) -> None:
     """`machines.require_fleet` for migration `at`, the gate `gate_of` names; 0 waits for
@@ -52,16 +63,24 @@ async def require_fleet(at: int) -> None:
         await machines.require_fleet(ch.get_client(), at)
 
 
+def access_gate(access: str | None) -> int:
+    """The migration an add sending `access` waits for (`_ACCESS_GATES`); 0 for none."""
+    return _ACCESS_GATES.get(access or "", 0)
+
+
 def gate_of(
     kind: str,
     items: Sequence[Mapping[str, Any]],
     kind_options: Mapping[str, Any],
     config: Mapping[str, Any],
+    *,
+    access: str | None = None,
 ) -> int:
     """The highest migration the shapes a call would write need; 0 for none. `items` and
     `config` are the source's after the call (held ones included: a removal opens no
-    gate) and `kind_options` the option keys it sends."""
-    gates = [0]
+    gate), `kind_options` the option keys it sends and `access` the access an add sends
+    (`access_gate`)."""
+    gates = [access_gate(access)]
     if kind == "github":
         gates.append(GITHUB_SOURCE_MIGRATION)
         if any(i.get("boards") for i in items):
@@ -120,4 +139,4 @@ def _drive_names(
     return any(k in kinds_of for k in named)
 
 
-__all__ = ["ITEMS_MIGRATION", "credential_gate", "gate_of", "require_fleet"]
+__all__ = ["ITEMS_MIGRATION", "access_gate", "credential_gate", "gate_of", "require_fleet"]

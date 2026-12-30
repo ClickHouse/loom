@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import re
 import time
@@ -41,6 +42,7 @@ from server.core.errors import (
     OrgSuspendedError,
     register_exception_handler,
 )
+from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app import password_link
 from tests.unit import org_connection_fake
 from tests.unit.clock_fake import ManualClock
@@ -882,7 +884,14 @@ def test_sso_reaches_a_password_account_once_its_password_is_proven(
     tokens = _poll(c, grant["device_code"]).json()
     claims = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})
     assert claims["sub"] == "bob@example.com" and claims["namespaces"] == ["bob"]
-    assert "auth.sso_linked" in [n for n, _ in _world["events"]]
+    # The link's row lists the account's namespace in the field its readers scope: one
+    # whose read of the org shows none of them is told their count.
+    [linked] = [kw for n, kw in _world["events"] if n == "auth.sso_linked"]
+    assert (linked["namespace"], linked["subject"]["namespaces"]) == ("-", ["bob"])
+    answered = json.loads(
+        caller_audit_subject("auth.sso_linked", json.dumps(linked["subject"]), org=linked["org"])
+    )
+    assert (answered["namespaces"], answered["namespaces_hidden"]) == ([], 1)
 
 
 def test_declining_someone_elses_password_account_makes_no_second_one(
@@ -972,7 +981,7 @@ def test_a_link_page_sign_in_gets_the_group_role_only_while_the_group_is_set(
     _approve(c, grant["user_code"], r.text)
     tokens = _poll(c, grant["device_code"]).json()
     claims = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})
-    want = ["platform_admin"] if named_later == "loom-admins" else ["writer"]
+    want = ["writer", "platform_admin"] if named_later == "loom-admins" else ["writer"]
     assert claims["roles"] == want
     approved = [kw for name, kw in _world["events"] if name == "auth.device_approved"]
     assert approved[-1]["subject"]["roles"] == want  # the log names the admin
@@ -1230,7 +1239,16 @@ def test_dashboard_sso_hands_back_a_short_token_in_the_fragment(sso, _world) -> 
     token = back.headers["location"].split("#token=")[1]
     claims = pyjwt.decode(token, options={"verify_signature": False})
     assert claims["exp"] - claims["iat"] == 3600 and claims["sid"]
-    assert [n for n, _ in _world["events"]] == ["auth.sso_signin"]
+    [(event, signed_in)] = _world["events"]
+    assert (event, signed_in["namespace"]) == ("auth.sso_signin", "-")
+    # The sign-in's row lists the account's namespaces in the field its readers scope:
+    # one whose read of the org shows none of them is told their count.
+    held = signed_in["subject"]["namespaces"]
+    assert held and held == claims["namespaces"]
+    answered = json.loads(
+        caller_audit_subject(event, json.dumps(signed_in["subject"]), org=signed_in["org"])
+    )
+    assert (answered["namespaces"], answered["namespaces_hidden"]) == ([], len(held))
 
 
 def test_a_revoked_person_gets_no_dashboard_token(sso, _world, monkeypatch) -> None:
@@ -1357,7 +1375,7 @@ def test_a_password_sign_in_to_an_org_that_is_not_active_mints_nothing(
         minted.append(kw["subject"])
         return mint_token(**kw)
 
-    monkeypatch.setattr(login, "mint_token", mint)
+    monkeypatch.setattr(oauth, "mint_token", mint)
     acme_state["acme"] = state
     body = {"identifier": "alice@example.com", "password": "pw"}
     r = _login_client().post("/v1/auth/login", json=body)
@@ -1686,7 +1704,7 @@ def test_a_group_admins_connect_approval_names_the_role(sso, _world, monkeypatch
     )
     assert r.status_code == 302 and "code=" in r.headers["location"]
     approved = [kw for name, kw in _world["events"] if name == "auth.connect_approved"]
-    assert approved[-1]["subject"]["roles"] == ["platform_admin"]
+    assert approved[-1]["subject"]["roles"] == ["writer", "platform_admin"]
 
 
 def test_a_connect_approved_after_a_minute_still_gives_a_live_code(

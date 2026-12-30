@@ -6,8 +6,17 @@ the request's token."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, contextmanager, suppress
+from contextvars import ContextVar
 from typing import Any
 
 from server.core.ch import current_query_tag
@@ -28,6 +37,7 @@ from server.settings import settings
 
 _own_call: Callable[[], bool] | None = None
 _explain: Callable[[MemoryProtectedError], Awaitable[None]] | None = None
+_as_agent: ContextVar[bool] = ContextVar("memory_protection_as_agent", default=False)
 
 
 def use_own_call(own_call: Callable[[], bool] | None) -> None:
@@ -45,8 +55,19 @@ def use_next(explain: Callable[[MemoryProtectedError], Awaitable[None]] | None) 
 
 def own_call() -> bool:
     """Whether the request is a person's own call (`reviewers.own_call`); False where
-    nothing is wired."""
-    return _own_call is not None and _own_call()
+    nothing is wired and inside `judged_as_agent`."""
+    return not _as_agent.get() and _own_call is not None and _own_call()
+
+
+@contextmanager
+def judged_as_agent() -> Iterator[None]:
+    """The writes inside are judged as an agent's, in a person's own call too: a capture
+    lands as the call that accepted it was judged (`capture_landing`)."""
+    token = _as_agent.set(True)
+    try:
+        yield
+    finally:
+        _as_agent.reset(token)
 
 
 def judges() -> bool:
@@ -154,9 +175,8 @@ async def skipper(
 async def rejudged[T](write: Callable[[], Awaitable[T]]) -> T:
     """`write`, one batch of an operation over many memories: it reads its heads and the rule,
     leaves the rows the rule protects and commits the rest whole. A commit refused for a row
-    protected since, or on ClickHouse deleted since, runs it again, which leaves that row
-    too, at most LOOM_PG_ADMISSION_ROUNDS times past the first; then 503
-    ADMISSION_CONTENDED."""
+    protected or deleted since runs it again, which leaves that row too, at most
+    LOOM_PG_ADMISSION_ROUNDS times past the first; then 503 ADMISSION_CONTENDED."""
     for _ in range(1 + settings.pg_admission_rounds):
         with (
             suppress(MemoryProtectedError, pg_memory.SourceDeletedError),

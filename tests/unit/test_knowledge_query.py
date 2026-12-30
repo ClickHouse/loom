@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as InputError
 
 from server.core.ch import _raise_if_caller_cap, sequential_reads_var
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
@@ -55,6 +56,21 @@ def _catalog(dataset_id: str, schema: list[dict[str, str]], **kw: Any) -> dict[s
 
 
 CATALOGS = {"o": _catalog("orders", ORDERS), "t": _catalog("teams", TEAMS)}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"source_uri": "docs/"},
+        {"dataset_id": "orders"},
+        {"fields": ["component"]},
+        {"sources": ["tickets"]},
+        {"kinds": ["web"]},
+    ],
+)
+def test_document_counts_refuse_dataset_fields_they_cannot_apply(fields: dict[str, Any]) -> None:
+    with pytest.raises(InputError, match="a documents dataset takes only kind and alias"):
+        _plan(datasets=[{"kind": "documents", **fields}])
 
 
 def _plan(**kw: Any) -> dict[str, Any]:

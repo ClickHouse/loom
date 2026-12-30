@@ -609,6 +609,9 @@ class MemorySearchHit:
     # name's own spellings (another name of its cluster in the namespace's identity);
     # None otherwise.
     entity_via: str | None = field(default=None, kw_only=True)
+    # When the query names something only a replaced memory mentions and this hit replaced
+    # it, that memory's key; None otherwise.
+    matched_via_superseded: str | None = field(default=None, kw_only=True)
     version: int = 0
     # The exact decimal revision, when the server sent one; "" otherwise.
     version_text: str = field(default="", kw_only=True)
@@ -624,6 +627,9 @@ class MemorySearchHit:
     # server that labels no memory hit. `loom.audience.within` says whether an audience
     # may see it.
     audience_label: str = field(default="unknown", kw_only=True)
+    # `per_item` on a decision mined from a per-item source, which only the people its
+    # item's list admits read; `namespace` then names the collection it was mined in.
+    access: str = field(default="", kw_only=True)
     use_guidance: UseGuidance | None = field(default=None, kw_only=True)
     # The merged or closed PR, issue or branch that makes the served revision out of
     # date; None when none does.
@@ -701,15 +707,25 @@ class MemorySearchHit:
     status_dated: bool | None = field(default=None, kw_only=True)
     withheld: str = field(default="", kw_only=True)
     kind_state: KindState | None = field(default=None, kw_only=True)
-    # On a decision: where it came from (`meeting`, `chat`, `document`, `recorded`),
-    # whether a person stands behind it at its current content (`confirmation`, with its
-    # `state`: `confirmed`, `corrected`, `unconfirmed`, ...) and the words to check against
-    # its recording. A meeting or chat decision whose state is `unconfirmed` is a lead to
-    # check, not a decision to follow. None on any other row, or from a server that
-    # predates them.
+    # On a decision: where it came from (`meeting`, `chat`, `email`, `issue`, `document`,
+    # `recorded`), whether a person stands behind it at its current content
+    # (`confirmation`, with its `state`: `confirmed`, `corrected`, `unconfirmed`, ...) and
+    # the words to check against its recording. A decision from a meeting or a chat, email
+    # or issue thread whose state is `unconfirmed` is a lead to check, not a decision to
+    # follow. None on any other row, or from a server that predates them.
     origin: str | None = field(default=None, kw_only=True)
     confirmation: dict[str, Any] | None = field(default=None, kw_only=True)
     check_flags: list[dict[str, Any]] | None = field(default=None, kw_only=True)
+    # On a decision: who decided, who carries it out and by when (an ISO date), as stored,
+    # each with how it is known (`stated`, `field`, `asserted`, `reviewed` or, for
+    # the decision maker only, `self`). None when no one or no date is known, on any other
+    # row, or from a server that predates them.
+    decision_maker: str | None = field(default=None, kw_only=True)
+    decision_maker_basis: str | None = field(default=None, kw_only=True)
+    owner: str | None = field(default=None, kw_only=True)
+    owner_basis: str | None = field(default=None, kw_only=True)
+    due: str | None = field(default=None, kw_only=True)
+    due_basis: str | None = field(default=None, kw_only=True)
 
 
 class HistoryRows(list[dict[str, Any]]):
@@ -850,6 +866,7 @@ _SEARCH_FALSY_IS_A_VALUE = frozenset(
         "reinforcement_weight",
         "reinforcement_half_life_days",
         "body_budget_tokens",
+        "snippet_chars",
         "explain",
     }
 )
@@ -985,6 +1002,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         superseded_at=_opt_str(r.get("superseded_at")),
         resolved_from=_opt_str(r.get("resolved_from")),
         entity_via=_opt_str(r.get("entity_via")),
+        matched_via_superseded=_opt_str(r.get("matched_via_superseded")),
         version=int(r.get("version") or 0),
         version_text=str(r.get("version_text") or ""),
         created_at=str(r.get("created_at") or ""),
@@ -992,6 +1010,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
         audience_label=str(r.get("audience_label") or "unknown"),
+        access=str(r.get("access") or ""),
         use_guidance=r.get("use_guidance"),
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),
@@ -1037,6 +1056,12 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         origin=_opt_str(r.get("origin")),
         confirmation=None if r.get("confirmation") is None else dict(r["confirmation"]),
         check_flags=None if r.get("check_flags") is None else list(r["check_flags"]),
+        decision_maker=_opt_str(r.get("decision_maker")),
+        decision_maker_basis=_opt_str(r.get("decision_maker_basis")),
+        owner=_opt_str(r.get("owner")),
+        owner_basis=_opt_str(r.get("owner_basis")),
+        due=_opt_str(r.get("due")),
+        due_basis=_opt_str(r.get("due_basis")),
     )
 
 
@@ -1328,7 +1353,7 @@ class MemoryClient:
         coalesced or not.
 
         The response also carries the write-time conflict verdict (`conflict_verdict`: clear |
-        merge | duplicate | conflict | refines, or `pending` for a new key whose check runs
+        merge | duplicate | conflict | refines, or `pending` for a write whose check runs
         after the answer and lands on the row's `status`; `wait_for_verdict=True` waits for
         it), the `peers` it was reached against (`memory_id`, `memory_key`, `excerpt`,
         `valid_at`, `similarity`), a `next` hint naming the op to reach for
@@ -2354,6 +2379,7 @@ class MemoryClient:
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
         with_entity_types: bool = False,
+        include_review_text: bool = False,
     ) -> MemoryGetByIdOutput | None:
         """Fetch a memory by opaque UUID — the one returned from
         `memory.set` (or surfaced by an external system that received
@@ -2364,9 +2390,12 @@ class MemoryClient:
         `known_as_of`, `as_of` and `stated_dates_only` read the version history
         of the id's key, as on `get`: with one the whole answer is returned,
         never None, with its `verdict` and `coverage`. `with_entity_types=True`
-        also returns `entity_types`, as on `get`.
+        also returns `entity_types`, as on `get`. Set `include_review_text` to read
+        the current text of a decision you may correct.
         """
         payload: dict[str, Any] = {"org": self._agent.org, "memory_id": memory_id}
+        if include_review_text:
+            payload["include_review_text"] = True
         at_a_time = _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         if with_entity_types:
             payload["with_entity_types"] = True
@@ -2991,6 +3020,7 @@ class MemoryClient:
         *,
         extra_tags: builtins.list[str] | None = None,
         max_tokens: int = 4096,
+        extract_profile: Literal["balanced", "quality", "compact"] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
@@ -3032,6 +3062,10 @@ class MemoryClient:
         `extraction_status()` shows the batch. Use on an agent's hot path.
         `defer=False` extracts inline whatever `extraction_defer_agents` says,
         and returns the written keys; unset leaves the choice to that setting.
+        A call drawn from restricted items (its run or token read items through
+        their per-item check) is extracted in the request whatever `defer`
+        says, taking the model's whole extraction time, and answers
+        `deferred: False`.
 
         Returns a dict with `written: list[{memory_key, version}]`,
         `refused: list[{memory_key, verdict}]` (the extracted facts the write
@@ -3048,6 +3082,8 @@ class MemoryClient:
         )
         payload["messages"] = list(messages)
         payload["max_tokens"] = max_tokens
+        if extract_profile is not None:
+            payload["extract_profile"] = extract_profile
         if defer is not None:
             payload["defer"] = defer
         if judge_extraction:
@@ -3200,6 +3236,7 @@ class MemoryClient:
         auto_touch: bool = True,
         namespace_scope: str | None = None,
         bodies: str | None = None,
+        snippet_chars: int | None = None,
         body_budget_tokens: int | None = None,
         recipe: str = "",
         hyde: bool | None = None,
@@ -3256,6 +3293,9 @@ class MemoryClient:
         refused); `exclude_tags` drops every row carrying one of them, and the
         window fills from the others; `demote_tags` sinks rows, it does not drop
         them; `hyde=False` forces raw vector recall on cheap hot-loop scans.
+
+        `snippet_chars` (40–4,000) limits each full or excerpt hit to a window
+        around query terms. Omit it to keep the prefix.
 
         `auto_touch=True` bumps `recall_count` / `last_recalled_at` on every
         served row; pass False on hot-loop scans. A reinforcement credit is
@@ -3352,6 +3392,7 @@ class MemoryClient:
             until=until,
             entity_type=entity_type,
             bodies=bodies,
+            snippet_chars=snippet_chars,
             body_budget_tokens=body_budget_tokens,
             include_tags=include_tags,
             include_usage=include_usage,

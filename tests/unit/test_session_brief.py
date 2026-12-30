@@ -19,7 +19,9 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.core import request_work
 from server.core.errors import BackendUnavailableError, NotFoundError, OverloadedError
+from server.core.naming import shadow_of
 from server.llm import customer
 from server.memory.api.models_session_brief import (
     SessionBriefCloseInput,
@@ -874,6 +876,41 @@ def test_a_deleted_brief_serves_no_revision(mem, monkeypatch) -> None:
         h.handle_session_brief_get(SessionBriefGetInput(**IDENT, brief_key="gone", revision=1))
     )
     assert not past.found and past.deleted
+
+
+def test_a_brief_answer_notes_the_label_columns_of_the_versions_it_serves(mem, monkeypatch) -> None:
+    """Fails when session.brief_get serves a brief's fields without noting the versions they
+    come from with their label columns: the head, whose key, project, branch, sessions and
+    revision count every answer past the lookup carries, a deleted brief's and a missing
+    revision's among them, and a revision it serves. The run's record would then take every
+    set the request's label scope let in, the per-item sets read on the caller's own rows
+    among them, or for an answer that says `found: false` none of the head's. A brief no
+    read finds notes nothing."""
+    _llm(monkeypatch, [])
+    _save(brief_key="noted", use_llm=False, events=_session())
+    _save(brief_key="noted", use_llm=False, events=[E(kind="assistant", text="second window")])
+    # The head is a labelled version in the shadow; the first revision carries a removal.
+    shadow = shadow_of(IDENT["namespace"])
+    mem.rows[-1].update(namespace=shadow, label_set_id=41)
+    mem.revisions[0]["reach_removed"] = ["r1#0:hr"]
+
+    def served(**asked: Any) -> tuple[bool, request_work.Served]:
+        with request_work.collect_served() as noted:
+            out = asyncio.run(h.handle_session_brief_get(SessionBriefGetInput(**IDENT, **asked)))
+        return out.found, noted
+
+    found, head = served(brief_key="noted")
+    assert found and (head.namespaces, head.label_sets) == ({IDENT["namespace"]}, {(shadow, 41)})
+    assert not head.removals
+    found, past = served(brief_key="noted", revision=1)
+    assert found and (past.label_sets, past.removals) == ({(shadow, 41)}, {"r1#0"})
+    found, missed = served(brief_key="noted", revision=9)
+    assert not found and (missed.label_sets, missed.removals) == ({(shadow, 41)}, set())
+    mem.rows[-1]["tombstoned_at"] = mem.rows[-1]["updated_at"]
+    found, deleted = served(brief_key="noted")
+    assert not found and deleted.label_sets == {(shadow, 41)}
+    found, absent = served(brief_key="absent")
+    assert not found and absent.namespaces == set()
 
 
 def test_users_bounded_to_themselves_keep_separate_briefs_under_one_key(mem, monkeypatch) -> None:

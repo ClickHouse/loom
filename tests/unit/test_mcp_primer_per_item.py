@@ -178,12 +178,12 @@ async def _profile(toolset: str = "core", auth: Any = CALLER) -> str:
     [
         (
             ["a"],
-            "1 profile section was left out because it carries per-item content; "
-            "`profile.render` (via loom_op) serves it.",
+            "Profile sections that carry 1 per-item document were left out; "
+            "`profile.render` (via loom_op) serves them.",
         ),
         (
             ["a", "b", "c"],
-            "3 profile sections were left out because they carry per-item content; "
+            "Profile sections that carry 3 per-item documents were left out; "
             "`profile.render` (via loom_op) serves them.",
         ),
     ],
@@ -203,7 +203,7 @@ async def test_the_line_names_the_op_as_the_connections_listing_does(
 ) -> None:
     render = _render_noting(lambda: per_item_scope.note_left_out(["a"]))
     monkeypatch.setattr("server.memory.app.profile.handle_profile_render", render)
-    assert (await _profile("all")).endswith("`loom_profile_render` serves it.")
+    assert (await _profile("all")).endswith("`loom_profile_render` serves them.")
 
 
 async def test_a_render_that_left_everything_out_answers_the_line_alone(
@@ -212,7 +212,7 @@ async def test_a_render_that_left_everything_out_answers_the_line_alone(
     render = _render_noting(lambda: per_item_scope.note_left_out(["a", "b"]), sections=0)
     monkeypatch.setattr("server.memory.app.profile.handle_profile_render", render)
     assert await _profile() == (
-        "\n\n2 profile sections were left out because they carry per-item content; "
+        "\n\nProfile sections that carry 2 per-item documents were left out; "
         "`profile.render` (via loom_op) serves them."
     )
 
@@ -281,8 +281,8 @@ async def test_the_profile_names_the_callers_own_sections_after_the_left_out_lin
     text = await _profile()
     assert SECTION in text
     assert text.endswith(
-        "Don't re-fetch — it's been delivered.\n\n1 profile section was left out because it "
-        "carries per-item content; `profile.render` (via loom_op) serves it.\n\n" + OWN_LINE
+        "Don't re-fetch — it's been delivered.\n\nProfile sections that carry 1 per-item "
+        "document were left out; `profile.render` (via loom_op) serves them.\n\n" + OWN_LINE
     )
 
 

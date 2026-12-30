@@ -69,11 +69,15 @@ def test_recent_turns_block_renders_bounded_newest_last() -> None:
     )
     lines = block.split("\n")
     assert lines[0].startswith("RECENT TURNS")
-    assert lines[1] == "[user Caroline @ 2026-09-12T10:00:00] Did she like the plan?"
-    assert lines[2] == "[assistant] She said it needed a smaller first step."
+    # each turn's head, then its words between a memory's markers
+    assert lines[1].startswith("[user Caroline @ 2026-09-12T10:00:00] <<memory recent_turn ")
+    assert lines[2] == "Did she like the plan?"
+    assert lines[4].startswith("[assistant] <<memory recent_turn ")
+    assert lines[5] == "She said it needed a smaller first step."
+    assert lines[3] == lines[6] and lines[3].startswith("<</memory ")
     # one long turn is clipped; many turns drop the oldest first
     long = recent_turns_block([{"role": "user", "content": "x" * 5000}])
-    assert len(long) < 1700 and long.endswith("…[truncated]")
+    assert len(long) < 1700 and "…[truncated]\n<</memory " in long
     many = recent_turns_block(
         [{"role": "user", "content": f"turn {i} " + "y" * 900} for i in range(60)]
     )
@@ -143,7 +147,14 @@ async def test_a_descended_row_carries_its_version_and_class(monkeypatch) -> Non
     import server.core.ch as ch_mod
     from server.memory.app.search.digest_descent import _run_digest_descent
 
-    row = {"memory_key": "k", "agent": "a", "user_id": "u", "session_id": "s1", "version": 9}
+    row = {
+        "memory_key": "k",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s1",
+        "version": 9,
+        "status": "conflicted",
+    }
 
     class _CH:
         async def query_all(self, sql, params=None):
@@ -166,8 +177,8 @@ async def test_a_descended_row_carries_its_version_and_class(monkeypatch) -> Non
         type_scope=None,
     )
     await _run_digest_descent(ctx)
-    assert [(h.version, h.source_class, h.verified) for h in ctx.all_hits[1:]] == [
-        (9, "imported", False)
+    assert [(h.version, h.source_class, h.verified, h.status) for h in ctx.all_hits[1:]] == [
+        (9, "imported", False, "conflicted")
     ]
 
 

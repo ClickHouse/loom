@@ -4,7 +4,7 @@ code.recent_commits.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -150,6 +150,52 @@ class CodeTierHealth(BaseModel):
     lag_commits: int = -1
 
 
+# When a change to one setting of a repository entry applies: `at_once`, at the
+# `next_pass` or fetch, only by removing the entry and adding it again (`remove_add`), in
+# the deployment's `configuration`, or `never` (the entry takes no such setting).
+SettingApplies = Literal["at_once", "next_pass", "remove_add", "configuration", "never"]
+
+
+class CodeRepoSettings(BaseModel):
+    """What a repository entry says about itself. It holds no token, no path on the server
+    and no git proxy identity."""
+
+    # `config`: the deployment's configuration; `registry`: added from the page or the API.
+    source: Literal["config", "registry"]
+    # The Git remote without user info, query or fragment; '' for a path on the server.
+    remote: str = ""
+    branch: str = ""
+    # Where merged pull requests are read from; '' = the host says.
+    forge: str = ""
+    # Namespaces searched for a definition missing here; only those the caller reads.
+    depends_on: list[str] = Field(default_factory=list)
+    org_readable: bool = False
+    trunk: bool = False
+    # '' = inferred from the tree's build files.
+    scip_producer: str = ""
+    scip_extra_producers: list[str] = Field(default_factory=list)
+    scip_ts_projects: list[str] = Field(default_factory=list)
+    # `[""]` = the whole tree.
+    path_prefixes: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+    exclude_generated: bool = False
+    embed_exclude: list[str] = Field(default_factory=list)
+    include_contrib: bool = False
+    include_contrib_paths: list[str] = Field(default_factory=list)
+    ignore_file: str = ""
+    # The namespace whose vectors are copied; '' for none the caller reads.
+    embed_reuse_from: str = ""
+    git_extra_branches: str = ""
+    git_fetch_pr_heads: bool = True
+    indexer: str = "local"
+    # Whether a token is stored for the remote; the token is never answered.
+    access_token_stored: bool = False
+    # Per setting above (by its name), when a change to it applies.
+    applies: dict[str, SettingApplies] = Field(default_factory=dict)
+    # The settings whose value is the one an entry that says nothing has.
+    at_default: list[str] = Field(default_factory=list)
+
+
 class CodeIndexStatusOutput(AudienceEcho):
     # The repository identity. Non-GitHub remotes include their host.
     repo: str
@@ -223,8 +269,9 @@ class CodeIndexStatusOutput(AudienceEcho):
     # Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty
     # in the brief answer.
     counts: dict[str, int] = Field(default_factory=dict)
-    # Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode
-    # without the document sources' sync rows, which `knowledge.source.*` serve.
+    # Every code_index_state row: {key: {value, detail, updated_at}}, without the risk fit of
+    # a namespace whose tracker reads Loom's store; in Postgres mode also without the document
+    # sources' sync rows, which `knowledge.source.*` serve.
     state: dict[str, dict[str, str]] = Field(default_factory=dict)
     # Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer.
     workers: dict[str, CodeWorkerStatus] = Field(default_factory=dict)
@@ -270,6 +317,8 @@ class CodeIndexStatusOutput(AudienceEcho):
     event_coverage: EventCoverage | None = None
     # The repository groups holding this namespace (code.repo_group.list), in name order.
     groups: list[str] = Field(default_factory=list)
+    # The entry's settings; null in the brief answer and for a namespace no entry indexes.
+    settings: CodeRepoSettings | None = None
 
 
 # ============================================================

@@ -99,7 +99,9 @@ class _Table:
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     from server.memory.store import conflicts as repo
+    from tests.unit.claims_fake import fake_key_locks
 
+    fake_key_locks(monkeypatch, wait_s=1.0)
     t = _Table(
         rows={
             T_OWN: {"namespace": "a", "key": "deploy_day", "conflict_with": [P_OWN, P_OWN2]},
@@ -131,12 +133,12 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         *,
         namespace: str,
         retire: list[str],
-        activate: list[str],
+        survivors: dict[str, tuple[str, list[str]]],
         superseded_by: str = "",
         **_: Any,
     ) -> list[dict[str, Any]]:
         t.retired.extend(_in(namespace, retire))
-        t.activated.extend(_in(namespace, activate))
+        t.activated.extend(_in(namespace, list(survivors)))
         if retire:
             t.behind.append(superseded_by)
         return [{"memory_id": i} for i in _in(namespace, retire)]
@@ -172,6 +174,9 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         return SimpleNamespace(
             memory_id=memory_id,
             memory_key=row["key"],
+            agent="a",
+            user_id="-",
+            session_id="-",
             namespace=row["namespace"],
             status="conflicted",
             conflict_with=row["conflict_with"],
@@ -182,6 +187,9 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     async def _fleet_at(_ch: Any, migration: int) -> bool:
         return t.fleet >= migration
 
+    from tests.unit.memory_store import heads_from
+
+    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", heads_from(_get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_id", _get_by_id)
     monkeypatch.setattr("server.auth.machines.fleet_at", _fleet_at)
     monkeypatch.setattr(definition_allow, "get_client", lambda: None)

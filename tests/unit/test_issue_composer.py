@@ -19,7 +19,6 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.kinds.issues import (
     EVENT_FIELDS,
-    EVENTS_MAX,
     IgnoreLists,
     IssueComment,
     IssueEvent,
@@ -28,7 +27,7 @@ from server.knowledge.domain.kinds.issues import (
     compose_issue,
     default_event_fields,
 )
-from server.settings import Settings
+from server.settings import settings
 
 OPENED = datetime(2025, 3, 4, 9, 30, tzinfo=UTC)
 HEAD = (
@@ -227,9 +226,8 @@ def test_hidden_empty_and_ignored_comments_are_left_out_and_counted():
         _comment(3, "an automated notice", author="ci[bot]"),
         _comment(4, "an answer"),
     )
-    composed = _compose(
-        _record(comments=comments), IgnoreLists(comment_authors=frozenset({"ci[bot]"}))
-    )
+    ci_bot = IgnoreLists(comment_authors=frozenset({("ci[bot]", True)}))
+    composed = _compose(_record(comments=comments), ci_bot)
     assert composed.text == (
         HEAD + "\n\nIt crashes.\n\nben commented at 2025-03-04T09:34:00Z:\nan answer"
     )
@@ -237,10 +235,7 @@ def test_hidden_empty_and_ignored_comments_are_left_out_and_counted():
     assert "ci[bot]" not in [p.name for p in composed.participants]
     # An ignored comment author keeps the issues it opened.
     by_bot = _record(author="ci[bot]", author_id="id-ci", author_non_human=True)
-    assert (
-        _compose(by_bot, IgnoreLists(comment_authors=frozenset({"ci[bot]"}))).turns[0].author_kind
-        == "bot"
-    )
+    assert _compose(by_bot, ci_bot).turns[0].author_kind == "bot"
 
 
 def test_an_ignored_issue_author_or_label_composes_no_document():
@@ -248,7 +243,7 @@ def test_an_ignored_issue_author_or_label_composes_no_document():
     assert compose_issue(_record(), IgnoreLists(labels=frozenset({"ui"}))) is None
     # Matched whole and in the stored case.
     assert compose_issue(_record(), IgnoreLists(labels=frozenset({"UI", "u"}))) is not None
-    assert compose_issue(_record(), IgnoreLists(comment_authors=frozenset({"Ana Ruiz"})))
+    assert compose_issue(_record(), IgnoreLists(comment_authors=frozenset({("Ana Ruiz", False)})))
 
 
 def test_the_size_bound_keeps_the_newest_comments_and_counts_the_rest():
@@ -441,14 +436,21 @@ def test_a_change_keeps_its_values_byte_for_byte_up_to_its_cut():
     assert f"cy changed title at 2025-03-04T10:30:00Z: (none) → {title}" in composed.text
     assert composed.text.endswith(f"{title} → {'y' * 1000}…")
     # A change by an ignored commenter carries no words of theirs: it stays.
-    ignored = _compose(_record(events=events[:1]), IgnoreLists(comment_authors=frozenset({"cy"})))
+    ignored = _compose(
+        _record(events=events[:1]), IgnoreLists(comment_authors=frozenset({("cy", False)}))
+    )
     assert sum(t.turn_kind == "event" for t in ignored.turns) == 1
 
 
-def test_the_composers_default_event_bound_is_the_settings_default():
-    """A caller that passes no bound, one composing an issue without changes, reads the
-    composer's own: it must not drift from `knowledge_issue_events_max`."""
-    assert EVENTS_MAX == Settings.model_fields["knowledge_issue_events_max"].default
+def test_a_caller_that_passes_no_event_bound_gets_the_setting(monkeypatch):
+    """The bound a caller leaves out is `knowledge_issue_events_max` as it reads at the
+    call, an override included; a bound the caller passes wins."""
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 10)
+    events = tuple(_event(n, "assignee", f"p{n - 1}", f"p{n}") for n in range(1, 31))
+    composed = _compose(_record(events=events))
+    assert composed.events_folded == 20
+    assert sum(t.turn_kind == "event" for t in composed.turns) == 10
+    assert _compose(_record(events=events), events_max=25).events_folded == 5
 
 
 def test_the_dashboards_copy_of_the_fields_matches_the_server():

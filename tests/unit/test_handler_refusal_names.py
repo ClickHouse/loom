@@ -59,7 +59,7 @@ from server.core.errors import (
     WrongCellError,
     register_exception_handler,
 )
-from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
+from server.core.listed_names import LISTED_BYTES, NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.erasure.app import speaker_preview, speaker_saga
 from server.identity.api.models_collections import CollectionCreateInput, CollectionMoveInput
 from server.identity.api.models_org import OrgUpdateInput
@@ -420,7 +420,7 @@ def test_the_registration_refusal_names_the_scope_through_the_rule(name_id: str)
     writes the scope or the caller another way than the rule does."""
     name = _NAMES[name_id]
     with acting_as(ALICE):
-        message = str(asyncio.run(registration.not_admin_error(ORG, name, name)))
+        message = str(registration.not_admin_error(ORG, name, name))
     written = f"{quoted_name(name)} is not an admin of {quoted_scope(ORG, name)}; cannot update"
     _names_it(message, written, name)
 
@@ -490,7 +490,7 @@ def test_the_fan_out_refusal_lists_namespaces_up_to_the_bound() -> None:
     bound on listed names: two plain names of 1,020 letters are 2,046 bytes as listed."""
     refused = ["x" * 1_020, "y" * 1_020]
     listed = ", ".join(f"'{name}'" for name in refused)
-    assert len(listed) == 2_046
+    assert len(listed) == LISTED_BYTES
     message = _raised(search_fanout.authorize(ORG, ["n", *refused]))
     assert message == f"code.search: not authorized to read namespace(s) [{listed}] in org 'o'"
 
@@ -609,7 +609,9 @@ def test_the_session_delete_refusal_names_the_session_and_the_namespace_through_
     name = _NAMES[name_id]
 
     async def _two_writers(_org: str, pairs: list[tuple[str, str]], **_k: Any) -> Any:
-        return {pair: {"alice", "ben"} for pair in pairs}
+        return conversations.session_lexical.SessionWriters(
+            {pair: {"alice", "ben"} for pair in pairs}, {}
+        )
 
     async def _mine(*_a: Any, **_k: Any) -> tuple[str, ...]:
         return ("alice",)
@@ -729,7 +731,7 @@ def test_the_index_refusal_writes_the_subject_quoted(env: _Env, name_id: str) ->
     token = AuthInfo(
         subject=subject, org=ORG, namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
     )
-    body = access_refusal.refusal(token, ORG, "other", noted=False)
+    body = access_refusal.refusal(token, ORG, "other")
     assert body["error"].startswith(
         f"No access: {quoted_name(subject)} cannot read the index 'o/other'. "
     )
@@ -767,7 +769,7 @@ def test_the_index_refusal_names_a_token_without_a_subject_in_fixed_words() -> N
         subject="", org=ORG, namespaces=("n",), roles=(Role.VIEWER,), is_service_account=True
     )
     for auth in (None, nameless):
-        body = access_refusal.refusal(auth, ORG, "other", noted=False)
+        body = access_refusal.refusal(auth, ORG, "other")
         assert body["error"].startswith("No access: this token cannot read the index 'o/other'. ")
 
 
@@ -1012,6 +1014,7 @@ def _reads(message: str, expected: str, org: str) -> None:
 # lease.
 _ROW = {
     "version": 1,
+    "origin": "admin",
     "state": "active",
     "owner_claim_version": 1,
     "request_hash": "00",
@@ -1037,6 +1040,18 @@ _DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] =
         _ROW,
         lambda org: _created(org, "admin"),
         "org {org} exists: another request created it",
+    ),
+    "configured": (
+        {**_ROW, "origin": "config", "request_hash": ""},
+        lambda org: _created(org, "admin"),
+        "org {org} exists: the configuration names it; org.update reissue_owner_claim gives "
+        "it an owner claim",
+    ),
+    "backfilled": (
+        {**_ROW, "origin": "backfill", "request_hash": ""},
+        lambda org: _created(org, "admin"),
+        "org {org} exists: it was in use before it had a row; org.update "
+        "reissue_owner_claim gives it an owner claim",
     ),
     "in-use": (
         None,
@@ -1080,7 +1095,7 @@ _DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] =
     "claim-spent": (
         None,
         lambda org: local_orgs.claimed(org, 1, b""),
-        "org {org}'s owner claim is spent, expired or reissued",
+        "the owner claim of org {org} is spent, expired or reissued",
     ),
 }
 
@@ -1234,7 +1249,7 @@ _ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
         lambda org: router_orgs.claimed(
             _CELL, "credential", name=org, claim_version=1, claim_hash=b""
         ),
-        "org {org}'s owner claim is spent, expired or reissued",
+        "the owner claim of org {org} is spent, expired or reissued",
     ),
     "not-placed": (
         _NO_ROWS,
@@ -1392,7 +1407,9 @@ def test_an_admin_route_names_the_org_it_refuses_through_the_rule(
     caller = AuthInfo(
         subject="alice", org=org, namespaces=("*",), roles=(), is_service_account=False
     )
-    message = _raised(admin_routes.admit_org(caller, org, "mint a token for"), HTTPException)
+    message = _raised(
+        admin_routes.admit_org(caller, org, "mint a token for", platform=False), HTTPException
+    )
     expected = (
         f"cannot mint a token for org {quoted_name(org)}: the subject this token acts for "
         "is refused there"

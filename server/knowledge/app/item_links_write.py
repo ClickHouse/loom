@@ -131,7 +131,7 @@ from server.knowledge.domain.source_profile import (
     with_text,
 )
 from server.knowledge.domain.sources import (
-    MIRRORED_ACCESS,
+    MIRROR_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     has_home,
@@ -2209,10 +2209,11 @@ async def defer_links(
 
 
 async def home_of(src: KnowledgeSource) -> str:
-    """Where the source's copies live: `home(src)`, or for a mirrored source whose row
-    names no mirror its namespace's live mirror ('': none, so it holds no copy).
-    ValueError, as `home` raises, for an access this build does not know."""
-    if has_home(src) or src.access != MIRRORED_ACCESS:
+    """Where the source's copies live: `home(src)`, or for a source whose copies live in
+    the mirror (`MIRROR_ACCESS`) and whose row names none, its namespace's live mirror
+    ('': none, so it holds no copy). ValueError, as `home` raises, for an access this
+    build does not know."""
+    if has_home(src) or src.access not in MIRROR_ACCESS:
         return home(src)[0]
     # Imported here: the mirrors module imports the sources handlers, which import this.
     from server.knowledge.app.mirrors import live_mirror
@@ -2232,9 +2233,9 @@ async def _records_of(src: KnowledgeSource) -> tuple[str, str] | None:
 
 
 def record_key(src: KnowledgeSource) -> str:
-    """The source key its copies' derivation records carry: a mirrored source's id, else
-    its name."""
-    return src.source_id if src.access == MIRRORED_ACCESS else src.name
+    """The source key its copies' derivation records carry: the id of a source whose
+    copies live in the mirror, as `copy_tag` keys them, else its name."""
+    return src.source_id if src.access in MIRROR_ACCESS else src.name
 
 
 def removal_asserters(src: KnowledgeSource) -> tuple[str, ...]:

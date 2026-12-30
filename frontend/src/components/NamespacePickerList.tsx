@@ -40,7 +40,11 @@ const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({
 /** What the panel's footer opens once the panel has closed: the create dialog, or the
  *  members dialog on a namespace's add field (with its kind from the panel's read, else from
  *  the stored rows). */
-export type PickerDialogOpen = { create: true } | { invite: string; kind?: MyNamespaceEntry["kind"] };
+const ProjectSharing = lazy(() => import("../flows/ProjectSharing").then((m) => ({ default: m.ProjectSharing })));
+export type PickerDialogOpen =
+  | { share: string; org: string }
+  | { create: true }
+  | { invite: string; kind?: MyNamespaceEntry["kind"] };
 
 /** The footer's dialog, drawn by the picker: the panel unmounts as it closes. */
 export function PickerDialog({
@@ -62,6 +66,11 @@ export function PickerDialog({
     e.preventDefault();
     triggerRef.current?.focus();
   };
+  if ("share" in dialog) {
+    return dialog.share === identity.namespace && dialog.org === identity.org ? (
+      <ProjectSharing key={dialog.share} onClose={onClose} />
+    ) : null;
+  }
   // The picker's Suspense holds these too.
   return "invite" in dialog ? (
     <MembersDialog
@@ -94,6 +103,7 @@ export function NamespacePickerList({
   onClose,
   onCreate,
   onInvite,
+  onShare,
 }: {
   /** The search field, which the popover focuses as it opens. */
   inputRef: RefObject<HTMLInputElement>;
@@ -105,6 +115,7 @@ export function NamespacePickerList({
   onCreate: () => void;
   /** Close the popover and open the members dialog on `namespace`'s add field. */
   onInvite: (namespace: string, kind?: MyNamespaceEntry["kind"]) => void;
+  onShare?: (org: string, namespace: string) => void;
 }) {
   const whoami = useStore((s) => s.whoami);
   const identity = useStore((s) => s.identity);
@@ -377,8 +388,20 @@ export function NamespacePickerList({
     else items[to].focus();
   };
   const onPick = (namespace: string) => {
+    const picked = allRows?.find((r) => r.namespace === namespace);
     pickNamespace(namespace);
     onClose();
+    if (
+      identity &&
+      useStore.getState().view !== "copy-rules" &&
+      picked?.is_new &&
+      picked.kind === "memory" &&
+      picked.status !== "pending" &&
+      !picked.inherited &&
+      (picked.role === "writer" || picked.role === "admin")
+    ) {
+      onShare?.(identity.org, namespace);
+    }
   };
   const rowProps = { current, onPick, onCancelPending, tabIndexOf };
 
@@ -715,6 +738,12 @@ function NamespaceRow({
   const pendingWord = r.pending_role && roleWord(r.kind, r.pending_role);
   const name = kindRow ? <code className="font-mono">{r.namespace}</code> : r.namespace;
   const [first, second] = kindRow && r.description ? [r.description, name] : [name, r.description];
+  const roleId = useId();
+  const firstId = useId();
+  const secondId = useId();
+  const sessionsId = useId();
+  const visibilityId = useId();
+  const labels = [roleId, firstId, second && secondId, r.in_sessions === false && sessionsId, visibilityId];
   return (
     <div className="ns-row flex items-center gap-1 rounded-sm" data-current={active || undefined}>
       <button
@@ -723,15 +752,22 @@ function NamespaceRow({
         tabIndex={tabIndexOf(`ns:${r.namespace}`)}
         onClick={() => onPick(r.namespace)}
         aria-current={active ? "true" : undefined}
+        aria-labelledby={labels.filter(Boolean).join(" ")}
         className="flex-1 min-w-0 text-left flex items-center gap-2 px-2 py-1.5 rounded-sm text-text"
       >
-        <RoleIcon role={r.role} kind={r.kind} status={r.status} tokenRole={r.token_role} />
+        <RoleIcon id={roleId} role={r.role} kind={r.kind} status={r.status} tokenRole={r.token_role} />
         <span className="flex-1 min-w-0">
-          <span className="text-sm truncate block">{first}</span>
-          {second && <span className="text-xs text-text-muted truncate block">{second}</span>}
+          <span id={firstId} className="text-sm truncate block">
+            {first}
+          </span>
+          {second && (
+            <span id={secondId} className="text-xs text-text-muted truncate block">
+              {second}
+            </span>
+          )}
         </span>
-        {r.in_sessions === false && <Badge text="Not in your sessions" state="info" size="sm" />}
-        <VisibilityBadge v={r.visibility} />
+        {r.in_sessions === false && <Badge id={sessionsId} text="Not in your sessions" state="info" size="sm" />}
+        <VisibilityBadge id={visibilityId} v={r.visibility} />
       </button>
       {pendingWord && (
         <Tip
@@ -757,11 +793,13 @@ function NamespaceRow({
 }
 
 function RoleIcon({
+  id,
   role,
   kind,
   status,
   tokenRole,
 }: {
+  id: string;
   role: MyNamespaceEntry["role"];
   kind?: MyNamespaceEntry["kind"];
   status?: MyNamespaceEntry["status"];
@@ -770,20 +808,32 @@ function RoleIcon({
   // A request with no grant beside it gives no access until it is approved.
   if (status === "pending") {
     return (
-      <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label={`Your ${roleWord(kind, role)} request`} />
+      <Icon
+        id={id}
+        name="user"
+        size="xs"
+        color="var(--color-text-muted)"
+        aria-label={`Your ${roleWord(kind, role)} request`}
+      />
     );
   }
   const word = roleWord(kind, role);
   const token = tokenRole ? `Your token's access: ${roleWord(kind, tokenRole)}` : "Your token's access";
   const label = role === "jwt" ? token : `You're ${word === "admin" ? "an" : "a"} ${word}`;
   return (
-    <Icon name={role === "admin" ? "star" : "user"} size="xs" color="var(--color-text-muted)" aria-label={label} />
+    <Icon
+      id={id}
+      name={role === "admin" ? "star" : "user"}
+      size="xs"
+      color="var(--color-text-muted)"
+      aria-label={label}
+    />
   );
 }
 
-function VisibilityBadge({ v }: { v: MyNamespaceEntry["visibility"] }) {
+function VisibilityBadge({ id, v }: { id: string; v: MyNamespaceEntry["visibility"] }) {
   if (v === "public") {
-    return <Icon name="globe" size="xs" color="var(--color-text-muted)" aria-label="Public" />;
+    return <Icon id={id} name="globe" size="xs" color="var(--color-text-muted)" aria-label="Public" />;
   }
-  return <Icon name="lock" size="xs" color="var(--color-text-muted)" aria-label="Private" />;
+  return <Icon id={id} name="lock" size="xs" color="var(--color-text-muted)" aria-label="Private" />;
 }

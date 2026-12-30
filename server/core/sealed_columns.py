@@ -392,9 +392,7 @@ STORED_PG: Final[tuple[SealedColumn, ...]] = (
 # The one line every view of the inventory carries about uses, the same bytes for every
 # reader and row.
 USES_NOTE: Final = (
-    "Uses are shown only within your view (for a platform admin, a bot key's as "
-    "/v1/admin/bots.list lists its roles); a credential shown with no use may be used "
-    "outside it."
+    "Uses are shown only within your view; a credential shown with no use may be used outside it."
 )
 # What a contract-mode tracker source's row says of its feed's credentials, which Loom
 # never reads: the row names neither the repositories nor which of them hold a token.

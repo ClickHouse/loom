@@ -71,9 +71,10 @@ from server.observability.consumer import (
     mark_startup_recall,
 )
 from server.observability.run_context import clean_run_id, set_claimed_run
+from server.operations.agent_connection import connection_tools
 from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
-from server.transport import gates, mcp_listen, mcp_skills
+from server.transport import gates, mcp_connect, mcp_listen, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import begin_call
 from server.transport.arg_check import unservable_name
@@ -174,6 +175,7 @@ from server.transport.mcp_tools import (
     assistant_connection,
     code_only_listing,
     forget_reading_rule,
+    guided_tool_names,
     listed_tool_names,
     listing_plane,
     plugin_listing,
@@ -233,14 +235,18 @@ def _listing_params(request: Any) -> dict[str, str | None]:
     }
 
 
-def _connection_listing(request: Any) -> tuple[dict[str, str | None], str]:
+def _connection_listing(request: Any) -> tuple[dict[str, str | None], str, str]:
     """The URL's selectors (`_listing_params`), read once per request so routing, the
     screen, the call and its ledger rows agree, and the toolset they resolve to, which
     names every ledger row of the request."""
     from server.settings import settings
 
     listing = _listing_params(request)
-    return listing, resolve_toolset(listing["toolset"], settings.mcp_toolset)
+    return (
+        listing,
+        resolve_toolset(listing["toolset"], settings.mcp_toolset),
+        request.query_params.get("connect", ""),
+    )
 
 
 # The tools no `Operation` backs whose name a call's span carries. A tuple, not a set: a
@@ -391,6 +397,7 @@ async def _dispatch_request(
     schema_profile: str | None = None,
     toolset: str | None = None,
     *,
+    connection: str = "",
     modern: bool = False,
 ) -> dict[str, Any] | None:
     """Process one JSON-RPC request. Returns response or None (notification).
@@ -446,6 +453,7 @@ async def _dispatch_request(
                 schema_profile=schema_profile,
                 client_name=client_name,
                 modern=modern,
+                connection=connection,
             ),
         )
 
@@ -484,6 +492,7 @@ async def _dispatch_request(
                 schema_profile=schema_profile,
                 client_name=client_name,
                 code_line=code_line,
+                connection=connection,
             )
         except Exception as e:  # noqa: BLE001 — the handshake must not fail on a primer render
             # Enhancement only — the handshake must not fail on a render hiccup.
@@ -517,7 +526,9 @@ async def _dispatch_request(
         return _ok(req_id, {})
 
     if method in ("tools/list", "prompts/list", "resources/list"):
-        return _ok(req_id, await _list_result(method, toolset, schema_profile))
+        return _ok(
+            req_id, await _list_result(method, toolset, schema_profile, connection=connection)
+        )
     if method == "resources/templates/list":
         # Part of the resources capability: Loom serves no resource template.
         return _ok(req_id, {"resourceTemplates": [], **cache_hints(LIST_TTL_MS, "public")})
@@ -578,7 +589,12 @@ def _audience_err(req_id: Any) -> dict[str, Any]:
 
 
 async def _list_result(
-    method: str, toolset: str | None, schema_profile: str | None, *, record: bool = True
+    method: str,
+    toolset: str | None,
+    schema_profile: str | None,
+    *,
+    record: bool = True,
+    connection: str = "",
 ) -> dict[str, Any]:
     """`tools/list`, `prompts/list` or `resources/list`. `?schema_profile=compact`
     on the MCP URL selects the compact listing (see mcp_schemas.compact_descriptor);
@@ -601,6 +617,9 @@ async def _list_result(
     scope = "private" if private_listing(method, toolset, schema_profile) else "public"
     if method == "tools/list":
         tools = await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
+        if connection:
+            tools = [*tools, *await mcp_connect.additions(connection)]
+            scope = "private"
         if not await private_notes.ready():
             tools = [without_private(t) for t in tools]
         if record:
@@ -646,6 +665,7 @@ async def _discover_result(
     *,
     schema_profile: str | None = None,
     client_name: str | None = None,
+    connection: str = "",
     modern: bool = False,
 ) -> dict[str, Any]:
     """`server/discover` (2026-07-28): the revisions this transport serves, its
@@ -669,6 +689,7 @@ async def _discover_result(
             schema_profile=schema_profile,
             client_name=client_name,
             code_line=code_line,
+            connection=connection,
         )
     except Exception as e:  # noqa: BLE001 — discover must not fail on a primer render
         log.warning("discover instructions render failed (non-fatal): %s", e)
@@ -1183,6 +1204,12 @@ def _refused_before_dispatch(
             payload,
             message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
         )
+    if "connect" in request.query_params and not connection_tools(str(request.url)):
+        return _err(
+            payload.get("id") if isinstance(payload, dict) else None,
+            INVALID_PARAMS,
+            "Invalid agent connection.",
+        )
     return _audience_header_refused(request, response, payload)
 
 
@@ -1195,9 +1222,13 @@ async def _route_with_recall(
     session_id: str,
     caller_type: str,
     observe: Callable[..., Awaitable[dict[str, Any] | None]],
+    connection: str = "",
     modern: bool,
 ) -> dict[str, Any] | None:
     """Route the request and charge an optional context pack as a separate tool call."""
+
+    if connection:
+        listing = {"toolset": mcp_connect.routing(connection, req), "schema_profile": "compact"}
 
     async def routed(call: dict[str, Any]) -> dict[str, Any] | None:
         call, early = route_loom_op(call, auth=auth, **listing)
@@ -1208,7 +1239,13 @@ async def _route_with_recall(
         if screened is not None:
             return screened
         return await _dispatch_request(
-            call, auth, client_name, mcp_session_id=session_id, **listing, modern=modern
+            call,
+            auth,
+            client_name,
+            mcp_session_id=session_id,
+            **listing,
+            modern=modern,
+            connection=connection,
         )
 
     async def charged(call: dict[str, Any]) -> dict[str, Any] | None:
@@ -1228,6 +1265,9 @@ async def _route_with_recall(
             recall,
             caller_type=caller_type,
         )
+    if connection:
+        with guided_tool_names(connection):
+            return await charged(req)
     answer = await charged(req)
     params = req.get("params")
     if isinstance(params, dict) and params.get("name") == _LOOM_ACTIVATE_TOOL_NAME:
@@ -1418,14 +1458,14 @@ def attach(app: FastAPI) -> None:
         ) is not None:
             return refused
 
-        listing, toolset = _connection_listing(request)
+        listing, toolset, connection = _connection_listing(request)
         if modern and payload.get("method") == "subscriptions/listen" and "id" in payload:
             return await mcp_listen.open_stream(
                 payload,
                 auth=auth,
-                listing=listing,
+                listing={**listing, "connect": connection} if connection else listing,
                 request=request,
-                lists=partial(_list_result, record=False),
+                lists=partial(_list_result, record=False, connection=connection),
             )
         _observed = partial(
             _gate_and_observe,
@@ -1472,6 +1512,7 @@ def attach(app: FastAPI) -> None:
                 session_id=session_id or "",
                 caller_type=request.headers.get("x-loom-caller-type", ""),
                 observe=_observed,
+                connection=connection,
                 modern=modern,
             )
 

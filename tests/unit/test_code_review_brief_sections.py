@@ -458,10 +458,13 @@ def test_tiers_select_sections_and_budget_trims_whole_rows_largest_first() -> No
 
 async def _file_rows(paths: list[str]) -> dict[str, dict[str, Any]]:
     """`file_rows_for_paths` of an index that holds every path, by the language the
-    ingest detects from it."""
+    ingest detects from it; no row names the commit or the blob it was written from."""
     from server.code.app.index.ingest_parse import detect_lang
 
-    return {p: {"lang": detect_lang(p, b""), "index_error": ""} for p in paths}
+    return {
+        p: {"lang": detect_lang(p, b""), "index_error": "", "indexed_commit": "", "blob_sha": ""}
+        for p in paths
+    }
 
 
 class _Repo:
@@ -3616,7 +3619,8 @@ class _FileRowsRepo(_LaneRepo):
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, dict[str, Any]]:
-        return {p: {"index_error": "", **r} for p, r in self.rows.items() if p in paths}
+        row = {"index_error": "", "indexed_commit": "", "blob_sha": ""}
+        return {p: {**row, **r} for p, r in self.rows.items() if p in paths}
 
 
 _K8S, _HELM, _SCRIPT = (
@@ -4549,6 +4553,9 @@ async def _ingest_one_commit(
         async def commit_subject(self, git_dir: str, sha: str) -> str:
             return "Fix a thing (#117354)"
 
+        async def is_ancestor(self, git_dir: str, ancestor: str, descendant: str) -> bool:
+            return False
+
     stats = NS_(
         excluded=False,
         skipped=False,
@@ -4561,6 +4568,8 @@ async def _ingest_one_commit(
         edges_new=0,
         described=0,
         symbol_summaries=[],
+        caller_moves=[],
+        call_sources=[],
     )
 
     async def ingest_file(*a: Any, **k: Any) -> Any:
@@ -4575,6 +4584,9 @@ async def _ingest_one_commit(
 
         async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
             self.tables.append(table)
+
+        async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+            return {}
 
     repo = _Repo2()
     landed = await ingest_commit._ingest_commit(

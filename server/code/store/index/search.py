@@ -533,9 +533,8 @@ class SearchMixin(CodeRepoBase):
 
         payload = "symbol_ids" if locations_only else "content, symbol_ids, context_description"
         where_prefix = "AND startsWith(path, {prefix:String})" if path_prefix else ""
-        # The pattern / path predicates sit in the plain WHERE (PREWHERE is
-        # banned here); the scan then reads
-        # `embedding` only for granules holding a match.
+        # The pattern / path predicates sit in the plain WHERE; the scan then
+        # reads `embedding` only for granules holding a match.
         scope_sql, scope_params = _scope_sql(scope)
         # A second model's rows live in the table its label
         # maps to (the coded column is one width per table); the served

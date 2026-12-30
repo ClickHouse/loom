@@ -257,8 +257,7 @@
           "document_source",
           "document_day",
           "term_kind",
-          "term_name",
-          "mirror_purges"
+          "term_name"
         ],
         "reads": [
           "since",
@@ -404,6 +403,10 @@
           "class": "AuditOps",
           "methods": {
             "list": [
+              "body",
+              "options"
+            ],
+            "mirror_purges": [
               "body",
               "options"
             ],
@@ -1006,6 +1009,10 @@
               "body",
               "options"
             ],
+            "purge_orphaned": [
+              "body",
+              "options"
+            ],
             "record": [
               "body",
               "options"
@@ -1594,6 +1601,10 @@
               "body",
               "options"
             ],
+            "source_consolidate": [
+              "body",
+              "options"
+            ],
             "source_exclude": [
               "body",
               "options"
@@ -1627,6 +1638,10 @@
               "options"
             ],
             "source_parse_links": [
+              "body",
+              "options"
+            ],
+            "source_presenter_set": [
               "body",
               "options"
             ],
@@ -1791,6 +1806,10 @@
               "options"
             ],
             "upsert": [
+              "body",
+              "options"
+            ],
+            "vector_search_report": [
               "body",
               "options"
             ],
@@ -1997,6 +2016,10 @@
               "body",
               "options"
             ],
+            "delete_unreadable": [
+              "body",
+              "options"
+            ],
             "delete_version": [
               "body",
               "options"
@@ -2142,6 +2165,14 @@
               "options"
             ],
             "provenance": [
+              "body",
+              "options"
+            ],
+            "publish_decline": [
+              "body",
+              "options"
+            ],
+            "publish_request": [
               "body",
               "options"
             ],
@@ -2607,7 +2638,23 @@
               "body",
               "options"
             ],
+            "owner_get": [
+              "body",
+              "options"
+            ],
+            "owner_set": [
+              "body",
+              "options"
+            ],
             "plan_ontology": [
+              "body",
+              "options"
+            ],
+            "platform_grants": [
+              "body",
+              "options"
+            ],
+            "public_grants": [
               "body",
               "options"
             ],
@@ -2636,6 +2683,10 @@
               "options"
             ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_public_grants": [
               "body",
               "options"
             ],
@@ -3185,6 +3236,10 @@
               "body",
               "options"
             ],
+            "compact": [
+              "body",
+              "options"
+            ],
             "delete": [
               "body",
               "options"
@@ -3602,6 +3657,7 @@
           "situation",
           "token_budget",
           "top_k",
+          "snippet_chars",
           "mode",
           "startup_pins_only",
           "include_knowledge",
@@ -3656,6 +3712,7 @@
           "ref",
           "window",
           "max_chars",
+          "mode",
           "include_messages",
           "limit",
           "offset",
@@ -3922,6 +3979,12 @@
             "consumers": [
               "body"
             ],
+            "content_embedding_set": [
+              "body"
+            ],
+            "credentials_list": [
+              "body"
+            ],
             "discard_model_configuration": [
               "body"
             ],
@@ -3929,6 +3992,9 @@
               "body"
             ],
             "fleet_cost": [
+              "body"
+            ],
+            "model_calls_set": [
               "body"
             ],
             "model_configuration_status": [
@@ -4007,6 +4073,9 @@
               "body"
             ],
             "validate_model_configuration": [
+              "body"
+            ],
+            "vector_search_report": [
               "body"
             ],
             "workers_status": [
@@ -4228,6 +4297,10 @@
         "bulk_delete": [
           "source_uris"
         ],
+        "collections": [
+          "cursor",
+          "include_document_counts"
+        ],
         "dedup_list": [
           "limit",
           "include_chunk_clusters"
@@ -4247,6 +4320,7 @@
         ],
         "get": [
           "source_uri",
+          "namespace",
           "include_superseded",
           "lines",
           "chars",
@@ -4275,6 +4349,7 @@
         ],
         "get_pages": [
           "source_uri",
+          "namespace",
           "chars",
           "lines",
           "reply_chars",
@@ -4307,7 +4382,10 @@
           "source_link",
           "source_modified_at",
           "source_class",
-          "transcription"
+          "transcription",
+          "mailbox",
+          "mail_source",
+          "own_mail"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -4327,6 +4405,7 @@
           "ingestion_id"
         ],
         "list": [
+          "namespace",
           "tags",
           "tags_every",
           "include_superseded",
@@ -4406,6 +4485,9 @@
           "machine_authored",
           "recheck_permissions",
           "extra"
+        ],
+        "sources": [
+          "namespace"
         ],
         "synthesize": [
           "source_uris",
@@ -4647,7 +4729,8 @@
           "known_as_of",
           "as_of",
           "stated_dates_only",
-          "with_entity_types"
+          "with_entity_types",
+          "include_review_text"
         ],
         "history": [
           "memory_key",
@@ -4843,6 +4926,7 @@
           "auto_touch",
           "namespace_scope",
           "bodies",
+          "snippet_chars",
           "body_budget_tokens",
           "recipe",
           "hyde",
@@ -4928,6 +5012,7 @@
           "messages",
           "extra_tags",
           "max_tokens",
+          "extract_profile",
           "user_id",
           "session_id",
           "run_id",
@@ -5053,8 +5138,12 @@
               "agent_id",
               "valid_at",
               "valid_to",
+              "ttl_seconds",
               "namespace",
-              "if_record_version"
+              "if_record_version",
+              "derived_from_run",
+              "labels",
+              "derived_from_complete"
             ]
           }
         },
@@ -5772,6 +5861,9 @@
           "addition",
           "block_key",
           "separator",
+          "on_overflow",
+          "compact_summary",
+          "ttl_seconds",
           "user_id",
           "session_id",
           "run_id",
@@ -5788,6 +5880,21 @@
           "user_id",
           "session_id",
           "agent_id"
+        ],
+        "compact": [
+          "block_key",
+          "replace_prefix_chars",
+          "target_text",
+          "keep_tail_chars",
+          "summary",
+          "ttl_seconds",
+          "user_id",
+          "session_id",
+          "run_id",
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "delete": [
           "block_key",
@@ -5875,6 +5982,8 @@
     "DelegatedToken",
     "DelegationClient",
     "DelegationRequired",
+    "EMAIL_THREAD_MEDIA_TYPE",
+    "EMAIL_THREAD_PUT",
     "ErrorCategory",
     "GrantStore",
     "INVALID_RESPONSE_CODE",
@@ -5893,6 +6002,7 @@
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "OrgMoving",
     "PUSH_CONTRACT",
     "PUSH_PROFILE_DIGEST",
     "PUSH_READER",

@@ -87,15 +87,15 @@ flowchart LR
 
 ## `cost.summary`
 
-| Field                                        | Meaning                                                                                                                                                                                                                                                                                            |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                                                                                                                                                                   |
-| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                                                                                                                                                                     |
-| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`; or one of `prompt_id`, `run_id`, `session_id` alone ([by turn, run and session](#spend-by-turn-run-and-session)) |
-| `agent`, `operation`                         | filters                                                                                                                                                                                                                                                                                            |
-| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                                                                                                                                                                  |
-| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                                                                                                                                                                     |
-| `measures`                                   | any of `storage`, `index_memory`, `compute`, read beside the ledger's sums ([storage, index memory and compute](#storage-index-memory-and-compute)); none by turn, run or session                                                                                                                  |
+| Field                                        | Meaning                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                                                                                                                                                                              |
+| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                                                                                                                                                                                |
+| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `removal`, `idp_group`; or one of `prompt_id`, `run_id`, `session_id` alone ([by turn, run and session](#spend-by-turn-run-and-session)) |
+| `agent`, `operation`                         | filters                                                                                                                                                                                                                                                                                                       |
+| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                                                                                                                                                                             |
+| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                                                                                                                                                                                |
+| `measures`                                   | any of `storage`, `index_memory`, `compute`, read beside the ledger's sums ([storage, index memory and compute](#storage-index-memory-and-compute)); none by turn, run or session                                                                                                                             |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
 `cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens`,
@@ -119,15 +119,16 @@ kind of call (completion or embedding; see [unpriced models](#limits-and-failure
 Their tokens count, their price does not, so when `total_unpriced_ops` is above 0,
 `cost_usd` and `total_cost_usd` leave part of the spend out. Group by `model` to name the
 models. A marked request, one that touched a [mirror](../../architecture/document-sources.md),
-counts in `unpriced_ops` only for a verified platform admin without namespace-role
-restrictions, since its model is shown to nobody else.
+counts in `unpriced_ops` only for an org admin of the org on a token it uses itself,
+since its model is shown to nobody else.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
-`traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`) switches
-to a scan of `agent_events`: same shape, more reads. Per-row `cache_hits`,
-`cache_read_tokens`, `cache_write_tokens` and `response_tokens` are filled only on the
-scan path and on turn, run and session rows; a roll-up row reads `response_tokens` as
-`null` and the two prompt-cache fields as 0. `include_cache` changes neither of them.
+`traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `removal`,
+`idp_group`) switches to a scan of `agent_events`: same shape, more reads. Per-row
+`cache_hits`, `cache_read_tokens`, `cache_write_tokens` and `response_tokens` are filled
+only on the scan path and on turn, run and session rows; a roll-up row reads
+`response_tokens` as `null` and the two prompt-cache fields as 0. `include_cache` changes
+neither of them.
 
 Grouped by `model`, each model an op called gets its own spend and tokens, read from the
 ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
@@ -157,9 +158,10 @@ bench by label.
 - **`bot`** is the bot behind a call, by its name, from the ledger row's `bot` column;
   a call with no bot behind it reads `''`.
 - **`source`** is the registered knowledge source a row books to, the
-  `args['source_id']` of its ledger row, and each row also carries `source_name`. A
-  source's sync turn writes one `worker.knowledge_source_sync.turn` row (or
-  `worker.knowledge_source_requests.turn` for a requested turn) in the source's
+  `args['source_id']` of its ledger row: the ledger's own entry, the source a request
+  proved or a worker pass ran for, never an argument of the call. Each row also carries
+  `source_name`. A source's sync turn writes one `worker.knowledge_source_sync.turn` row
+  (or `worker.knowledge_source_requests.turn` for a requested turn) in the source's
   namespace, with what the turn spent, whether or not it spent anything. A turn that
   failed, was blocked or was rate limited counts in `errors`, with its sync status as
   the row's `error_code`; one that raised, with the exception's name. Mining books
@@ -171,6 +173,11 @@ bench by label.
   id (its namespace was erased, or a newer source took its name), never held it, or the
   source lives in a namespace the summary does not read. A row of no source reads
   `source` `''`. Rows written before a build that records the source read `''`.
+- **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
+  its ledger row: the calls that state a decision again from its remaining sources after
+  a removal took one (`worker.decision_rederive`,
+  [re-derivation](../../architecture/decision-lineage.md#re-derivation)), each booked to
+  the remaining source it reads. Every other row reads `''`.
 - **`idp_group`** is each identity-provider group (`group:<id>`) the calling subject is a
   member of when the summary runs, as grants read them. Group history is not kept, so
   a member who left a group no longer counts in it, back to the start of the window.
@@ -201,8 +208,8 @@ its turns. A search or another call that only names the source is not its spend.
 breakdown counts whole when it made no model call), and `extraction_usd` the rest, the
 model calls'. A mirrored source's turns and a rechunk run of its copies write their spend
 to its mirror's private ledger (`loom.agent_events_private`), booked to the source as
-well; only a platform admin's card counts those rows (`includes_mirrors`), since they
-follow items a namespace admin may not be admitted to.
+well; no card counts those rows (its `includes_mirrors` is false), since they follow
+items a namespace admin may not be admitted to.
 
 ### Storage, index memory and compute
 
@@ -252,11 +259,12 @@ What the measures leave out:
   row. Storage apportions each part's own bytes by its rows over fewer tables, so the two
   differ for the same org.
 - **Compute** counts statements tagged `<op> <request id>`: requests, a registered
-  source's sync turn (`worker.<name>.turn st_<id>`), and its mining leg
-  (`worker.knowledge_source_sync st_<id>`) and `loom rechunk --source` run
-  (`cli.rechunk st_<id>`) once a document of it spent. A mining leg or rechunk run that
-  spent nothing, a removed source's retirement, other worker passes, private work (whose
-  statements carry an empty `log_comment`) and statements already rotated out of
+  source's sync turn (`worker.<name>.turn st_<id>`), and its decision mining
+  (`worker.decision_mining st_<id>`) and `loom rechunk --source` run
+  (`cli.rechunk st_<id>`) once a document of it spent. Decision mining or a rechunk run
+  that spent nothing, a removed source's retirement, other worker passes, private work (whose
+  statements carry no request id, in `log_comment` or `query_id`: an empty `log_comment`,
+  or the op's name alone for an audit page's reads) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
   reused for calls of the same operation in the org counts the statements of all of them
   in each of their rows.
@@ -322,8 +330,8 @@ window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. Th
 those that made a call, the most recently started first, then those that hold worker rows
 alone. Without `namespace`, each group sums only the rows in the namespaces you read: a
 turn that also called a namespace you cannot read counts none of those calls. Marked
-requests count only for a platform admin, as on every grouping finer than a namespace's
-days.
+requests count only for an org admin of the org, as on every grouping finer than a
+namespace's days.
 
 Each row carries the summary's columns (`ops`, `errors`, `cost_usd`, `unpriced_ops`, the
 latencies, `response_tokens`, `cache_read_tokens`, `cache_write_tokens`) and these:
@@ -433,13 +441,13 @@ cap is spent, or when its spend cannot be read.
 
 `cost.budget_status` reports the same computation:
 
-| Output field              | Meaning                                                                                                                                                                                                            |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `spent_24h_usd`           | Spend in USD over the current hour and the 24 before it for a namespace or user, over the last 24 hours org-wide; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
-| `cap_usd`, `cap_source`   | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                                                                                                        |
-| `over_cap`, `pct_of_cap`  | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)                                                                                              |
-| `namespaces_with_spend`   | org-wide form only                                                                                                                                                                                                 |
-| `partial`, `unpriced_ops` | `partial` is true when an op in the same window called a model with no price, so `spent_24h_usd` and `over_cap` count priced spend only; `unpriced_ops` counts those ops (`null` when user spend is withheld)      |
+| Output field              | Meaning                                                                                                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spent_24h_usd`           | Spend in USD over the current hour and the 24 before it for a namespace or user, over the last 24 hours org-wide; user mode withholds it as `null` except for an org admin of the org                         |
+| `cap_usd`, `cap_source`   | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                                                                                                   |
+| `over_cap`, `pct_of_cap`  | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)                                                                                         |
+| `namespaces_with_spend`   | org-wide form only                                                                                                                                                                                            |
+| `partial`, `unpriced_ops` | `partial` is true when an op in the same window called a model with no price, so `spent_24h_usd` and `over_cap` count priced spend only; `unpriced_ops` counts those ops (`null` when user spend is withheld) |
 
 Omit `namespace` for the org-wide form, which is always uncapped and sums the namespaces
 you can read. Supply both `namespace` and `user_id` for one user's allowance and verdict;
@@ -447,8 +455,8 @@ you can read. Supply both `namespace` and `user_id` for one user's allowance and
 `namespace_over_cap` separately reports whether the namespace ceiling blocks that user.
 A token pinned to one user cannot select another user's status. Caps and routing count
 recorded estimated cost even when the response withholds its amount. `partial` and
-`unpriced_ops` leave marked requests out except for a platform admin without
-namespace-role restrictions, since a marked request's model is shown to nobody else.
+`unpriced_ops` leave marked requests out except for an org admin of the org on a token
+it uses itself, since a marked request's model is shown to nobody else.
 
 Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
 a collection, `collection.budget_set` or the Documents page's **Budget…**) to an existing task
@@ -829,21 +837,33 @@ no retrieval ranks on it and `usage_fold` never reads it.
 
 A read lands on the newest live row of the key inside the reading request's scope: for a
 namespace-wide reader, whichever user or session wrote it; for a token narrowed to one user
-or session, a row of its own. Under the Postgres authority the row is picked through an
-index of the live heads, so a namespace-wide read costs one head per asked key, not the
-namespace ([storage authority](../../architecture/storage-authority.md#search)).
-`memory.get` with `include_recall_breakdown` reads the key's live rows inside the same
-scope and answers `served_count` and `last_served_at` (never below `recall_count`, which a
-bulk import can seed with no reads behind it); the inspector's **Last served** shows
-them. `memory.health` counts a row as served, not silent, on its own recall credit or a
-served row on any live copy of its key within `silent_after_days`. `namespace.worklist`
-orders the memories that wait for a decision by their key's served reads ([the
+or session, a row of its own. A read with a caller picks among the rows its labels admit,
+so a read of a labelled copy never lands on a copy only other readers' labels admit; a
+reader that holds the label sets of several copies of the key in one namespace may have its
+read land on any of them. A recall credit, a `memory.ask` citation's credit and its
+`contradicted` mark land on the newest live row of the key in the namespace the returned
+row is stored in (a labelled row's derived shadow), and for a request with a caller among
+the rows its labels admit, so none of them counts on a copy the caller cannot read.
+Neither a read nor a credit lands on a version that only an open publication request lets
+the caller read, which `memory.health` does not count either. Under the Postgres authority
+the row is picked through an index of the live heads, so a namespace-wide read costs one
+head per asked key, not the namespace ([storage
+authority](../../architecture/storage-authority.md#search)). `memory.get` with
+`include_recall_breakdown` reads the key's live rows inside the same scope, those the
+caller's labels admit, a copy in the derived shadow included ([reading labelled
+rows](../../architecture/labels.md#reading-labelled-rows)), and answers `served_count` and
+`last_served_at` (never below `recall_count`, which a bulk import can seed with no reads
+behind it); the inspector's **Last served** shows them. `memory.health` counts a row as
+served, not silent, on its own recall credit or a served row within `silent_after_days` on
+any live copy of its key the caller's labels admit, and leaves out a version that only an
+open publication request lets the caller read. `namespace.worklist` orders the memories
+that wait for a decision by their key's served reads ([the
 worklist](../namespaces-and-sharing.md#the-worklist)). Two records are behind an item
 there: the served rows answer its `served_count` and the answer's `served_total`, and the
-[read receipts](../../architecture/read-receipts.md#reading-the-table) answer the runs
-its key was served to. They can differ: a served row is written for a retrieval read by
-a named agent or consumer, a receipt for every read of a receipted operation, a key
-lookup included, and only a receipt under a run label counts as a run.
+[read receipts](../../architecture/read-receipts.md#reading-the-table) answer the runs its
+key was served to. They can differ: a served row is written for a retrieval read by a named
+agent or consumer, a receipt for every read of a receipted operation, a key lookup
+included, and only a receipt under a run label counts as a run.
 
 **A team on the coding plugins** sees `recall_count` stay at 0 unless its tokens name a
 consumer. The session primer and prompt recall are `context.pack` calls, whose memory

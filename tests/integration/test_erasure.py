@@ -4,6 +4,7 @@ Verifies:
   - user_id erasure deletes memory + memory_embeddings, leaving no tombstone; scrubs
     agent_events, the rows whose audience names the user included, and the entries of
     other callers' rows that name the user
+  - user_id erasure deletes the newest-call rows of the subjects that name the user
   - user_id erasure deletes the exposure rows of the user's reads
   - other users' data is untouched
   - audit_log gets erasure.started + erasure.completed rows with chain
@@ -281,6 +282,110 @@ async def test_user_id_erasure_scrubs_the_entries_of_other_callers_that_name_the
     assert rows[requests["alone"]] == (caller, "<erased>", "<erased>", "viewer")
     assert rows[requests["principal"]] == (caller, "<erased>", "<erased>", "viewer")
     assert rows[requests["other"]] == (caller, other, "0123456789abcdef", "viewer")
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_user_id_erasure_scrubs_the_subject_and_the_carrier_that_name_the_user(
+    admin_agent, ch_client
+) -> None:
+    """A ledger row whose `subject` is the user's id in another letter case reads
+    `<erased>` there, in its `memory_key` and in its `memory_key` entry after the user's
+    erasure and keeps its `user_id`; a row whose `impersonated_by` is the user's id reads
+    `<erased>` there and in what it pointed at and keeps its `subject`; the step counts
+    both. A row whose `subject` is another user, and another end user's row whose
+    `impersonated_by` is the user's id, keep every column."""
+    ns = admin_agent.namespace
+    suffix = uuid.uuid4().hex[:6]
+    target, other = f"u1-{suffix}", f"u2-{suffix}"
+    callers = {
+        "own": (target.upper(), ""),
+        "carried-by": (other, target),
+        "other": (other, ""),
+        "end-user": (f"user:{other}", target),
+    }
+    requests = {name: uuid.uuid4().hex for name in callers}
+    for name, (subject, carrier) in callers.items():
+        ch_client.command(
+            "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
+            "operation, request_id, latency_ms, success, kind, subject, impersonated_by, "
+            "memory_key, args) VALUES "
+            "(now64(3), 'erasure-test-org', {ns:String}, 'bot', '-', '-', "
+            "'memory.get', {request:String}, 10, true, 'request', {subject:String}, "
+            "{carrier:String}, 'notes/one', map('memory_key', 'notes/one'))",
+            parameters={
+                "ns": ns,
+                "request": requests[name],
+                "subject": subject,
+                "carrier": carrier,
+            },
+        )
+
+    result = await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
+    assert result["status"] == "completed"
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["agent_events.scrub"]["rows_affected"] == 2
+
+    rows = dict(
+        ch_client.query(
+            "SELECT request_id, "
+            "(user_id, subject, impersonated_by, memory_key, args['memory_key']) "
+            "FROM loom.agent_events "
+            "WHERE org = 'erasure-test-org' AND request_id IN {ids:Array(String)}",
+            parameters={"ids": list(requests.values())},
+        ).result_rows
+    )
+    erased = "<erased>"
+    assert rows[requests["own"]] == ("-", erased, "", erased, erased)
+    assert rows[requests["carried-by"]] == ("-", other, erased, erased, erased)
+    assert rows[requests["other"]] == ("-", other, "", "notes/one", "notes/one")
+    assert rows[requests["end-user"]] == (
+        "-",
+        f"user:{other}",
+        target,
+        "notes/one",
+        "notes/one",
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_user_id_erasure_deletes_the_newest_call_rows_of_the_subjects_that_name_the_user(
+    admin_agent, ch_client
+) -> None:
+    """The newest-call row keyed by the user's id in another letter case and the one keyed
+    by `user:` and the id are read no more after the user's erasure, and the step counts
+    both; the row of another user and the row keyed by `sa:` and the id are as written."""
+    suffix = uuid.uuid4().hex[:6]
+    target, other = f"u1-{suffix}", f"u2-{suffix}"
+    subjects = [target.upper(), f"user:{target}", other, f"sa:{target}"]
+    ch_client.command(
+        "INSERT INTO loom.subject_last_seen (org, subject, last_seen, ts_hwm) "
+        "SELECT 'erasure-test-org', subject, maxState(ts), max(ts) FROM ("
+        "SELECT arrayJoin({subjects:Array(String)}) AS subject, "
+        "toDateTime64('2026-01-01 00:00:00', 3) AS ts) GROUP BY subject",
+        parameters={"subjects": subjects},
+    )
+
+    def newest_calls() -> dict:
+        return dict(
+            ch_client.query(
+                "SELECT subject, maxMerge(last_seen) FROM loom.subject_last_seen "
+                "WHERE org = 'erasure-test-org' AND subject IN {subjects:Array(String)} "
+                "GROUP BY subject",
+                parameters={"subjects": subjects},
+            ).result_rows
+        )
+
+    written = newest_calls()
+    assert sorted(written) == sorted(subjects)
+
+    result = await admin_agent.erasure.request_user_id(target, requester="ops@x.com")
+    assert result["status"] == "completed"
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["subject_last_seen.delete"]["rows_affected"] == 2
+
+    assert newest_calls() == {s: written[s] for s in (other, f"sa:{target}")}
 
 
 @pytest.mark.slow
@@ -1009,10 +1114,14 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
         "pg_threads.delete",
         "pg_conversation_states.delete",
         "conversations.tombstone",
+        "class_vectors.drop_conversations",
         "raw_evidence.delete",
         "link_suggestions.delete",
         "change_requests.delete",
         "run_ledger.delete",
+        "run_reads.delete",
+        "pg_run_reads.delete",
+        "pg_run_read_items.delete",
         "instance_transfers.drop",
     )
     ran = [name for name, _ in saga_steps.authority_steps(tuple((n, None) for n in named))]

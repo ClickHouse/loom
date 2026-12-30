@@ -2,10 +2,11 @@
 // decision an answer recorded, read as its memory.chain seed. Mirrors DecisionRow and
 // DecisionPrecedentsInput in server/memory/api/models_decision.py; imported by path, so it
 // rides in the Tasks chunk.
-import { post, type DecisionOrigin, type DecisionPeople } from "../api";
+import { post, type DecisionOrigin, type DecisionPeople, type MemoryById } from "../api";
 import { ApiError } from "../lib/errors";
 import { isOpAbsent } from "../lib/opAbsent";
 import { readChain } from "./chain";
+import { getMemoryById } from "./memory";
 import type { Caller } from "./tasks";
 
 /** A decision as `DecisionRow` serves it; its people fields beside `decision_maker` are
@@ -68,4 +69,30 @@ export async function readDecision(id: Caller, memoryKey: string): Promise<Decis
     .catch((e: unknown) => (isOpAbsent(e) ? read() : Promise.reject(e)))
     .catch((e: unknown) => (missing(e) ? null : Promise.reject(e)));
   return out?.seed_decision ?? null;
+}
+
+/** Read the record the reviewer can change by ID. A private decision's key belongs to
+ *  its source, so reading the collection's chain can miss it or find a different row. */
+export async function readDecisionForReview(
+  target: Caller & {
+    memoryId: string;
+    memoryKey: string;
+    contentSha256: string;
+  },
+): Promise<(NonNullable<MemoryById["review_text"]> & DecisionPeople) | null> {
+  const row = await getMemoryById(target.org, target.memoryId, { include_review_text: true });
+  if (
+    !row.found ||
+    row.memory_type !== "decision" ||
+    row.memory_id !== target.memoryId ||
+    row.namespace !== target.namespace ||
+    row.memory_key !== target.memoryKey ||
+    !target.contentSha256 ||
+    row.content_sha256 !== target.contentSha256 ||
+    !row.review_actions?.includes("correct") ||
+    !row.review_text
+  )
+    return null;
+  const { owner, decision_maker, due } = row;
+  return { ...row.review_text, owner, decision_maker, due };
 }

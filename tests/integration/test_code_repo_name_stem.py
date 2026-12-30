@@ -12,6 +12,7 @@ import pytest
 
 from server.core import instances
 from tests.integration._resources import unique_org
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -37,7 +38,7 @@ async def world(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
 
     monkeypatch.setattr(reg, "remote_has_branch", remote_ok)
     # Every serving build runs this change's migration, unless a test says otherwise.
-    monkeypatch.setattr(instances, "fleet_state", AsyncMock(return_value=True))
+    lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(grants_repo, "insert_row", insert_grant)
     reg.reset_for_tests()
     # A test's own database has no sender process: under the Postgres authority a write
@@ -79,7 +80,7 @@ async def test_a_named_add_and_a_later_branch_sit_beside_a_repository_of_the_sam
             subject="ops@x",
             org=org,
             namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
+            roles=(Role.ADMIN, Role.PLATFORM_ADMIN),
             is_service_account=True,
         )
     )
@@ -117,12 +118,13 @@ def as_platform_admin(world: str) -> Any:
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
+    # The platform role counts only in the platform checks; the member role adds and reads.
     set_current_auth(
         AuthInfo(
             subject="ops@x",
             org=world,
             namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
+            roles=(Role.ADMIN, Role.PLATFORM_ADMIN),
             is_service_account=True,
         )
     )

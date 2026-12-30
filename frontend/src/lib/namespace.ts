@@ -44,10 +44,6 @@ export const WILDCARD_NAMESPACE = "*";
  *  letters, digits and hyphens, starting with a letter or digit. */
 export const NAMESPACE_NAME = /^[a-z0-9][a-z0-9-]{0,127}$/;
 
-/** What a create says of a name that already existed: the call wrote that namespace's
- *  settings, as the Audit log words it. */
-export const existedLine = (namespace: string): string => `${namespace} already exists: its settings were changed`;
-
 /** A role as a repository names it: viewer is reader, admin is maintainer. */
 export const repoRoleWord = (role: string) => (role === "viewer" ? "reader" : role === "admin" ? "maintainer" : role);
 
@@ -172,7 +168,7 @@ export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceE
  *  active row of `mine` does: a grant, a live claim's token row, or a row reach added
  *  (`reachedNamespaces` in the store). A pending request reads nothing, and without
  *  rows (list_mine failed) only the claims count. A token the server admits past its claim
- *  and grants (`readsOrg`: an org or platform admin, a `*` claim) reads more than it lists:
+ *  and grants (`readsOrg`: an org admin, a `*` claim) reads more than it lists:
  *  boot asks namespace.get for its link (`reachAtBoot`), which adds the row. */
 export function canReadNamespace(
   namespace: string,

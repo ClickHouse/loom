@@ -32,7 +32,7 @@ from server.auth import (
 )
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
-from server.core import instances
+from server.core import instances, request_work
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -783,7 +783,7 @@ def issuer(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.auth import org_view
 
     async def view(auth: Any, org: str, **_: Any) -> org_view.OrgWideView | None:
-        return org_view.OrgWideView(hidden=frozenset({"secret"}), readable=None)
+        return org_view.OrgWideView(hidden=frozenset({"secret"}), readable=frozenset())
 
     monkeypatch.setattr(settings, "oauth_issuer", BASE)
     monkeypatch.setattr(org_view, "org_wide_view", view)
@@ -823,7 +823,7 @@ async def test_a_renewal_whose_view_a_failed_read_cut_is_not_shown_now(
         fail_closed.note_unreadable()  # `sharing.readable` failed: the own collection alone
         return org_view.OrgWideView(hidden=frozenset(), readable=frozenset())
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(org_view, "org_wide_view", cut)
     _, state = await _renewal(store)
     page = _sign_in(_client(), state)
@@ -846,7 +846,7 @@ async def test_a_failure_noted_before_the_renewal_view_does_not_cut_it(
         fail_closed.note_unreadable()  # another check's read, earlier in the request
         return await renewing(*args, **kwargs)
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(consent, "renewing", noted_first)
     _, state = await _renewal(store)
     page = _sign_in(_client(), state)

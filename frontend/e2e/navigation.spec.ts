@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installApi } from "./fixtures";
+import { installApi, NAMESPACE } from "./fixtures";
 
 // The sidebar, the phone tabs, the More sheet and the account menu: the toggle keeps the
 // focus, the collapsed rail reads its counts, the current tab is marked, the More sheet's
@@ -43,6 +43,51 @@ test("the collapsed rail reads the review-queue and new-clients counts in the li
   await page.goto("/memories");
   await expect(page.getByRole("link", { name: "Review queue, 3" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Usage, 2 clients new in the last 24 hours" })).toBeVisible();
+});
+
+test("the queue updates a saved count before the sidebar poll loads and the poll reuses it", async ({ page }) => {
+  await installApi(page);
+  await page.addInitScript((ns) => {
+    localStorage.setItem("loom_sidebar_collapsed", "1");
+    sessionStorage.setItem(
+      "loom_badge_v1:admin-badges:dev/" + ns,
+      JSON.stringify({ at: Date.now(), v: { overCap: false, newAgents: 0, review: 6 } }),
+    );
+  }, NAMESPACE);
+
+  let resume!: () => void;
+  const held = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const poll = "**/assets/SidebarPoll-*.js";
+  await page.route(poll, async (route) => {
+    await held;
+    await route.continue();
+  });
+  let counts = 0;
+  await page.route("**/v1/namespace.worklist", async (route) => {
+    const body = route.request().postDataJSON();
+    if (!body.count_only || !body.kinds.includes("conflict")) return route.fallback();
+    counts++;
+    await route.fulfill({ json: { kinds: [{ kind: "conflict", total: 4, open_conflicts: 2, settle_role: "admin" }] } });
+  });
+  await page.route("**/v1/agents.connected", (r) => r.fulfill({ json: { new_count: 3 } }));
+
+  try {
+    const loading = page.waitForRequest(poll, { timeout: 15000 });
+    await Promise.all([loading, page.goto("/memories", { waitUntil: "domcontentloaded" })]);
+    const link = page.getByRole("link", { name: "Review queue, 6" });
+    await expect(link).toBeVisible();
+    expect(counts).toBe(0);
+    await link.click();
+    await expect(page.getByRole("link", { name: "Review queue, 2" })).toBeVisible();
+    expect(counts).toBe(1);
+  } finally {
+    resume();
+  }
+  await expect(page.getByRole("link", { name: "Usage, 3 clients new in the last 24 hours" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Review queue, 2" })).toBeVisible();
+  expect(counts).toBe(1);
 });
 
 test("the account menu is named after who is signed in", async ({ page }) => {

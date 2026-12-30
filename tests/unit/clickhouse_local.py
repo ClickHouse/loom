@@ -11,7 +11,7 @@ import json
 import re
 import shutil
 import subprocess
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +24,7 @@ from clickhouse_connect.driver.binding import bind_query, format_bind_value
 from server.core.ch_params import FIELD_BYTES
 from server.core.label_scope import _PLACE as _LABEL_PLACE
 from server.core.naming import shadow_name_sql
+from tests.unit import schema_ddl
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -57,6 +58,27 @@ def view(name: str) -> str:
     schema = (ROOT / "schemas" / "schema.sql").read_text()
     head = f"CREATE MATERIALIZED VIEW IF NOT EXISTS loom.{name} "
     return head + schema.split(head, 1)[1].split(";", 1)[0]
+
+
+def schema_view(name: str) -> str:
+    """The `CREATE VIEW` for `loom.<name>` as schema.sql has it, defined by the user running
+    the statement, as the migration runner defines it (`definer_rewrite`)."""
+    from server.core.schema.migrate import definer_rewrite
+
+    return definer_rewrite(schema_ddl.ddl(name).rstrip(";"))
+
+
+# The views every SQL surface view reads its scope from: the grant and the restricted
+# namespaces.
+SURFACE_SOURCES = ("sql_surface_scope", "sql_surface_restricted")
+
+# `loom.viewer`, the user that `currentUser()` names inside a definer view, for an access
+# row that grants the views' reader: '' on some clickhouse-local releases, the definer on
+# others.
+VIEWER = (
+    "CREATE VIEW loom.viewer DEFINER = CURRENT_USER SQL SECURITY DEFINER "
+    "AS SELECT currentUser() AS user_name"
+)
 
 
 def run(
@@ -205,11 +227,14 @@ def rows_read(
     *,
     path: Path,
     settings: dict[str, Any] | None = None,
+    setup: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], int]:
-    """The rows `sql` returns in the database kept under `path`, under `settings`, and the
-    rows ClickHouse read to answer it, those it read again for lazily read columns
-    included."""
-    lines = _output([], sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings)
+    """The rows `sql` returns in the database kept under `path`, after the `setup`
+    statements and under `settings`, and the rows ClickHouse read to answer it, those it
+    read again for lazily read columns included."""
+    lines = _output(
+        list(setup), sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings
+    )
     progress = [line["progress"] for line in lines if "progress" in line]
     read = int(progress[-1]["read_rows"]) if progress else 0
     return [line["row"] for line in lines if "row" in line], read
@@ -424,7 +449,7 @@ class KeptCH:
 
     @asynccontextmanager
     async def raw_stream(
-        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         """What `sql` prints in the FORMAT it names, in chunks cut at odd places, as the
         server's `raw_stream` hands a response over."""

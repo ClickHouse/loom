@@ -29,13 +29,17 @@ Pure: no I/O.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Final, NamedTuple
 
+from server.core.numbers import percent
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index.classes import Method, VectorClass
+from server.core.vectors.index.classes import DERIVED_SCOPE, Method, VectorClass
+from server.knowledge.domain import shadow_clusters
 from server.knowledge.domain.vector_search_option import (
     ONE_CLUSTER,
+    SHADOW_ONE_CLUSTER,
     WarningCode,
     duration_text,
     words,
@@ -43,6 +47,7 @@ from server.knowledge.domain.vector_search_option import (
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_MIN_CHUNKS_SETTING,
+    VECTOR_NOT_HELPING_SETTING,
     VECTOR_ORG_SHARE_SETTING,
     VECTOR_PART_BUDGET_SETTING,
 )
@@ -124,6 +129,10 @@ DEFAULT_NOT_BUILT: Final = (
     "No graph or clusters are built yet for a scope that follows the class default, "
     "{default}: it is read by a scan of its vectors, and a graph it holds is dropped."
 )
+RARELY_SERVED: Final = (
+    "{percent} of this scope's searches in the last hour were filtered, key-range or "
+    "version-resolved, which a graph does not serve: they would still scan."
+)
 INDEX_ROWS_EXPIRE: Final = (
     "The graph's rows expire with their chunks, {window} after they are written: a TTL "
     "merge of the graph table removes them, and a row still there {grace} past its expiry "
@@ -189,7 +198,9 @@ class Scope(NamedTuple):
     plane (a share of the graph's rows, and an age past which any dead row rebuilds it,
     or None), the days after their time its graph's rows expire (0: never) and how long
     one may stay past its expiry for the graph table's TTL merge
-    (`build.read_ttl_grace_s`, read only when they expire)."""
+    (`build.read_ttl_grace_s`, read only when they expire). For a derived shadow's
+    clusters, its copy rows by label set (`set_rows`), each set clustered on its own
+    rows; None for every other scope."""
 
     cls: VectorClass
     scope: str
@@ -204,6 +215,7 @@ class Scope(NamedTuple):
     dead_rows_seconds: int | None
     expiry_days: int
     ttl_grace_s: int
+    set_rows: Mapping[int, int] | None = None
 
 
 def reference(*, chunks: int, dims: int) -> ReferenceRow | None:
@@ -215,13 +227,40 @@ def reference(*, chunks: int, dims: int) -> ReferenceRow | None:
     return min(rows, key=lambda row: (abs(row.chunks - chunks), row.chunks))
 
 
-def clusters(method: Method, *, rows: int, dim: int, scan_rows: int, target: int) -> int | None:
-    """The clusters an `ivf` build trains for the scope, as the build counts them
-    (`ivf.clusters_for`); None below the class's scan threshold, where the scope is read
-    as one cluster, and for another method."""
-    if method != vi.IVF or rows < scan_rows:
+def clusters(
+    method: Method,
+    *,
+    rows: int,
+    dim: int,
+    scan_rows: int,
+    target: int,
+    set_rows: Mapping[int, int] | None = None,
+) -> int | None:
+    """The clusters an `ivf` build trains for a scope of `rows` vectors, as the build
+    counts them: of its rows (`ivf.clusters_for`), or, for a derived shadow's (`set_rows`,
+    its rows by label set), of each set that holds the class's scan threshold
+    (`shadow_clusters.plan`). None where it trains none, below the threshold or with no
+    such set, so the scope is read as one cluster or each set whole, and for another
+    method."""
+    if method != vi.IVF:
+        return None
+    if set_rows is not None:
+        sets = clustered_sets(set_rows, dim=dim, scan_rows=scan_rows, target=target)
+        return sum(k for _n, k in sets) or None
+    if rows < scan_rows:
         return None
     return ivf.clusters_for(rows, target, dim)[0]
+
+
+def clustered_sets(
+    set_rows: Mapping[int, int], *, dim: int, scan_rows: int, target: int
+) -> tuple[tuple[int, int], ...]:
+    """The label sets an `ivf` build of a derived shadow clusters (`set_rows`, its rows
+    by set), as (rows, clusters) in set order: each set that holds the class's scan
+    threshold, trained apart (`shadow_clusters.plan`). Every other set, set 0 among
+    them, trains none and every read takes it whole."""
+    runs = shadow_clusters.plan(set_rows, min_rows=scan_rows, target_rows=target, dim=dim, first=1)
+    return tuple((set_rows[run.set_id], run.clusters) for run in runs)
 
 
 def memory_bytes(method: Method, scope: Scope, *, routed: int | None) -> int:
@@ -260,7 +299,14 @@ def dry_run(
     then None too. The deployment's share is a platform admin's alone: it sums other
     orgs' graphs."""
     rows, dim = scope.rows, scope.dim
-    routed = clusters(method, rows=rows, dim=dim, scan_rows=scan_rows, target=target_cluster_rows)
+    routed = clusters(
+        method,
+        rows=rows,
+        dim=dim,
+        scan_rows=scan_rows,
+        target=target_cluster_rows,
+        set_rows=scope.set_rows,
+    )
     loaded = memory_bytes(method, scope, routed=routed)
     partitions = parts = storage = build = 0
     if method == vi.HNSW:
@@ -341,6 +387,18 @@ def fallback_cost(
     )
 
 
+def rarely_served(dry: DryRun, filtered: float | None, cut: float) -> DryRun:
+    """`dry` of a graph, warning `rarely_served` when the share of the scope's searches
+    the threshold watch last found filtered (`filtered`: None under its fewest reads, or
+    with no finding) reaches `cut`, the share past which a built graph reads as not
+    helping."""
+    if filtered is None or filtered < cut:
+        return dry
+    text = RARELY_SERVED.format(percent=f"{percent(filtered)}%")
+    caution = Caution("rarely_served", VECTOR_NOT_HELPING_SETTING, text)
+    return dry._replace(warnings=(*dry.warnings, caution))
+
+
 def unbuilt_default(scan: DryRun, default: Method) -> DryRun:
     """The dry run of a cleared override whose class default, `default`, is a graph or
     clusters. No build reads a cleared override yet, so the scope is read by a scan:
@@ -372,10 +430,12 @@ def _cautions(
     if loaded and budget is not None and budget.limit:
         share = (budget.deployment + loaded - budget.own) / budget.limit
         if share > WARN_SHARE:
-            text = BUDGET_SHARE.format(percent=f"{share:.0%}") if platform_admin else BUDGET_MOST
+            text = (
+                BUDGET_SHARE.format(percent=f"{percent(share)}%") if platform_admin else BUDGET_MOST
+            )
             warnings.append(Caution("budget_share", VECTOR_BUDGET_SETTING, text))
         if dry.org_share is not None and dry.org_share > WARN_SHARE:
-            text = ORG_SHARE.format(percent=f"{dry.org_share:.0%}")
+            text = ORG_SHARE.format(percent=f"{percent(dry.org_share)}%")
             warnings.append(Caution("org_share", VECTOR_ORG_SHARE_SETTING, text))
     if dry.parts and dry.table_parts > WARN_SHARE * dry.part_budget:
         text = PART_BUDGET.format(parts=f"{dry.table_parts:,}", budget=f"{dry.part_budget:,}")
@@ -386,7 +446,8 @@ def _cautions(
     if dry.p95_ms is None:
         warnings.append(Caution("no_reference", None, NO_REFERENCE))
     if method == vi.IVF and dry.clusters is None:
-        text = ONE_CLUSTER.format(rows=f"{scan_rows:,} rows")
+        one = SHADOW_ONE_CLUSTER if scope.scope == DERIVED_SCOPE else ONE_CLUSTER
+        text = one.format(rows=f"{scan_rows:,} rows")
         warnings.append(Caution("one_cluster", scan_setting, text))
     if method == vi.HNSW and scope.expiry_days:
         text = INDEX_ROWS_EXPIRE.format(

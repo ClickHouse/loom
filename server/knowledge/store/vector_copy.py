@@ -5,24 +5,28 @@ count, the `ivf` build's samples, rewrites and recall check, the upkeep of a clu
 copy (an erasure's re-centre and a split), and the reads of a search: the `ivf` read, the
 read of a whole copy, the scan ranked from the copy (`ranked`, over a bounded set of
 chunk keys `ranked_within`, over more `ranked_in_runs`) and the exact distances of a
-page's keys (`distances`). Also a write's lookup of the stored vector of each of its
-embedding inputs (`vectors_by_input`), which reads `loom.chunks` for a readable shadow,
-which has no copy. Each path that removes chunk rows deletes their copy rows beside its
-own deletes: a delete of versions (`chunks.delete_versions`), the retired-version purge
-(`retired_purge.delete_copies`) and the erasure's steps
-(`server/erasure/store/steps_memory.py`).
+page's keys (`distances`); and a derived shadow's fill and re-stamp (`fill_shadow`,
+`restamp_shadow`). Also a write's lookup of the stored vector of each of its embedding
+inputs (`vectors_by_input`), which reads `loom.chunks` for a readable shadow, whose copy
+may lack a row (`vector_copy.complete`). Each path that removes chunk rows deletes their
+copy rows beside its own deletes: a delete of versions (`chunks.delete_versions`), the
+retired-version purge (`retired_purge.delete_copies`) and the erasure's steps
+(`server/erasure/store/steps_memory.py`). A shadow's fill and re-stamp, which none of them
+waits for, delete the copy rows they wrote of a chunk deleted while they ran.
 
 A copy of chunk rows writes their copy rows inside ClickHouse, under the key the chunk
 copy gives them: no vector passes through the process. The pick, the hidden flag and the
 label columns are the chunk rows' own, and the vector is their copy rows' (a chunk may
-store none of its own: `drops_vector` in `server/knowledge/domain/vector_copy.py`).
+store none of its own: `drops_vector` in `server/knowledge/domain/vector_copy.py`), but
+out of a derived shadow, whose copy may lack a chunk and whose chunks keep their vectors
+(`vector_copy.complete`): there it is the chunk rows' own.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
@@ -44,14 +48,22 @@ from server.core.ch_names import split_table
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
-from server.core.vectors.index.domain import COPY_NAMESPACES
+from server.core.schema.vector_codec_ddl import codec_width
+from server.core.vectors.index import access_sets, copy_fill
+from server.core.vectors.index.domain import COPY_NAMESPACES, copy_set_id_sql
 
 # A copy statement stops at the index fill's limit, short of the build's fill limit by
 # the same commit margin, which an erasure's wait for the fills relies on.
 from server.core.vectors.index.domain import FILL_SECONDS as FILL_SECONDS
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
-from server.knowledge.domain.vector_copy import COPY_COLUMNS, keyed_copy_sql
+from server.knowledge.domain.shadow_clusters import rows_by_set
+from server.knowledge.domain.vector_copy import (
+    COPY_COLUMNS,
+    complete,
+    keyed_copy_sql,
+    own_vectors_sql,
+)
 from server.knowledge.store.chunks import (
     FLAGGED_HIDDEN,
     LISTED,
@@ -91,6 +103,32 @@ _PICKED = (
 )
 
 
+def _copy_columns(namespace: str, version: str, set_id: str, labels: str, row: str) -> str:
+    """The columns of a revision's copy row: those of the chunk row `k`, but its
+    namespace, version, set and label columns (`namespace`, `version`, `set_id` and
+    `labels`, SQL expressions), its hidden flag `k.flag`, and its digest and vector, those
+    of `row`; `cid` and `band` are 0."""
+    return (
+        f"k.org, {namespace}, k.embedding_model, {set_id}, 0, 0, k.source_uri, k.chunk_idx, "
+        f"{version}, k.flag, k.agent, k.user_id, k.session_id, {labels}, "
+        f"{row}.embed_input_sha256, {row}.embedding, {_STAMPS}"
+    )
+
+
+def _revision_pick(hidden: str, pick: str, vector: str = "") -> str:
+    """The chunk rows of `{ns:String}` that `pick` selects and that carry a width, each
+    with `_PICKED`, the columns `vector` names and its hidden flag `hidden` as `flag`. A
+    stub (`embedding_dim` 0) holds no vector and gets no copy row."""
+    return (
+        f"SELECT {_PICKED}{vector}, {hidden} AS flag FROM loom.chunks "
+        f"WHERE org = {{org:String}} AND {pick} AND embedding_dim > 0"
+    )
+
+
+_LABEL = "k.label_set_id"
+_LABELS = "k.label_set_id, k.reach_removed"
+
+
 def _revision_copy(
     *,
     namespace: str,
@@ -98,48 +136,83 @@ def _revision_copy(
     hidden: str,
     pick: str,
     addresses: str,
-    labels: str = "k.label_set_id, k.reach_removed",
+    kept: str,
+    label: str = _LABEL,
+    labels: str = _LABELS,
 ) -> str:
     """The copy rows of the chunk rows of `{ns:String}` that `pick` selects, their vectors
-    read from their own copy rows at `addresses` (`vector_copy.keyed_copy_sql`). A stub
-    (`embedding_dim` 0) holds no vector and gets none. `namespace`, `version`, `hidden`
-    and `labels` are the SQL expressions of the copied row's own; `set_id`, `cid` and
-    `band` are 0."""
+    read from their own copy rows at `addresses` (`vector_copy.keyed_copy_sql`).
+    `namespace`, `version`, `hidden` and `labels` are the SQL expressions of the copied
+    row's own. Its set is `label` in a derived shadow (`copy_set_id_sql`), else `kept`, an
+    expression over the copy row `c` it reads."""
+    set_id = copy_set_id_sql(namespace, label=label, other=kept)
     return _INSERT + keyed_copy_sql(
-        f"k.org, {namespace}, k.embedding_model, 0, 0, 0, k.source_uri, k.chunk_idx, "
-        f"{version}, k.flag, k.agent, k.user_id, k.session_id, {labels}, "
-        f"c.embed_input_sha256, c.embedding, {_STAMPS}",
-        f"SELECT {_PICKED}, {hidden} AS flag FROM loom.chunks "
-        f"WHERE org = {{org:String}} AND {pick} AND embedding_dim > 0",
+        _copy_columns(namespace, version, set_id, labels, "c"),
+        _revision_pick(hidden, pick),
         namespace="{ns:String}",
         addresses=addresses,
     )
 
 
+def _shadow_revision_copy(
+    *,
+    namespace: str,
+    version: str,
+    hidden: str,
+    pick: str,
+    label: str = _LABEL,
+    labels: str = _LABELS,
+) -> str:
+    """`_revision_copy` out of a derived shadow, whose copy may lack a chunk
+    (`vector_copy.complete`): each vector is its chunk row's own, which a shadow keeps
+    (`vector_copy.own_vectors_sql`). Its set is `label` in a shadow, else 0: the copy is
+    into another namespace."""
+    set_id = copy_set_id_sql(namespace, label=label, other="0")
+    return _INSERT + own_vectors_sql(
+        _copy_columns(namespace, version, set_id, labels, "k"),
+        _revision_pick(hidden, pick, ", embed_input_sha256, embedding"),
+    )
+
+
 # The copy rows of the chunks `chunks.copy_revision` copies into `{to_ns:String}` at
 # `{to_v:UInt64}`, of a re-flag's, whose hidden flag is its flags' (`FLAGGED_HIDDEN`),
-# and of a relabel's, whose label columns are the bound label's.
-_REVISION = {
+# and of a relabel's, whose label columns are the bound label's. A copy into a derived
+# shadow takes the label set it writes (`copy_set_id_sql`); any other copy within its
+# namespace keeps its access set, and one into another namespace takes set 0, which a
+# mirror's audit stamps. Each comes twice: out of a namespace whose copy holds every
+# chunk, and out of a derived shadow (`_FROM_SHADOW`).
+_TO = {
     "namespace": "{to_ns:String}",
     "version": "{to_v:UInt64}",
     "pick": f"source_uri = {{uri:String}} AND {REVISION_PICK}",
-    "addresses": "c.source_uri = {uri:String}",
 }
-COPY_REVISION: Final = _revision_copy(**_REVISION, hidden="hidden")
-COPY_REVISION_FLAGGED: Final = _revision_copy(**_REVISION, hidden=FLAGGED_HIDDEN)
-COPY_REVISION_RELABELLED: Final = _revision_copy(
-    **_REVISION, hidden="hidden", labels="{l_set:UInt64}, {l_removed:Array(String)}"
+_KEYED = {
+    "addresses": "c.source_uri = {uri:String}",
+    "kept": "if({to_ns:String} = {ns:String}, c.set_id, 0)",
+}
+_RELABEL = {"label": "{l_set:UInt64}", "labels": "{l_set:UInt64}, {l_removed:Array(String)}"}
+COPY_REVISION: Final = _revision_copy(**_TO, **_KEYED, hidden="hidden")
+COPY_REVISION_FLAGGED: Final = _revision_copy(**_TO, **_KEYED, hidden=FLAGGED_HIDDEN)
+COPY_REVISION_RELABELLED: Final = _revision_copy(**_TO, **_KEYED, **_RELABEL, hidden="hidden")
+COPY_REVISION_FROM_SHADOW: Final = _shadow_revision_copy(**_TO, hidden="hidden")
+COPY_REVISION_FLAGGED_FROM_SHADOW: Final = _shadow_revision_copy(**_TO, hidden=FLAGGED_HIDDEN)
+COPY_REVISION_RELABELLED_FROM_SHADOW: Final = _shadow_revision_copy(
+    **_TO, **_RELABEL, hidden="hidden"
 )
 
 # The copy rows of the chunks `chunks.copy_revisions` copies, in place, each at its
-# document's new version.
+# document's new version and in its access set, or in a derived shadow its label set,
+# and their vectors, out of a shadow, from its chunks.
+_IN_PLACE = {
+    "namespace": "{ns:String}",
+    "version": "{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, k.source_uri)]",
+    "hidden": "hidden",
+    "pick": f"namespace = {{ns:String}} AND {MOVED_SQL}",
+}
 COPY_REVISIONS: Final = _revision_copy(
-    namespace="{ns:String}",
-    version="{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, k.source_uri)]",
-    hidden="hidden",
-    pick=f"namespace = {{ns:String}} AND {MOVED_SQL}",
-    addresses="c.source_uri IN {uris:Array(String)}",
+    **_IN_PLACE, addresses="c.source_uri IN {uris:Array(String)}", kept="c.set_id"
 )
+COPY_REVISIONS_FROM_SHADOW: Final = _shadow_revision_copy(**_IN_PLACE)
 
 
 async def insert_copy_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
@@ -165,7 +238,7 @@ async def copy_revision_rows(
     """The copy rows of the chunks `chunks.copy_revision` copies into `to_namespace` at
     `to_version`, with the target's retention `stamp` and the copies' `created_at`:
     re-flagged with `flags`, or relabelled with `labels` (a label set id and removal
-    entries), as the chunks are."""
+    entries), as the chunks are. Out of a derived shadow, each vector is its chunk's."""
     if flags is not None and labels is not None:
         raise ValueError("a revision copy re-flags or relabels, not both")
     params = revision_params(
@@ -180,10 +253,14 @@ async def copy_revision_rows(
         created_at=created_at,
         flags=flags,
     )
-    statement = COPY_REVISION if flags is None else COPY_REVISION_FLAGGED
+    keyed = complete(namespace)
     if labels is not None:
-        statement = COPY_REVISION_RELABELLED
+        statement = COPY_REVISION_RELABELLED if keyed else COPY_REVISION_RELABELLED_FROM_SHADOW
         params |= {"l_set": labels[0], "l_removed": list(labels[1])}
+    elif flags is not None:
+        statement = COPY_REVISION_FLAGGED if keyed else COPY_REVISION_FLAGGED_FROM_SHADOW
+    else:
+        statement = COPY_REVISION if keyed else COPY_REVISION_FROM_SHADOW
     await (ch or _default_client()).execute(
         statement, params=params, settings=committed_insert_settings()
     )
@@ -199,11 +276,13 @@ async def copy_revisions_rows(
     ch: _CHClient | None = None,
 ) -> None:
     """The copy rows of the chunks `chunks.copy_revisions` copies, with its `stamp` and
-    `created_at`: one statement for every list of moves one set of parameters carries."""
+    `created_at`: one statement for every list of moves one set of parameters carries.
+    In a derived shadow, each vector is its chunk's."""
     client = ch or _default_client()
+    statement = COPY_REVISIONS if complete(namespace) else COPY_REVISIONS_FROM_SHADOW
     for part in moves_parts(moves):
         await client.execute(
-            COPY_REVISIONS,
+            statement,
             params=moves_revision_params(org, namespace, part, stamp, created_at),
             settings=committed_insert_settings(),
         )
@@ -213,7 +292,7 @@ async def copy_revisions_rows(
 
 # Each read takes the vectors of the namespaces it reads from their copies, which are
 # complete (`server/knowledge/domain/vector_copy.py` says when a copy is), and a derived
-# shadow's, which has no copy, from `loom.chunks`.
+# shadow's, whose copy may lack one (`vector_copy.complete`), from `loom.chunks`.
 
 # `vectors_by_input`'s statements. By address: the write's own addresses, sent as the
 # external table `listed`, with the digests as `wanted`. The probe: the digests bound as a
@@ -514,16 +593,29 @@ _LIVE_COPY = live_copy_sql(namespace="ns", model="model")
 # the cluster and the address bound the read to the key range from the cursor on, which
 # the tuple comparison alone does not. Each is inserted again with only its cluster and
 # band replaced.
-REWRITE_ROWS: Final = (
+_REWRITE_SELECT = (
     "SELECT org, namespace, embedding_model, set_id, cid, source_uri, chunk_idx, doc_version, "
     "hidden, agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, "
     "CAST(embedding AS Array(Float32)) AS embedding, created_at "
     f"FROM {COPY_TABLE} WHERE {_NS} AND NOT (cid BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}) "
+)
+_REWRITE_ORDER = "ORDER BY set_id, cid, source_uri, chunk_idx, doc_version LIMIT {n:UInt32}"
+REWRITE_ROWS: Final = (
+    f"{_REWRITE_SELECT}"
     "AND (set_id > {s:UInt64} OR (set_id = {s:UInt64} AND (cid > {c:UInt32} "
     "OR (cid = {c:UInt32} AND source_uri >= {u:String})))) "
     "AND (set_id, cid, source_uri, chunk_idx, doc_version) > "
     "({s:UInt64}, {c:UInt32}, {u:String}, {i:UInt32}, {v:UInt64}) "
-    "ORDER BY set_id, cid, source_uri, chunk_idx, doc_version LIMIT {n:UInt32}"
+    f"{_REWRITE_ORDER}"
+)
+# The same rows of the cursor's set alone: a derived shadow's rewrite reads each label
+# set it clusters as a key range of its own, and no row of a set it reads whole.
+SET_REWRITE_ROWS: Final = (
+    f"{_REWRITE_SELECT}"
+    "AND set_id = {s:UInt64} AND (cid > {c:UInt32} OR (cid = {c:UInt32} "
+    "AND source_uri >= {u:String})) AND (cid, source_uri, chunk_idx, doc_version) > "
+    "({c:UInt32}, {u:String}, {i:UInt32}, {v:UInt64}) "
+    f"{_REWRITE_ORDER}"
 )
 # A rewrite batch's read reads its key range in order and stops at its limit, so a
 # batch reads about its own rows from each part. Lazy materialization would sort the
@@ -673,14 +765,16 @@ async def rewrite_rows(
     ids: tuple[int, int],
     after: tuple[int, int, str, int, int],
     rows: int,
+    within_set: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The next `rows` copy rows after the key `after` (set, cluster, address, chunk,
-    version) whose cluster is outside the id range `ids` (first, last)."""
+    version) whose cluster is outside the id range `ids` (first, last); with
+    `within_set`, of the cursor's set alone."""
     s, c, u, i, v = after
     with statement_timeout(FILL_SECONDS):
         return await (ch or _default_client()).query_all(
-            REWRITE_ROWS,
+            SET_REWRITE_ROWS if within_set else REWRITE_ROWS,
             params={
                 **_ns(org, namespace, model),
                 "lo": ids[0],
@@ -818,8 +912,8 @@ async def chunk_rows(org: str, namespace: str, *, model: str, ch: _CHClient | No
 
 async def copy_namespaces(*, model: str, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:
     """The chunk rows of `model` whose write carried a vector and that no erasure
-    stamped, a retired version's too, of every (org, namespace) but a derived shadow that
-    holds one (`vi.COPY_NAMESPACES`). A read of the whole deployment, given as long as a
+    stamped, a retired version's too, of every (org, namespace) that holds one, a derived
+    shadow's too (`vi.COPY_NAMESPACES`). A read of the whole deployment, given as long as a
     fill statement."""
     with statement_timeout(FILL_SECONDS):
         rows = await (ch or _default_client()).query_all(
@@ -1017,8 +1111,8 @@ async def candidates(
     `count` x `multiplier` (the deployment's for None), or at full precision for
     `exact`. The label condition of the current request over the namespaces keeps a row
     the reader may not see out of the shortlist; the keyed read of the hits is the
-    authority. It names no shadow: the copy holds none of a shadow's rows, which the
-    search scans (`search._shadow_scan`). Each row holds the namespace, key and distance.
+    authority. It names no shadow: the search reads a shadow's rows by its own method,
+    beside (`search._shadow_scan`). Each row holds the namespace, key and distance.
     The read has `seconds`, in ClickHouse and in this process."""
     params: dict[str, Any] = {
         "org": org,
@@ -1028,32 +1122,479 @@ async def candidates(
         "c": count,
     }
     scope = label_scope.without_shadows(await label_scope.scope(org, namespaces))
-    where = [
-        "org = {org:String}",
-        label_scope.namespaces_sql(scope, params),
-        "embedding_model = {model:String}",
-        "set_id = 0",
-        "hidden = 0",
-        live_copy_sql(namespaces="nss", model="model"),
-    ]
     if cids is not None:
-        where.append("cid IN {cids:Array(UInt32)}")
         params["cids"] = [int(c) for c in cids]
-    if shared_only:
-        where.append("user_id = '-'")
     settings = vector_search_settings(
         limit=count,
         fetch_multiplier=multiplier,
         quantized=False if exact else None,
         table=COPY_TABLE,
     )
-    sql = (
+    sql = candidates_sql(
+        label_scope.namespaces_sql(scope, params),
+        settings,
+        clustered=cids is not None,
+        shared_only=shared_only,
+    )
+    with statement_timeout(seconds):
+        return await (ch or _default_client()).query_all(sql, params=params)
+
+
+def candidates_sql(
+    namespaces: str, settings: str, *, clustered: bool = False, shared_only: bool = False
+) -> str:
+    """The statement `candidates` sends to the copy: the `{c}` live, shown rows nearest
+    `{q}` of the namespaces the condition `namespaces` keeps (`{nss}` names them for the
+    liveness read) and of `{model}`, of the clusters `{cids}` where `clustered`, written
+    for no one user where `shared_only`, under the `SETTINGS` clause `settings`
+    (`vector_search_settings`). Pure."""
+    where = [
+        "org = {org:String}",
+        namespaces,
+        "embedding_model = {model:String}",
+        "set_id = 0",
+        "hidden = 0",
+        live_copy_sql(namespaces="nss", model="model"),
+    ]
+    if clustered:
+        where.append("cid IN {cids:Array(UInt32)}")
+    if shared_only:
+        where.append("user_id = '-'")
+    return (
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
         f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
         f"WHERE {' AND '.join(where)} ORDER BY distance ASC LIMIT {{c:UInt32}} {settings}"
     )
-    with statement_timeout(seconds):
-        return await (ch or _default_client()).query_all(sql, params=params)
+
+
+# A mirror search's read of the copies of the sources it reads, by the source id each
+# mirrored address ends with (`sources.mirror_uri`), beside the reader's access sets as
+# key ranges (`access_sets.reader_sets`).
+_OF_SOURCES = "splitByChar('#', source_uri)[-1] IN {source_ids:Array(String)}"
+
+
+async def set_candidates(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    ranges: Sequence[tuple[str, int]],
+    source_ids: Sequence[str],
+    count: int,
+    ch: _Reads | None = None,
+) -> list[dict[str, Any]]:
+    """The `count` copy rows of a mirror search's scope `where` nearest the query, of the
+    access set key `ranges` and of the sources `source_ids`, codes first, each with its
+    key and distance. `where` is the search's scope over the copy rows
+    (`search._common_where`), the label condition among its terms, and `params` binds it
+    and the query's vector `q`. The ranges only prune: the per-row check decides."""
+    in_ranges, ranges_params = access_sets.key_ranges(ranges, "set_ranges")
+    terms = [*where, in_ranges, _OF_SOURCES]
+    sql = (
+        "SELECT namespace, source_uri, chunk_idx, doc_version, "
+        f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
+        f"WHERE {' AND '.join(terms)} ORDER BY distance ASC LIMIT {{n:UInt32}} "
+        f"{vector_search_settings(limit=count, table=COPY_TABLE)}"
+    )
+    bound = {**params, **ranges_params, "source_ids": sorted(set(source_ids)), "n": count}
+    return await (ch or _default_client()).query_all(sql, params=bound)
+
+
+# --- A shadow search's key ranges, and a derived shadow's fill and re-stamp ---
+
+# The shadows a shadow search reads whole, beside the (shadow, set id) key ranges of the
+# others (`access_sets.shadow_ranges`).
+_WHOLE_SHADOWS = "namespace IN {whole_shadows:Array(String)}"
+
+
+def shadow_ranges_sql(
+    pairs: Sequence[tuple[str, int]],
+    whole: Sequence[str],
+    params: dict[str, Any],
+    *,
+    clusters: Sequence[tuple[str, int, int]] = (),
+) -> str:
+    """The term of a read of the copy's shadow rows that keeps it to the key ranges
+    `pairs` and `clusters` (`access_sets.shadow_ranges_sql`) and the shadows `whole`
+    read whole, bound in `params`; '' for none. The read's label condition is a term of
+    its own: the ranges only prune."""
+    if not whole:
+        return access_sets.shadow_ranges_sql(pairs, clusters, params)
+    params["whole_shadows"] = list(whole)
+    return access_sets.shadow_ranges_sql(pairs, clusters, params, _WHOLE_SHADOWS)
+
+
+# --- A derived shadow's clusters, trained within its label sets ---
+
+# The copy rows of each label set and cluster of a shadow: what plans its clusters, and
+# the fresh tier and the clusters' rows a read clamps its probes by.
+SET_SIZES: Final = (
+    f"SELECT set_id, cid, count() AS n FROM {COPY_TABLE} WHERE {_NS} GROUP BY set_id, cid"
+)
+# A training sample of one label set's vectors, as `SAMPLE_COPY` picks a namespace's.
+SAMPLE_SET: Final = (
+    f"SELECT cid, CAST(embedding AS Array(Float32)) AS v FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND set_id = {{set:UInt64}} AND length(embedding) = {{dim:UInt32}} "
+    f"AND {_LIVE_COPY} AND {_SAMPLED} LIMIT {{n:UInt32}}"
+)
+# The stored vectors of one label set a recall check searches for, the picked rows of
+# the smallest hashes, as `RECALL_SAMPLE` picks a namespace's.
+SET_RECALL_SAMPLE: Final = (
+    "SELECT source_uri, chunk_idx, doc_version, CAST(embedding AS Array(Float32)) AS v "
+    f"FROM {COPY_TABLE} WHERE {_NS} AND set_id = {{set:UInt64}} AND hidden = 0 "
+    f"AND {_LIVE_COPY} AND {_SAMPLED} "
+    "ORDER BY cityHash64(source_uri, chunk_idx, doc_version, {seed:UInt64}) LIMIT {n:UInt32}"
+)
+# A shadow's sampled vectors again by key (set, address, chunk, version), for a recall
+# check a pass's budget cut, as `RECALL_VECTORS` reads a namespace's.
+SET_RECALL_VECTORS: Final = (
+    "SELECT set_id, source_uri, chunk_idx, doc_version, CAST(embedding AS Array(Float32)) AS v "
+    f"FROM {COPY_TABLE} WHERE {_NS} AND hidden = 0 AND {_LIVE_COPY} "
+    "AND source_uri IN {uris:Array(String)} AND (set_id, source_uri, chunk_idx, doc_version) "
+    "IN {keys:Array(Tuple(UInt64, String, UInt32, UInt64))} "
+    "LIMIT 1 BY set_id, source_uri, chunk_idx, doc_version"
+)
+# The models of a shadow's copy rows that a cluster id holds: those whose rows the retire
+# of its clusters moves back into the fresh tier, of every model, as a delete outside
+# the clusters lease looks for a clustered row of any (`vector_recentre.CLUSTERS_HELD`).
+CLUSTERED_MODELS: Final = (
+    f"SELECT DISTINCT embedding_model FROM {COPY_TABLE} "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND cid != 0"
+)
+_SHADOW_NEAREST = (
+    "SELECT source_uri, chunk_idx, doc_version, "
+    f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND hidden = 0 AND {_LIVE_COPY} AND <ranges> "
+    "ORDER BY distance ASC LIMIT {k:UInt32}"
+)
+
+
+async def set_sizes(
+    org: str, shadow: str, *, model: str, ch: _CHClient | None = None
+) -> dict[int, dict[int, int]]:
+    """The shadow's copy rows of `model` by label set, then by cluster, the fresh tier
+    (0) among them."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            SET_SIZES,
+            params=_ns(org, shadow, model),
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    out: dict[int, dict[int, int]] = {}
+    for r in rows:
+        out.setdefault(int(r["set_id"]), {})[int(r["cid"])] = int(r["n"])
+    return out
+
+
+async def set_rows(
+    org: str, shadow: str, *, model: str, ch: _CHClient | None = None
+) -> dict[int, int]:
+    """The shadow's copy rows of `model` by label set, set 0 among them, of every cluster
+    (`set_sizes`)."""
+    return rows_by_set(await set_sizes(org, shadow, model=model, ch=ch))
+
+
+async def clustered_models(org: str, shadow: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The models of the shadow's copy rows a cluster id holds (`CLUSTERED_MODELS`), read
+    with sequential consistency: a rewrite may have inserted them on another replica."""
+    with own_write_reads(), statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            CLUSTERED_MODELS,
+            params={"org": org, "ns": shadow},
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return sorted(str(r["embedding_model"]) for r in rows)
+
+
+async def sample_set(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    dim: int,
+    set_id: int,
+    rows: int,
+    of: int,
+    seed: int,
+    ch: CHClient | None = None,
+) -> np.ndarray:
+    """Up to `rows` of the `of` copy vectors of `dim` values of one label set of the
+    shadow, picked by their key's hash under `seed`, as float16 rows."""
+    params = {"set": set_id, "seed": seed, "of": max(of, rows, 1), "take": rows, "n": rows}
+    vectors, _cids = await _sampled(
+        SAMPLE_SET, {**_ns(org, shadow, model), **params}, rows=rows, dim=dim, ch=ch
+    )
+    return vectors
+
+
+async def set_recall_sample(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    set_id: int,
+    vectors: int,
+    of: int,
+    seed: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[Key, list[float]]]:
+    """Up to `vectors` stored vectors of the `of` rows of one label set of the shadow a
+    recall check searches for, each with its key: twice as many picked as kept, as
+    `recall_sample` picks."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            SET_RECALL_SAMPLE,
+            params={
+                **_ns(org, shadow, model),
+                "set": set_id,
+                "seed": seed,
+                "of": max(of, 1),
+                "take": 2 * vectors,
+                "n": vectors,
+            },
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return [(_key(r), r["v"]) for r in rows]
+
+
+# A shadow's sampled row: its label set and its key.
+SetKey = tuple[int, str, int, int]
+
+
+async def set_recall_vectors(
+    org: str, shadow: str, *, model: str, keys: Sequence[SetKey], ch: _CHClient | None = None
+) -> dict[SetKey, list[float]]:
+    """The stored vectors of the shadow's `keys` a recall check sampled, those still live
+    and shown in their set."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            SET_RECALL_VECTORS,
+            params={
+                **_ns(org, shadow, model),
+                "uris": sorted({k[1] for k in keys}),
+                "keys": [tuple(k) for k in keys],
+            },
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return {(int(r["set_id"]), *_key(r)): r["v"] for r in rows}
+
+
+async def shadow_nearest(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    vector: Sequence[float],
+    count: int,
+    pairs: Sequence[tuple[str, int]],
+    clusters: Sequence[tuple[str, int, int]] = (),
+    exact: bool = False,
+    ch: _CHClient | None = None,
+) -> dict[Key, float]:
+    """The `count` live, shown copy rows of the shadow nearest `vector` within the key
+    ranges `pairs` and `clusters` (`shadow_ranges_sql`), by key with their distance: at
+    full precision for `exact`, the exact scan a recall check measures against, else
+    codes first as a search ranks the copy."""
+    params: dict[str, Any] = {**_ns(org, shadow, model), "q": list(vector), "k": count}
+    term = shadow_ranges_sql(pairs, (), params, clusters=clusters)
+    settings = vector_search_settings(
+        limit=count, quantized=False if exact else None, table=COPY_TABLE
+    )
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            f"{_SHADOW_NEAREST.replace('<ranges>', term)} {settings}", params=params
+        )
+    return {_key(r): float(r["distance"]) for r in rows}
+
+
+# The copy rows one range of a shadow's walk lacks (`copy_fill`), copied as a chunk write
+# takes them (`vector_copy.copy_rows`): stamped with the chunk's label set, in the fresh
+# tier, with the chunk's retention stamps.
+_FILLED = {"set_id": copy_fill.FILL_SET_ID, "cid": "0", "band": "0"}
+FILL_SHADOW: Final = (
+    f"{_INSERT}SELECT {', '.join(_FILLED.get(c, c) for c in (*COPY_COLUMNS, *STAMP_COLUMNS))} "
+    f"{copy_fill.FILL_FROM}"
+)
+# The keys of the fillable chunk rows of one range of the walk, read before its fill
+# statement and again once it committed. A delete of chunk rows (`chunks.delete_versions`,
+# `retired_purge.delete_copies`) masks them on every replica before it deletes their copy
+# rows, so a key gone between the two reads is one whose copy row the statement may have
+# written after that delete. A chunk written after the first read is not one the statement
+# copies: its writer committed its copy row before it (`chunk_writes`).
+RANGE_KEYS: Final = (
+    f"SELECT source_uri, chunk_idx, doc_version FROM loom.chunks WHERE {copy_fill.FILL_NS} "
+    f"AND {copy_fill.FILL_RANGE} AND {copy_fill.FILLABLE}"
+)
+# The chunk rows still stored at the keys of a re-stamp batch, read once its insert
+# committed, for the same reason, but those an erasure stamped (`doc_superseded_at`),
+# which the fill's `copy_fill.FILLABLE` leaves out too. The insert reads copy rows, not
+# chunks: one sent after an erasure's wait for the fill can commit a stamped chunk's copy
+# row after the erasure deleted that chunk's copy rows.
+CHUNKS_AT: Final = (
+    f"SELECT source_uri, chunk_idx, doc_version FROM loom.chunks WHERE {copy_fill.FILL_NS} "
+    "AND (source_uri, chunk_idx, doc_version) IN {at:Array(Tuple(String, UInt32, UInt64))} "
+    "AND doc_superseded_at IS NULL"
+)
+# The copy rows of every set at the keys of chunks gone while a fill or re-stamp statement
+# ran, by literal key: no chunk row is left that they copy.
+DELETE_GONE: Final = (
+    f"DELETE FROM {COPY_TABLE} WHERE {_NS} AND (source_uri, chunk_idx, doc_version) IN "
+    "{gone:Array(Tuple(String, UInt32, UInt64))}"
+)
+# The keys of a shadow's copy rows that no writer stamped (set 0) and that carry a label
+# set, each with that set, a batch at a time in key order: what the re-stamp copies into
+# it.
+UNSTAMPED_KEYS: Final = (
+    f"SELECT label_set_id, cid, source_uri, chunk_idx, doc_version FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND set_id = 0 AND label_set_id != 0 "
+    "ORDER BY cid, source_uri, chunk_idx, doc_version LIMIT {n:UInt32}"
+)
+_UNSTAMPED_AT = (
+    f"{_NS} AND set_id = 0 AND (cid, source_uri, chunk_idx, doc_version) IN "
+    "{keys:Array(Tuple(UInt32, String, UInt32, UInt64))}"
+)
+# The rows at those keys inserted again in their label set, every other column as stored,
+# but those a turn that stopped before its delete already inserted: read at the same keys
+# in that set (`{stamped}`, each key after its set), key ranges of the copy.
+RESTAMP_ROWS: Final = (
+    f"{_INSERT}SELECT "
+    f"{', '.join('label_set_id' if c == 'set_id' else c for c in (*COPY_COLUMNS, *STAMP_COLUMNS))} "
+    f"FROM {COPY_TABLE} WHERE {_UNSTAMPED_AT} "
+    "AND (label_set_id, cid, source_uri, chunk_idx, doc_version) NOT IN (SELECT set_id, cid, "
+    f"source_uri, chunk_idx, doc_version FROM {COPY_TABLE} WHERE {_NS} "
+    "AND (set_id, cid, source_uri, chunk_idx, doc_version) IN "
+    "{stamped:Array(Tuple(UInt64, UInt32, String, UInt32, UInt64))})"
+)
+# The set-0 rows the re-stamp inserted again, by literal key: a set-0 row a writer adds
+# after the batch's read stays, and every read takes set 0 in its ranges.
+DELETE_RESTAMPED: Final = f"DELETE FROM {COPY_TABLE} WHERE {_UNSTAMPED_AT}"
+# The keys one re-stamp batch reads, and so inserts again and deletes.
+# not a setting: it bounds a statement's parameter and the rows it copies
+RESTAMP_BATCH: Final = 10_000
+# A delete applied on every replica before the next read.
+_SYNC_DELETE: Final = {"lightweight_deletes_sync": 2}
+
+Walk = tuple[str, int]
+
+
+def _keys(rows: Iterable[dict[str, Any]]) -> set[Key]:
+    return {_key(r) for r in rows}
+
+
+async def copy_width(*, ch: _CHClient | None = None) -> int:
+    """The width the copy's vector column is coded at; 0 for a plain one."""
+    db, _ = split_table(COPY_TABLE)
+    row = await (ch or _default_client()).query_one(copy_fill.COPY_CODEC, {"db": db})
+    return codec_width(str((row or {}).get("compression_codec") or "")) or 0
+
+
+async def shadow_fill_upto(
+    org: str, shadow: str, *, model: str, width: int, after: Walk, ch: _CHClient | None = None
+) -> tuple[int, Walk] | None:
+    """The fillable chunk rows of the derived shadow's next fill statement past the walk's
+    `after` (`copy_fill.FILL_UPTO`), at most `FILL_ROWS`, and the address and chunk of
+    the last; None past the walk's end."""
+    params = {**_ns(org, shadow, model), "width": width, "after": after[0], "after_idx": after[1]}
+    with own_write_reads(), decision_reads(), statement_timeout(FILL_SECONDS):
+        row = await (ch or _default_client()).query_one(
+            copy_fill.FILL_UPTO, {**params, "n": copy_fill.FILL_ROWS}
+        )
+    if row is None or not int(row["n"]):
+        return None
+    return int(row["n"]), (str(row["upto"]), int(row["upto_idx"]))
+
+
+async def fill_shadow(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    width: int,
+    after: Walk,
+    upto: Walk,
+    started: Callable[[], Awaitable[None]],
+    ch: _CHClient | None = None,
+) -> int:
+    """Copy the copy rows the derived shadow's chunks of `model` in the walk's range
+    (`after`, `upto`] lack (`FILL_SHADOW`), each read with the decision settings and every
+    replica's parts: a chunk a read missed would stay out of every search of the shadow's
+    copy. `started` records the statement's start first, which an erasure waits out, and
+    the statement stops inside the fill limit. The copy rows of a chunk deleted while it
+    ran are deleted after it (`RANGE_KEYS`). The rows copied."""
+    client = ch or _default_client()
+    params = {
+        **_ns(org, shadow, model),
+        "width": width,
+        "after": after[0],
+        "after_idx": after[1],
+        "upto": upto[0],
+        "upto_idx": upto[1],
+    }
+    with own_write_reads(), decision_reads(), statement_timeout(FILL_SECONDS):
+        before = _keys(await client.query_all(RANGE_KEYS, params))
+        await started()
+        copied = await client.execute(
+            FILL_SHADOW, params=params, settings=committed_insert_settings(), dedup=False
+        )
+        gone = before - _keys(await client.query_all(RANGE_KEYS, params))
+        await _delete_gone(client, org, shadow, model, gone)
+    return copied
+
+
+async def restamp_shadow(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    started: Callable[[], Awaitable[None]],
+    ch: _CHClient | None = None,
+) -> int:
+    """Move one batch of the derived shadow's copy rows of `model` that no writer stamped,
+    `RESTAMP_BATCH` keys, into their label set: inserted again in it (`RESTAMP_ROWS`,
+    whose start `started` records first, as `fill_shadow`'s), the copy rows of a chunk
+    deleted or erased meanwhile deleted (`CHUNKS_AT`), then the set-0 rows at those keys
+    deleted, each delete applied on every replica before the next read. The keys the batch
+    read: fewer than `RESTAMP_BATCH` once none is left."""
+    client = ch or _default_client()
+    scope = _ns(org, shadow, model)
+    with own_write_reads(), decision_reads(), statement_timeout(FILL_SECONDS):
+        found = await client.query_all(UNSTAMPED_KEYS, {**scope, "n": RESTAMP_BATCH})
+        stamped = [
+            (
+                int(r["label_set_id"]),
+                int(r["cid"]),
+                str(r["source_uri"]),
+                int(r["chunk_idx"]),
+                int(r["doc_version"]),
+            )
+            for r in found
+        ]
+        for some in ch_params.chunks_multi(
+            stamped,
+            widths=lambda k: (ch_params.rendered_width(k[1:]), ch_params.rendered_width(k)),
+        ):
+            bound = {**scope, "keys": [k[1:] for k in some], "stamped": some}
+            await started()
+            await client.execute(
+                RESTAMP_ROWS, params=bound, settings=committed_insert_settings(), dedup=False
+            )
+            at = [k[2:] for k in some]
+            gone = set(at) - _keys(await client.query_all(CHUNKS_AT, {**scope, "at": at}))
+            await _delete_gone(client, org, shadow, model, gone)
+            await client.execute(
+                DELETE_RESTAMPED, params={**scope, "keys": bound["keys"]}, settings=_SYNC_DELETE
+            )
+    return len(stamped)
+
+
+async def _delete_gone(
+    client: _CHClient, org: str, shadow: str, model: str, gone: Collection[Key]
+) -> None:
+    """Delete the copy rows of the shadow's chunks at `gone`, chunks a delete took while a
+    fill or re-stamp statement ran; no statement for none."""
+    for some in ch_params.chunks(sorted(gone)):
+        await client.execute(
+            DELETE_GONE, params={**_ns(org, shadow, model), "gone": some}, settings=_SYNC_DELETE
+        )
 
 
 # --- The upkeep of a clustered copy: an erasure's re-centre and a split ---

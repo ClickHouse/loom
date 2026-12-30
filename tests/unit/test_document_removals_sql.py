@@ -201,6 +201,31 @@ async def test_the_reads_answer_each_address_and_state(kept: KeptCH) -> None:
 
 
 @needs_clickhouse
+async def test_the_deferrals_of_addresses_answer_each_ones_newest_of_the_source(
+    kept: KeptCH,
+) -> None:
+    """Fails when the read answers an address not asked about, another source's deferral,
+    a record no longer deferred, an older deferral of the address than its newest, or a
+    removed source's deferral, which the hold's release cancels instead of retiring."""
+    held = {"kind": "restorable", "cause": "store_retired", "hold_ids": [7]}
+    retired = {**held, "cause": "source_retired", "mechanism": "source_removed"}
+    await _versions(
+        kept,
+        _row("doc://a", "deferred", days_ago=2, removal_id="older", **held),
+        _row("doc://a", "deferred", days_ago=1, removal_id="newer", **held),
+        _row("doc://a", "deferred", removal_id="a-retired", **retired),
+        _row("doc://b", "deferred", removal_id="b1", source_name="other", **held),
+        _row("doc://c", "deferred", removal_id="c1", **held),
+        _row("doc://c", "cancelled", removal_id="c1", **held),
+        _row("doc://d", "deferred", removal_id="d1", **held),
+        _row("doc://e", "deferred", removal_id="e1", **retired),
+    )
+    asked = [address_sha256(u) for u in ("doc://a", "doc://b", "doc://c", "doc://e")]
+    found = await store.deferred_of(ORG, NS, asked, source_name="tracker", ch=kept)
+    assert [(r.source_uri, r.removal_id) for r in found] == [("doc://a", "newer")]
+
+
+@needs_clickhouse
 async def test_retirements_of_an_address_never_crowd_out_its_privacy_removal(
     kept: KeptCH,
 ) -> None:
@@ -262,6 +287,42 @@ async def test_a_record_another_writer_moved_since_its_read_is_left(kept: KeptCH
     assert written == set()
     (row,) = await kept.query_all("SELECT state FROM loom.document_removals FINAL")
     assert row == {"state": "removed"}
+
+
+@needs_clickhouse
+async def test_a_rewrite_holds_the_version_handed_for_a_record_and_carries_the_others(
+    kept: KeptCH,
+) -> None:
+    """A rewrite handed the version of the head read at one record's address writes it on
+    that record alone, which keeps the rule, change and document id it stored. Fails when
+    a handed version lands on every record of the call or on none, or when the record it
+    names loses its rule, change or document id."""
+    await _versions(
+        kept,
+        _row("doc://made-up/one", "deferred", rule_id="r1", change_id="c1"),
+        _row("doc://made-up/two", "deferred", removed_version=7),
+    )
+    records = await store.removals_where(ORG, NS, state="deferred", limit=10, ch=kept)
+    (one,) = [r for r in records if r.source_uri == "doc://made-up/one"]
+    written = await store.rewrite(
+        ORG,
+        NS,
+        records,
+        state="removed",
+        hold_ids=None,
+        pass_id="p2",
+        removed_versions={(one.address_sha256, one.removal_id): 9},
+        ch=kept,
+    )
+    assert written == {(r.address_sha256, r.removal_id) for r in records} and len(written) == 2
+    rows = await kept.query_all(
+        "SELECT source_uri, state, rule_id, change_id, pass_id, toString(doc_id) AS doc_id,"
+        " removed_version FROM loom.document_removals FINAL ORDER BY source_uri"
+    )
+    assert [tuple(r.values()) for r in rows] == [
+        ("doc://made-up/one", "removed", "r1", "c1", "p2", DOC, 9),
+        ("doc://made-up/two", "removed", "", "", "p2", DOC, 7),
+    ]
 
 
 def test_a_rewrite_in_the_same_state_keeps_when_the_record_entered_it() -> None:

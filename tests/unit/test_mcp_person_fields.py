@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -90,6 +91,32 @@ def test_a_tier_override_reason_is_refused_over_mcp_and_a_tier_alone_is_not() ->
     assert (shown["code"], shown["fields"][0]) == ("OP_NOT_ON_MCP", "tier_override_reason")
     assert "--tier-override-reason" in shown["instead"]
     alone = op.input_model(org=ORG, namespace=NS, name="drive", tier="staging")
+    assert asyncio.run(mcp_call._person_field_refusal(1, op, alone, {}, "req-1")) is None
+
+
+def test_a_terms_attestation_is_refused_over_mcp_and_a_window_alone_is_not() -> None:
+    """Fails when an agent can record or withdraw the content owner's permission, which
+    lifts a Drive source's limit on keeping copies, or when the refusal names neither the
+    dashboard control nor the command an org admin runs; a window sent alone reaches the
+    handler."""
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    for reference in ("contract 12", ""):
+        given = op.input_model(
+            org=ORG,
+            namespace=NS,
+            name="drive",
+            kind_options={"terms_attestation": {"reference": reference}},
+        )
+
+        refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
+
+        assert refused is not None
+        shown = refused["result"]["structuredContent"]
+        assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["terms_attestation"])
+        assert shown["instead"] == mcp_op._PERSON_FIELD_INSTEAD["terms_attestation"]
+        assert "Record terms attestation" in shown["instead"]
+        assert "--terms-attestation <reference>" in shown["instead"]
+    alone = op.input_model(org=ORG, namespace=NS, name="drive", kind_options={"rolling_days": 20})
     assert asyncio.run(mcp_call._person_field_refusal(1, op, alone, {}, "req-1")) is None
 
 
@@ -248,8 +275,8 @@ def _assign(**changed: Any) -> Any:
     return OPERATIONS_BY_NAME["knowledge.source.worker_assign"].input_model(**body)
 
 
-def _held(digest: str = DIGEST) -> KnowledgeSource:
-    """The registry row of `wiki`, assigned the profile `digest`."""
+def _held(digest: str = DIGEST, reader: str = "http_mapped") -> KnowledgeSource:
+    """The registry row of `wiki`, assigned the profile `digest` on `reader`."""
     return encode_assigned_source(
         org=ORG,
         namespace=NS,
@@ -260,7 +287,7 @@ def _held(digest: str = DIGEST) -> KnowledgeSource:
         access=NAMESPACE_ACCESS,
         config=AssignedSourceConfig(
             version=1,
-            reader="http_mapped",
+            reader=reader,
             ref="pages-1",
             generation=1,
             profile_digest=digest,
@@ -328,6 +355,33 @@ def test_an_assignment_that_keeps_its_digest_is_served_over_mcp(
     registry["row"] = _held()
     assert _refusal(_assign(items=[{"id": "page-2"}], paused=True)) is None
     assert registry["scopes"] == [(True, True)]
+
+
+def test_declaring_that_an_upstream_restricts_no_item_is_refused_over_mcp(
+    registry: dict[str, Any],
+) -> None:
+    """Fails when an assignment that first declares `upstream_rights` `none`, which lets
+    every reader of the namespace read the source with no acknowledgement, is served over
+    MCP, or the refusal names no place a person declares it, or that text is the one any
+    other op's `upstream_rights` would get; `per_item`, which only restricts, a re-sent
+    `none` the source already holds, and a `none` sent for a mapped spec, which declares
+    nothing and needs the acknowledgement, stay served."""
+    registry["row"] = _held(reader="table")
+    shown = _refusal(_assign(reader="table", upstream_rights="none"))
+    assert shown is not None and shown["code"] == "OP_NOT_ON_MCP"
+    assert shown["fields"] == ["upstream_rights"]
+    assert "Edit assignment" in shown["instead"] and "upstream_rights=none" in shown["instead"]
+    assert mcp_op.person_field_instead("knowledge.source.update", "upstream_rights") is None
+    assert _refusal(_assign(reader="table", upstream_rights="per_item")) is None
+    registry["row"] = replace(
+        _held(reader="table"), upstream_rights={"value": "none", "at": "2026-01-01"}
+    )
+    assert _refusal(_assign(reader="table", upstream_rights="none")) is None
+    registry["row"] = _held()
+    assert _refusal(_assign(upstream_rights="none")) is None
+    registry["row"] = OSError("the registry did not answer")
+    shown = _refusal(_assign(reader="table", upstream_rights="none"))
+    assert shown is not None and shown["fields"] == ["profile_digest", "upstream_rights"]
 
 
 def test_a_caller_the_role_gate_refuses_is_told_that_first(

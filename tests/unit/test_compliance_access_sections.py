@@ -374,6 +374,24 @@ async def test_bots_list_the_registry_then_each_consent(monkeypatch) -> None:
     assert world.calls == []
 
 
+async def test_bots_cut_each_bots_roles_to_the_view_of_an_org_admin_who_is_a_platform_admin(
+    monkeypatch,
+) -> None:
+    """The pack is an org admin's: the registry is read for the bound caller with the org
+    admin's cut (`platform=False`), never the registry view a platform admin's listing
+    reads, whatever else the caller's token holds."""
+    world = World().install(monkeypatch)
+    world.registry = [{"name": "b1", "org": "acme"}]
+    world.bots["b1"] = {"name": "b1", "namespace_roles": ["team=viewer"]}
+    caller = principal(Role.ORG_ADMIN, Role.PLATFORM_ADMIN, org="acme")
+    set_current_auth(caller)
+    try:
+        await section_pages("bots")
+    finally:
+        set_current_auth(None)
+    assert world.bot_reads == [(caller, False)]
+
+
 async def test_credentials_page_through_the_orgs_listing(monkeypatch) -> None:
     world = World().install(monkeypatch)
     world.serve(

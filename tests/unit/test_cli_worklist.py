@@ -85,6 +85,14 @@ READS = {
         "review list --kind owner_inactive --namespace team",
         "it lists the decisions whose owner left, every departed owner's",
     ),
+    "decision_owner_unadmitted": (
+        "review list --kind owner_unadmitted --namespace team",
+        "it lists the private decisions whose owner can no longer read them",
+    ),
+    "decision_orphaned": (
+        "review purge-orphaned --namespace team",
+        "it counts the collection's orphaned decisions and prints the hash a purge takes",
+    ),
     "duplicate": (
         "call memory.dedup_list --namespace team",
         "it lists each duplicate under its canonical, with the ids and the canonical key"
@@ -140,6 +148,15 @@ READS = {
         "call memory.get_by_id memory_id=REF",
         "; its names_replaced says what was replaced",
     ),
+    # The source's stored bindings, which a new accountable person is named in.
+    "accountable_person_needed": (
+        "call knowledge.source.inspect name=SOURCE --namespace team",
+        "SOURCE: a row's target key, listed with `--kind accountable_person_needed`; its"
+        " audience_admission lists each bot's bindings (null while sign-in is off), and a"
+        " namespace admin names a new"
+        " accountable person with `knowledge.source.update` audience_admission after its"
+        " dry run",
+    ),
     # The close takes the run and the labeler; the list reads the run's labels and notes.
     "answer_report": (
         "call assistant.feedback.list run_id=RUN include_notes:=true --namespace team",
@@ -156,7 +173,7 @@ SETTLES = {
         "knowledge source update --namespace team --name SOURCE --confirm-channel REF",
         "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
         " channel and the command that confirms it. It is the server CLI's command (the"
-        " server package or image); without it, confirm in the dashboard: Document sources"
+        " server package or image); without it, open Documents → Sources"
         " → the source → Channels waiting for their notice. Not to be read? Remove the app"
         " from the channel (it leaves this list after two syncs, nothing read), or add an"
         " exclude pattern; a channel waiting for the mining notice also leaves it when the"
@@ -167,7 +184,7 @@ SETTLES = {
         "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
         " channel and the command that confirms it; after confirming, add the app to the"
         " channel: Loom never joins. It is the server CLI's command (the server package or"
-        " image); without it, confirm in the dashboard: Document sources → the source →"
+        " image); without it, open Documents → Sources → the source →"
         " Channels waiting for their notice. Not to be read? Add an exclude pattern to the"
         " propose item",
     ),
@@ -481,8 +498,14 @@ def test_a_waiting_kind_prints_its_whole_reason(
     assert (code, err) == (0, "")
     header, reason = out.split("\n")[:2]
     assert header == "review: 1 waiting, settled by writer (stewardship.review)"
-    assert "A signed-in person who can write the namespace records a review; an agent's" in reason
-    assert "token cannot." in reason
+    assert reason.strip() == BY_NAME["review"].reason
+    assert "An admin scheduled a check" in reason
+    assert "The review owner follows up." in reason
+    assert (
+        "Any signed-in writer or admin with access can record a review. A service account cannot."
+        in reason
+    )
+    assert "Open Owners & review dates" in reason
 
 
 def test_without_a_namespace_it_reads_the_tokens_default_and_says_so(
@@ -674,6 +697,118 @@ def test_an_owner_who_left_prints_the_count_of_open_decisions_in_place_of_a_stat
     ]
 
 
+@pytest.mark.parametrize(
+    ("state", "count", "cell"),
+    [("open", 11, "11 open"), ("capped", 10_000, "at least 10000 open")],
+)
+def test_a_collections_orphaned_decisions_print_their_count(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+    count: int,
+    cell: str,
+) -> None:
+    """Fails when the collection's one orphaned entry prints its state in place of its
+    count, a capped count as exact, or a decision of its own."""
+    entries = [
+        WorklistEntry(
+            kind="decision_orphaned",
+            target_kind="memory",
+            target_key="",
+            agent="-",
+            ref="",
+            revision=None,
+            state=state,
+            label="Orphaned decisions",
+            waiting_since=AT,
+            open_count=count,
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "decision_orphaned")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-3:] == [
+        "decision_orphaned: 1 of 1 listed",
+        f"  -  Orphaned decisions  {cell}  memory -  waiting 3d",
+        "",
+    ]
+
+
+def test_the_decisions_whose_owner_lost_access_print_their_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the collection's one entry of private decisions whose owner can no longer
+    read them prints its state in place of its count, or names a person or a decision."""
+    entries = [
+        WorklistEntry(
+            kind="decision_owner_unadmitted",
+            target_kind="memory",
+            target_key="",
+            agent="-",
+            ref="",
+            revision=None,
+            state="open",
+            label="Decisions whose owner lost access",
+            waiting_since=AT,
+            open_count=2,
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "decision_owner_unadmitted")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-3:] == [
+        "decision_owner_unadmitted: 1 of 1 listed",
+        "  -  Decisions whose owner lost access  2 open  memory -  waiting 3d",
+        "",
+    ]
+
+
+def test_a_memory_that_reads_for_nobody_prints_the_call_that_deletes_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a row of a kind settled by its id prints no call, or a call that names
+    another row, another program or another session."""
+    ids = ("6b47c9b7-0000-4000-8000-000000000001", "6b47c9b7-0000-4000-8000-000000000002")
+    entries = [
+        WorklistEntry(
+            kind="label_item_gone",
+            target_kind="memory",
+            target_key=ids[0],
+            agent="sre-agent",
+            ref=ids[0],
+            revision=None,
+            state="kept",
+            label="kept in your own scope",
+            waiting_since=AT,
+        ),
+        WorklistEntry(
+            kind="label_item_gone",
+            target_kind="memory",
+            target_key=ids[1],
+            agent="sre-agent",
+            ref=ids[1],
+            revision=None,
+            state="labelled",
+            label="",
+            waiting_since=AT,
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "label_item_gone")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-6:] == [
+        "label_item_gone: 2 of 2 listed",
+        f"  {ids[0]}  kept in your own scope  kept  memory {ids[0]} (agent sre-agent)  waiting 3d",
+        "      settle: python -m loom call memory.delete_unreadable --namespace team --org acme"
+        f" memory_id={ids[0]}",
+        f"  {ids[1]}  labelled  memory {ids[1]} (agent sre-agent)  waiting 3d",
+        "      settle: python -m loom call memory.delete_unreadable --namespace team --org acme"
+        f" memory_id={ids[1]}",
+        "",
+    ]
+
+
 def test_json_prints_the_operations_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -785,6 +920,13 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         elif k.kind in SETTLES:
             words, more = SETTLES[k.kind]
             assert headers[k.kind][2:] == [_settled_by(words, k.kind, more)]
+        elif k.kind in cli_worklist.ENTRY_CALLS:
+            # The call that deletes a memory by the id its row holds.
+            assert headers[k.kind][2:] == [
+                "  settle one with `python -m loom call memory.delete_unreadable --namespace team"
+                f" --org acme memory_id=REF` (REF: a row's first cell; `--kind {k.kind}`"
+                " prints each row's command)"
+            ]
         else:
             assert headers[k.kind][2:] == [_settle(k.settle_op)]
     assert headers["conflict"][2] == (
@@ -823,8 +965,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Twenty-one kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 21
+    # Twenty-four kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 24
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -850,7 +992,9 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
     _, out, _ = _run(capsys, "-v", "--server", "http://example.invalid")
     assert len(_commands(out)) == len(KINDS) + 1
     for command in _commands(out):
-        assert command.endswith(" --org acme --server http://example.invalid")
+        # A call's field follows the session flags, as on each row's `settle:` line.
+        settled = command.removesuffix(" memory_id=REF")
+        assert settled.endswith(" --org acme --server http://example.invalid")
     given = argparse.Namespace(profile="my profile", server="http://example.invalid", org="acme")
     words = ["reports", "show", "REF", "--namespace", "{ns}"]
     session = cli_output.session_words(given)
@@ -873,6 +1017,14 @@ SETTLED_BY_CALL = frozenset(
         "document_draft",
         "question",
         "labelled_output",
+        "publication_requested",
+        "publication_declined",
+        "observed_waiting",
+        "acknowledgement_due",
+        "declaration_due",
+        # Each row prints its own call (`ENTRY_CALLS`), and the header the call's form.
+        "label_item_gone",
+        "kept_person_inactive",
     }
 )
 
@@ -962,8 +1114,10 @@ def test_the_commands_it_prints_parse(
             parsed[kind] = (args.cmd, args.subcommand, args.source_command)
             continue
         assert words[:3] == ["python", "-m", "loom"]
-        # A refused command line raises SystemExit here.
-        args = parser.parse_args(given[3:])
+        # A refused command line raises SystemExit here. A call's field follows the flags,
+        # where the command takes it as a token (`cli.parse`).
+        args, extra = parser.parse_known_args(given[3:])
+        assert extra == (["memory_id=x"] if kind in cli_worklist.ENTRY_CALLS else []), command
         assert args.org == "acme"
         parsed[kind] = (args.cmd, getattr(args, "action", None))
     named = {
@@ -973,6 +1127,8 @@ def test_the_commands_it_prints_parse(
         "review": ("stewardship", "show"),
         "discussion_decision": ("review", "show"),
         "decision_owner_inactive": ("review", "list"),
+        "decision_orphaned": ("review", "purge-orphaned"),
+        "decision_owner_unadmitted": ("review", "list"),
         "proposal": ("proposals", "show"),
         "learning": ("learnings", "show"),
         CURATOR_DRAFT_KIND: ("learnings", "show"),

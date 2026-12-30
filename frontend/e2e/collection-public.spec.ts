@@ -5,13 +5,15 @@ import { installApi } from "./fixtures";
 // A collection's Share dialog grants it to the public: the dry run counts what the grant
 // opens, and Confirm sends the dry run's hash. The grant reads "Public: readable outside the
 // org". Removing it asks the server what the revoke hides first; a server a release behind
-// refuses that dry run, and the confirm says it cannot count the rows yet.
+// refuses that dry run, and the confirm says it cannot count the rows yet. While the org's
+// public grants are off the dialog offers no such grant, and says so for `public` typed.
 
 const at = "2026-09-17T14:50:28Z";
 const HASH = "b".repeat(64);
 const ACTION = "Grant readable outside the org…";
 const TITLE = "Make this readable outside the org?";
 const PUBLIC = "Public: readable outside the org";
+const OFF = "Public grants are off for this org. An org admin turns them on in Guardrails.";
 const COLLECTIONS = [
   { namespace: "col-eng", parent: "", personal: false, role: "admin", description: "", title: "Engineering" },
 ];
@@ -36,11 +38,11 @@ const grant = (subject: string, role = "viewer") => ({
 
 type Body = Record<string, unknown>;
 
-async function open(page: Page): Promise<{ created: Body[]; revoked: Body[] }> {
+async function open(page: Page, switchOn = true): Promise<{ created: Body[]; revoked: Body[] }> {
   let isPublic = false;
   const created: Body[] = [];
   const revoked: Body[] = [];
-  await installApi(page, { knowledgeRows: 4, collections: COLLECTIONS });
+  await installApi(page, { knowledgeRows: 4, collections: COLLECTIONS, publicGrantsOff: !switchOn });
   await page.route("**/v1/grants.list", (route) =>
     route.fulfill({
       json: { rows: [grant("e2e@example.com", "admin"), grant("group:eng"), ...(isPublic ? [grant("public")] : [])] },
@@ -78,7 +80,7 @@ async function open(page: Page): Promise<{ created: Body[]; revoked: Body[] }> {
   return { created, revoked };
 }
 
-test("a platform admin grants a collection to the public after its dry run, and removes it on a server that cannot count what that hides", async ({
+test("an org admin who administers a collection grants it to the public after its dry run, and removes it on a server that cannot count what that hides", async ({
   page,
 }) => {
   const { created, revoked } = await open(page);
@@ -108,4 +110,22 @@ test("a platform admin grants a collection to the public after its dry run, and 
     ["public", true],
     ["public", undefined],
   ]);
+});
+
+test("while the org's public grants are off the Share dialog offers no public grant, and says so for public typed", async ({
+  page,
+}) => {
+  const { created } = await open(page, false);
+  const switchRead = page.waitForResponse("**/v1/org.public_grants");
+  await page.getByRole("main").getByRole("button", { name: "Share", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Members of Engineering" });
+  await switchRead;
+  await dialog.getByRole("button", { name: "Add member" }).click();
+  const field = dialog.getByRole("textbox", { name: /to share with/ });
+  await field.fill("public");
+  await field.press("Enter");
+  await expect(dialog.getByText(OFF)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: ACTION })).toHaveCount(0);
+  expect(await violations(page)).toEqual([]);
+  expect(created).toEqual([]);
 });

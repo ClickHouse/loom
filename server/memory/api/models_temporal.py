@@ -346,6 +346,9 @@ class DecisionVersionOut(BaseModel):
     memory_versions: list[str] = Field(default_factory=list)
     # A person stood behind the version and its only source was removed.
     source_gone: bool = False
+    # Its remaining sources are stating it again after a privacy removal took another
+    # source: its statement is '' until then.
+    rederiving: bool = False
 
 
 class MemoryHistoryOutput(AudienceEcho):
@@ -370,6 +373,10 @@ class MemoryHistoryOutput(AudienceEcho):
     decision_versions: list[DecisionVersionOut] = Field(
         default_factory=list, exclude_if=lambda versions: not versions
     )
+    # `per_item` when the key is a decision mined from a per-item source of the namespace:
+    # only the people the list of the item it governs from admits read its history. Left
+    # out otherwise.
+    access: str = Field(default="", exclude_if=lambda access: not access)
     # The cursor that reads on below a version, which a reply cut to its budget names in
     # its continuation.
     _cursor_below: Callable[[int], str] | None = PrivateAttr(default=None)
@@ -524,12 +531,19 @@ class _MemoryTimelineEntry(DecisionTrustOptional):
     # The row's class when it was copied from outside Loom (`imported` or `external`), so
     # over MCP its excerpt and type are fenced as data; '' otherwise.
     source_class: str = ""
+    # `per_item` on a decision mined from a per-item source of the namespace: only the
+    # people the list of the item it governs from admits read it, and `namespace` names the
+    # namespace asked. Left out on every other event.
+    access: str = Field(default="", exclude_if=lambda access: not access)
 
 
 class MemoryTimelineOutput(OmitsEmptyIdentity, AudienceEcho):
     # The namespace's own rows that match, in time order, each with a content excerpt.
     events: list[_MemoryTimelineEntry]
-    # Total matches before top_k truncation, so callers can detect "there's more".
+    # Total matches before top_k truncation, so callers can detect "there's more". It adds
+    # the per-item decisions you read among the first twice top_k (1,000 at most) matching
+    # decisions of the namespace's per-item sources; a decision past them is neither served
+    # nor counted, and a narrower since or until reaches it.
     total_matching: int = 0
     # The `entity` asked, when the namespace's identity widened it to more stored names
     # or a person hides it (then no event matches it); omitted otherwise.
@@ -641,8 +655,10 @@ class MemoryRecallInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     A turn several extraction windows kept is one turn. In a namespace that
     is not the caller's own and does not record conversations, only the
     caller's own sessions are read, and only turns inside the namespace's
-    retention window. `total_matched` and `has_more` say whether another
-    page exists.
+    retention window. Under an `audience` that narrows the read, only a
+    namespace that records conversations is read, and only its turns of
+    no one user. `total_matched` and `has_more` say whether another page
+    exists.
     """
 
     # `*` or `-` reads every agent the caller may read; any other value, that agent's turns.

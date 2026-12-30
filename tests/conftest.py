@@ -88,6 +88,20 @@ async def _shared_loop() -> asyncio.AbstractEventLoop:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _op_registry_imported() -> None:
+    """Import the op registry, and with it the module of every op's handler, before the
+    first test, as a server imports it before it serves (`server.main`). A handler imports
+    the registry inside a function (`labels.WriteContext.current`, the policy gate of a
+    `code.symbol` lead), so a session whose files do not import it would first import those
+    modules inside a test, inside the time bounds of the call that reached them. In the unit
+    suite that import would also run under the test's doubles, and
+    `_test_double_bound_at_import_dropped` (tests/unit/conftest.py) would drop the modules
+    after it, for the next test to import again. A session-scoped setup is outside both.
+    """
+    import server.operations.registry  # noqa: F401 — imported for the modules it loads
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _platform_seams_wired() -> None:
     """The platform seams hold their domain pieces, as in every server process."""
     from server.wiring import wire
@@ -246,8 +260,9 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 @pytest.fixture(scope="session")
 def mint_test_token():
     """A callable minting a JWT for the test's own org (a service account's unless
-    `is_service_account=False`, a person's), for tests that construct `Agent(...)`
-    with their own identity:
+    `is_service_account=False`, a person's; an agent's that reads as the person who
+    created it with `creator` and `reads_as_creator`), for tests that construct
+    `Agent(...)` with their own identity:
 
         tok = mint_test_token(org="my-test-org", namespaces=["*"])
         async with Agent(org="my-test-org", ..., api_key=tok) as a: ...
@@ -267,6 +282,8 @@ def mint_test_token():
         session_id: str | None = None,
         first_party: bool = False,
         aud_principal: str = "",
+        creator: str | None = None,
+        reads_as_creator: bool = False,
     ) -> str:
         return mint_token(
             subject=subject,
@@ -280,6 +297,8 @@ def mint_test_token():
             session_id=session_id,
             first_party=first_party,
             aud_principal=aud_principal,
+            creator=creator,
+            reads_as_creator=reads_as_creator,
         )
 
     return _mint

@@ -32,6 +32,8 @@ from server.settings import settings
 from tests.unit.principals import acting_as
 
 CID = "b" * 32
+# The org admin's own reach, which the `world` fixture replaces.
+ORG_REACH = authz.org_reach
 
 
 def _admin(subject: str = "lead@example.com", **over: Any) -> AuthInfo:
@@ -79,7 +81,7 @@ class World:
         }
         self.roles = [("support", "writer"), ("secret", "viewer")]
         self.groups = frozenset({"group:support-team"})
-        self.view = OrgWideView(hidden=frozenset({"secret"}), readable=None)
+        self.view = OrgWideView(hidden=frozenset({"secret"}), readable=frozenset())
         self.set: list[dict[str, Any]] = []
         self.revoked: list[tuple[str, str, str]] = []
         self.listed: list[dict[str, Any]] = []
@@ -136,7 +138,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(consent, "set_admin", set_admin)
     monkeypatch.setattr(consent, "revoke_admin", revoke_admin)
     monkeypatch.setattr(consent, "admin_listing", admin_listing)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.admin and auth.org == org)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: w.admin and auth.org == org)
     return w
 
 
@@ -196,6 +198,21 @@ async def test_an_admin_of_another_org_is_refused(world: World) -> None:
     with pytest.raises(AuthInsufficientError):
         await _set(_admin(org="other"))
     assert world.set == []
+
+
+async def test_an_operator_manages_no_group_consent(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a platform admin sets, revokes or lists a group consent, of another org
+    or of its own: platform_admin is an operations role and no org admin (the real
+    `org_reach`)."""
+    monkeypatch.setattr(authz, "org_reach", ORG_REACH)
+    operator = _admin(org="ops", roles=(authz.Role.PLATFORM_ADMIN,), first_party=True)
+    for auth in (operator, replace(operator, org="acme")):
+        for call in (_set(auth), _revoke(auth), _list(auth)):
+            with pytest.raises(AuthInsufficientError):
+                await call
+    assert world.set == world.revoked == world.listed == []
 
 
 async def test_a_set_with_delegation_off_is_refused(

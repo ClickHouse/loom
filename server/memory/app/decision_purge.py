@@ -11,14 +11,15 @@ Postgres the wait for the namespace's content sends in flight, and then every ot
 ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads
 too, and only for the keys with nothing left, once each one's lineage links are deleted
 under the review lease of the row it held (`decision_lineage_links.erase_purged`, which
-also sends the set of each decision that links to it without that link), are the lineage
-edges written `deleted`. A key whose rows are still readable (a running mutation, a fence
-that was busy, a delivery that landed during the deletes) or whose links were not deleted
+also sends the set of each decision that links to it without that link, or with the link
+naming the namespace that holds it once its rows here are gone), are the lineage edges
+written `deleted`. A key whose rows are still readable (a running mutation, a fence that
+was busy, a delivery that landed during the deletes) or whose links were not deleted
 keeps its edges and is answered unconfirmed, for the caller's next call, as is the group
-while a content send of its namespace may still land. No content
-refusal is recorded: a purged decision is not refused. Under Postgres the keys' content keys
-go with their rows and mark the org owed a retirement: they are unreadable after its next
-one, which no edge waits for.
+while a content send of its namespace may still land. No content refusal is recorded: a
+purged decision is not refused. Under Postgres the keys' content keys go with their rows
+and mark the org owed a retirement: they are unreadable after its next one, which no edge
+waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
@@ -80,6 +81,7 @@ from server.memory.domain.decision_people import (
     read_people,
     without_fields,
 )
+from server.memory.domain.decision_rederive import stripped
 from server.memory.domain.decision_removal import VersionPlan
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import CASCADE_ACTOR, ERASURE_CAUSE, EXTRACTOR_AGENT, MemoryKey
@@ -127,6 +129,16 @@ SENDS_SHARE: Final = 0.5
 Uncertain = Callable[[bool], None]
 # The tables a purge deletes from by mutation, as a statement names them.
 MUTATION_TABLES: Final = tuple(f"loom.{t}" for t in store.MUTATION_TABLES)
+
+
+class HeadsMoved(Exception):
+    """A group of a purge whose caller read its keys' heads under their review leases
+    (`purge_keys`'s `held_at`) deleted nothing: the heads of `keys` stand at another
+    version than the caller read, so a write it did not see would go with them."""
+
+    def __init__(self, keys: Sequence[str]) -> None:
+        super().__init__(f"decisions written since their read: {', '.join(keys)}")
+        self.keys = tuple(keys)
 
 
 class DerivedPurge(NamedTuple):
@@ -233,6 +245,9 @@ async def purge_keys(
     due_by: datetime | None = None,
     saga: str = "",
     tag: str = "",
+    held_at: Mapping[str, int] | None = None,
+    leased: Collection[str] = (),
+    moved_to: str | None = None,
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
@@ -240,7 +255,17 @@ async def purge_keys(
     pages resting on it; without it a key is confirmed once its residue check finds
     nothing left, as the shared records a user erasure removes by their writer are.
     `tag`: what every mutation the purge sends carries, for its caller to find them by
-    ('' for none). Answers the keys confirmed."""
+    ('' for none). `held_at`: each key's head version its caller read under the key's
+    review lease (a decision move); a group then prunes its names and runs its deletes
+    only while each head of the group still stands at that version or is gone, read
+    before the prune and again inside the fence that holds the keys' writes back, else
+    HeadsMoved names the keys that moved and the group deletes nothing. `leased`: the
+    memory ids whose review leases the caller holds, the purged keys' or others': the
+    link set of a purged decision, or of one holding a link to it, is sent under such a
+    lease, never by taking it again. `moved_to`: the namespace that holds each purged
+    decision once its rows here are gone, where a link another decision holds to one of
+    them names it again rather than being dropped (`decision_lineage_links.erase_purged`).
+    Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -259,9 +284,12 @@ async def purge_keys(
                     saga=saga,
                     tag=tag,
                     head_ids=head_ids,
+                    held_at=held_at,
                 )
                 if done and lineage:
-                    done = await decision_lineage_links.erase_purged(org, namespace, done, head_ids)
+                    done = await decision_lineage_links.erase_purged(
+                        org, namespace, done, head_ids, leased=leased, moved_to=moved_to
+                    )
                     if done:
                         clean = [(namespace, *identity, k) for k in done]
                         done = await _confirm(org, clean, cause=cause, pass_id=pass_id)
@@ -278,16 +306,18 @@ async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
     then runs `purge_versions` and writes the plan's edges. The kept versions are
     restamped first, without the people fields their removed author's source gave them
     (the erasure form, which deletes their lower rows), marked `source_gone` once no live
-    source is left, or the mark taken off one a live source supports again; then the
-    settle (`decision_current.retire_versions`) tombstones the retired versions, gives
-    each purged version an empty interval (an active one superseded), makes the latest
-    said of the rest the active record, its revision above the ordinal read while the
-    purged versions' records still stand, and moves the memory row to it; then the people
-    tags the row holds that the current version does not hold leave it. So neither the
-    row nor a read about any time states a version that goes, and each step is one a
-    replay finds settled: the plan reads the tags off the row, so a replay after the
-    restamp still finds them. A record or row moved since the plan's read raises
-    PreconditionFailedError, and the next pass plans again."""
+    source is left, or the mark taken off one a live source supports again, and the
+    versions the remaining sources state again (`plan.rederived`) are stripped of their
+    texts and those people fields, the same way; then the settle
+    (`decision_current.retire_versions`) tombstones the retired versions, gives each
+    purged version an empty interval (an active one superseded), makes the latest said of
+    the rest the active record, its revision above the ordinal read while the purged
+    versions' records still stand, and moves the memory row to it (an empty row for a
+    stripped one); then the people tags the row holds that the current version does not
+    hold leave it. So neither the row nor a read about any time states a version that
+    goes, and each step is one a replay finds settled: the plan reads the tags off the
+    row, so a replay after the restamp still finds them. A record or row moved since the
+    plan's read raises PreconditionFailedError, and the next pass plans again."""
     namespace, memory_key = key[0], key[4]
     await _restamp_kept(org, namespace, memory_key, plan)
     current = await decision_current.retire_versions(
@@ -326,25 +356,30 @@ async def purge_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
 
 async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: VersionPlan) -> None:
     """The kept versions' records without the people fields their removed author's source
-    gave them, in the erasure form, which deletes their lower rows and the conflict rows
-    holding the emptied people (all that name the record when an emptied field holds a
-    value no person key reaches: a due date, or a person or group named without keys),
+    gave them, and the stripped ones without their texts too (`stripped`), in the erasure
+    form, which deletes their lower rows and the conflict rows holding the emptied people
+    (all that name the record when an emptied field holds a value no person key reaches: a
+    due date, or a person or group named without keys, and when a record is stripped),
     and marked `source_gone` once no live source supports them, or the mark taken off one
     a live source supports again, by an insert alone when only the mark changes, so their
     record-time history stays; each over the version read, and one that moved raises."""
-    if not plan.restamped:
+    steps = (*plan.restamped, *plan.rederived)
+    if not steps:
         return
     stored = await decision_current.held_versions(org, namespace, memory_key)
     held = {r.record_id: r for r in stored}
     scrubbed: dict[str, RecordChange] = {}
     marked: dict[str, RecordChange] = {}
     cleared: list[tuple[People, tuple[str, ...]]] = []
-    for step in plan.restamped:
+    for step in steps:
         r = held.get(step.record_id)
         if r is None:
             continue
         record = parse_record_json(r.record_json)
-        emptied = without_fields(record, step.cleared)
+        if step.action == "rederive":
+            emptied = stripped(record, step.cleared)
+        else:
+            emptied = without_fields(record, step.cleared)
         kept = {**emptied, "source_gone": True} if step.source_gone else emptied
         if step.source_back:
             kept = {k: v for k, v in kept.items() if k != "source_gone"}
@@ -355,9 +390,11 @@ async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: Version
         else:
             scrubbed[step.record_id] = RecordChange(kept, read_version=r.version)
             cleared.append((read_people(record, writer_agent=EXTRACTOR_AGENT), step.cleared))
+    # A stripped record's conflict rows go whole: they held its texts.
+    whole = any(s.action == "rederive" and s.record_id in scrubbed for s in steps)
     person_keys = (
         None
-        if any(keyless(people, fields) for people, fields in cleared)
+        if whole or any(keyless(people, fields) for people, fields in cleared)
         else [k for people, fields in cleared for k in field_keys(people, fields)]
     )
     for changes, scrub in ((scrubbed, True), (marked, False)):
@@ -580,6 +617,7 @@ async def _purge_group(
     saga: str = "",
     tag: str = "",
     head_ids: dict[str, str] | None = None,
+    held_at: Mapping[str, int] | None = None,
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema
@@ -589,7 +627,9 @@ async def _purge_group(
     it the group sends its own inside its fence, each carrying `tag`. `saga`: the erasure
     whose receipt counts the content keys the deletes take ('' for none). `head_ids`:
     filled with the id of each key's newest row as read before any delete, which names its
-    review lease."""
+    review lease. `held_at`: the head version of each key its caller read under the key's
+    review lease, which the group checks before it prunes the names its rows hold and
+    again inside the fence before its deletes (`_unmoved`)."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
@@ -599,21 +639,9 @@ async def _purge_group(
         )
     if head_ids is not None:
         head_ids.update((store.key_of(ident), str(row.memory_id)) for ident, row in heads.items())
-    ids = await store.incarnations(org, namespace, group, identity=identity)
-    for ident, row in heads.items():
-        ids.setdefault(store.key_of(ident), set()).add(str(row.memory_id))
-    if pg.enabled() and identity == store.SHARED:
-        # A promoted row's head has its own id, which no memory row holds.
-        for key, head in (await pg_shared.promoted_heads(org, namespace, group)).items():
-            ids.setdefault(key, set()).add(head.memory_id)
-    records = await store.record_ids(org, namespace, group, identity=identity, derived=derived)
-    if pg.enabled():
-        # A record whose send is pending is in no ClickHouse table yet.
-        pending = await pg_records.record_ids_of(
-            org, namespace, group, writer=identity, schemas=schemas
-        )
-        for key, held in pending.items():
-            records.setdefault(key, set()).update(held)
+    ids, records = await _held_ids(
+        org, namespace, identity, group, heads, derived=derived, schemas=schemas
+    )
     shared = await store.shared_keys(org, namespace, group, identity=identity)
     rows = _rows(org, namespace, [(*identity, k) for k in group])
     # The group's keys in parts whose keys, ids and record ids each fit one form field;
@@ -624,6 +652,8 @@ async def _purge_group(
 
     async def deletes(uncertain: Uncertain) -> None:
         nonlocal parts, sends
+        if held_at is not None:
+            await _unmoved(identities, held_at)
         # A write since the prune, which the fence now holds back, may add a name.
         names.update(await _names_held(org, namespace, identity, parts, ids))
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
@@ -660,6 +690,9 @@ async def _purge_group(
         uncertain(False)
 
     await _projections_landed(org, namespace)
+    if held_at is not None:
+        # Before the prune too: a group whose heads moved keeps the names they hold.
+        await _unmoved(identities, held_at)
     names = await _names_held(org, namespace, identity, parts, ids)
     await _prune_names(org, namespace, names, read)
     if not await _fenced(org, namespace, rows, deletes, waiting="the group"):
@@ -681,6 +714,55 @@ async def _purge_group(
         )
         return []
     return await _clean(org, namespace, identity, parts, ids, identities, schemas=schemas)
+
+
+async def _held_ids(
+    org: str,
+    namespace: str,
+    identity: store.Identity,
+    group: list[str],
+    heads: Mapping[IdentityKey, MemoryRow],
+    *,
+    derived: bool,
+    schemas: tuple[str, ...] | None,
+) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Every memory id each key of `group` ever held, its newest row's (`heads`)
+    included, and every record id it holds: under the Postgres authority a promoted
+    head's id and a record whose send is pending too."""
+    ids = await store.incarnations(org, namespace, group, identity=identity)
+    for ident, row in heads.items():
+        ids.setdefault(store.key_of(ident), set()).add(str(row.memory_id))
+    if pg.enabled() and identity == store.SHARED:
+        # A promoted row's head has its own id, which no memory row holds.
+        for key, head in (await pg_shared.promoted_heads(org, namespace, group)).items():
+            ids.setdefault(key, set()).add(head.memory_id)
+    records = await store.record_ids(org, namespace, group, identity=identity, derived=derived)
+    if pg.enabled():
+        # A record whose send is pending is in no ClickHouse table yet.
+        pending = await pg_records.record_ids_of(
+            org, namespace, group, writer=identity, schemas=schemas
+        )
+        for key, held in pending.items():
+            records.setdefault(key, set()).update(held)
+    return ids, records
+
+
+async def _unmoved(identities: Sequence[IdentityKey], held_at: Mapping[str, int]) -> None:
+    """HeadsMoved naming the keys of `identities` whose head stands at another version
+    than `held_at` names; a key with no head left passes, its rows going already. Read
+    before the names' prune, and again inside the fence, which holds the keys' writes
+    back, so no write lands between that read and the deletes."""
+    with decision_reads():
+        heads = await memory_rows_by_identity_keys(
+            identities, sequential=True, include_tombstoned=True
+        )
+    moved = [
+        store.key_of(ident)
+        for ident, row in heads.items()
+        if int(row.version) != held_at.get(store.key_of(ident))
+    ]
+    if moved:
+        raise HeadsMoved(sorted(moved))
 
 
 async def _downgrade_and_announce(

@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -1159,6 +1160,12 @@ def _move_id(target: Side, source: Side) -> str:
 
 
 def _print_plan(source: Side, target: Side, steps: Steps, args: argparse.Namespace) -> None:
+    if target.shape == POSTGRES and not args.allow_live:
+        print(
+            "  For SQL views, ClickHouse must reach Postgres. If Loom uses a port published "
+            "on localhost and ClickHouse runs in Docker, set LOOM_SQL_SURFACE_PG_HOST to "
+            "the Postgres host:port on their shared network before --apply."
+        )
     n = 1
     print("  steps:")
     if not args.allow_live:
@@ -1251,6 +1258,11 @@ def _print_next(source: Side, target: Side, steps: Steps) -> None:
     if target.shape == POSTGRES:
         print("  LOOM_STORAGE_AUTHORITY=postgres")
         print(f"  LOOM_PG_DSN={_masked_dsn(target.pg_dsn)}")
+        if host := settings.sql_surface_pg_host:
+            # An operator may have pasted a URL containing credentials.
+            if not re.fullmatch(r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?", host):
+                host = "<the Postgres host:port reachable from ClickHouse>"
+            print(f"  LOOM_SQL_SURFACE_PG_HOST={host}")
         print(
             "  LOOM_PG_DURABILITY=local, unless the target Postgres runs a synchronous "
             "standby (the default, synchronous, refuses to start without one)"

@@ -6,7 +6,7 @@ into WHERE clauses + bound params.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 from server.core import bm25, label_scope
 from server.core.label_scope import LabelScope
@@ -158,20 +158,38 @@ def label_of(q: SearchQuery) -> LabelScope:
     return label_scope.every_row(q.namespace)
 
 
-def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
-    """`q`'s namespace condition over a table of memory rows (`alias.` on each column; ""
-    for none), its values bound in `params` (`label_scope.namespaces_sql`). It decides which
-    rows a read serves, so it goes where versions are resolved: a FINAL read's WHERE, or the
-    WHERE beside the fact leg's head test; never a PREWHERE, which the head set also takes."""
-    return label_scope.namespaces_sql(label_of(q), params, alias=alias)
+# The fact leg's table and the chunk leg's: a memory row's search documents, whose own-row
+# terms find the row's writer on the row (`label_scope.OWN_ACTOR_KEYS`).
+EMBEDDINGS: Final = "loom.memory_embeddings"
+CHUNKS: Final = "loom.memory_chunks"
+
+
+def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e", *, table: str) -> str:
+    """`q`'s namespace condition over `table`, a table of memory rows (`alias.` on each
+    column; "" for none), its values bound in `params` (`label_scope.namespaces_sql`): on a
+    table that names a row's writer, or whose rows are a memory row's documents, the
+    reader's own per-item rows are let in as `q`'s request serves them; `table` "" lets in
+    none of them. It decides which rows a read serves, so it goes where versions are
+    resolved: a FINAL read's WHERE, or the WHERE beside the fact leg's head test; never a
+    PREWHERE, which the head set also takes."""
+    return label_scope.namespaces_sql(label_of(q), params, alias=alias, table=table)
+
+
+def fact_table(q: SearchQuery) -> str:
+    """The table the fact leg's namespace condition lets the reader's own per-item rows in
+    through (`names_sql`): the embeddings, or none for a search at another time, whose
+    as-of set and other statements serve none of them (`store.past_time_search`), so its
+    vector leg ranks none either."""
+    return "" if q.as_of_set is not None else EMBEDDINGS
 
 
 def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
     """`q`'s namespace names alone (`label_scope.key_sql`), the same for every version of a
     row: the pruning term of a PREWHERE, and the term of a read that serves no row of its
     own, which leaves the rows to `names_sql`: a key set (the parent keys a date join reads,
-    key match's pre-check) or an idf count."""
-    return label_scope.key_sql(label_of(q), params, alias=alias)
+    key match's pre-check) or an idf count. A shadow the reader reads its own rows of is
+    among the names, as `names_sql` lets them in."""
+    return label_scope.key_sql(label_of(q), params, alias=alias, table=fact_table(q))
 
 
 def identity_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
@@ -179,21 +197,35 @@ def identity_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") ->
     column; "" for none), binding `user_id`, `session_id` and `session_ids`. They test
     columns of a row's identity, the same for every version of it, so the fact leg's head
     set takes them too (`fact_sql.head_test_sql`)."""
+    return user_session_bounds(q.user_id, q.session_id, q.session_ids, params, alias)
+
+
+def user_session_bounds(
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
+    params: dict[str, Any],
+    alias: str = "e",
+) -> list[str]:
+    """The user and session conditions of a read over a table of memory rows (`alias.` on
+    each column; "" for none), their values bound in `params` as `user_id`, `session_id`
+    and `session_ids`. None names every user or every session, and an empty
+    `session_ids` every session."""
     col = f"{alias}." if alias else ""
     bounds: list[str] = []
-    if q.user_id is not None:
+    if user_id is not None:
         bounds.append(f"{col}user_id = {{user_id:String}}")
-        params["user_id"] = q.user_id
+        params["user_id"] = user_id
     # Read scope. `session_id` sits in the sort key of memory_embeddings next to user_id,
     # so both predicates prune parts before the distance sort: the cheapest place to bound
     # how far one read can reach.
-    if q.session_id is not None:
+    if session_id is not None:
         bounds.append(f"{col}session_id = {{session_id:String}}")
-        params["session_id"] = q.session_id
-    if q.session_ids:
+        params["session_id"] = session_id
+    if session_ids:
         # The caller's session set; same sort-key prune.
         bounds.append(f"{col}session_id IN {{session_ids:Array(String)}}")
-        params["session_ids"] = [str(s) for s in q.session_ids]
+        params["session_ids"] = [str(s) for s in session_ids]
     return bounds
 
 
@@ -268,7 +300,8 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     vector = (_MODEL_TEST, "e.embedding_dim > 0") if ranked else ()
     # `ns` stays bound for the tables the legs read beside the rows (categories, digests).
     params: dict[str, Any] = {"org": q.org, "ns": q.namespace, "scope": q.scope}
-    identity = ["e.org = {org:String}", names_sql(q, params), "e.scope = {scope:String}"]
+    names = names_sql(q, params, table=fact_table(q))
+    identity = ["e.org = {org:String}", names, "e.scope = {scope:String}"]
     if ranked:
         params.update(model=q.embedding_model, q=q.query_vec, top_k=int(q.top_k))
     if q.as_of_set is not None:

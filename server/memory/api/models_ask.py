@@ -168,10 +168,14 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # None = the server setting (LOOM_MEMORY_ASK_PRECEDENTS, default off);
     # False forces a fresh synthesis (benches), True opts in for this call.
     precedents: bool | None = None
-    # Exact-prompt LLM response cache: every synthesis-path
-    # call is read from loom.llm_response_cache by the sha256 of its full
-    # prompt before the provider is called. The evidence is in the key, so a
-    # changed memory misses by construction. None = the deployment default
+    # Exact-prompt LLM response cache for the synthesis-path calls, except a
+    # call whose prompt holds a raw session turn, a source passage (`bodies:
+    # "source"`), `recent_messages` or a run's notes, and the consistency
+    # judge of an ask that sent one. A cached call is read from
+    # loom.llm_response_cache by the sha256 of its full prompt before the
+    # provider is called; the evidence is in the key, so a changed memory
+    # misses by construction. A raw session turn here is one that joined the
+    # pool as a hit or is read beside the window. None = the deployment default
     # (LOOM_MEMORY_ASK_LLM_CACHE_DEFAULT, scoped by
     # LOOM_MEMORY_ASK_LLM_CACHE_NAMESPACES); False forces provider calls (a
     # bench measuring synthesis itself), True opts in for this call.
@@ -370,17 +374,21 @@ class MemoryAskOutput(AudienceEcho):
     # The routing rule that chose `route_tier` ("single_tier" when the cascade
     # is off); empty when nothing was synthesized.
     route_reason: str = ""
-    # How many of this ask's LLM calls the exact-prompt
-    # response cache served (no provider call, nothing spent) and how many
-    # went to the provider. Both 0 when the cache was off or nothing synthesized.
+    # How many of this ask's LLM calls the exact-prompt response cache served (no
+    # provider call, nothing spent); a call kept out of the cache goes to the
+    # provider and counts as neither a hit nor a miss. Both counts are 0 when the
+    # cache was off, nothing synthesized or every call was kept out of the cache.
     llm_cache_hits: int = 0
-    # LLM calls this ask sent to the provider past the response cache.
+    # LLM calls of this ask that read the response cache, found no row and went
+    # to the provider; a call kept out of the cache is not counted.
     llm_cache_misses: int = 0
-    # Whether the cache wrapped this ask at all — the request
-    # pin, the traffic class's policy or the deployment default, whichever
-    # applied — and the dollars the hits did not spend at the price table
-    # (the stored token counts of the served rows). `llm_cache=False` with
-    # zero counts is "consulted nothing"; True with zero hits is a fill.
+    # Whether the cache wrapped this ask at all — the request pin, the traffic
+    # class's policy or the deployment default, whichever applied — and the
+    # dollars the hits did not spend at the price table (the stored token counts
+    # of the served rows). `llm_cache=False` with zero counts is "consulted
+    # nothing"; True with zero hits and a miss count is a fill; True with both
+    # counts zero is an ask that made no model call or whose calls were all kept
+    # out of the cache.
     llm_cache: bool = False
     # Dollars the cache hits did not spend, at the price table.
     llm_cache_saved_usd: float = 0.0
@@ -498,7 +506,8 @@ class MemoryAskOutput(AudienceEcho):
     deep_reason: str = ""
     # The memory keys whose source turns the raw read opened.
     deep_keys: list[str] = Field(default_factory=list)
-    # Characters of source text the raw read handed the synthesizer.
+    # Characters of the source-turn block the raw read handed the synthesizer: each turn's
+    # text with its date, keys, role and fence markers.
     deep_chars: int = 0
     # Code-plane grounding rows the synthesizer saw.
     code_hits: int = 0

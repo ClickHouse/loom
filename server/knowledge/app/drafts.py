@@ -139,6 +139,10 @@ class Proposal:
     metadata: str  # JSON, keys sorted, as loom.documents stores it
     change_note: str
     expected_draft_sha256: str | None
+    # The class the draft row stores: the one the write would store over the document
+    # the draft is held over (`writes._stored_class`), so a draft that holds a live
+    # document's text holds no weaker class than that document.
+    source_class: str
     replaces: tuple[str, ...] | None = None  # as sent; None when not sent
     derived_from: str = ""  # JSON as sent; '' when not sent
     # Who wrote the text and how its writer knows it, the class as the write sent it
@@ -493,7 +497,8 @@ async def _dry_run(
     doc = documents_repo.row_of(
         documents_repo.build_document_row(
             prior=prior,
-            **{k: stamp[k] for k in ("agent", "user_id", "session_id", "actor", "source_class")},
+            **{k: stamp[k] for k in ("agent", "user_id", "session_id", "actor")},
+            source_class=p.source_class,
             org=org,
             namespace=namespace,
             source_uri=source_uri,
@@ -560,7 +565,7 @@ def _draft_row(
         content=p.content,
         tags=p.tags,
         metadata=p.metadata,
-        source_class=stamp["source_class"],
+        source_class=p.source_class,
         content_sha256=sha,
         change_note=p.change_note,
         base_revision=live.revision if live.exists else 0,
@@ -1568,15 +1573,19 @@ async def _prepared(
 ) -> tuple[PreparedText | write_outcome.Settled, LinkPlan | None]:
     """The draft text screened, chunked and embedded as its publish writes it, no claim
     taken, or how the write path settled it, with nothing embedded; and the draft's links
-    resolved again (`_links`), which the prepared write carries. The draft stores every
-    value its own write held masked (`screening.draft_text`); a placeholder its text keeps
-    from an earlier revision is found again, so its chunk stays unembedded."""
+    resolved again (`_links`), which the prepared write carries. The width is asked first
+    (`writes.chunk_embedder`), before the screen and the links read the store. The draft
+    stores every value its own write held masked (`screening.draft_text`); a placeholder
+    its text keeps from an earlier revision is found again, so its chunk stays
+    unembedded."""
     from server.knowledge.app import writes
 
+    embedder = await writes.chunk_embedder()
     body, screened = await writes.screened_body(await _body(draft))
     links = await _links(body)
     p = await writes.prepare_text(
         body,
+        embedder=embedder,
         route="knowledge.upsert",
         stamp=_author_stamp(draft),
         links=links,

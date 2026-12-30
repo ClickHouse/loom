@@ -27,7 +27,7 @@ import types
 import unittest.mock
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -108,6 +108,19 @@ def no_blacklisted_values(monkeypatch):
 
 
 @pytest.fixture
+def no_key_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A capture's write finds no stored version of its keys under the target or its
+    derived shadow (`labels.key_pairs`), so each fact goes to the batch path the test
+    fakes."""
+    from server.memory.app import labels
+
+    async def none(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(labels, "key_pairs", none)
+
+
+@pytest.fixture
 def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """An evidence export's caller reads every row its chunks and links name: the reads of
     the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row
@@ -146,6 +159,21 @@ def _no_search_scope_state() -> Iterator[None]:
     yield
     scan_ceiling.reset()
     tenant_slots._VECTOR_SCANS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_tenant_key_or_spent_limit() -> Iterator[None]:
+    """A request that streams its answer sets the tenant key for the rest of its task, which
+    in a synchronous test is the process's own context, and every call a test sends through
+    a transport draws on the process's rate-limit buckets. Each test starts with the key of
+    work outside a request and full buckets."""
+    from server.core import ratelimit, tenant_pool
+
+    tenant_pool.set_key(tenant_pool.OUTSIDE)
+    ratelimit._limiter.reset()
+    yield
+    tenant_pool.set_key(tenant_pool.OUTSIDE)
+    ratelimit._limiter.reset()
 
 
 @pytest.fixture(autouse=True)
@@ -203,6 +231,19 @@ def _no_usage_meter_state() -> Iterator[None]:
     yield
     usage_meter.reset()
     usage_meter._start_loop = start_loop  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_namespace_classification_kept() -> Iterator[None]:
+    """The restricted and closed namespaces a process keeps per org, with when their read
+    began: past `jwt_revocation_max_stale_seconds` every name of the org may be closed, so
+    a snapshot an earlier test left would change what a later one is told, by how long
+    ago it ran. Each test starts and ends with none."""
+    from server.identity.app import namespace_classification
+
+    namespace_classification._reset_for_tests()
+    yield
+    namespace_classification._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -298,6 +339,24 @@ def _vectors_kept_in_chunks() -> Iterator[None]:
     chunk_writes.vectors_dropped = kept  # type: ignore[assignment]
     yield
     chunk_writes.vectors_dropped = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _shadow_chunks_not_copied() -> Iterator[None]:
+    """A chunk write of a derived shadow asks whether every replica of every deployment
+    runs the build that copies a shadow's chunks (`chunk_writes.shadow_copied`), reading
+    the heartbeats: a unit test has none, so here the answer is no, with no read. A test
+    of a shadow's copy rows replaces `chunk_writes.shadow_copied`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import chunk_writes
+
+    async def closed() -> bool:
+        return False
+
+    real = chunk_writes.shadow_copied
+    chunk_writes.shadow_copied = closed  # type: ignore[assignment]
+    yield
+    chunk_writes.shadow_copied = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -404,6 +463,24 @@ def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...
     yield real
     for name, gate in zip(names, real, strict=True):
         setattr(decision_gates, name, gate)
+
+
+@pytest.fixture(autouse=True)
+def _acknowledgements_not_kept() -> Iterator[Callable[[], Awaitable[bool]]]:
+    """Acknowledgements read as not kept yet, with no fleet read, which refuses while it
+    cannot be read: an add or an assignment is stored due and a grant is neither checked
+    nor stamped. A test of the rule sets it with `monkeypatch.setattr(collection_wide_ack,
+    "keeping", ...)`. Yields the real `keeping`, for the test of the gate itself. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import collection_wide_ack
+
+    async def not_kept() -> bool:
+        return False
+
+    real = collection_wide_ack.keeping
+    collection_wide_ack.keeping = not_kept  # type: ignore[assignment]
+    yield real
+    collection_wide_ack.keeping = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1038,7 +1115,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         "holds_versions",
     )
     before = {name: getattr(legal_holds, name) for name in names}
-    waiting_before = document_removals.deferred_uris
+    waiting_before = document_removals.deferred_uris, document_removals.waiting_on_hold
     erasure_before = (
         steps_held.scope_holders,
         steps_held.covered_heads,
@@ -1074,6 +1151,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.still_held_wait_addresses = _none  # type: ignore[assignment]
         legal_holds.holds_versions = _no_counts  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
+        document_removals.waiting_on_hold = _empty_set  # type: ignore[assignment]
         steps_held.scope_holders = _no_holders  # type: ignore[assignment]
         steps_held.covered_heads = _none  # type: ignore[assignment]
         hold_waits.hold_counts = _none  # type: ignore[assignment]
@@ -1081,7 +1159,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     for name, read in before.items():
         setattr(legal_holds, name, read)
-    document_removals.deferred_uris = waiting_before
+    document_removals.deferred_uris, document_removals.waiting_on_hold = waiting_before
     (
         steps_held.scope_holders,
         steps_held.covered_heads,
@@ -1196,6 +1274,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "delete_namespaces": _none,
             "source_link_hosts": _no_rows,
             "read_mail": _no_map,
+            "read_ack_fields": _no_map,
         },
         unread: {
             "insert": _none,
@@ -1959,7 +2038,7 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
     one row it needs, here an empty registry that is not required, as a cell has before
     anything writes `loom.orgs`; with no router, the deployment's own directory suspends
     no org. The registry's own tests set its state themselves."""
-    from server.core import cell, org_registry
+    from server.core import cell, org_move, org_registry
 
     async def _no_row(org: str) -> org_registry.RegistryAnswer:
         return org_registry.RegistryAnswer(None, required=False)
@@ -1968,6 +2047,7 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
         return {}
 
     org_registry._reset_for_tests()
+    org_move._reset_for_tests()
     # The directory copy's first read is due on any clock: a manual clock a test installs
     # as `time.monotonic` reads lower than the process clock did here.
     org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=-math.inf)
@@ -2256,6 +2336,19 @@ def _no_extractor_ontology_read(request: pytest.FixtureRequest) -> Iterator[None
     entity_extractor._snapshot = read  # type: ignore[assignment]
 
 
+@pytest.fixture
+def public_grants_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org's public grants on (`org.set_public_grants`), for a test of what a grant to
+    `public` serves or how one is made. A fake answers the switch's read with no row, or
+    refuses it, and either is off."""
+    from server.core import public_grants
+
+    async def _on(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(public_grants, "_enabled", _on)
+
+
 @pytest.fixture(autouse=True)
 def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """The namespace gate caps a token's claim at the grant its subject holds
@@ -2342,6 +2435,20 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _mirror_readiness_green() -> Iterator[None]:
+    """Mirror readiness reads the census, the fleet and the label migrations, which unit
+    fakes do not hold: each test starts with readiness kept green, so the mirrored sources
+    switch alone decides what it serves. `test_mirror_readiness` starts from none kept.
+    (Set by hand, not through `monkeypatch`, as the fixtures above.)"""
+    from server.knowledge.app import mirror_readiness
+
+    kept = mirror_readiness._kept
+    mirror_readiness._kept = (math.inf, True)
+    yield
+    mirror_readiness._kept = kept
+
+
+@pytest.fixture(autouse=True)
 def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """Platform authority covers a check at writer or above (an org admin's at viewer
     too) only where the repository registry holds no active row for the namespace that
@@ -2370,15 +2477,17 @@ def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_assigned_sources(request: pytest.FixtureRequest) -> Iterator[None]:
     """A statement that reads documents or chunks first reads its namespaces' assigned
     sources, their stamps and the switches still retiring copies there
-    (`copy_freshness.stamps`), and the cards of its native sources set to withhold
-    (`copy_freshness._native`), which a process keeps. Unit fakes answer statements by
-    shape, so the stamps read answers no source unless a test is marked `copy_stamps`,
-    the card read answers no card unless a test is marked `withhold_cards`, and no test
-    sees what another kept."""
+    (`copy_freshness.stamps`), and the cards of its native sources set to withhold and
+    its native sources due an acknowledgement (`copy_freshness._native`), which a process
+    keeps. Unit fakes answer statements by shape, so the stamps read answers no source
+    unless a test is marked `copy_stamps`, the card read answers no card unless a test is
+    marked `withhold_cards`, the due read answers none unless a test is marked `ack_due`,
+    and no test sees what another kept."""
     from server.knowledge.app import copy_freshness
 
     before = copy_freshness.store.assigned_in, copy_freshness.retirements.switched_in
     cards = copy_freshness.catalog_store.withholding_cards
+    due = copy_freshness.store.ack_due_in
     if not request.node.get_closest_marker("copy_stamps"):
 
         async def _none(org: str, namespaces: list[str], **_k: object) -> list[object]:
@@ -2395,11 +2504,18 @@ def _no_assigned_sources(request: pytest.FixtureRequest) -> Iterator[None]:
             return []
 
         copy_freshness.catalog_store.withholding_cards = _no_cards  # type: ignore[assignment]
+    if not request.node.get_closest_marker("ack_due"):
+
+        async def _none_due(org: str, namespaces: list[str], **_k: object) -> list[object]:
+            return []
+
+        copy_freshness.store.ack_due_in = _none_due  # type: ignore[assignment]
     copy_freshness.reset()
     yield
     copy_freshness.reset()
     copy_freshness.store.assigned_in, copy_freshness.retirements.switched_in = before
     copy_freshness.catalog_store.withholding_cards = cards
+    copy_freshness.store.ack_due_in = due
 
 
 @pytest.fixture(autouse=True)
@@ -2893,24 +3009,21 @@ def _auth_context_left_as_found() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _request_repo_left_as_found() -> Iterator[None]:
-    """Start every test with no request repository, client, lineage or branch, and put
-    back what was there: a sync test that publishes one writes the main thread's context,
-    and every later test's search, context.pack and for_file would then leave out what
-    that repository's instruction file carries, or serve another line's scoped rows."""
+    """Set every ContextVar of `request_repo` (found by type, so a new one too) to its
+    default before each test and put back what it held after: a sync test or fixture that
+    publishes a request header writes the main thread's context, which every later test on
+    the worker reads."""
     from server.memory.domain import request_repo
 
+    empty = Context()  # a ContextVar reads its default here
     tokens = [
-        (var, var.set(""))
-        for var in (
-            request_repo._REQUEST_REPO,
-            request_repo._REQUEST_CLIENT,
-            request_repo._REQUEST_LINEAGE,
-            request_repo._REQUEST_BRANCH,
-        )
+        var.set(empty.run(var.get))
+        for var in vars(request_repo).values()
+        if isinstance(var, ContextVar)
     ]
     yield
-    for var, token in reversed(tokens):
-        var.reset(token)
+    for token in reversed(tokens):
+        token.var.reset(token)
 
 
 @pytest.fixture(autouse=True)

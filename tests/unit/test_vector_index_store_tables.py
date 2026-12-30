@@ -78,7 +78,7 @@ def _rendered(table: str) -> list[str]:
 @pytest.mark.parametrize("table", TABLES)
 def test_each_statement_of_a_graph_table_names_that_table_alone(table: str) -> None:
     rendered = _rendered(table)
-    assert len(rendered) == len(set(rendered)) == 5 + 4 + 3 + 6 + 1
+    assert len(rendered) == len(set(rendered)) == 7 + 4 + 3 + 6 + 1
     assert repo.WALK_READS.of(table).table == repo.WALK_READS.of(table, 30).table == table
     for sql in rendered:
         assert set(_GRAPH.findall(sql)) == {table}, sql
@@ -149,9 +149,15 @@ async def test_a_name_that_is_no_graph_table_of_the_index_is_refused_before_any_
 
 
 # Each memory index store, its spec, a key of its own, and two names that are no graph
-# table of its index: another index's graph table and its own staging table.
+# table of its index: another index's graph table and its own staging table. The memory
+# index's store is a scope's (`ScopeStore`).
 _MEMORY_STORES = (
-    (memory_repo, MEMORY_INDEX, ("agent", "a", "-", "-", "k", 1), "loom.chunk_vectors"),
+    (
+        memory_repo.ScopeStore("private"),
+        MEMORY_INDEX,
+        ("private", "a", "-", "-", "k", 1, "value"),
+        "loom.chunk_vectors",
+    ),
     (memory_chunk_repo, MEMORY_CHUNK_INDEX, ("s", 0, "a" * 64, 1), "loom.memory_vectors"),
 )
 

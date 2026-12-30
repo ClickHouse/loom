@@ -7,10 +7,12 @@ row: a namespace that moved (`draining`, `dropped`, or a newer generation) answe
 `moved`, and the reader drops its org's cached entries, reads the directory again and
 retries once; a second `moved` refuses the read (503), never answering empty.
 
-Every statement here reads or writes the shard's database on its warehouse's inserting
-member (`content_directory.client`) through its `ch.ContentShardClient`, which runs it
-with the condition cache off and under sequential consistency: what it reads decides what a
-read may serve.
+Every statement here reads or writes the shard's database through its
+`ch.ContentShardClient`, which runs it with the condition cache off and under sequential
+consistency: what it reads decides what a read may serve. The `placement` inserts and a
+move's or a restore's target check go to the warehouse's writer service
+(`content_directory.writer_client`), and a read's check to its search service
+(`content_directory.search_client`).
 """
 
 from __future__ import annotations
@@ -26,7 +28,8 @@ from server.core.content_directory import (
     Entry,
     NamespaceNotPlaced,
     ShardRefused,
-    client,
+    search_client,
+    writer_client,
 )
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
@@ -51,6 +54,23 @@ ADMITS = (
     "(SELECT count() FROM placement FINAL WHERE org_id = {org_id:UInt64} "
     "AND ns_id = {ns_id:UInt64} AND state = 'active' AND generation = {generation:UInt64}) = 1"
 )
+# What a head insert's guard refuses with (`head_guard`).
+GUARD_MESSAGE = "content placement guard"
+
+
+def head_guard(entry: Entry, *, erasure: bool = False) -> str:
+    """`ADMITS` as the condition a writer's head insert carries beside its start guard
+    (`ch.insert_guard`), refusing it with `GUARD_MESSAGE` when the namespace's row is not
+    `active` at the writer's generation. An erasure step's `erased` heads are admitted on
+    a move's `draining` source copy too, so the step runs on both copies until the
+    source's drop. Literals: a guarded batch's statement takes no parameters."""
+    states = "('active', 'draining')" if erasure else "('active')"
+    found = (
+        f"(SELECT count() FROM placement FINAL WHERE org_id = {int(entry.org_id)} "
+        f"AND ns_id = {int(entry.ns_id)} AND state IN {states} "
+        f"AND generation = {int(entry.generation)})"
+    )
+    return f"throwIf({found} != 1, '{GUARD_MESSAGE}') = 0"
 
 
 @dataclass(frozen=True)
@@ -111,6 +131,13 @@ async def rows(c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int]) -> 
     return {p.ns_id: p for p in map(_placed, found)}
 
 
+async def every(c: ch.ContentShardClient) -> list[Placed]:
+    """The latest `placement` row of every namespace the shard holds or held: the passes'
+    read of what to work on."""
+    found = await c.query_all(f"SELECT {_COLUMNS} FROM placement FINAL ORDER BY org_id, ns_id")
+    return [_placed(r) for r in found]
+
+
 async def insert(c: ch.ContentShardClient, placed: Iterable[Placed]) -> None:
     await c.insert("placement", [p.as_row() for p in placed])
 
@@ -131,7 +158,7 @@ async def insert_placement(entries: Iterable[Entry]) -> None:
         for shard_id in entry.shard_ids():
             by_shard.setdefault(shard_id, []).append(placed_row(entry))
     for shard_id, placed in by_shard.items():
-        await insert(await client(shard_id), placed)
+        await insert(await writer_client(shard_id), placed)
 
 
 async def place_on_creation(conn: Any, org: str, namespaces: Sequence[str]) -> After | None:
@@ -204,7 +231,9 @@ async def _found(placed: Mapping[str, Entry]) -> dict[str, Placed | None]:
             by_shard.setdefault((shard_id, entry.org_id), []).append(entry)
     found: dict[str, Placed | None] = {name: None for name in placed}
     for (shard_id, org_id), entries in by_shard.items():
-        read = await rows(await client(shard_id), org_id, [e.ns_id for e in entries])
+        ns_ids = [e.ns_id for e in entries]
+        with ch.namespaces_tag(ns_ids):
+            read = await rows(await search_client(shard_id), org_id, ns_ids)
         for e in entries:
             # A namespace spread over shards: its newest row decides.
             row = read.get(e.ns_id)
@@ -267,5 +296,5 @@ async def check_target_shard(shard_id: int, entry: Entry) -> None:
     both restores call it."""
     shard = await content_directory.get_shard(shard_id)
     content_directory.check_shard_for(shard, entry.org)
-    found = await rows(await client(shard_id), entry.org_id, [entry.ns_id])
+    found = await rows(await writer_client(shard_id), entry.org_id, [entry.ns_id])
     check_target(entry, found.get(entry.ns_id))

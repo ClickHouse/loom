@@ -2,22 +2,27 @@
 (`server.memory.store.label_sets_pg`): `labels.record_write` stores the set under the
 target's shadow and each removal entry once, the loader reads the set back, an id past the
 signed range included, and an entry a count cleared is made live again by the next write
-that relies on it. A user erasure (`server/erasure/store/steps_pg.py`) takes the label sets
-that hold a person entry of the user, plain (`user:<p>`) or in a bot's form
-(`user:<p>/<bot>`), in any case and under any of the user's spellings, with the run reads
-of such an entry; a rerun's count of what was written since finds the same sets, the
-census counts none of them left, and the sets of another person or of namespaces alone
-stay. Whether an org holds any set, removed ones included, is read from the same table and
-from the org's generation of sets, which outlives the sets a user erasure takes.
-The first boot's copies (`label_state_boot`) store each set ClickHouse holds as it
-is, whatever its entry count, and each removal entry, a cleared one with its estimate; a
-second copy keeps each row already stored. Runs in a database of its own; needs
-LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label state a write reads."""
+that relies on it. A citation's read by id finds the live sets of its ids with their item
+sets, unsigned, and its read of the cited heads finds each live labelled head of a cited
+key once, within its bound of rows. The kept count finds the live sets that hold a
+person's kept entry and counts the live heads stored under them. A user erasure
+(`server/erasure/store/steps_pg.py`) takes the label sets that hold a person entry of the
+user, plain (`user:<p>`) or in a bot's form (`user:<p>/<bot>`), in any case and under any
+of the user's spellings, with the run reads of such an entry; a rerun's count of what was
+written since finds the same sets, the census counts none of them left, and the sets of
+another person or of namespaces alone stay. Whether an org holds any set, removed ones
+included, is read from the same table and from the org's generation of sets, which
+outlives the sets a user erasure takes. The first boot's copies (`label_state_boot`) store
+each set ClickHouse holds as it is, whatever its entry count, and each removal entry, a
+cleared one with its estimate; a second copy keeps each row already stored. Runs in a
+database of its own; needs LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label state a
+write reads."""
 
 from __future__ import annotations
 
 import contextlib
 import json
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -30,9 +35,10 @@ from server.auth.namespace_labels import ShadowSet
 from server.core import boot_copies, grant_cache, label_scope, mode_steps, pg, set_ids
 from server.erasure.domain.scopes import unfinished
 from server.erasure.store import steps_pg
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import label_state_boot, labels, run_reads
 from server.memory.domain.labels import Claims, LabelSet, principal_of
-from server.memory.store import label_sets_pg, run_reads_pg
+from server.memory.store import declassify, label_sets_pg, pg_memory, reads, run_reads_pg
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._pg_database import own_database
@@ -113,6 +119,113 @@ async def test_a_labelled_write_stores_its_set_and_removal_once(
         assert loaded["c~derived"].sets == (ShadowSet(label.label_set_id, ("r1#0", "r2#0")),)
 
 
+async def test_the_live_label_sets_of_ids_read_back_unsigned_with_their_item_sets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read by id of a citation's sets (`namespace_labels.live_sets_by_id`): each live
+    set of an asked id in the shadow reads back with its entries, its item set and its item
+    count, ids past the signed range unsigned; a removed set, another shadow's, another
+    org's and an id no set holds do not."""
+    big = 2**63 + 5
+    async with _own_postgres(monkeypatch) as admin:
+        org, other = unique_org("label-pg"), unique_org("label-pg")
+        stored = [
+            (org, "c~derived", 7, ["r1#0"], big, 3, False),
+            (org, "c~derived", big, ["r2#0"], 0, 0, False),
+            (org, "c~derived", 8, ["r3#0"], 0, 0, True),
+            (org, "d~derived", 9, ["r1#0"], 0, 0, False),
+            (other, "c~derived", 10, ["r1#0"], 0, 0, False),
+        ]
+        await admin.executemany(
+            "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces,"
+            " item_set_id, item_count, removed) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            [
+                (o, ns, set_ids.pg_int64(i), entries, set_ids.pg_int64(items), count, removed)
+                for o, ns, i, entries, items, count, removed in stored
+            ],
+        )
+        found = await namespace_labels.live_sets_by_id(org, "c~derived", [big, 11, 10, 9, 8, 7])
+        assert found == (ShadowSet(7, ("r1#0",), big, 3), ShadowSet(big, ("r2#0",)))
+
+
+async def test_the_cited_heads_read_back_once_each_with_their_label_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of a citation's heads (`reads.label_rows_by_keys` from
+    `pg_memory.cited_label_rows`): each live head of a cited key in the shadow that carries a
+    label set reads back with its version, its set id unsigned past the signed range and its
+    entries as lists, under any identity, and heads of two identities with the same columns
+    read back once. A tombstoned head, a head of no label set, another shadow's, another
+    org's and an uncited key's do not. One head past the bound raises; the bound itself
+    reads every head."""
+    big = 2**64 - 1
+    now = datetime.now(UTC).isoformat(sep=" ")
+    async with _own_postgres(monkeypatch):
+        org, other = unique_org("label-pg"), unique_org("label-pg")
+
+        def head(label_set_id: int, *entries: str, removed: str = "", gone: bool = False) -> Any:
+            return {
+                "label_set_id": label_set_id,
+                "input_namespaces": list(entries),
+                "reach_removed": [removed] if removed else [],
+                "tombstoned_at": now if gone else None,
+            }
+
+        stored = [
+            (org, "c~derived", "a", "k", 3, head(big, "r1#0", removed="x#0:everyone")),
+            (org, "c~derived", "b", "k", 3, head(big, "r1#0", removed="x#0:everyone")),
+            (org, "c~derived", "c", "k", 2, head(7, "r2#0")),
+            (org, "c~derived", "a", "gone", 4, head(7, "r2#0", gone=True)),
+            (org, "c~derived", "a", "plain", 1, head(0)),
+            (org, "c~derived", "a", "uncited", 1, head(7, "r2#0")),
+            (org, "d~derived", "a", "k", 1, head(7, "r2#0")),
+            (other, "c~derived", "a", "k", 1, head(7, "r2#0")),
+        ]
+        for o, ns, agent, key, version, row in stored:
+            await pg.execute(
+                "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id,"
+                " memory_key, memory_id, version, seq, content_sha256, row)"
+                " VALUES ($1, $2, $3, '-', '-', $4, $5, $6, 1, '', $7)",
+                o,
+                ns,
+                agent,
+                key,
+                uuid.uuid4(),
+                version,
+                row,
+            )
+
+        async def cited() -> list[dict[str, Any]]:
+            keys = ["k", "gone", "plain"]
+            found = await reads.label_rows_by_keys(org, "c~derived", keys, scope=WHOLE_NAMESPACE)
+            return sorted(found, key=lambda r: r["version"])
+
+        expected = [
+            {
+                "namespace": "c~derived",
+                "memory_key": "k",
+                "version": 2,
+                "label_set_id": 7,
+                "input_namespaces": ["r2#0"],
+                "reach_removed": [],
+            },
+            {
+                "namespace": "c~derived",
+                "memory_key": "k",
+                "version": 3,
+                "label_set_id": big,
+                "input_namespaces": ["r1#0"],
+                "reach_removed": ["x#0:everyone"],
+            },
+        ]
+        assert await cited() == expected
+        monkeypatch.setattr(reads, "_CITED_ROWS_MAX", 2)
+        assert await cited() == expected
+        monkeypatch.setattr(reads, "_CITED_ROWS_MAX", 1)
+        with pytest.raises(RuntimeError, match="more than 1 heads"):
+            await cited()
+
+
 async def test_an_org_holds_a_label_set_once_a_labelled_write_stored_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -146,6 +259,102 @@ async def test_a_set_id_past_the_signed_range_reads_back_unsigned(
         assert stored < 0 and set_ids.u64(stored) == label.label_set_id
         loaded = await namespace_labels.shadow_sets(org, ["c~derived"])
         assert loaded["c~derived"].sets == (ShadowSet(label.label_set_id, entries),)
+
+
+async def _kept_head(
+    admin: Any,
+    org: str,
+    shadow: str,
+    key: str,
+    label_set_id: int,
+    *,
+    gone: bool,
+    removed: list[str] | None = None,
+    status: str = "active",
+) -> None:
+    """A head of `shadow` stored under `label_set_id` at `status`, tombstoned when `gone`,
+    carrying the removal entries `removed`."""
+    memory_id = uuid.uuid4()
+    row = {
+        "org": org,
+        "namespace": shadow,
+        "agent": "a",
+        "user_id": "p1",
+        "session_id": "-",
+        "memory_key": key,
+        "memory_id": memory_id,
+        "value": "v",
+        "version": 1,
+        "label_set_id": label_set_id,
+        "reach_removed": removed or [],
+        "content_sha256": "c" * 64,
+        "tombstoned_at": datetime(2026, 1, 2, tzinfo=UTC) if gone else None,
+        "status": status,
+    }
+    await admin.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "VALUES ($1, $2, 'a', 'p1', '-', $3, $4, 1, 1, $5, $6::jsonb)",
+        org,
+        shadow,
+        key,
+        memory_id,
+        row["content_sha256"],
+        json.dumps(pg_memory.sparse_row(pg_memory.encode_row(row))),
+    )
+
+
+async def test_the_kept_count_finds_the_persons_sets_and_counts_their_live_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The kept count's statements under the Postgres authority: a live set of any shadow
+    whose entries hold the person's kept entry, its id past the signed range read back
+    unsigned (`namespace_labels.kept_sets`), and the live heads under those sets, counted
+    per shadow and stopping at the cap (`reads.set_row_counts`). A removed set, another
+    person's, a tombstoned head, a superseded, duplicate or proposed one, a head under
+    another set and one that carries a removal entry the request does not hold count none."""
+    mine, theirs = label_scope.kept_entry("p1"), label_scope.kept_entry("p2")
+    big = 2**63 + 5
+    async with _authority(monkeypatch) as admin:
+        org = unique_org("label-pg")
+        for shadow, set_id, entries in (
+            ("c~derived", 11, ["r1#0", mine]),
+            ("d~derived", big, [mine]),
+            ("d~derived", 12, [theirs]),
+            ("d~derived", 13, [mine]),
+        ):
+            await label_sets_pg.insert_set(org, shadow, set_id, entries, actor="sa:x")
+        await admin.execute(
+            "UPDATE loom.label_sets SET removed = true WHERE org = $1 AND label_set_id = 13", org
+        )
+        assert await namespace_labels.kept_sets(org, "p1") == {
+            "c~derived": frozenset({11}),
+            "d~derived": frozenset({big}),
+        }
+
+        for shadow, key, set_id, gone in (
+            ("c~derived", "k1", 11, False),
+            ("c~derived", "k2", 11, False),
+            ("c~derived", "k3", 11, True),
+            ("c~derived", "k4", 12, False),
+            ("d~derived", "k5", big, False),
+            ("d~derived", "k6", 11, False),
+        ):
+            await _kept_head(admin, org, shadow, key, set_id, gone=gone)
+        for key, status in (("k8", "superseded"), ("k9", "duplicate"), ("k10", "proposed")):
+            await _kept_head(admin, org, "c~derived", key, 11, gone=False, status=status)
+        sets = {"c~derived": {11}, "d~derived": {big}}
+        every = label_scope.LabelScope(targets=("c", "d"))
+
+        async def count(label: label_scope.LabelScope, cap: int = 100) -> dict[str, int]:
+            return await reads.set_row_counts(org, sets, label=label, cap=cap)
+
+        assert await count(every) == {"c~derived": 2, "d~derived": 1}
+        assert sum((await count(every, cap=2)).values()) == 2
+        lapsed = label_scope.LabelScope(targets=("c", "d"), unheld={"c": ("r1#0:everyone",)})
+        await _kept_head(admin, org, "c~derived", "k7", 11, gone=False, removed=["r1#0:everyone"])
+        assert await count(every) == {"c~derived": 3, "d~derived": 1}
+        assert await count(lapsed) == {"c~derived": 2, "d~derived": 1}
 
 
 async def test_an_entry_a_count_cleared_is_live_again_after_the_next_write(
@@ -291,9 +500,12 @@ ITEM_ROWS = [
 
 
 class _ItemSets:
-    """The ClickHouse read of the item sets a page's label sets carry, from ITEM_ROWS."""
+    """The ClickHouse reads of a boot copy: the item sets a page's label sets carry, from
+    ITEM_ROWS, and the ones the disclosures name, none here."""
 
     async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        if sql == declassify._DISCLOSED_SETS_SQL:
+            return []
         return [r for r in ITEM_ROWS if (r["org"], r["item_set_id"]) in params["sets"]]
 
 

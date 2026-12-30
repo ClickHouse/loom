@@ -40,6 +40,7 @@ import pydantic
 import yaml
 
 from server.auth import authz, machines, reach
+from server.auth.context import caller_in
 from server.code.app.repo_scope import Repository
 from server.core import yaml_shape
 from server.core.ch import get_client, query_step_tag, sequential_reads
@@ -152,7 +153,7 @@ _TEXT: Final = {
     "prune_create_only": (
         "Not applied: prune retires terms and create_only never changes one; send one of them."
     ),
-    "scope_mismatch": "This file was exported from {org}/{namespace}.",
+    "scope_mismatch": "This file was exported from {scope}.",
     "first_types": (
         "{namespace} has no entity types yet: after this, extraction types entities and steers "
         "verbs, within a minute."
@@ -176,6 +177,11 @@ _TEXT: Final = {
     "relation_reserved": (
         "Not applied: {name} is a decision relation, which links read whatever {namespace} "
         "stores, so it is never hidden."
+    ),
+    "org_hidden_copy": (
+        "Not applied: {name} is hidden at org {org}, and {namespace}'s copy is the only way "
+        "it applies here; keep {name} in the file with the copy's relation fields, or as "
+        "hide: seed to leave it off. An org admin shows it with org.set_inherited_ontology."
     ),
     "code_refs_max": "Not applied: {name} would hold {n} code refs{hidden}; the limit is {max}.",
     "entries_max_row": (
@@ -980,9 +986,9 @@ async def _plan(
         base = {k: _entry(org, ns, t, ids, base=True) for k, t in read.base.terms.items()}
     mismatch = None
     if read.file.scope is not None and read.file.scope != (org, ns):
-        mismatch = _TEXT["scope_mismatch"].format(
-            org=read.file.scope[0], namespace=read.file.scope[1]
-        )
+        from_org, from_ns = read.file.scope
+        from_scope = f"org {from_org}" if from_ns == ORG_LAYER else f"{from_org}/{from_ns}"
+        mismatch = _TEXT["scope_mismatch"].format(scope=from_scope)
     layers = await onto.base_of(org, rows.own, rows.org, layer=_layer(input))
     opts = Options(
         mode=input.mode,
@@ -1234,24 +1240,32 @@ def _check_seed_move(
     working: PlanView,
 ) -> None:
     """What a set_inherited action refuses of a seed relation's move: a decision relation
-    is never hidden, and a show or a follow must not bring back a spelling another term
-    took meanwhile."""
+    is never hidden, the copy of a relation the org hides is not dropped while the row
+    leaves the relation shown, and a show or a follow must not bring back a spelling
+    another term took meanwhile."""
     kind, name = p.key
     if not onto.seed_name(kind, name):
         return
+    scope = onto.scope_words(input.org, input.namespace)
     was_hidden = stored is not None and is_hidden(str(stored["status"]))
     if is_hidden(str(row["status"])) and not was_hidden and relations.is_reserved(name):
-        scope = onto.scope_words(input.org, input.namespace)
         text = _TEXT["relation_reserved"].format(name=name, namespace=scope)
         raise ValidationError(text, reason="relation_reserved", field="hide")
     before = working.terms.get(kind, name)
+    if before is None:
+        return
     after = term_of(row)
+    if ontology_layers.drops_org_hidden_copy(before, after):
+        # a `follow: seed` row, or a prune that leaves the copy out: as `transition`
+        # refuses the follow
+        text = _TEXT["org_hidden_copy"].format(name=name, org=input.org, namespace=scope)
+        raise ValidationError(text, reason="not_inherited", field="name")
     action = None
-    if before is not None and before.hidden and not after.hidden:
+    if before.hidden and not after.hidden:
         action = "show"
-    elif before is not None and before.copy_of and not after.copy_of:
+    elif before.copy_of and not after.copy_of:
         action = "follow"
-    if action is None or before is None:
+    if action is None:
         return
     moved = NamespaceSetInheritedOntologyInput.model_validate(
         {
@@ -1273,7 +1287,10 @@ def _check_seed_move(
 
 async def _counts(input: OntologyFileInput, rows: Sequence[Planned]) -> dict[str, int] | None:
     """{stored form: stored facts} of the spellings the plan's rows start reading as their
-    relation, one read; None when it fails, noted on the answer."""
+    relation, one read; None when it fails, noted on the answer, and for the org layer,
+    which holds no facts: they are each namespace's."""
+    if input.namespace == ORG_LAYER:
+        return None
     forms = sorted(
         {
             f
@@ -1391,13 +1408,6 @@ async def _last_applied(org: str, namespace: str, source: str | None) -> Applied
     return files[0][0] if files and files[0] else None
 
 
-def _actor() -> str:
-    from server.auth.context import current_auth
-
-    auth = current_auth()
-    return auth.subject if auth is not None and auth.subject else ""
-
-
 # ─── The handlers ──────────────────────────────────────────────────────────────
 
 
@@ -1416,7 +1426,7 @@ async def plan_with_candidates(
     input = _check_input(input)
     read = await _read(input)
     planned, last = await asyncio.gather(
-        _plan(input, read, _actor()),
+        _plan(input, read, caller_in(input.org)),
         _last_applied(input.org, input.namespace, input.source),
     )
     answer = _answer(input, planned, await _counts(input, planned.rows))
@@ -1477,7 +1487,7 @@ async def apply(
     input = _check_input(input)
     # Every row stores `source` and `parent_type`: an older build's write would drop them.
     await machines.require_fleet(get_client(), type_tree.ONTOLOGY_TYPES_MIGRATION)
-    actor = _actor()
+    actor = caller_in(input.org)
     read = await _read(input)
     expect: dict[Key, str] | None = None
     if input.expect is not None:

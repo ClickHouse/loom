@@ -5,8 +5,10 @@ rest V's alone, across two sessions), raw turns through set_from_messages
 (the same session id for both), an entity both rows name, a profile section,
 a session brief, a working-memory block, a procedure, a saved chat message
 (one conversation id for both) and a blacklist pattern. V's rows carry a
-nonce (each fact row its own, all starting with V's). A token minted with
-`read_user_id=U` then drives every op the registry holds:
+nonce (each fact row its own, all starting with V's). Tokens minted with
+`read_user_id` (U's, and for the writes a third user W's) then drive three
+sets of ops: those in `SCOPED_OPS`, those `NARROW_SAFE_OPS` names as a write,
+and every op such a token may not call (`honours_read_scope`):
 
 * an op in `SCOPED_OPS` answers, and no answer carries V's nonce;
 * the same op asked for `user_id="*"` or `user_id=V` is refused (403);
@@ -19,7 +21,7 @@ nonce (each fact row its own, all starting with V's). A token minted with
 * W re-saving V's saved message is refused as another user's turn, W
   unsaving it finds nothing, and V's message stays saved.
 
-Every op is built: an op the walks cannot build a body for fails the test.
+Each op a walk sends is built: one it cannot build a body for fails the test.
 
 A positive control proves U's token finds U's own canary and a
 namespace-scoped token finds V's, so an empty answer cannot pass by accident.
@@ -66,6 +68,7 @@ from server.memory.api.models_change_requests import ChangeRequestDecideInput, S
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemorySetInput
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.api.models_kinds import MemorySetAsideInput
+from server.memory.api.models_publish import MemoryPublishRequestInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
@@ -101,7 +104,7 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # `modes` is a map of data sets, left unset.
     "modes": {list: ["live"]},
     # delegation.admin_consent.set: when the group consent ends, as a time its model
-    # accepts; the walk's token is no org admin, so the role check refuses the call first.
+    # accepts; the walk calls it as an org admin, so the read scope step answers the call.
     "expires_at": {datetime: "2099-01-01T00:00:00+00:00"},
     # knowledge.suites.publish: the gate refuses it before any rule on the document.
     "memory_key_prefixes": {list: []},
@@ -247,14 +250,14 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # knowledge.links.confirm names its finding by a record address, which its model holds
     # to at least 10 characters; the gate refuses it before the finding is read.
     KnowledgeLinksConfirmInput: {"finding": "record:canary/canary/canary"},
-    # compliance.export: a window its model accepts; the walk's token is no org admin, so
-    # the role check refuses it first.
+    # compliance.export: a window its model accepts; the walk calls it as an org admin, so
+    # the read scope step answers it.
     ComplianceExportInput: {
         "since": "2026-01-01T00:00:00+00:00",
         "until": "2099-01-01T00:00:00+00:00",
     },
     # org.register_ontology: its `entity` is an entity type's spec, left unset so its model
-    # accepts the body; the walk's token is no org admin, so the role check refuses it first.
+    # accepts the body; the walk calls it as an org admin, so the read scope step answers it.
     OrgRegisterOntologyInput: {"entity": None},
     # knowledge.source.worker.put: a text put carries its text, the text's hash as 64 hex
     # characters and one of its two types, so its model accepts the body and the gate answers.
@@ -277,8 +280,8 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
             }
         ]
     },
-    # org.set_identity_source names a source by its namespace and name; the walk's token
-    # is no org admin, so the role check refuses it first.
+    # org.set_identity_source names a source by its namespace and name; the walk calls it
+    # as an org admin, so the read scope step answers it.
     OrgSetIdentitySourceInput: {"name": "canary"},
     # assistant.feedback.submit names an answer by a run id of the shape the runtime issues
     # and takes one of its five labels, so its model accepts the body and the answer is the
@@ -290,6 +293,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # written in no run and one namespace, so its model accepts the body and the answer is
     # the gate's.
     GovernanceDeclassifyInput: {"run": "", "drop_namespaces": ["canary"]},
+    # memory.publish_request names its target unless the call is a dry run, which stores
+    # nothing, so its model accepts the body and the answer is the gate's.
+    MemoryPublishRequestInput: {"dry_run": True},
 }
 
 
@@ -326,15 +332,23 @@ def _post(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Resp
         return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=sent, headers=headers))
 
 
-def _mint(org: str, ns: str, *, subject: str = "", **claims: Any) -> str:
-    """A writer and admin token for `ns`, as `subject` (a fresh principal when empty)."""
+def _mint(
+    org: str,
+    ns: str,
+    *,
+    subject: str = "",
+    roles: tuple[str, ...] = ("admin", "writer"),
+    **claims: Any,
+) -> str:
+    """A token of `roles` (a writer and admin's unless named) for `ns`, as `subject` (a
+    fresh principal when empty)."""
     from server.auth.jwt import mint_token
 
     return mint_token(
         subject=subject or f"sa:read-scope-{uuid.uuid4().hex[:6]}",
         org=org,
         namespaces=[ns],
-        roles=["admin", "writer"],
+        roles=list(roles),
         ttl_seconds=900,
         is_service_account=True,
         **claims,
@@ -494,6 +508,13 @@ def tokens(seed: _Seed) -> dict[str, str]:
         "pinned_u": _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=U),
         "pinned_v": _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=V),
         "pinned_w": _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=W),
+        # U's pin on a token that holds an org-level role, for the ops that ask for one.
+        "pinned_org_admin": _mint(
+            seed.org, "*", roles=("org_admin",), read_scope="own_user", read_user_id=U
+        ),
+        "pinned_platform_admin": _mint(
+            seed.org, "*", roles=("platform_admin",), read_scope="own_user", read_user_id=U
+        ),
     }
 
 
@@ -584,8 +605,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         # need be assigned.
         "readers": ["pages"],
         "profile_digests": ["a" * 64],
-        # instance.export: orgs its model accepts; the walk's token is no platform admin, so
-        # the role check refuses it first.
+        # instance.export: orgs its model accepts; the walk calls it as a platform admin, so
+        # the read scope step answers it.
         "orgs": [seed.org],
         # live.query: a stored result's handle, and the delegation ops: a PKCE challenge
         # and a consent id, each of the shape the server issues, so each model accepts
@@ -863,22 +884,44 @@ def test_a_wildcard_or_foreign_user_is_refused(
     assert not answered, f"user_id={other_user!r} was served under a pinned token: {answered}"
 
 
+# What the read scope step answers an op that cannot keep its answer inside the scope.
+_READ_SCOPE_REFUSAL = "cannot keep its answer inside this token's read scope"
+
+
+def _pinned_at_the_ops_role(op: Any, tokens: dict[str, str]) -> str:
+    """U's pinned token for `op`: for an op that asks for an org-level role, one that
+    holds it, so the role check admits the call and the read scope step answers it."""
+    from server.operations.base import Role
+
+    if op.required_role >= Role.PLATFORM_ADMIN:
+        return tokens["pinned_platform_admin"]
+    if op.required_role >= Role.ORG_ADMIN:
+        return tokens["pinned_org_admin"]
+    return tokens["pinned_u"]
+
+
 def test_ops_that_cannot_bound_their_answer_are_refused(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str]
 ) -> None:
     served: dict[str, int] = {}
+    by_another_check: dict[str, str] = {}
     unbuildable: list[str] = []
     for op in _refused_ops():
         body = _payload(op.input_model, seed, "-")
         if body is None:
             unbuildable.append(op.name)
             continue
-        r = _post(control_plane_url, tokens["pinned_u"], op.name, body)
+        r = _post(control_plane_url, _pinned_at_the_ops_role(op, tokens), op.name, body)
         assert seed.nonce_v not in r.text, op.name
         # Only the gate's 403 proves the refusal: a 422 is a body the walk got wrong.
         if r.status_code != 403:
             served[op.name] = r.status_code
+        elif _READ_SCOPE_REFUSAL not in r.text:
+            # The token holds the op's role, on the walk's namespace or on the org, so no
+            # role check stands in for the step.
+            by_another_check[op.name] = r.text[:200]
     assert not served, f"not refused for a token bounded to one user: {served}"
+    assert not by_another_check, f"refused, but not for the read scope: {by_another_check}"
     assert unbuildable == [], unbuildable
 
 
@@ -1290,6 +1333,52 @@ def test_another_users_memory_ids_have_no_status(
     assert r.status_code == 200 and r.json()["rows"] == [], r.text
     r = _post(control_plane_url, tokens["namespace"], "memory.statuses", body)
     assert r.status_code == 200 and len(r.json()["rows"]) == len(seed.memory_ids_v), r.text
+
+
+def test_a_pinned_token_is_listed_no_link_to_a_key_only_another_user_holds(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
+) -> None:
+    """Fails when memory.provenance lists U's pinned token a link from U's key to a key only
+    V holds: the label judge reads every writer's rows, so the link would name V's key with
+    its explanation. The link to the key both users hold stays listed. The links are
+    removed after, so the other cases read the seed as written."""
+    own, theirs, shared = f"canary/{U}/0", f"canary/{V}/0", "canary/shared"
+    ns = {"org": seed.org, "namespace": seed.ns}
+
+    # A narrowed caller's link ends are judged on ClickHouse's copy (`keys_held_in_scope`),
+    # which under the Postgres authority takes U's row of the shared key after its commit.
+    def u_holds_shared() -> bool:
+        held = ch_client.query(
+            """
+            SELECT count() FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}
+              AND user_id = {user:String} AND tombstoned_at IS NULL
+            """,
+            parameters={"org": seed.org, "ns": seed.ns, "key": shared, "user": U},
+        ).result_rows
+        return int(held[0][0]) > 0
+
+    wait_until(u_holds_shared, max_wait=30.0, description="U's shared row to reach ClickHouse")
+
+    def link(other: str, **more: Any) -> None:
+        body = {**ns, "from_key": own, "to_key": other, "relation": "related_to", **more}
+        _write(control_plane_url, tokens["namespace"], "memory.link", body)
+
+    def listed(token: str) -> list[str]:
+        # `_seed_user` writes U's first canary in the first session.
+        body = {**ns, "agent": "a", "user_id": U, "session_id": _SESSIONS[0], "memory_key": own}
+        out = _write(control_plane_url, token, "memory.provenance", body)
+        assert out["found"], out
+        return sorted(link["memory_key"] for link in out["links"])
+
+    for other in (theirs, shared):
+        link(other, explanation=f"{own} rests on {other}")
+    try:
+        assert listed(tokens["namespace"]) == [shared, theirs]
+        assert listed(tokens["pinned_u"]) == [shared]
+    finally:
+        for other in (theirs, shared):
+            link(other, tombstone=True)
 
 
 def test_an_answer_cached_for_v_is_never_served_to_u(

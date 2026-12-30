@@ -36,7 +36,6 @@ from server.core import admission, instances
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import codes_only
-from server.core.document_formats import format_of
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutInput,
@@ -61,10 +60,10 @@ from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
-from server.knowledge.domain.source_fields import BYTES_KEY
+from server.knowledge.domain.source_fields import BYTES_KEY, PARTITION_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object, retention_governed
 from server.knowledge.domain.unfurl import Sections
-from server.knowledge.domain.worker_originals import ObjectKind, kind_of
+from server.knowledge.domain.worker_originals import ObjectKind, kind_of, original_format
 from server.knowledge.store import blobs
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import sources as store
@@ -154,7 +153,7 @@ async def _plan(
     except media.MediaOptionsInvalid as e:
         raise ValidationError(str(e)) from None
     try:
-        fmt = format_of(input.filename, input.media_type)
+        fmt = original_format(input.filename, input.media_type)
     except ValueError:
         raise ValidationError(
             "filename, media_type: a format this server reads", field="filename"
@@ -292,7 +291,12 @@ async def _refresh(
     turn, copy = plan.turn, plan.copy
     src = turn.src
     same = held["title"] == copy.title and turns.same_copy(
-        turn.bound_s, held, copy.revision, copy.access, now
+        turn.bound_s,
+        held,
+        copy.revision,
+        copy.access,
+        now,
+        partition=copy.metadata.get(PARTITION_KEY, ""),
     )
     if same or await turns.keeps_chunks(
         src,
@@ -766,13 +770,13 @@ async def write_discussion(
     op: str = turns.WORKER_PUT,
     unfurl_by: Callable[[], float] | None = None,
 ) -> turns.CopyStatus | Literal["too_large"]:
-    """`item`, a transcript or an issue thread with its turn map, written by `op` as
-    `copy`, the source's copy of the document `item` names: `too_large` past the live text
-    bound, then, after the speaker suppression and the attribution opt-out
-    (`discussion_writes.suppressed_for_write`; a rule that cannot be read answers 503 and
-    the worker sends the document again later), `unchanged` for a version a person
-    erasure's keep-out holds, then as `write_copy` answers, its pages fetched under a put
-    batch's deadline (`unfurl_by`)."""
+    """`item`, a transcript, an issue thread or an email thread's part with its turn map,
+    written by `op` as `copy`, the source's copy of the document `item` names (a part's
+    own id): `too_large` past the live text bound, then, after the speaker suppression
+    and the attribution opt-out (`discussion_writes.suppressed_for_write`; a rule that
+    cannot be read answers 503 and the worker sends the document again later),
+    `unchanged` for a version a person erasure's keep-out holds, then as `write_copy`
+    answers, its pages fetched under a put batch's deadline (`unfurl_by`)."""
     if len(item.text.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
         return "too_large"
     try:

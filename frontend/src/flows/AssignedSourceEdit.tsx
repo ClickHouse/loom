@@ -13,7 +13,16 @@
  * the source's access and bound. Only the people each list names is offered once every
  * replica stores access lists. A switch to everyone widens who reads the copies, so its
  * save confirms it with the hash its review answered, and a review that no longer holds
- * is run again.
+ * is run again. A source every reader of the namespace reads declares whether its
+ * provider restricts items per person: on create, on a switch to everyone, and whenever
+ * an edit changes it; one running a mapped spec declares nothing. When the declaration,
+ * the source's mail or its mapped spec makes that reading need an acknowledgement, the
+ * review shows what the source exposes and who reads it, and the save sends its hash once
+ * the box is ticked.
+ * A switch to the people each list names reviews the kept decisions with a version that
+ * moves or is stated again: their versions only the source's documents support move to
+ * decisions only each document's readers see, and those another source supports stay,
+ * stated again from its words where a document gave them.
  * A changed declared rate alone saves with no review, since it changes no reader of the
  * copies. Loaded on first use, behind `lazy()`.
  */
@@ -32,6 +41,7 @@ import {
   previewAssignment,
   updateKnowledgeSource,
   type AccessLists,
+  type AffectedDecision,
   type AssignmentPreview,
   type SourceAssignment,
 } from "../api/knowledgeSources";
@@ -48,6 +58,8 @@ import {
   actorScope,
   ASSIGN_WORDS,
   burstMax,
+  declaresRights,
+  heldAssignment,
   normalisedName,
   NOTHING_SAVED,
   OWNER_READERS,
@@ -59,12 +71,13 @@ import {
   rpsOf,
   sourceNameProblem,
   type AssignmentDraft,
-  type KnowledgeSourceDetail,
   type KnowledgeSourceRateBudget,
   type PlaceNoun,
+  type SourceExposure,
 } from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/opAbsent";
 import { useStore } from "../lib/state";
+import { AcknowledgementPanel } from "./AcknowledgementPanel";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
 import {
   anyRefused,
@@ -74,7 +87,10 @@ import {
   mailboxRefusals,
   mailFields,
   MailSourceFields,
+  mailTermsLines,
   mailUnapplied,
+  sendersLine,
+  sendersUnapplied,
   type MailDraft,
 } from "./MailSourceFields";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
@@ -96,6 +112,11 @@ const LIMIT_NOTE = "The most documents this source keeps.";
 const LIMIT_WRONG = "The document limit is a whole number from 1.";
 const RATE_NOT_SAVED = "The items were saved; the declared rate was not:";
 const DIGEST_RE = /^[0-9a-f]{64}$/;
+// The upstream's permissions a source every reader of the namespace reads declares.
+const RIGHTS_OPTIONS = [
+  { value: "per_item", label: ASSIGN_WORDS.perItemRights },
+  { value: "none", label: ASSIGN_WORDS.noRights },
+] as const;
 
 interface Props {
   open: boolean;
@@ -137,44 +158,27 @@ interface Shown {
   confirm: string;
   /** The deployment's limits on a mirrored source's bound; null when the answer has none. */
   bounds: { min: number; max: number; fallback: number } | null;
+  /** The acknowledgement the save sends; null when it takes none. */
+  ack: AckAsked | null;
+  /** A narrowing's kept decisions with a version that moves or is stated again, as
+   *  listed, and how many there are. */
+  affected: AffectedDecision[];
+  affectedTotal: number;
 }
 
-/** The assignment the server answered the subject that assigned the source; null when the
- *  answer lacks a field the assignment needs, names a selection this dialog has no field
- *  for, or carries a generation a browser would send back rounded. */
-function heldOf(detail: KnowledgeSourceDetail): SourceAssignment | null {
-  const a = detail.assignment;
-  const items = Array.isArray(detail.items) ? detail.items.map((item) => item.id) : [];
-  if (
-    !a ||
-    !detail.worker_subject ||
-    !detail.reader ||
-    !a.ref ||
-    !a.profile_digest ||
-    !Number.isSafeInteger(a.generation) ||
-    (a.selection !== "selected" && a.selection !== "listed") ||
-    typeof a.changed_since !== "boolean" ||
-    typeof detail.paused !== "boolean" ||
-    typeof detail.max_documents !== "number" ||
-    !Number.isSafeInteger(detail.max_documents) ||
-    items.length === 0 ||
-    (a.selection === "listed" && items.length !== 1) ||
-    !items.every((id): id is string => typeof id === "string" && id !== "")
-  )
-    return null;
-  return {
-    name: detail.name,
-    worker_subject: detail.worker_subject,
-    reader: detail.reader,
-    ref: a.ref,
-    generation: a.generation,
-    profile_digest: a.profile_digest,
-    selection: a.selection,
-    changed_since: a.changed_since,
-    items: items.map((id) => ({ id })),
-    max_documents: detail.max_documents,
-    paused: detail.paused,
-  };
+/** The acknowledgement a review answered for a source every reader of the namespace
+ *  reads: what it exposes, its readers and the hash a save sends as `collection_wide_ack`. */
+interface AckAsked {
+  exposure: SourceExposure | null;
+  readerCount: number | null;
+  hash: string;
+}
+
+/** The acknowledgement `out` asks for; null when its answer carries none. */
+function ackOf(out: AssignmentPreview): AckAsked | null {
+  return out.ack_hash
+    ? { exposure: out.exposure ?? null, readerCount: out.reader_count ?? null, hash: out.ack_hash }
+    : null;
 }
 
 /** The ids a field holds: split at line breaks only, a line that is blank once trimmed
@@ -236,14 +240,46 @@ function copyLines(out: AssignmentPreview): string[] {
 
 /** What a reviewed switch of who reads the copies does, as of the review; none for no switch. */
 function switchLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
-  if (out.switch === "widen") return [ASSIGN_WORDS.widens(out.copies ?? 0, out.readers ?? 0, noun)];
-  if (out.switch === "narrow") return [ASSIGN_WORDS.narrows];
+  if (out.switch === "widen")
+    return [ASSIGN_WORDS.widens(out.copies ?? 0, out.readers ?? 0, noun), ...decisionLines(out, noun)];
+  if (out.switch === "narrow") {
+    const lines: string[] = [ASSIGN_WORDS.narrows];
+    // An older server answers neither.
+    if (out.losing_reach) lines.push(ASSIGN_WORDS.losesReach(out.losing_reach, !!out.losing_reach_truncated));
+    if (out.decisions) lines.push(ASSIGN_WORDS.decisionsKept(out.decisions.move));
+    return lines;
+  }
   return [];
 }
 
-function shownOf(held: SourceAssignment, body: SourceAssignment, out: AssignmentPreview, noun: PlaceNoun): Shown {
+/** What a widening does with the decisions mined from the copies; none when it moves and
+ *  retires none, or the server counts none. */
+function decisionLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
+  const move = out.decisions?.move ?? 0;
+  const retire = out.decisions?.retire ?? 0;
+  return move || retire ? [ASSIGN_WORDS.decisionsSwitch(move, retire, noun)] : [];
+}
+
+function shownOf(
+  held: SourceAssignment,
+  body: SourceAssignment,
+  out: AssignmentPreview,
+  noun: PlaceNoun,
+  stored: string,
+): Shown {
   // The source was removed after the dialog read it: a save would assign a new one.
-  if (out.created) return { body, lines: [GONE], savable: false, confirm: "", bounds: null };
+  if (out.created)
+    return {
+      body,
+      lines: [GONE],
+      savable: false,
+      confirm: "",
+      bounds: null,
+      ack: null,
+      affected: [],
+      affectedTotal: 0,
+    };
+  const narrowing = out.switch === "narrow";
   const rule = accessRuleWords(out.access_rule, noun);
   return {
     body,
@@ -259,7 +295,33 @@ function shownOf(held: SourceAssignment, body: SourceAssignment, out: Assignment
     savable: out.changed,
     confirm: out.switch === "widen" ? (out.preview_sha256 ?? "") : "",
     bounds: boundsOf(out),
+    // A source every reader of the namespace reads, as it stands (`stored`) or by the
+    // switch, sends the acknowledgement its review answers, which the server asks for again
+    // when an edit adds an item to an acknowledged source. A mirrored source takes none.
+    ack: (body.access ?? stored) === "namespace" ? ackOf(out) : null,
+    affected: narrowing ? (out.decisions?.affected ?? []) : [],
+    affectedTotal: narrowing ? (out.decisions?.affected_total ?? 0) : 0,
   };
+}
+
+/** The kept decisions with a version a narrowing moves or states again, each with how
+ *  many of its versions move, stay and are stated again, and how many more there are
+ *  than it lists. */
+function AffectedDecisions({ shown }: { shown: Shown }) {
+  const more = shown.affectedTotal - shown.affected.length;
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="m-0">{ASSIGN_WORDS.affected(shown.affectedTotal)}</p>
+      <ul className="m-0 list-none space-y-1 p-0">
+        {shown.affected.map((d) => (
+          <li key={d.memory_key}>
+            {`${d.scenario || d.memory_key}: ${ASSIGN_WORDS.affectedVersions(d.moving.length, d.staying.length, d.rederive.length)}`}
+          </li>
+        ))}
+      </ul>
+      {more > 0 && <p className="m-0">{ASSIGN_WORDS.affectedMore(more)}</p>}
+    </div>
+  );
 }
 
 /** Whether a source may be assigned as mirrored (`accessListsState`), read once; `pending`
@@ -322,6 +384,10 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   const [rate, setRate] = useState("");
   // Who reads the copies, as chosen; the bound a switch to the people each list names sends.
   const [access, setAccess] = useState<"namespace" | "mirrored">("namespace");
+  // The upstream's permissions declared with the edit; "" keeps the source's own.
+  const [rights, setRights] = useState<"" | "per_item" | "none">("");
+  // The acknowledgement box, ticked for the review it is held with.
+  const [ackedFor, setAckedFor] = useState<Shown | null>(null);
   const [trust, setTrust] = useState("");
   const [trustUnit, setTrustUnit] = useState<"hours" | "minutes">("hours");
   // Whether a switch to lists is offered; until it is read, none is.
@@ -336,7 +402,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
       try {
         const detail = await inspectKnowledgeSource({ org, namespace }, name, { signal });
         if (!live()) return;
-        const held = heldOf(detail);
+        const held = heldAssignment(detail);
         const stored = detail.rate_budget ?? null;
         if (held) {
           setText(held.items.map((item) => item.id).join("\n"));
@@ -375,22 +441,32 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   const switched = switchable && access !== stored;
   // A switch to the people each list names: the one edit that sends a bound.
   const narrowing = switched && access === "mirrored";
+  // Every reader of the namespace reads the copies, or will: the edit declares the
+  // upstream's permissions, and a switch to everyone needs a declaration. A mapped spec
+  // takes none: its review asks for the acknowledgement instead.
+  const declarable = switchable && access === "namespace" && !!held && declaresRights(held.reader);
+  const declaring = declarable && rights !== "";
+  const undeclared = declarable && switched && !declaring;
   const trustValue = trust.trim() === "" ? null : limitOf(trust);
   const trustWrong = narrowing && trust.trim() !== "" && trustValue === null ? ASSIGN_WORDS.trustWrong : "";
   const differs =
     !!held &&
     (switched ||
+      declaring ||
       max !== held.max_documents ||
       ids.length !== held.items.length ||
       ids.some((id, n) => id !== held.items[n]?.id));
-  const reviewable = !!held && phase === "idle" && !unserved && !idsWrong && !limitWrong && !trustWrong && differs;
+  const reviewable =
+    !!held && phase === "idle" && !unserved && !idsWrong && !limitWrong && !trustWrong && !undeclared && differs;
   const storedRate = read.kind === "ready" ? read.rate : null;
   const declared = rpsOf(rate);
   const kept = storedRate?.burst ?? null;
   const rateWrong = storedRate ? rateProblem(declared, kept) : "";
   const rateChanged = !!storedRate && !rateWrong && declared !== storedRate.declared_rps;
-  // A changed assignment saves once reviewed; a changed rate alone needs no review.
-  const savable = phase === "idle" && !rateWrong && (differs ? !!shown?.savable : rateChanged);
+  const acked = !!shown?.ack && ackedFor === shown;
+  // A changed assignment saves once reviewed, and acknowledged where its review asks; a
+  // changed rate alone needs no review.
+  const savable = phase === "idle" && !rateWrong && (differs ? !!shown?.savable && (!shown.ack || acked) : rateChanged);
 
   // The review was of another request than the one the fields now hold.
   const edited = () => {
@@ -407,6 +483,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
       max_documents: max,
       // Sent only for a switch: without it the source keeps its access and its bound.
       ...(switched ? { access } : {}),
+      ...(declaring ? { upstream_rights: rights } : {}),
       // A mirrored source lists everything on each pass, so it asks for no changes alone.
       ...(narrowing
         ? {
@@ -425,7 +502,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
     try {
       const out = await previewAssignment({ org, namespace }, body, { signal: running.signal });
       if (running.signal.aborted) return;
-      const next = shownOf(held, body, out, noun);
+      const next = shownOf(held, body, out, noun, stored);
       setShown(lead ? { ...next, lines: [lead, ...next.lines] } : next);
     } catch (e) {
       if (running.signal.aborted) return;
@@ -470,16 +547,18 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
         onOpenChange(false);
         return;
       }
+      const confirmed = shown.confirm ? { ...shown.body, preview_sha256: shown.confirm } : shown.body;
       const out = await assignSource(
         { org, namespace },
-        shown.confirm ? { ...shown.body, preview_sha256: shown.confirm } : shown.body,
+        shown.ack ? { ...confirmed, collection_wide_ack: shown.ack.hash } : confirmed,
       );
       if (!mounted.current) return;
       const saved = out.name || name;
       if (!(await saveRate(RATE_NOT_SAVED))) {
         // The form stays open on the assignment as now stored: Save sends the rate alone,
         // and a further change to the items is reviewed against what was saved.
-        setRead((r) => (r.kind === "ready" ? { ...r, held: shown.body } : r));
+        setRead((r) => (r.kind === "ready" ? { ...r, held: { ...shown.body, upstream_rights: undefined } } : r));
+        setRights("");
         setShown(null);
         onSaved();
         return;
@@ -653,6 +732,19 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
               ]}
             />
           )}
+          {declarable && (
+            <ChoiceGroup
+              label={ASSIGN_WORDS.upstreamRights}
+              value={rights}
+              onChange={(value) => {
+                setRights(value);
+                edited();
+              }}
+              disabled={phase !== "idle"}
+              description={ASSIGN_WORDS.upstreamRightsNote}
+              options={RIGHTS_OPTIONS}
+            />
+          )}
           {/* Only a switch to the lists sends a bound: a mirrored source keeps its own. */}
           {narrowing && (
             <div className="space-y-2">
@@ -716,6 +808,17 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
             ))}
             {unserved && <p className="m-0">{UNSERVED}</p>}
           </div>
+          {shown && shown.affectedTotal > 0 && <AffectedDecisions shown={shown} />}
+          {shown?.ack && (
+            <AcknowledgementPanel
+              exposure={shown.ack.exposure}
+              readerCount={shown.ack.readerCount}
+              noun={noun}
+              checked={acked}
+              onChange={(v) => setAckedFor(v ? shown : null)}
+              disabled={phase !== "idle"}
+            />
+          )}
           {error && <ErrorNote>{error}</ErrorNote>}
         </>
       )}
@@ -747,6 +850,9 @@ interface CreateProps {
   footer: HTMLElement | null;
   onAssigned?: (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => void;
   onOpenChange: (v: boolean) => void;
+  /** Opens the Library's upload for mail exported as files, in place of this form; unset
+   *  where the page has none. */
+  onUploadMail?: () => void;
 }
 
 /** A review the server answered, with the request it was made for. */
@@ -759,9 +865,14 @@ interface Reviewed {
   lines: string[];
   /** The answer makes a new source and states who reads its copies. */
   savable: boolean;
+  /** The `preview_sha256` of a new mail source every reader reads, which its save sends to
+   *  confirm it; "" otherwise. */
+  confirm: string;
   /** The deployment's limits on a mirrored source's bound, in seconds; null when the
    *  answer carries none. */
   bounds: { min: number; max: number; fallback: number } | null;
+  /** The acknowledgement the save sends; null when it takes none. */
+  ack: AckAsked | null;
 }
 
 /** The limits on a mirrored source's bound a review answered; null for none. */
@@ -788,6 +899,9 @@ function refusalOf(
   // On a review the name is the caller's assignment to another worker subject, reader or
   // connection: the server's words say which, and reviewing again would not help.
   if (saving && code === "SOURCE_REPLACED") return { words: ASSIGN_WORDS.replaced, dropped: true };
+  // What the source exposes, or its readers, moved since the review the box was ticked for.
+  if (saving && e instanceof ApiError && code === "PRECONDITION_FAILED" && e.detail.reason === "preview_changed")
+    return { words: ASSIGN_WORDS.ackChanged, dropped: true };
   if (code === "SOURCE_RETIRING") return { words: ASSIGN_WORDS.retiring };
   if (e instanceof ApiError && code === "OVERLOADED" && Number(e.detail.retry_after_s) >= 30)
     return { words: ASSIGN_WORDS.upgrading };
@@ -830,11 +944,14 @@ export function AssignedSourceCreate({
   footer,
   onAssigned,
   onOpenChange,
+  onUploadMail,
 }: CreateProps) {
   const mounted = useMounted();
   const id = useId();
   const expired = useStore((s) => s.sessionExpired);
   const [shown, setShown] = useState<Reviewed | null>(null);
+  // The acknowledgement box, ticked for the review it is held with.
+  const [ackedFor, setAckedFor] = useState<Reviewed | null>(null);
   // A mail source's mailboxes and attestations: kept here, so another account starts clear.
   const [mail, setMail] = useState<MailDraft>(EMPTY_MAIL);
   // What the last call or the last read of the audience said, with the request it was said
@@ -852,6 +969,8 @@ export function AssignedSourceCreate({
   const listsReady = lists === "enforced";
   const reader = draft.reader.trim();
   const owner = OWNER_READERS.includes(reader);
+  // A mapped spec declares nothing: read by everyone, it needs the acknowledgement.
+  const declares = declaresRights(reader);
   // The namespace's webhooks that take the erasure notice, read once a table or push reader
   // is named; null when they could not be read.
   const [ownerHooks, setOwnerHooks] = useState<Webhook[] | null>([]);
@@ -902,6 +1021,8 @@ export function AssignedSourceCreate({
   const trustInvalid = mirrored && draft.trust.trim() !== "" && trust === null;
   // A mirrored source lists everything on each pass, so it asks for no changes alone.
   const since = listed && draft.changedSince && !mirrored;
+  // Every reader of the namespace reads the copies: the upstream's permissions are declared.
+  const rights = mirrored || !declares ? null : draft.upstreamRights || null;
   const mailed = mailFields(mail);
   // The local rules only save a round trip the server would refuse.
   const body: SourceAssignment | null =
@@ -914,7 +1035,8 @@ export function AssignedSourceCreate({
     max === null ||
     !DIGEST_RE.test(digest) ||
     idsWrong ||
-    trustInvalid
+    trustInvalid ||
+    (!mirrored && declares && rights === null)
       ? null
       : {
           name: normalisedName(name),
@@ -931,7 +1053,9 @@ export function AssignedSourceCreate({
           ...(owner && draft.ownerWebhook ? { owner_webhook: draft.ownerWebhook } : {}),
           ...(owner && draft.derived ? { derived: true } : {}),
           ...mailed,
-          // Left out for everyone in the namespace: a new source reads `namespace` then.
+          ...(rights ? { upstream_rights: rights } : {}),
+          // Left out for everyone in the namespace: a new source reads `namespace` then. A
+          // mail source reads `mirrored` when left out, so its `namespace` is sent.
           ...(mirrored
             ? {
                 access: "mirrored" as const,
@@ -939,12 +1063,16 @@ export function AssignedSourceCreate({
                   ? { permission_lag_bound_s: trust * (draft.trustUnit === "hours" ? 3600 : 60) }
                   : {}),
               }
-            : {}),
+            : mail.on
+              ? { access: "namespace" as const }
+              : {}),
         };
   // A review and a refusal stand only for the request the fields now hold.
   const request = body ? JSON.stringify([namespace, body]) : null;
   const reviewKey = body ? JSON.stringify([namespace, destination?.stamp ?? "", body]) : null;
   const reviewed = shown !== null && shown.key === reviewKey ? shown : null;
+  const acked = !!reviewed?.ack && ackedFor === reviewed;
+  const saveReady = !!reviewed?.savable && (!reviewed.ack || acked);
   const note = said !== null && said.request === request ? said : null;
   const reviewable = body !== null && destinationReady && !busy;
   const to = destination ? { namespace, title: destination.title } : undefined;
@@ -986,7 +1114,10 @@ export function AssignedSourceCreate({
       // mail source a server a release behind would take as a plain one.
       const refusedMailbox = anyRefused(out.mailboxes);
       const unapplied = mailUnapplied(body, out);
-      const savable = out.created && rule.stated && !refusedMailbox && !unapplied;
+      // Nor one a server that runs the guard but not the sender rules would store with the
+      // default rules in place of those sent.
+      const sendersMissed = unapplied ? [] : sendersUnapplied(body, out);
+      const savable = out.created && rule.stated && !refusedMailbox && !unapplied && !sendersMissed.length;
       setShown({
         key: reviewKey,
         body,
@@ -1001,11 +1132,17 @@ export function AssignedSourceCreate({
                 ...copyLines(out),
                 ASSIGN_WORDS.named(out.item_count, listed),
                 ...mailboxLines(out.mailboxes),
+                ...(out.created && out.preview_sha256 ? [MAIL_WORDS.wide(out.readers ?? 0, noun)] : []),
+                ...mailTermsLines(out),
                 ...(refusedMailbox ? [MAIL_WORDS.refused] : []),
                 ...(unapplied ? [MAIL_WORDS.unapplied] : []),
+                ...(sendersMissed.length ? [sendersLine(sendersMissed)] : []),
               ],
         savable,
+        confirm: out.created ? (out.preview_sha256 ?? "") : "",
         bounds: boundsOf(out),
+        // A mirrored source is read per item, so the server stores no acknowledgement for it.
+        ack: savable && body.access !== "mirrored" ? ackOf(out) : null,
       });
     } catch (e) {
       if (!running.signal.aborted) refused(e, request, false);
@@ -1018,7 +1155,7 @@ export function AssignedSourceCreate({
   };
 
   const save = async () => {
-    if (!reviewed?.savable || request === null || busy || expired) return;
+    if (!reviewed || !saveReady || request === null || busy || expired) return;
     const sent = reviewed.body;
     // What this save says when it leaves the dialog open.
     let words: string | undefined;
@@ -1044,12 +1181,22 @@ export function AssignedSourceCreate({
         destination.adding.current = namespace;
       }
       // The reviewed request, never one built again from the fields.
-      const out = await assignSource({ org, namespace }, sent);
+      const out = await assignSource(
+        { org, namespace },
+        {
+          ...sent,
+          ...(reviewed.ack ? { collection_wide_ack: reviewed.ack.hash } : {}),
+          ...(reviewed.confirm ? { preview_sha256: reviewed.confirm } : {}),
+        },
+      );
       if (!mounted.current) return;
       const saved = out.name || sent.name;
       // A server a release behind took the mail fields as unknown: the source it made reads
       // its items with no guard, which the admin must hear until they dismiss it.
+      const sendersMissed = sendersUnapplied(sent, out);
       if (mailUnapplied(sent, out)) toast(MAIL_WORDS.unappliedSaved(saved), "error", { stays: true });
+      // Its threads keep what the default rules keep, which may be more than the admin asked.
+      else if (sendersMissed.length) toast(sendersLine(sendersMissed, saved), "error", { stays: true });
       else if (out.created) toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
       // The same assignment was made between the review and the save.
       else toast(out.changed ? ASSIGN_WORDS.assignedMeanwhile(saved) : UNCHANGED, "info");
@@ -1208,7 +1355,16 @@ export function AssignedSourceCreate({
         )}
         <Note id={`${id}-items-note`}>{listed ? ASSIGN_WORDS.containerNote : IDS_NOTE}</Note>
       </div>
-      <MailSourceFields draft={mail} onDraft={setMail} disabled={busy} />
+      <MailSourceFields
+        draft={mail}
+        onDraft={(next) => {
+          // A mail source reads per thread by default: its mailbox's delegates or members.
+          if (next.on && !mail.on && listsReady) change({ access: "mirrored" });
+          setMail(next);
+        }}
+        disabled={busy}
+        onUpload={onUploadMail}
+      />
       <ChoiceGroup
         label={ASSIGN_WORDS.whoReads}
         value={mirrored ? "mirrored" : "namespace"}
@@ -1223,6 +1379,16 @@ export function AssignedSourceCreate({
           },
         ]}
       />
+      {!mirrored && declares && (
+        <ChoiceGroup
+          label={ASSIGN_WORDS.upstreamRights}
+          value={draft.upstreamRights}
+          onChange={(value) => change({ upstreamRights: value })}
+          disabled={busy}
+          description={ASSIGN_WORDS.upstreamRightsNote}
+          options={RIGHTS_OPTIONS}
+        />
+      )}
       {mirrored && (
         <div className="space-y-2">
           <NumberField
@@ -1301,6 +1467,16 @@ export function AssignedSourceCreate({
         ))}
         {note?.as === "status" && <p className="m-0">{note.words}</p>}
       </div>
+      {reviewed?.ack && (
+        <AcknowledgementPanel
+          exposure={reviewed.ack.exposure}
+          readerCount={reviewed.ack.readerCount}
+          noun={noun}
+          checked={acked}
+          onChange={(v) => setAckedFor(v ? reviewed : null)}
+          disabled={busy}
+        />
+      )}
       {footer &&
         createPortal(
           <>
@@ -1322,7 +1498,7 @@ export function AssignedSourceCreate({
                 type="primary"
                 htmlType="button"
                 loading={phase === "saving"}
-                disabled={!reviewed?.savable || busy}
+                disabled={!saveReady || busy}
                 onClick={() => void save()}
               >
                 Save

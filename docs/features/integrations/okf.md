@@ -57,6 +57,13 @@ session. `--dry-run` lists what it would remove. When a namespace holds more tha
 2,000 session digests the server serves, the export says so and removes no session digest
 file.
 
+Every read of the export sends `include_per_item: false`, so the bundle holds no row whose
+label carries a per-item item, no row kept for a person because it drew on one, and none
+of their raw chunks, session digests or typed edges, the export's own rows included. Such
+a row leaves the bundle as a deleted row does, and the summary line counts those rows the
+caller's own check admits, naming no item
+([rows that drew on per-item items](../../operations/okf-sync.md#rows-that-drew-on-per-item-items)).
+
 `memory.list` serves no rejected row, so the bundle holds no file for one. A row rejected
 at the source with `memory.reject` leaves the bundle as a deleted row does: the next
 export that read every row removes its file, and an import of that bundle with `--prune`
@@ -382,18 +389,24 @@ such as the mark, and stores any other behind `okf:` (`okf:transcript:sess-a`,
 `okf:curated_doc://handbook`); a chunk sent with none is stored as `okf:import`. A digest is
 stored only where it repeats the current text of the rows it names, so it is as copied as
 those rows.
+A token pinned to a user restores concepts, chunks and digests under that user.
+For a bundle with concept links, use `--no-links` because comparing those links requires
+access to the whole namespace. Naming a different user with `--user-id` fails. Without a pin or an explicit user, a raw
+chunk keeps its file's `loom.user_id`. When several chunks share a session and index,
+the export adds a numeric suffix to each extra file so each keeps its own links.
+
 A session digest travels with its rows, into a session the target did not write in. The
 importing Loom stores a digest only where it finds the rows the digest repeats: under the
-agent of the call, the user the import names with `--user-id` or else the digest's own,
+agent of the call, the user the token pins or the import names with `--user-id`, else the digest's own,
 and the digest's session. The import sends a digest under `--agent`, or without it under
 the agent its file names (`okf-import` for a file that names no agent), and only when the
 digest names a row and two things hold under that agent, user and session: the import
 places there every row the digest repeats, and the target holds there no row of its own,
 one no import wrote. So a bundle that comes back to the namespace that wrote its rows
 sends no digest of a session that namespace wrote in. An import with `--agent`
-places its rows in the default session with no user: it sends the digest of a named
+uses the default session unless told otherwise. It sends the digest of a named
 session only with `--keep-sessions` or with a `--session-id` that names the session, and
-the digest of a user's rows only with `--user-id`. The evidence line counts the digests
+the digest of a user's rows only with `--user-id` or a token pin. The evidence line counts the digests
 the import did not send apart from the items the target skipped
 (`0/3 session digests re-embedded by the server, 3 digest(s) not sent`), and a dry run
 says how many it would not send.

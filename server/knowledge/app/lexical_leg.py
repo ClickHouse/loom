@@ -80,8 +80,8 @@ _FIELDS = source_candidates.HIT_FIELDS
 # What the exact-key leg's row read returns: the query's keys the chunk holds too.
 _KEY_FIELDS = f"{_FIELDS}, {lexical.KEYS_MATCHED} AS matched"
 
-# The exact distance a row read of a readable shadow, which has no copy and keeps its
-# chunks' own vectors, returns beside its columns.
+# The exact distance a row read of a readable shadow returns beside its columns: its copy
+# may lack rows until its fill, so its vectors are its chunks' own.
 _CHUNK_DISTANCE = "cosineDistance(embedding, {q:Array(Float32)}) AS distance"
 # The distance of a hit ranked without its row, until a tie or the page needs the exact one,
 # and of a key whose copy row is missing: it orders last, never first.
@@ -219,18 +219,10 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     With `q.rows_after_fusion` the page is in the same order and no row is read: each
     hit is its key and score (`ChunkHit.unread`), and a hit that shares its score with
     another carries the exact distance that orders the two (`_tie_ordered`)."""
-    if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
+    scorable = _scorable(q)
+    if scorable is None or not q.namespaces:
         return LexicalPage([])
-    scored = [
-        (token, idf)
-        for token, idf in zip(q.tokens, q.idfs, strict=True)
-        if len(token.encode()) <= TERM_MAX_BYTES
-    ]
-    if not scored or not q.namespaces:
-        return LexicalPage([])
-    q = dataclasses.replace(
-        q, tokens=[token for token, _ in scored], idfs=[idf for _, idf in scored]
-    )
+    q = scorable
     ch = ch or _default_client()
     posted: frozenset[str] = frozenset()
     if q.record_ns is None:
@@ -278,6 +270,45 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     if report is not None:
         report.pages[tuple(q.namespaces)] = page
     return page
+
+
+def _scorable(q: search.HybridSearchQuery) -> search.HybridSearchQuery | None:
+    """`q` without its tokens above `TERM_MAX_BYTES`, which neither ranking counts; None
+    without tokens, corpus statistics or a token left."""
+    if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
+        return None
+    scored = [
+        (token, idf)
+        for token, idf in zip(q.tokens, q.idfs, strict=True)
+        if len(token.encode()) <= TERM_MAX_BYTES
+    ]
+    if not scored:
+        return None
+    return dataclasses.replace(
+        q, tokens=[token for token, _ in scored], idfs=[idf for _, idf in scored]
+    )
+
+
+async def ranked_in(
+    ch: search._CHClient, q: search.HybridSearchQuery, where: list[str], common: dict[str, Any]
+) -> list[search.Ranked]:
+    """The `q.top_k` chunks under `where`, bound in `common`, ranked from their text by
+    the score the leg ranks by (`lexical.ranked`), each its address and its score, no
+    text: for a count of what an assistant answer's audience withheld beside the leg's
+    page (`search.answer_counted`), which ranks a page, as the vector and date counts do,
+    and not the two pages the leg ranks to order a tie group at its cut. Empty, with no
+    statement, without a token the leg scores."""
+    # not served: only the rows' addresses are counted; no text leaves here
+    scorable = _scorable(q)
+    if scorable is None:
+        return []
+    rows = await lexical.ranked(ch, where, _scored(scorable, common), window=int(q.top_k))
+    return [((row["namespace"], row["source_uri"]), float(row["lexical"])) for row in rows]
+
+
+def scores(page: LexicalPage) -> list[float]:
+    """The rank keys of a page of the leg: each hit's score."""
+    return [hit.lexical_score for hit in page.hits]
 
 
 def _group_served(part: LexicalPage, served: list[search.ChunkHit]) -> bool:
@@ -434,7 +465,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
         # served: hidden_text.served
         return await lexical.ranked(
             ch,
-            where if counted is None else scope,
+            where if counted is None else held.counted_where(scope, scored),
             scored,
             window=window,
             counted=counted_columns(counted),
@@ -965,16 +996,16 @@ async def _rows(
 ) -> dict[source_candidates.VersionKey, dict[str, Any]]:
     """`fields` of each of `keys` the leg's scope still holds, `KEYED_BATCH` keys a
     statement, and with `distance` each one's exact distance from the query. The
-    distance of a key the copy holds (`vector_copy.holds`) is read from the copy, in
+    distance of a key whose copy is complete (`vector_copy.complete`) is read from it, in
     statements sent beside the rows' and, like them, one at a time; one the copy lacks
     takes `_UNREAD_DISTANCE`, and a readable shadow's key's is read with its row."""
     if not distance:
         return await _read_rows(ch, keys, where, common, fields)
-    measured = [key for key in keys if vector_copy.holds(key[0])]
+    measured = [key for key in keys if vector_copy.complete(key[0])]
     beside = f"{fields}, {_CHUNK_DISTANCE}" if fields else _CHUNK_DISTANCE
     if not measured:
         return await _read_rows(ch, keys, where, common, beside)
-    rest = [key for key in keys if not vector_copy.holds(key[0])]
+    rest = [key for key in keys if not vector_copy.complete(key[0])]
 
     async def read_both() -> dict[source_candidates.VersionKey, dict[str, Any]]:
         rows = await _read_rows(ch, measured, where, common, fields)

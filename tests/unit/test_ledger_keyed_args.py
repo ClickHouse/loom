@@ -22,7 +22,13 @@ people: a default label, the replacements of an archived namespace, a default an
 and the attribution opt-out lists. The settings read names a namespace of them only to a
 reader who reaches it, and a person never whole, and the op's audit row keeps how many
 each list names (`attribution_settings.audit_subject`). Their inputs mark each list
-`LEDGER_HIDDEN` too, so the digest covers none of them."""
+`LEDGER_HIDDEN` too, so the digest covers none of them.
+
+`knowledge.move` names the namespace its documents go to and `governance.declassify` the
+namespaces it drops from labels. The ledger row of each is filed under the namespace the
+call addresses and keeps neither name, and the audit row names them only to a reader of
+them (`audit_naming.NAMING_EVENTS`). Their inputs mark the field `LEDGER_HIDDEN`, so the
+digest of the two covers no namespace the row does not name."""
 
 from __future__ import annotations
 
@@ -145,6 +151,13 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
         "crawl_options",
         {**_SCOPE, "name": "people"},
         (_CRAWL, {**_CRAWL, "directory_subject": "other@example.com"}),
+    ),
+    ("knowledge.move", "to_namespace", {**_SCOPE, "source_uris": ["doc://a"]}, ("vault", "board")),
+    (
+        "governance.declassify",
+        "drop_namespaces",
+        {**_SCOPE, "run": "r1"},
+        (["vault"], ["board", "finance"]),
     ),
     (
         "knowledge.suites.add_draft",
@@ -293,6 +306,9 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("knowledge.source.update", "crawl_options"),
     ],
     "server.identity.store.public_previews:keyed": [("grants.create", "preview_sha256")],
+    "server.memory.app.decision_mirror:item_hmac": "the address of the item a per-item "
+    "decision governs from, which the server reads from the decision's record; no op "
+    "takes it",
     "server.auth.scim:_flag_collateral": "the subject a SCIM deprovisioning revoked, which "
     "the server resolved; a SCIM route writes no ledger row",
     "server.auth.scim:_audit": "the subjects of a SCIM user row, which the server resolved; "
@@ -388,9 +404,10 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
 ) -> None:
     """Fails when the map of the row, its digest included, changes with the value or the
     presence of a `LEDGER_HIDDEN` field, when a value of it is the digest an outsider
-    computes of the call, when an entry says something of the field, when the digest stays
-    the same though another argument of the call changed, or when a call with no other
-    argument keeps a digest."""
+    computes of the call, or when an entry says something of the field. A call whose
+    `rest` ends in an argument the digest covers fails when its row holds no digest or
+    keeps the same one though that argument changed; a call whose `rest` is its identity
+    and other hidden fields alone fails when its row holds a digest."""
     first, second, none = (
         stored(op_name, {**rest, **sent}) for sent in ({field: values[0]}, {field: values[1]}, {})
     )
@@ -400,7 +417,8 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
     assert _says_of(first, field, values[0]) == []
     last = next(reversed(rest))
     if last in IDENTITY_KEYS:
-        # Nothing of the call is left to digest beside its identity.
+        # The rest ends in an identity key, so it holds no argument a digest covers: the
+        # call's identity, and for an alias call the other hidden field.
         assert "_sha256" not in first
         return
     other = stored(op_name, {**rest, last: f"{rest[last]}-2", field: values[0]})

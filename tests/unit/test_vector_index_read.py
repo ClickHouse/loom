@@ -221,7 +221,7 @@ def _chunk(namespace: str, uri: str, idx: int = 0, version: int = 1) -> dict[str
         "context": "",
         "tags": [],
         "chunk_metadata": "{}",
-        "ingested_at": None,
+        "ingested_at": datetime(2026, 1, 1),
         "agent": "writer",
         "session_id": "-",
         "source_class": "asserted",
@@ -360,7 +360,7 @@ def _hold(
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, _slots(*states))
     index_state._fleet[DOCUMENT_INDEX] = (now, instances.Below(below_age_ms, default_ms, None))
     index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-        {s.namespace: s for s in states}, below_age_ms, default_ms, now - read_ago_s
+        {(s.namespace, s.scope): s for s in states}, below_age_ms, default_ms, now - read_ago_s
     )
 
 
@@ -693,6 +693,9 @@ _NOT_A_FILTER = {
     "rows_after_fusion",  # when the lexical leg's rows are read; the vector leg reads its own
     "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
     "audience_withheld",  # namespaces an audience cut: ranked in a read of their own, unserved
+    "counts_labels",  # rows withheld for their label: ranked in a scan of their own, unserved
+    "answer_cut",  # an answer's cut: ranked in a read of its own apart from the request, unserved
+    "page_k",  # the page an answer's counts rank against; the legs read `top_k` rows
     "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
     "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`
@@ -1651,6 +1654,64 @@ async def test_the_rewrite_leg_leaves_the_report_to_the_vector_leg(clock: Manual
     assert degradations.current() == []
 
 
+async def test_the_ledger_names_a_would_skip_only_on_a_read_the_graph_does_not_serve(
+    clock: ManualClock,
+) -> None:
+    """A leg's ledger note names its would-skip on a filtered read the scan answered: one
+    whose filter keeps too few rows, or whose page its filter left short. A read the
+    graph served under its filter names none, nor does a graph read that failed."""
+    from server.core import request_work
+
+    async def noted(q: HybridSearchQuery, ch: _CH) -> list[str]:
+        bag = request_work.begin()
+        await _search(q, ch)
+        return bag.vector_legs
+
+    _hold(_state(detail={"rows": 1000}))
+    served = await noted(_q(tags=["policy"]), _filtered_index(live=1000))
+    assert served == ["docs|documents||hnsw|-|-|search"]
+    short = await noted(_q(tags=["policy"]), _filtered_index(live=3))
+    assert short == [f"docs|documents||{SCAN}|filtered|filtered|search"]
+    few = await noted(_q(tags=["draft"]), _CH(scan=[_scanned("doc://a", 0.4)], matches=299))
+    assert few == [f"docs|documents||{SCAN}|filtered|filtered|search"]
+    near = [_candidate(f"doc://{n:02d}", n / 100) for n in range(60)]
+    failed = await noted(_q(top_k=3), _CH(candidates=near, live=[], scan=[]))
+    assert failed == [f"docs|documents||{SCAN}|failed|-|search"]
+
+
+async def test_a_scan_counts_every_filter_and_a_serving_graph_only_its_own(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filtered read the plan takes from a serving graph for another reason (inside
+    its failure window, or past the candidate ceiling) is one the graph would serve: its
+    note names no would-skip. On a namespace a scan serves, a scan runs no share count:
+    a filter, or label removals the caller does not hold, name one."""
+    from server.core import request_work
+
+    async def noted(q: HybridSearchQuery) -> list[str]:
+        bag = request_work.begin()
+        await _search(q, _CH(scan=[_scanned("doc://a", 0.4)]))
+        return bag.vector_legs
+
+    _hold(_state(detail={"rows": 1000}))
+    vector_index_read._skips.put((ORG, "docs"), vi.SKIP_FAILED)
+    failing = await noted(_q(tags=["policy"]))
+    assert failing == [f"docs|documents||{SCAN}|failed|-|search"]
+    vector_index_read.reset_skips()
+    wide = await noted(_q(tags=["policy"], top_k=126))
+    assert wide == [f"docs|documents||{SCAN}|page_size|-|search"]
+
+    _hold(_state(method=vi.BRUTE_FORCE))
+    assert await noted(_q(tags=["policy"])) == [f"docs|documents||{SCAN}|-|filtered|search"]
+    assert await noted(_q()) == [f"docs|documents||{SCAN}|-|-|search"]
+
+    async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("docs",), unheld={"docs": ("acme/private",)})
+
+    monkeypatch.setattr(label_scope, "scope", scoped)
+    assert await noted(_q()) == [f"docs|documents||{SCAN}|-|permission|search"]
+
+
 async def test_the_rewrite_leg_reads_its_distances_as_many_at_once_as_its_rows() -> None:
     """A rewrite page past one batch of keys reads each key's distance from its copy row
     beside its chunk row, `_READS_AT_ONCE` statements of each at a time: fewer leave the
@@ -2481,8 +2542,9 @@ async def test_a_page_the_deeper_ranking_leaves_short_is_served_short_with_a_not
 
 
 class _ShadowedScan(_CH):
-    """A copy beside a readable shadow: the copy holds no shadow's rows, and a
-    scan of the chunks reads the namespaces its condition names, under `live`."""
+    """A copy beside a readable shadow whose copy is not filled: the copy's ranking
+    returns no shadow's rows, and a scan of the chunks reads the namespaces its condition
+    names, under `live`."""
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
         params = params or {}
@@ -2522,7 +2584,7 @@ async def test_a_scan_of_a_complete_copy_scans_a_readable_shadow_beside_it(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A request the copy page refuses, over a namespace beside its readable
-    shadow, which has no copy: the scan ranks the namespace's copy rows, the
+    shadow, whose copy is not filled: the scan ranks the namespace's copy rows, the
     shadow's chunks are scanned alone, and the two merge by distance. Fails when the
     shadow turns the namespace's ranking onto the chunks' vectors."""
     shadow = _shadow_readable(monkeypatch, "kb")
@@ -2606,7 +2668,7 @@ async def test_a_past_time_over_a_complete_copy_ranks_the_copy_rows_live_then(
         "AND embedding_model = {model:String} AND "
     )
     # The copy rows' own liveness at the past time decides, and no copy cluster is read.
-    assert live_copy_at_sql(namespace="ns_at", model="model") in sql
+    assert live_copy_at_sql(namespaces="nss", model="model") in sql
     assert "FROM loom.chunks" not in sql and "cid" not in sql
     assert "ORDER BY distance ASC LIMIT {n:UInt32}" in sql
     assert params["nss"] == ["kb"] and params["n"] == 10 + docs.CANDIDATE_SPARE_KEYS
@@ -2740,7 +2802,7 @@ async def test_the_literal_leg_scans_a_cut_namespaces_readable_shadow_beside_the
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the literal leg's scan of the copies leaves out the readable shadow
-    of a namespace the audience cut, whose chunks no copy holds: the shadow's rows would
+    of a namespace the audience cut, whose copy is not filled: the shadow's rows would
     go uncounted. It is scanned on the chunks beside the copy's ranking."""
     shadow = _shadow_readable(monkeypatch, "cut")
     _hold()
@@ -2820,8 +2882,16 @@ async def test_a_held_row_behind_the_page_a_shadow_merged_into_is_not_counted(
 ) -> None:
     """Fails when the scan of the copies counts a held row its copy ranking holds
     ahead of its own last row but that ranks behind the page's last hit once the readable
-    shadow's chunks are merged in: only the held rows at or nearer than that hit count."""
-    shadow = _shadow_readable(monkeypatch, "kb")
+    shadow's chunks are merged in: only the held rows at or nearer than that hit count.
+    The shadow of the namespace the audience cut is readable too, so the shadows' scan
+    counts what it holds as well."""
+    shadow = naming.shadow_of("kb")
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {naming.shadow_of(t): (7,) for t in ("kb", "cut")}
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
     _hold()
     _hold_copied("kb", "cut")
     ch = _Counted(
@@ -3065,23 +3135,62 @@ async def test_a_readable_shadow_beside_a_copy_is_scanned_and_ranked_once(
     assert report.ranked == {"kb": SCAN}
 
 
-async def test_a_shadow_beside_a_copy_is_scanned_as_its_namespace_s_scan_reads(
+def _chunks_coded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let `loom.chunks`'s vector column carry codes, so a shadow's scan, by default,
+    reads them first."""
+    from server.core.vectors import codes_state
+
+    real = codes_state.is_coded
+    monkeypatch.setattr(
+        codes_state,
+        "is_coded",
+        lambda table, column: table.removeprefix("loom.") == "chunks" or real(table, column),
+    )
+
+
+def _hold_derived(namespace: str, method: str) -> None:
+    """Put a `method` row of `namespace`'s scope `derived`, its shadow's, in the org's
+    cached state."""
+    row = {"namespace": namespace, "slot": methods.slot("method", "documents", "derived")}
+    _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
+    index_state._cache[(DOCUMENT_INDEX, ORG)] = (
+        math.inf,
+        index_state._State(
+            DOCUMENT_INDEX, [*held.rows, {**row, "value": method}], held.indexed, WIDTH
+        ),
+    )
+
+
+def _shadow_statements(ch: _CH) -> dict[str, str]:
+    """The statement of each scan of a shadow's chunks, by the shadow it names."""
+    return {
+        shadow: sql
+        for kind, sql, params, _ in ch.calls
+        if kind == "scan"
+        for shadow in params.values()
+        if isinstance(shadow, str) and shadow.endswith("~derived")
+    }
+
+
+async def test_a_shadow_beside_a_copy_is_scanned_by_its_own_method(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The readable shadows of the namespaces read through their copy are scanned as each
-    namespace's own scan reads, one statement per scan: beside an `exact` namespace at
-    full precision, beside a `codes_first` one codes first. Read so whether the copy is
+    """The readable shadows of the namespaces read through their copy are scanned by each
+    shadow's own method, its namespace's scope `derived`, whatever the namespace's, one
+    statement per precision: with no row beside an `exact` namespace codes first, set
+    `exact` beside a `codes_first` one at full precision. Read so whether the copy is
     complete or not, a shadow's chunks rank the same."""
-    from server.core import label_scope
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         shadows = {f"{t}~derived": (7,) for t in targets or ()}
         return label_scope.LabelScope(targets=targets, shadows=shadows)
 
     monkeypatch.setattr(label_scope, "_loader", loader)
+    _chunks_coded(monkeypatch)
     _hold()
     _hold_copied("ke", method="exact")
     _hold_copied("kc", method="codes_first")
+    _hold_derived("kc", "exact")
     ch = _CH(
         clustered=[
             _candidate("doc://e", 0.1, namespace="ke"),
@@ -3096,16 +3205,208 @@ async def test_a_shadow_beside_a_copy_is_scanned_as_its_namespace_s_scan_reads(
     hits, _report = await _search(_q(namespaces=("ke", "kc")), ch)
 
     assert [h.source_uri for h in hits] == ["doc://e", "doc://de", "doc://c", "doc://dc"]
-    scans = {
-        shadow: sql
-        for kind, sql, params, _ in ch.calls
-        if kind == "scan"
-        for shadow in params.values()
-        if isinstance(shadow, str) and shadow.endswith("~derived")
-    }
+    scans = _shadow_statements(ch)
     assert scans.keys() == {"ke~derived", "kc~derived"}
-    assert "vector_search_use_quantized_codes" not in scans["ke~derived"]
-    assert "vector_search_use_quantized_codes = 1" in scans["kc~derived"]
+    assert "vector_search_use_quantized_codes = 1" in scans["ke~derived"]
+    assert "vector_search_use_quantized_codes" not in scans["kc~derived"]
+
+
+async def test_a_brute_force_request_scans_every_shadow_at_full_precision(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brute force reads a shadow exactly whatever its method, as it does its target:
+    a shadow set to `codes_first` on a deployment whose chunks carry codes too."""
+    shadow = _shadow_readable(monkeypatch, "kb")
+    _chunks_coded(monkeypatch)
+    _hold()
+    _hold_copied("kb")
+    _hold_derived("kb", "codes_first")
+    ch = _ShadowedScan(scan=[_scanned("doc://a", 0.1, "kb"), _scanned("doc://d", 0.2, shadow)])
+
+    hits, _report = await _search(_q(namespaces=("kb",), top_k=2, brute_force=True), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://a", "doc://d"]
+    assert "vector_search_use_quantized_codes" not in _shadow_statements(ch)[shadow]
+
+
+@pytest.mark.parametrize("scanned", [True, False], ids=["scanned", "shadow_scan"])
+async def test_a_failing_shadow_statement_stops_the_other_precisions(
+    monkeypatch: pytest.MonkeyPatch, scanned: bool
+) -> None:
+    """Fails when the shadows' statements of one scan, one per precision, are gathered so
+    that one that fails leaves the other running past the search: it is cancelled before
+    the error escapes."""
+    q = _q(namespaces=("kb",))
+    cancelled = asyncio.Event()
+
+    async def parts(asked: HybridSearchQuery) -> list[tuple[HybridSearchQuery, bool, bool]]:
+        return [(q, False, False), (q, True, False)]
+
+    async def scan(
+        part: HybridSearchQuery, ch: Any, *, exact: bool, shadows_only: bool, copied: bool
+    ) -> Any:
+        if not exact:
+            await asyncio.sleep(0)
+            raise ConnectionError("shadow scan failed")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(search, "_shadow_parts", parts)
+    monkeypatch.setattr(search, "_scanned", scan)
+    ch: Any = _CH()
+    with pytest.raises(ConnectionError, match="shadow scan failed"):
+        await (search._shadows_scanned(q, ch) if scanned else search._shadow_scan(q, ch, scan))
+    assert cancelled.is_set()
+
+
+def _hold_shadow_copied(
+    namespace: str, monkeypatch: pytest.MonkeyPatch, *, model: str = MODEL
+) -> None:
+    """Mark `namespace`'s shadow's copy filled, its target's row `ready` for `model`, of a
+    walk no beat of a process below the shadow copy's migration followed."""
+
+    async def no_beat(ch: Any, migration: int) -> tuple[int, bool]:
+        return 10**12, False
+
+    real = index_state.read_slots
+
+    async def read_slots(spec: Any, slots: list[str], **kw: Any) -> list[dict[str, Any]]:
+        if list(slots) != [methods.SHADOW_COPY_SLOT]:
+            return await real(spec, slots, **kw)
+        at = vi.stamp_text(datetime.now(UTC))
+        detail = {"model": model, vi.STARTED_AT: at, vi.READY_AT: at}
+        return [
+            {"org": ORG, "namespace": namespace, "value": vi.READY, "detail": detail, "age_ms": 0}
+        ]
+
+    monkeypatch.setattr(instances, "read_below", no_beat)
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    row = {
+        "namespace": namespace,
+        "slot": methods.SHADOW_COPY_SLOT,
+        "value": vi.READY,
+        "model": model,
+    }
+    _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
+    index_state._cache[(DOCUMENT_INDEX, ORG)] = (
+        math.inf,
+        index_state._State(DOCUMENT_INDEX, [*held.rows, row], held.indexed, WIDTH),
+    )
+
+
+class _CopiedShadow(_CH):
+    """A shadow's copy rows ranked within its key ranges: the rows of the ranges'
+    shadows."""
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        params = params or {}
+        if "FROM loom.chunk_ivf" in sql and "shadow_ranges" in params:
+            self.calls.append(("shadow copy", sql, params, kw.get("settings")))
+            named = {ns for ns, _ in params["shadow_ranges"]}
+            rows = [r for r in self.scan if r["namespace"] in named]
+            return sorted(rows, key=lambda r: r["distance"])[: params["n"]]
+        return await super().query_all(sql, params, **kw)
+
+
+async def test_a_filled_shadow_is_ranked_from_the_copy_within_its_label_sets(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow whose copy is filled is ranked from the copy within the key ranges of set 0
+    and of each label set the reader holds there, under the label condition its copy rows
+    carry, and its chunks are not scanned; the namespace's own copy read names no shadow,
+    so no chunk is ranked twice."""
+    shadow = _shadow_readable(monkeypatch, "kb")
+    _hold()
+    _hold_copied("kb")
+    _hold_shadow_copied("kb", monkeypatch)
+    ch = _CopiedShadow(
+        clustered=[_candidate("doc://k", 0.1, namespace="kb")],
+        scan=[_scanned("doc://d", 0.15, shadow)],
+    )
+
+    hits, _report = await _search(_q(namespaces=("kb",)), ch)
+
+    assert [(h.namespace, h.source_uri) for h in hits] == [("kb", "doc://k"), (shadow, "doc://d")]
+    sql, params, _ = ch.of("shadow copy")
+    assert params["shadow_ranges"] == [(shadow, 0), (shadow, 7)]
+    assert "(namespace, set_id) IN {shadow_ranges:Array(Tuple(String, UInt64))}" in sql
+    assert "label_set_id IN" in sql and "whole_shadows" not in params
+    assert "scan" not in ch.kinds()
+    _sql, params, _ = ch.of("clustered")
+    assert shadow not in params.values() and shadow not in params["nss"]
+
+
+async def test_a_past_time_ranks_a_filled_shadow_from_its_copy_rows_live_then(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search at a past time ranks a filled shadow from its copy rows live then, within
+    the reader's label sets: their liveness reads the retirements filed under the names
+    the search reads, the shadow's among them, and compares the namespace, since a shadow
+    ingestion's retirement is filed under the shadow's name. Fails when the shadow's copy
+    read judges its rows by the namespace's retirements alone."""
+    shadow = _shadow_readable(monkeypatch, "kb")
+    _hold()
+    _hold_copied("kb")
+    _hold_shadow_copied("kb", monkeypatch)
+    ch = _CopiedShadow(
+        scan=[_scanned("doc://k", 0.1, "kb"), _scanned("doc://d", 0.15, shadow)],
+        live=[("kb", "doc://k", 0, 1), (shadow, "doc://d", 0, 1)],
+    )
+
+    hits, _report = await _search(_q(namespaces=("kb",), record_ns=_FILTERS["record_ns"]), ch)
+
+    assert [(h.namespace, h.source_uri) for h in hits] == [("kb", "doc://k"), (shadow, "doc://d")]
+    sql, params, _ = ch.of("shadow copy")
+    assert params["shadow_ranges"] == [(shadow, 0), (shadow, 7)]
+    assert (
+        "(namespace, source_uri, doc_version) NOT IN (SELECT namespace, source_uri, doc_version"
+        " FROM loom.chunk_supersessions WHERE org = {org:String}"
+        " AND namespace IN {nss:Array(String)}"
+    ) in sql
+    assert params["nss"] == ["kb", shadow] and params["k"] == _FILTERS["record_ns"]
+    assert live_copy_at_sql(namespaces="nss", model="model") in sql
+    # The namespace's own copy read names no shadow.
+    _sql, params, _ = ch.of("ranked")
+    assert params["nss"] == ["kb"]
+
+
+async def test_a_shadow_filled_for_another_model_is_scanned(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow whose row says `ready` for a model other than the search's, as one a fill
+    of the model an embedding rebuild replaced marked, has no copy rows of the search's
+    model: its chunks are scanned."""
+    shadow = _shadow_readable(monkeypatch, "kb")
+    _hold()
+    _hold_copied("kb")
+    _hold_shadow_copied("kb", monkeypatch, model="older-model")
+    ch = _CopiedShadow(
+        clustered=[_candidate("doc://k", 0.1, namespace="kb")],
+        scan=[_scanned("doc://d", 0.15, shadow)],
+    )
+
+    await _search(_q(namespaces=("kb",)), ch)
+
+    assert "shadow copy" not in ch.kinds() and "scan" in ch.kinds()
+
+
+async def test_a_brute_force_request_scans_a_filled_shadows_chunks(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brute force reads no index state, so it scans a shadow's chunks, filled or not."""
+    shadow = _shadow_readable(monkeypatch, "kb")
+    _hold()
+    _hold_copied("kb")
+    _hold_shadow_copied("kb", monkeypatch)
+    ch = _ShadowedScan(scan=[_scanned("doc://a", 0.1, "kb"), _scanned("doc://d", 0.2, shadow)])
+
+    hits, _report = await _search(_q(namespaces=("kb",), top_k=2, brute_force=True), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://a", "doc://d"]
+    assert shadow in _shadow_statements(ch)
 
 
 async def test_a_namespace_with_a_withheld_source_is_scanned_not_read_in_its_copy(
@@ -3158,9 +3459,9 @@ async def test_a_plan_reads_the_copies_models_only_where_it_may_read_a_ready_one
     q = _q(namespaces=("kb",))
     ch: Any = _CH()
 
-    assert not (await vector_index_read.plan(q, ch, copies=False)).routed()
+    assert not (await vector_index_read.plan(q, ch, copies=False)).indexed()
     brute = await vector_index_read.plan(_q(namespaces=("kb",), brute_force=True), ch)
-    assert not brute.routed()
+    assert not brute.indexed()
     assert read == []
     assert (await vector_index_read.plan(q, ch)).copied(exact=False) == ("kb",)
     assert read == [ORG]

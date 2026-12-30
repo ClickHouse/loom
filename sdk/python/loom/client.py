@@ -118,6 +118,14 @@ class AuditOps:
         """`audit.list`."""
         return cast("_ops.AuditListOutput", await self._agent.call("audit.list", body, **options))
 
+    async def mirror_purges(
+        self, body: _ops.AuditMirrorPurgesBody | None = None, /, **options: Any
+    ) -> _ops.AuditListOutput:
+        """`audit.mirror_purges`."""
+        return cast(
+            "_ops.AuditListOutput", await self._agent.call("audit.mirror_purges", body, **options)
+        )
+
     async def reads(
         self, body: _ops.AuditReadsBody | None = None, /, **options: Any
     ) -> _ops.AuditReadsOutput:
@@ -1361,6 +1369,15 @@ class DecisionOps:
         return cast(
             "_ops.DecisionPrecedentsOutput",
             await self._agent.call("decision.precedents", body, **options),
+        )
+
+    async def purge_orphaned(
+        self, body: _ops.DecisionPurgeOrphanedBody | None = None, /, **options: Any
+    ) -> _ops.DecisionPurgeOrphanedOutput:
+        """`decision.purge_orphaned`."""
+        return cast(
+            "_ops.DecisionPurgeOrphanedOutput",
+            await self._agent.call("decision.purge_orphaned", body, **options),
         )
 
     async def record(
@@ -2610,6 +2627,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.check", body, **options),
         )
 
+    async def source_consolidate(
+        self, body: _ops.KnowledgeSourceConsolidateBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceConsolidateOutput:
+        """`knowledge.source.consolidate`."""
+        return cast(
+            "_ops.KnowledgeSourceConsolidateOutput",
+            await self._agent.call("knowledge.source.consolidate", body, **options),
+        )
+
     async def source_exclude(
         self, body: _ops.KnowledgeSourceExcludeBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceExcludeOutput:
@@ -2689,6 +2715,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceParseLinksOutput",
             await self._agent.call("knowledge.source.parse_links", body, **options),
+        )
+
+    async def source_presenter_set(
+        self, body: _ops.KnowledgeSourcePresenterSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourcePresenterSetOutput:
+        """`knowledge.source.presenter_set`."""
+        return cast(
+            "_ops.KnowledgeSourcePresenterSetOutput",
+            await self._agent.call("knowledge.source.presenter_set", body, **options),
         )
 
     async def source_push_configure(
@@ -3058,6 +3093,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeUpsertOutput",
             await self._agent.call("knowledge.upsert", body, **options),
+        )
+
+    async def vector_search_report(
+        self, body: _ops.KnowledgeVectorSearchReportBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchReportOutput:
+        """`knowledge.vector_search_report`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchReportOutput",
+            await self._agent.call("knowledge.vector_search_report", body, **options),
         )
 
     async def vector_search_set(
@@ -3490,6 +3534,15 @@ class MemoryOps:
             "_ops.MemoryDeleteOutput", await self._agent.call("memory.delete", body, **options)
         )
 
+    async def delete_unreadable(
+        self, body: _ops.MemoryDeleteUnreadableBody | None = None, /, **options: Any
+    ) -> _ops.MemoryDeleteUnreadableOutput:
+        """`memory.delete_unreadable`."""
+        return cast(
+            "_ops.MemoryDeleteUnreadableOutput",
+            await self._agent.call("memory.delete_unreadable", body, **options),
+        )
+
     async def delete_version(
         self, body: _ops.MemoryDeleteVersionBody | None = None, /, **options: Any
     ) -> _ops.MemoryDeleteVersionOutput:
@@ -3787,6 +3840,24 @@ class MemoryOps:
         return cast(
             "_ops.MemoryProvenanceOutput",
             await self._agent.call("memory.provenance", body, **options),
+        )
+
+    async def publish_decline(
+        self, body: _ops.MemoryPublishDeclineBody | None = None, /, **options: Any
+    ) -> _ops.MemoryPublishDeclineOutput:
+        """`memory.publish_decline`."""
+        return cast(
+            "_ops.MemoryPublishDeclineOutput",
+            await self._agent.call("memory.publish_decline", body, **options),
+        )
+
+    async def publish_request(
+        self, body: _ops.MemoryPublishRequestBody | None = None, /, **options: Any
+    ) -> _ops.MemoryPublishRequestOutput:
+        """`memory.publish_request`."""
+        return cast(
+            "_ops.MemoryPublishRequestOutput",
+            await self._agent.call("memory.publish_request", body, **options),
         )
 
     async def recall(
@@ -4766,6 +4837,22 @@ class OrgOps:
             "_ops.OrgModelCallsOutput", await self._agent.call("org.model_calls", body, **options)
         )
 
+    async def owner_get(
+        self, body: _ops.OrgOwnerGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgOwnerGetOutput:
+        """`org.owner.get`."""
+        return cast(
+            "_ops.OrgOwnerGetOutput", await self._agent.call("org.owner.get", body, **options)
+        )
+
+    async def owner_set(
+        self, body: _ops.OrgOwnerSetBody | None = None, /, **options: Any
+    ) -> _ops.OrgOwnerSetOutput:
+        """`org.owner.set`."""
+        return cast(
+            "_ops.OrgOwnerSetOutput", await self._agent.call("org.owner.set", body, **options)
+        )
+
     async def plan_ontology(
         self, body: _ops.OrgPlanOntologyBody | None = None, /, **options: Any
     ) -> _ops.OrgPlanOntologyOutput:
@@ -4773,6 +4860,24 @@ class OrgOps:
         return cast(
             "_ops.OrgPlanOntologyOutput",
             await self._agent.call("org.plan_ontology", body, **options),
+        )
+
+    async def platform_grants(
+        self, body: _ops.OrgPlatformGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPlatformGrantsOutput:
+        """`org.platform_grants`."""
+        return cast(
+            "_ops.OrgPlatformGrantsOutput",
+            await self._agent.call("org.platform_grants", body, **options),
+        )
+
+    async def public_grants(
+        self, body: _ops.OrgPublicGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPublicGrantsOutput:
+        """`org.public_grants`."""
+        return cast(
+            "_ops.OrgPublicGrantsOutput",
+            await self._agent.call("org.public_grants", body, **options),
         )
 
     async def register_ontology(
@@ -4833,6 +4938,15 @@ class OrgOps:
         return cast(
             "_ops.OrgModelCallsOutput",
             await self._agent.call("org.set_model_calls", body, **options),
+        )
+
+    async def set_public_grants(
+        self, body: _ops.OrgSetPublicGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPublicGrantsOutput:
+        """`org.set_public_grants`."""
+        return cast(
+            "_ops.OrgPublicGrantsOutput",
+            await self._agent.call("org.set_public_grants", body, **options),
         )
 
     async def set_retention(
@@ -5883,11 +5997,20 @@ class WorkingMemoryOps:
 
     async def append(
         self, body: _ops.WorkingMemoryAppendBody | None = None, /, **options: Any
-    ) -> _ops.WorkingMemoryMutationOutput:
+    ) -> _ops.WorkingMemoryAppendOutput:
         """`working_memory.append`."""
         return cast(
-            "_ops.WorkingMemoryMutationOutput",
+            "_ops.WorkingMemoryAppendOutput",
             await self._agent.call("working_memory.append", body, **options),
+        )
+
+    async def compact(
+        self, body: _ops.WorkingMemoryCompactBody | None = None, /, **options: Any
+    ) -> _ops.WorkingMemoryCompactOutput:
+        """`working_memory.compact`."""
+        return cast(
+            "_ops.WorkingMemoryCompactOutput",
+            await self._agent.call("working_memory.compact", body, **options),
         )
 
     async def delete(

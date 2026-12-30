@@ -193,6 +193,9 @@ class KeyAnswer:
     # The head check or the fence hid the key: it answers as one that never existed.
     dropped: bool = False
     gaps: frozenset[str] = frozenset()
+    # For a key no version decided (a head check's `not_retained` or `pending`, a delete),
+    # its newest version read: the row a list that leaves rows out judges the key by.
+    newest: MemoryRow | None = None
 
     @property
     def verdict(self) -> Verdict:
@@ -363,11 +366,12 @@ def judge(
     decides, one withheld for its unstated start too: one it leaves out answers as a key
     that never existed. A delete decides as the delete it is, which serves no version,
     so a hidden version never gives its place to the version below it."""
+    newest = max(rows, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
         if verdict is None:
             return _never(instants, *gaps)
-        return KeyAnswer(Decision[MemoryRow](verdict), gaps=frozenset(gaps))
+        return KeyAnswer(Decision[MemoryRow](verdict), gaps=frozenset(gaps), newest=newest)
 
     if bounds is None and head is None:
         return absent()
@@ -410,7 +414,7 @@ def judge(
     if decider is not None and not label_scope.admits(decider, label):
         return absent()
     if row is None:
-        return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps))
+        return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps), newest=newest)
     return KeyAnswer(
         decision,
         recorded_at=version_time(row.version),
@@ -691,10 +695,19 @@ def _coverage(
 
 
 async def audit_high_reads(
-    org: str, namespace: str, agent: str, served: Sequence[tuple[str, MemoryRow]]
+    org: str,
+    namespace: str,
+    agent: str,
+    served: Sequence[tuple[str, MemoryRow]],
+    *,
+    mirror: str = "",
+    item_hmac: str = "",
 ) -> None:
     """One `memory.sensitive_read` audit row per served value of a key that is `high`
-    in any version: `served` holds each such key with the version served. Never raises."""
+    in any version: `served` holds each such key with the version served. `item_hmac`: the
+    keyed hash (`decision_mirror.item_hmac`) of the item of `mirror`, `namespace`'s, that a
+    per-item decision served is read through, which each row names so only a reader the
+    decision is served to is served it (`audit_label.per_item_field`). Never raises."""
     if not served:
         return
     from server.memory.app.provenance import writer_actor
@@ -712,7 +725,7 @@ async def audit_high_reads(
                 "memory_key": key,
                 "memory_id": str(row.memory_id),
                 "version": row.version,
-                **audit_label.subject_field(row),
+                **audit_label.per_item_field(row, namespace, mirror, item_hmac),
             }
             for key, row in served
         ],
@@ -893,9 +906,11 @@ async def read_keys(
     stated_dates_only: bool = False,
     widen: bool = True,
     admitted: bool = False,
+    shown: str = "",
 ) -> PastRead:
     """What each of `memory_keys` under `identity` (agent, user_id, session_id) answers
-    at `instants`, and what the answers cover.
+    at `instants`, and what the answers cover. The coverage names `shown`, else
+    `namespace`: a per-item decision read in its mirror is shown under its collection.
 
     Under the Postgres authority the read first waits until ClickHouse holds the
     namespace's committed revisions, or answers 503 PROJECTION_BEHIND; `admitted` says
@@ -922,7 +937,7 @@ async def read_keys(
         rule=KEY_RULE,
     )
     coverage = _coverage(
-        instants, namespace, list(answers.values()), history=history, window=window
+        instants, shown or namespace, list(answers.values()), history=history, window=window
     )
     return PastRead(answers, coverage)
 
@@ -1470,11 +1485,13 @@ async def heads_behind(
     narrow: str,
     after: KeyId | None = None,
     up_to: KeyId | None = None,
+    keeps: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> tuple[KeyAnswer, ...]:
     """What the keys of `query`'s scope whose head the history holds no row of answer,
     each without a row: `pending`, as a read of that key answers (`head_verdict`), or
     `not_retained` under a window that has passed. `after` and `up_to` bound the keys
-    to those one page covers.
+    to those one page covers, and `keeps` the heads to those whose label columns it
+    keeps (`store.heads_behind`).
 
     A list and a search name their keys from the history, so neither names such a key.
     Each counts these answers in its coverage, which then says that it may miss a key.
@@ -1492,6 +1509,7 @@ async def heads_behind(
             up_to=up_to,
             since_s=started_s,
             margin_s=LEDGER_CLOCK_MARGIN_S,
+            keeps=keeps,
         )
     if not heads:
         return ()
@@ -1525,6 +1543,7 @@ async def read_scope(
     stated_dates_only: bool,
     rule: ReadRule,
     lists: Callable[[KeyAnswer], bool],
+    keeps: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> PastPage:
     """One page of the keys `query` held at `instants`, in key order after `after`: the
     first `limit` keys that `lists` accepts, each judged by the guards of a read of
@@ -1557,7 +1576,8 @@ async def read_scope(
 
     The keys are named from the history, so a key whose head the history holds no row
     of is on no page. One more statement reads those heads over the keys the page
-    covers (`heads_behind`), and the page counts each as `pending`.
+    covers (`heads_behind`), of those `keeps` keeps, and the page counts each as
+    `pending`.
 
     Under the Postgres authority the page first waits at the barrier a read by key waits
     at (`_admit`), so a key whose write answered a moment ago is named. The statements
@@ -1576,6 +1596,7 @@ async def read_scope(
                 narrow=_NARROW_LIST,
                 after=after,
                 up_to=answer.position,
+                keeps=keeps,
             )
             return replace(answer, behind=behind)
     raise BackendUnavailableError(

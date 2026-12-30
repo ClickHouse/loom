@@ -24,18 +24,19 @@ from server.core.errors import PreconditionFailedError, caller_text, status_and_
 from server.core.hashing import hash_text
 from server.core.logging_config import request_id_var
 from server.core.naming import SENTINEL
+from server.core.principals import subject_in
 from server.core.shielded import shielded
 from server.embedding.documents import fit_inputs
 from server.identity.domain import ontology_notes
 from server.identity.domain.ontology_notes import SnapshotView
 from server.memory.api.models_bulk import (
     FORGOTTEN,
-    REFUSED,
     REJECTED_BEFORE,
     MemoryBulkSetInput,
     _BulkSetEntry,
     _BulkSetResult,
     _RefusedFact,
+    is_refused,
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
@@ -409,6 +410,9 @@ async def _step_llm_extract(
     if not _is_session_capture(state):
         await _read_ontology(state)
 
+    # A live default may change while later segments wait for a slot.
+    profile = state.extract_profile or settings.memory_extract_profile
+
     async def _one(seg_messages: list[dict[str, Any]], last: list[dict[str, Any]] | None) -> Any:
         types_block, types_input = await _offer_blocks(state, seg_messages)
         return await extract_from_messages(
@@ -439,6 +443,7 @@ async def _step_llm_extract(
             agent_learnings=_agent_learnings_on(state),
             coding_session=_is_session_capture(state),
             fix_record=activity is not None,
+            extract_profile=profile,
         )
 
     async def _facts() -> list[tuple[int, Any]]:
@@ -620,18 +625,18 @@ async def _fetch_for_forget_requests(
     return out
 
 
-def _forget_actor() -> str:
+def _forget_actor(org: str) -> str:
     """Who the audit rows of a request to forget name: the principal as the transport
     names it on a `memory.delete` call's own row, so one exact `actor` filter of
     `audit.list` finds a principal's calls, the requests in their windows and those in
-    the windows they queued. The token's subject; with no token the principal of the
-    stage the window runs as, which for a queued window is its enqueuer; then, inside a
-    request, where the address the call arrived on is known (`single_user_subject`), the
-    one user of a single-user server. With no principal: the transport's `anonymous`
-    inside a request, and outside one the stage (the queue's worker, for an item with no
-    enqueuer), else `process:loom`, as the store names a write of Loom's own jobs
-    (`pg_publish.audit_row_for`), which is what a worker's own replay of a session
-    (`observe_extract`, no stage) names.
+    the windows they queued. The token's subject as it is in `org` (`subject_in`); with
+    no token the principal of the stage the window runs as, which for a queued window is
+    its enqueuer; then, inside a request, where the address the call arrived on is known
+    (`single_user_subject`), the one user of a single-user server. With no principal: the
+    transport's `anonymous` inside a request, and outside one the stage (the queue's
+    worker, for an item with no enqueuer), else `process:loom`, as the store names a
+    write of Loom's own jobs (`pg_publish.audit_row_for`), which is what a worker's own
+    replay of a session (`observe_extract`, no stage) names.
 
     Two rows name another actor than their principal's own `memory.delete` row. A queued
     window the one user of a single-user server sent names the queue's worker. An
@@ -644,7 +649,7 @@ def _forget_actor() -> str:
     in_request = bool(request_id_var.get())
     if auth is not None:
         # A token outranks the stage, as in `writer_actor`.
-        stage, principal = "", auth.subject or ""
+        stage, principal = "", subject_in(auth, org) if auth.subject else ""
     else:
         stage = pipeline_actor_var.get()
         principal = subject_of(stage)
@@ -689,7 +694,7 @@ async def _audit_forgotten(
             "memory.delete",
             org=state.org,
             namespace=state.namespace,
-            actor=_forget_actor(),
+            actor=_forget_actor(state.org),
             subjects=subjects,
             request_id=request_id_var.get() or "",
         ),
@@ -1511,16 +1516,14 @@ async def _review_rule_holds(state: WorkflowState) -> bool:
     from server.memory.domain import review_policy
     from server.memory.store import review_gate
 
-    writer = review_gate.writer()
-    if not review_policy.applies(state.user_id, state.session_id):
-        return False
     try:
-        scope = state.org, state.namespace
-        rules = await review_gate.rule_of(get_client(), *scope)
-        return bool(await review_gate.rule_for(*scope, writer, rules[scope]))
+        rule = await review_gate.writer_rule(
+            get_client(), state.org, state.namespace, state.user_id, state.session_id
+        )
     except Exception as e:  # noqa: BLE001 — an unread rule refuses the adoption, not the capture
         log.warning("adoption: review rule read failed, no adoption: %s", type(e).__name__)
         return True
+    return review_policy.rule_on(rule)
 
 
 async def _adopt_one(
@@ -1627,8 +1630,16 @@ async def _adopt(
     (`proposed`) adopts nothing, so each decision is written as a waiting fact: an
     adoption would serve the decision as a new version of the stored row. Nor does one
     that declares a class (`imported`): the revision would keep the stored row's class
-    and tags, so text from the imported turns would be stored as the row's own."""
-    if not pairs or state.propose or state.declared or await _review_rule_holds(state):
+    and tags, so text from the imported turns would be stored as the row's own. Nor does
+    one that per-item reads attribute: the revision would serve the decision to every
+    reader of the stored row, where its new fact is settled by the per-item step."""
+    if (
+        not pairs
+        or state.propose
+        or state.declared
+        or state.attributed
+        or await _review_rule_holds(state)
+    ):
         return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
     mine = await _writer_actors(state)
     unadopted: list[dict[str, Any]] = []
@@ -1886,9 +1897,12 @@ async def drop_deleted_values(
 async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
     """Write the batch through memory.bulk_set, less the facts whose value its writer
     deleted; `state.refused` lists those first, then the entries bulk_set refused. Each
-    entry carries the types its fact gave its entities (`_BulkSetEntry._types`)."""
+    entry carries the types its fact gave its entities (`_BulkSetEntry._types`). A call
+    that per-item reads attribute settles each entry by the per-item step, which stores
+    it labelled with its items, kept in its person's own scope or withheld
+    (`bulk_labels.write_extracted`); `state.apart` names the rows stored apart."""
     from server.core.ch import get_client
-    from server.memory.app.bulk_set import handle_memory_bulk_set
+    from server.memory.app.bulk_labels import write_extracted
 
     scope: dict[str, Any] = {
         "org": state.org,
@@ -1904,11 +1918,13 @@ async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> 
         # holds a fact waits beside it, under a sibling key, naming the rows it replaces.
         entries, replaces = await capture_review.rekey_held(state, entries)
     if entries:
-        bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
+        bulk_input = MemoryBulkSetInput(
+            **scope, run_id=state.run_id, per_item_outcome=state.per_item_outcome, entries=entries
+        )
         bulk_input._propose = state.propose
         bulk_input._replaces = replaces
         bulk_input._states_scope = bulk_input._extracted = True
-        bulk_out = await handle_memory_bulk_set(bulk_input)
+        bulk_out, state.apart = await write_extracted(bulk_input, attributed=state.attributed)
         _record_bulk_out(state, bulk_out)
         _note_stored(state, entries, bulk_out.written)
         _note_rejected_before(state)
@@ -1928,10 +1944,12 @@ def _note_rejected_before(state: WorkflowState) -> None:
 
 def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:
     """The whole per-entry result, so set_from_messages answers what bulk_set did, but
-    for a refused entry (blacklisted, pinned or locked key): it produced no row, and
-    neither evidence nor chunks may attach to the stored one through it."""
-    state.written = [r.model_dump() for r in bulk_out.written if r.conflict_verdict not in REFUSED]
+    for a refused entry (blacklisted, pinned or locked key, or one its label refused): it
+    produced no row, and neither evidence nor chunks may attach to the stored one through
+    it."""
+    state.written = [r.model_dump() for r in bulk_out.written if not is_refused(r)]
     state.refused = [f.model_dump() for f in refused_facts(bulk_out.written)]
+    state.applied = getattr(bulk_out, "applied", None)
     state.proposed = list(getattr(bulk_out, "proposed", None) or [])
     state.skipped_protected += list(getattr(bulk_out, "skipped_protected", None) or [])
     for phase, ms in (getattr(bulk_out, "stage_ms", None) or {}).items():

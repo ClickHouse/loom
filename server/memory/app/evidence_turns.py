@@ -49,16 +49,20 @@ def _unlinked(e: Exception) -> None:
 
 
 async def evidence_rows(
-    ch: Any, input: MemoryEvidenceInput, ids: list[str], scope: ReadFilters
+    ch: Any, input: MemoryEvidenceInput, ids: list[str], scope: ReadFilters, stored_in: str
 ) -> dict[str, dict[str, Any]]:
     """The live evidence rows of `ids` by id, each with the `thread_id` and `msg_id` it
-    opens ("" for none)."""
+    opens ("" for none): under the namespace the memory read is stored in (`stored_in`),
+    where a capture drawn from per-item reads stores its turns with its facts, and under
+    its target. The ids are those of the memory's links, so a turn stored apart is read
+    only beside a memory its reader is served."""
     if not ids:
         return {}
+    namespaces = sorted({stored_in, input.namespace})
     # The reach is read beside the rows, so the turn read is the only read the links add
     # to the op's wait.
     rows, reach = await asyncio.gather(
-        memory_reads.evidence_turn_rows(ch, input.org, input.namespace, ids, scope),
+        memory_reads.evidence_turn_rows(ch, input.org, namespaces, ids, scope),
         _reach(input, scope),
     )
     asked: dict[str, set[str]] = {}

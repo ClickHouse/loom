@@ -8,7 +8,7 @@ setup contract:
 
 Loom runs on the user's machine as a Docker Compose stack (the Loom server, its document
 extractor and ClickHouse) and serves MCP over streamable HTTP. A coding agent connects on
-`http://localhost:7777/mcp?toolset=coding`. Loom needs no API key and no account.
+`http://localhost:7777/mcp?toolset=coding&schema_profile=compact`. Loom needs no API key and no account.
 
 Do not use `sudo`, install or upgrade system packages, or change Docker's setup. When a
 command fails, or a step below says to stop, stop and show the user the command's last
@@ -76,7 +76,7 @@ The stock install is single-user: it has no sign-in and needs no token. To check
 tools without one:
 
 ```bash
-curl -s --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}\n' -X POST 'http://localhost:7777/mcp?toolset=coding' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+curl -s --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}\n' -X POST 'http://localhost:7777/mcp?toolset=coding&schema_profile=compact' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
 `200` means no token is needed. `401` means sign-in is on: ask the user for a token from
@@ -95,14 +95,14 @@ The entry:
   "mcpServers": {
     "loom": {
       "type": "streamableHttp",
-      "url": "http://localhost:7777/mcp?toolset=coding"
+      "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact"
     }
   }
 }
 ```
 
 The Cline CLI: run
-`cline mcp add loom 'http://localhost:7777/mcp?toolset=coding' --transport http --yes`, or
+`cline mcp add loom 'http://localhost:7777/mcp?toolset=coding&schema_profile=compact' --transport http --yes`, or
 add this entry to `~/.cline/data/settings/cline_mcp_settings.json`:
 
 ```json
@@ -111,7 +111,7 @@ add this entry to `~/.cline/data/settings/cline_mcp_settings.json`:
     "loom": {
       "transport": {
         "type": "streamableHttp",
-        "url": "http://localhost:7777/mcp?toolset=coding"
+        "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact"
       }
     }
   }

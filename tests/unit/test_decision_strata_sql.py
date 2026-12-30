@@ -44,7 +44,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ORG, NS = "acme", "policies"
-# A mirror of the namespace, which a draw reads the documents of.
+# A mirror of the namespace, which a draw reads the documents of, and the decisions mined
+# from them once it is the namespace's live mirror.
 MIRROR = "acl-0123456789abcdef01234567"
 
 
@@ -66,11 +67,12 @@ def _edge(
     memory_id: int = 1,
     version: int = 1,
     ns: str = NS,
+    doc_ns: str = NS,
 ) -> str:
     return (
         "INSERT INTO loom.decision_sources (org, namespace, agent, memory_key, doc_namespace,"
         " source_uri, memory_id, source_name, doc_revision, origin, item_type, item_time,"
-        f" state, version) VALUES ('{ORG}', '{ns}', '{EXTRACTOR_AGENT}', '{key}', '{NS}',"
+        f" state, version) VALUES ('{ORG}', '{ns}', '{EXTRACTOR_AGENT}', '{key}', '{doc_ns}',"
         f" {_quoted(uri)}, '00000000-0000-0000-0000-{memory_id:012d}', '{source}', 7,"
         f" '{origin}', 'other_document', '{said}', '{state}', {version})"
     )
@@ -101,15 +103,18 @@ async def _mined(
     documents: Sequence[str] | None = None,
     seed: int = 4821,
     exclude: Callable[[dict[str, Any]], str] | None = None,
+    item_mirror: str = "",
 ) -> list[dict[str, Any]]:
     """`mined_candidates` over `edges` (`EDGES`) and `documents`, by default one stored
-    document at every address `EDGES` names."""
+    document at every address `EDGES` names, with `item_mirror` as the namespace's live
+    mirror whose decisions it reads."""
     edges = edges or EDGES
     documents = [_doc(u) for u in EDGE_ADDRESSES] if documents is None else documents
     return await mined_candidates(
         ORG,
         NS,
         [MIRROR],
+        item_mirror=item_mirror,
         origins=("meeting", "chat"),
         per_origin=per_origin,
         seed=seed,
@@ -151,16 +156,59 @@ async def test_a_decision_said_twice_at_one_time_is_filed_under_one_edge() -> No
         assert (row["origin"], row["source_uri"]) == ("chat", "chat://t")
 
 
-async def test_only_the_namespaces_own_decisions_are_drawn() -> None:
-    """Fails when a draw takes a decision stored under a mirror's name: no token writes a
-    mirror, and a reply reads every sampled decision's record in the namespace, so such an
-    item would be hidden from every reader."""
+async def test_the_live_mirrors_per_item_decisions_are_drawn_beside_the_namespaces_own() -> None:
+    """Fails when a draw given the namespace's live mirror leaves out a decision stored
+    there, mined from a per-item item, so a collection whose decisions are all per-item
+    draws none, or takes a mirror's decision while it is given no mirror to read, which
+    no admission was decided for."""
+    said = "2027-01-04 10:00:00"
     edges = (
-        _edge("own", "meeting", "rec://own", "2027-01-04 10:00:00"),
-        _edge("mirrored", "meeting", "rec://mirrored", "2027-01-04 10:00:00", ns=MIRROR),
+        _edge("own", "meeting", "rec://own", said),
+        _edge("per-item", "meeting", "rec://item#src", said, ns=MIRROR, doc_ns=MIRROR),
     )
-    rows = await _mined(4, *edges, documents=[_doc("rec://own"), _doc("rec://mirrored")])
-    assert [(r["namespace"], r["memory_key"]) for r in rows] == [(NS, "own")]
+    stored = [_doc("rec://own"), _doc("rec://item#src", ns=MIRROR)]
+    alone = await _mined(4, *edges, documents=stored)
+    assert [(r["namespace"], r["memory_key"]) for r in alone] == [(NS, "own")]
+    both = await _mined(4, *edges, documents=stored, item_mirror=MIRROR)
+    assert sorted((r["namespace"], r["memory_key"], r["doc_namespace"]) for r in both) == [
+        (MIRROR, "per-item", MIRROR),
+        (NS, "own", NS),
+    ]
+
+
+async def test_a_decision_both_store_while_it_moves_is_drawn_once_as_the_namespaces() -> None:
+    """Fails when a decision the move from the mirror has written into the namespace, and
+    whose mirror rows are not purged yet, is two candidates under one memory id: the
+    mirror's copy, first in the seed's hash order, would take the origin's one place and
+    be drawn and judged as the mirror's, or both would take two places of one."""
+    said = "2027-01-04 10:00:00"
+    moving = [
+        _edge(
+            "decision:moving", "meeting", "rec://item#src", said, memory_id=9, ns=ns, doc_ns=MIRROR
+        )
+        for ns in (NS, MIRROR)
+    ]
+    other = _edge("decision:other", "meeting", "rec://other", said, memory_id=10)
+    stored = [_doc("rec://item#src", ns=MIRROR), _doc("rec://other")]
+    seed = 4824
+    (order,) = await LocalCH().query_all(
+        "SELECT cityHash64({seed:UInt64}, {mirror:String}, 'decision:moving')"
+        " < cityHash64({seed:UInt64}, {ns:String}, 'decision:moving') AS mirror_first",
+        {"seed": seed, "mirror": MIRROR, "ns": NS},
+    )
+    assert order["mirror_first"] == 1, "the seed must hash the mirror's copy first"
+
+    (drawn,) = await _mined(1, *moving, documents=stored, seed=seed, item_mirror=MIRROR)
+    assert (drawn["namespace"], drawn["memory_key"], drawn["doc_namespace"]) == (
+        NS,
+        "decision:moving",
+        MIRROR,
+    )
+    both = await _mined(2, *moving, other, documents=stored, seed=seed, item_mirror=MIRROR)
+    assert sorted((r["namespace"], r["memory_key"]) for r in both) == [
+        (NS, "decision:moving"),
+        (NS, "decision:other"),
+    ]
 
 
 # --- the linked documents ---------------------------------------------------------------

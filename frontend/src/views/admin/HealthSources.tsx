@@ -8,6 +8,7 @@ import {
   listKnowledgeSources,
   listOrgSources,
   syncKnowledgeSourceNow,
+  type OrgDuplicateRow,
   type OrgSourcePage,
   type OrgSourcesRequest,
   type OrgSourceTotals,
@@ -25,6 +26,8 @@ import { humanizeError } from "../../lib/errorWords";
 import { useVisiblePoll } from "../../lib/hooks";
 import {
   kindLabel,
+  laggingLine,
+  pathWord,
   rateWords,
   statusBadge,
   syncBadge,
@@ -38,16 +41,19 @@ import {
   type SyncProbe,
 } from "../../lib/knowledgeSources";
 import { breakerLine } from "../../lib/liveSources";
+import { refusedField } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
+import { hasOrgAdminClaim } from "../../lib/role";
 import { progressWords } from "../../lib/sourceColumns";
 import {
   breakerCell,
   DETAIL_CUT,
+  DUPLICATE_COLUMNS,
   failuresCell,
   freshnessCell,
   LIVE_COLUMNS,
   orgCapLine,
+  othersWords,
   outcomeSummary,
   probeCell,
   SOURCE_STATES,
@@ -57,6 +63,7 @@ import {
 } from "../../lib/sourceHealthWords";
 import { useIdentity, useStore } from "../../lib/state";
 import { administered } from "./administered";
+import { ConsolidateDialog } from "./ConsolidateDialog";
 
 // Rows a page of the org-wide list holds.
 const PAGE_SIZE = 50;
@@ -82,6 +89,9 @@ const NONE_READ = "No matching sources among the sources this page read";
 const NONE_MATCH = "No matching sources";
 // The State filter's value for every state.
 const ALL_STATES = "all";
+const DUPLICATES_CAPTION =
+  "Upstreams the org registers more than once. Consolidate… keeps one registration and retires the others into it, after a dry run of who would lose reach.";
+const DUPLICATES_EMPTY = "No upstream is registered more than once.";
 const LATER_REFRESH = `Rows after the first ${NS_PAGE} namespaces refresh when you open this tab again.`;
 
 /** The caption over the synced table: the sync turns each pod that runs them runs at once, a
@@ -101,6 +111,8 @@ interface SyncedRow {
   /** The status badge shown in place of `detail` for a status whose tip names the remedy or
    *  the next try; null for any other status and for an older server's row. */
   badge: SyncBadge | null;
+  /** The line naming the container past its bound longest; "" when none is. */
+  lagging: string;
   lastSynced: string | null;
   /** When its first complete listing ended; null before one, or when the answer has none. */
   firstComplete: string | null;
@@ -130,9 +142,9 @@ interface LiveRow {
 /**
  * Health → Sources: every source's state, last sync, first complete listing, listing
  * progress, success age against its bound, rate, failed items and last probe, with the
- * totals of the caller's scope, and each live source's breaker and outcomes. An org or
- * platform admin reads the org's pages (`knowledge.source.list_org`), which a State filter
- * narrows; a namespace admin, or an org admin the server refuses, reads each namespace they
+ * totals of the caller's scope, and each live source's breaker and outcomes. An org admin
+ * reads the org's pages (`knowledge.source.list_org`), which a State filter narrows; a
+ * namespace admin, or an org admin the server refuses, reads each namespace they
  * administer. Both refresh every 30 s while the tab is shown.
  */
 export function HealthSources() {
@@ -144,7 +156,7 @@ export function HealthSources() {
 function OrgHealth({ org }: { org: string }) {
   const whoami = useStore((s) => s.whoami);
   const [refused, setRefused] = useState(false);
-  const orgWide = (hasOrgAdminClaim(whoami) || hasPlatformAdminClaim(whoami)) && !refused;
+  const orgWide = hasOrgAdminClaim(whoami) && !refused;
   const onRefused = useCallback(() => setRefused(true), []);
   return orgWide ? <OrgSources org={org} onRefused={onRefused} /> : <NamespaceSources org={org} />;
 }
@@ -173,7 +185,12 @@ interface Pages {
 /** One org-wide table's pages: the requests of the pages read so far walk Previous and
  *  Next, each the `next.arguments` of the page before. Another state filter starts over at
  *  the first page. */
-function useOrgPages(org: string, rows: "synced" | "live", onRefused: () => void, state: string | null = null): Pages {
+function useOrgPages(
+  org: string,
+  rows: OrgSourcesRequest["rows"],
+  onRefused: () => void,
+  state: string | null = null,
+): Pages {
   const first = useMemo<OrgSourcesRequest>(
     () => ({ org, rows, page_size: PAGE_SIZE, ...(state ? { states: [state] } : {}) }),
     [org, rows, state],
@@ -221,12 +238,12 @@ function useOrgPages(org: string, rows: "synced" | "live", onRefused: () => void
         .catch((e: unknown) => {
           if (ctl.signal.aborted) return;
           if (e instanceof ApiError && e.status === 403) refusedRef.current();
-          else if (isOpAbsent(e) && !served.current) setAbsent(true);
+          else if ((isOpAbsent(e) || olderRows(rows, e)) && !served.current) setAbsent(true);
           else if (refresh) setStale(e);
           else setError(e);
         });
     },
-    [request],
+    [request, rows],
   );
   useEffect(() => {
     read(false);
@@ -253,10 +270,13 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
   const [state, setState] = useState<string | null>(null);
   const synced = useOrgPages(org, "synced", onRefused, state);
   const live = useOrgPages(org, "live", onRefused);
+  const duplicates = useOrgPages(org, "duplicates", onRefused);
+  const [consolidating, setConsolidating] = useState<OrgDuplicateRow | null>(null);
   // A refresh reads the page shown again; a table still on its first read waits for it.
   useVisiblePoll(() => {
     if (synced.answer) synced.read(true);
     if (live.answer) live.read(true);
+    if (duplicates.answer) duplicates.read(true);
   }, POLL_MS);
   if (synced.absent || live.absent) return <p className="m-0 text-sm text-text-muted">{NOT_SERVED}</p>;
   const unread = (effect: string, page: Pages) =>
@@ -307,8 +327,40 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
         />
         <Pager page={live} label="live sources" />
       </TableSection>
+      {!duplicates.absent && (
+        <TableSection title="Duplicates" caption={DUPLICATES_CAPTION}>
+          <StaleLine page={duplicates} what="the duplicates" />
+          <DuplicatesTable
+            rows={duplicates.answer ? (duplicates.answer.duplicates ?? []) : null}
+            error={duplicates.error}
+            onRetry={() => duplicates.read(false)}
+            onConsolidate={setConsolidating}
+          />
+          <Pager page={duplicates} label="duplicates" />
+        </TableSection>
+      )}
+      {consolidating && (
+        <ConsolidateDialog
+          org={org}
+          row={consolidating}
+          onClose={(done) => {
+            setConsolidating(null);
+            if (done) {
+              duplicates.read(true);
+              synced.read(true);
+            }
+          }}
+        />
+      )}
     </div>
   );
+}
+
+/** Whether a read of `rows` failed as a server a release behind refuses a value of `rows` it
+ *  does not know, a 422 naming the field: the table it fills is one that server does not
+ *  serve. Any other 422 is the table's error. */
+function olderRows(rows: OrgSourcesRequest["rows"], e: unknown): boolean {
+  return rows === "duplicates" && refusedField(e, ["rows"]) === "rows";
 }
 
 const fromOrgRow = (r: OrgSourcePage["sources"][number]): SyncedRow => ({
@@ -325,6 +377,7 @@ const fromOrgRow = (r: OrgSourcePage["sources"][number]): SyncedRow => ({
           paused_until: r.rate?.paused_until ?? "",
         })
       : null,
+  lagging: laggingLine({ kind: r.kind, sync: { lagging_container: r.lagging_container } }),
   lastSynced: r.last_synced_at,
   firstComplete: r.first_full_at || null,
   progress: r.progress,
@@ -557,6 +610,7 @@ function fromNamespace(
       state: s.sync.health ?? null,
       detail: s.sync.error,
       badge: badgeShown(s.sync.status) ? syncBadge(s.sync) : null,
+      lagging: laggingLine(s),
       lastSynced: s.sync.last_synced_at || null,
       firstComplete: s.sync.first_full_at || null,
       progress: s.progress,
@@ -763,6 +817,7 @@ function SyncedTable({
               <div className="text-xs">
                 {r.state === null ? ABSENT : stateWords(r.state)}
                 {r.badge ? <StatusLine badge={r.badge} /> : <LastError text={r.detail} />}
+                {r.lagging && <div className="text-xs text-warn break-words">{r.lagging}</div>}
                 <RetryFailed org={org} row={r} onRequeued={onRequeued} />
               </div>
             ),
@@ -868,5 +923,52 @@ function LiveTable({
         }))}
       />
     </>
+  );
+}
+
+/** Health → Sources → Duplicates: each registration of an upstream the org registers more
+ *  than once, how it is read, the other registrations, the reason it is kept, and
+ *  Consolidate…, which keeps it and retires into it the others the caller sees and picks. */
+function DuplicatesTable({
+  rows,
+  error,
+  onRetry,
+  onConsolidate,
+}: {
+  rows: OrgDuplicateRow[] | null;
+  error: unknown;
+  onRetry: () => void;
+  onConsolidate: (row: OrgDuplicateRow) => void;
+}) {
+  if (error) return <ListState kind="error" things="duplicates" error={error} onRetry={onRetry} />;
+  if (rows?.length === 0) return <p className="m-0 text-sm text-text-muted">{DUPLICATES_EMPTY}</p>;
+  return (
+    <Table
+      aria-label="Duplicates"
+      aria-busy={rows === null || undefined}
+      noDataMessage={rows === null ? <TableSkeleton label="Loading the duplicates" /> : undefined}
+      size="sm"
+      headers={DUPLICATE_COLUMNS.map((label) => ({ label }))}
+      rows={(rows ?? []).map((r) => ({
+        id: `${r.namespace}/${r.name}`,
+        items: [
+          { label: mono(r.namespace) },
+          { label: <span className="text-xs">{r.name}</span> },
+          { label: <span className="text-xs">{kindLabel(r.kind)}</span> },
+          { label: <span className="text-xs">{pathWord(r)}</span> },
+          { label: <span className="text-xs">{othersWords(r.others, r.hidden)}</span>, overflowMode: "wrap" },
+          { label: <span className="text-xs">{r.duplicate_reason || ABSENT}</span>, overflowMode: "wrap" },
+          {
+            label: r.others.length ? (
+              <Button type="secondary" htmlType="button" onClick={() => onConsolidate(r)}>
+                Consolidate…
+              </Button>
+            ) : (
+              ABSENT
+            ),
+          },
+        ],
+      }))}
+    />
   );
 }

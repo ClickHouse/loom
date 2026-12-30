@@ -100,6 +100,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | --- | --- | --- | --- |
 | `name` | `str` | required | The new org's name: a DNS label, 1 to 63 of a-z, 0-9 and '-', starting and ending with a letter or digit, not starting with 'xn--'. |
 | `display_name` | `str` | `''` | The name shown for the org; empty shows `name`. |
+| `owner_email` | `str` | `''` | The org's owner address: the claim is bound to it and mailed there, never answered (409 where the server sends no mail); empty answers the claim. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -118,8 +119,9 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
-| `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
+| `owner_claim` | `str` | The owner claim to post at `claim_url` to become org admin; empty with `owner_email`, and when the call issued none or replayed a spent or expired one. |
 | `claim_url` | `str` | Where the owner posts the claim. |
+| `emailed` | `bool` | Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). |
 
 ## `org.delete`
 
@@ -424,6 +426,38 @@ The org's current setting; enabled and unlocked when it was never set.
 | `locked` | `bool` | Whether a platform admin locked the setting: its admins cannot switch it on. |
 | `locked_by` | `str` | The platform admin who set the lock; "" when unlocked. |
 
+## `org.owner.get`
+
+The org's owner address, '' when it has none.
+
+`POST /v1/org.owner.get` · not served over MCP · role `org_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org: the caller's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org. |
+| `owner_email` | `str` | The org's owner address: the email org.create named or a sign-up verified, or one an org admin set since; empty when the org has none. |
+
+## `org.owner.set`
+
+Set the org's owner address.
+
+`POST /v1/org.owner.set` · not served over MCP · role `org_admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org: the caller's own. |
+| `owner_email` | `str` | required | The org's new owner address, stored trimmed and lowercased. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org. |
+| `owner_email` | `str` | The org's owner address: the email org.create named or a sign-up verified, or one an org admin set since; empty when the org has none. |
+| `changed` | `bool` | Whether the call changed the address: false when it was already the one set, which writes nothing. |
+
 ## `org.plan_ontology`
 
 Preview what applying a loom-ontology/1 file to the org's vocabulary would change, term by term, with where each change reaches; nothing is written.
@@ -468,6 +502,46 @@ Preview what applying a loom-ontology/1 file to the org's vocabulary would chang
 | `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
 | `version` | `str \| None` | The starter planned, as name@version, when starter is sent; null for a document. |
 | `reach` | `Reach \| None` | Where the plan reaches, over every row; null when no row changes a term. |
+
+## `org.platform_grants`
+
+List the org's live platform grants.
+
+`POST /v1/org.platform_grants` · not served over MCP · role `org_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose platform grants are listed: the caller's own. |
+| `limit` | `int` | `100` | The most grants answered, soonest expiry first; 1 to 500. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org. |
+| `grants` | `list[PlatformGrantEntry]` | The live platform grants; `grants.revoke` ends one at once. |
+| `truncated` | `bool` | Whether more live grants exist than `limit` answered. |
+
+## `org.public_grants`
+
+The org's public grants switch, off when it was never set, and how many of its collections and repositories hold a stored grant to `public`.
+
+`POST /v1/org.public_grants` · MCP `loom_org_public_grants` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `enabled` | `bool` | Whether the org's grants to `public` open anything; false when it was never set. |
+| `reason` | `str` | The note given with the last change; "" when none. |
+| `updated_by` | `str` | Who made the last change; "" when it was never set. |
+| `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set. |
+| `collections` | `int \| None` | How many of the org's collections hold a stored live grant to `public`, whether or not the switch serves it; null when they could not be counted. |
+| `repositories` | `int \| None` | How many of the org's repositories name `public` in their stored audience grants, whether or not the switch serves them, a restricted repository's too; null when they could not be counted. |
 
 ## `org.register_ontology`
 
@@ -616,14 +690,14 @@ Follow, hide or show a seed relation for the whole org, or choose whether memory
 | `entry` | `_OntologyEntry` | The term as org.list_ontology serves it after the change (with dry_run, as it would). |
 | `previous` | `_OntologyEntry` | The term before the change, with its memory-facts use, which an undo sends back. |
 | `written` | `bool` | False when the term already had the asked state (hide on a hidden term), or with dry_run: nothing was stored. |
-| `consequence` | `str` | What the change does here, in one sentence, with the stored facts it reads differently when they could be counted. |
+| `consequence` | `str` | What the change does, in one sentence, with no count of stored facts, which are each namespace's; with dry_run, reach says how many namespaces the change reaches. |
 | `folds` | `list[str]` | The spellings (aliases, inverse) a memory-facts action starts or stops reading as the relation; empty when the relation is hidden or its use stays as it was. |
 | `dry_run` | `bool` | True when the change was only previewed (echoes the request). |
 | `reach` | `Reach \| None` | With dry_run, where the change reaches; null otherwise. |
 
 ## `org.set_model_calls`
 
-Switch the org's model calls off or on.
+An org admin switches the org's model calls off or on; while a platform admin's lock holds, off but not back on.
 
 `POST /v1/org.set_model_calls` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
@@ -633,7 +707,6 @@ Switch the org's model calls off or on.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `enabled` | `bool` | required | False switches the org's model calls off; true switches them back on. |
 | `reason` | `str` | `''` | A note on why, kept with the setting; at most 500 characters. |
-| `locked` | `bool \| None` | `None` | Platform admins only: true locks the setting (the org's own admins may switch it off, not back on), false unlocks it; unset leaves the lock as it is. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -646,6 +719,31 @@ Switch the org's model calls off or on.
 | `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set; while off, when it was switched off, whatever else changed since. |
 | `locked` | `bool` | Whether a platform admin locked the setting: its admins cannot switch it on. |
 | `locked_by` | `str` | The platform admin who set the lock; "" when unlocked. |
+
+## `org.set_public_grants`
+
+Turn the org's public grants on or off.
+
+`POST /v1/org.set_public_grants` · not served over MCP · role `org_admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `enabled` | `bool` | required | True turns the org's public grants on; false turns them off, which keeps every public grant stored and serves none. |
+| `reason` | `str` | `''` | A note on why, kept with the setting; at most 500 characters. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `enabled` | `bool` | Whether the org's grants to `public` open anything; false when it was never set. |
+| `reason` | `str` | The note given with the last change; "" when none. |
+| `updated_by` | `str` | Who made the last change; "" when it was never set. |
+| `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set. |
+| `collections` | `int \| None` | How many of the org's collections hold a stored live grant to `public`, whether or not the switch serves it; null when they could not be counted. |
+| `repositories` | `int \| None` | How many of the org's repositories name `public` in their stored audience grants, whether or not the switch serves them, a restricted repository's too; null when they could not be counted. |
 
 ## `org.set_retention`
 
@@ -736,6 +834,7 @@ At its version: rename an org's display name, reissue its owner claim, make an a
 | `version` | `int` | required | The version org.get or org.list answered: a row changed since answers 409 `PRECONDITION_FAILED`. |
 | `display_name` | `str \| None` | `None` | The new display name; null leaves it. |
 | `reissue_owner_claim` | `bool` | `False` | Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. |
+| `owner_email` | `str` | `''` | With reissue_owner_claim: the email the new claim is bound to and mailed to, never answered (409 without mail); the org's owner address stays as it is. |
 | `state` | `Literal['active', 'suspended'] \| None` | `None` | `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. |
 | `add_org_admin` | `str` | `''` | An account of this org, by its subject, to make org admin: it carries org_admin from its next sign-in. |
 | `remove_org_admin` | `str` | `''` | An org admin's subject: revoked, the org's last one included, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writer. |
@@ -757,7 +856,8 @@ At its version: rename an org's display name, reissue its owner claim, make an a
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
-| `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
+| `owner_claim` | `str` | The owner claim to post at `claim_url` to become org admin; empty with `owner_email`, and when the call issued none or replayed a spent or expired one. |
 | `claim_url` | `str` | Where the owner posts the claim. |
+| `emailed` | `bool` | Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). |
 
 <!-- prettier-ignore-end -->

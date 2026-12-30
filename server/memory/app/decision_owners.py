@@ -36,11 +36,12 @@ from server.core import org_registry
 from server.core.datetimes import to_naive_utc
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
-from server.memory.app import person_identity
+from server.memory.app import decision_mirror, person_identity
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import read_people
 from server.memory.domain.decision_schema import OWNER_TAG
-from server.memory.domain.worklist import DECISION_OWNER_INACTIVE, Caller, Entry
+from server.memory.domain.prompt_fence import WRITER_BASES
+from server.memory.domain.worklist import DECISION_OWNER_INACTIVE, Caller, Entry, holds
 from server.memory.store import decision_owners as store
 from server.memory.store.records import active_decision_records
 from server.settings import settings
@@ -74,6 +75,24 @@ class InactiveOwners:
     people: tuple[Inactive, ...] = ()
     capped: bool = False
     owner_tags: Mapping[str, int] = field(default_factory=dict)
+
+
+class QuotedOwner(NamedTuple):
+    """What an entry's label quotes of its oldest decision's record."""
+
+    name: str  # the owner's name as the record gives it
+    # The class that name is read by: the copied class its decision is read by
+    # (`decision.read_class`), else `imported` for an owner a source named, whose name is
+    # the source's words on a decision of any class (`prompt_fence.WRITER_BASES`); '' for
+    # an owner a writer or a person signed in gave of a decision written in Loom.
+    source_class: str
+
+
+class _RowClass(NamedTuple):
+    """The class a count's oldest decision's row stores, as `decision.read_class` takes a
+    writer's row: the count statement reads the class with the row and builds no row."""
+
+    source_class: str
 
 
 class _Departed(NamedTuple):
@@ -129,6 +148,18 @@ async def _read_inactive(org: str) -> InactiveOwners:
     return found
 
 
+async def departed_people(org: str) -> tuple[dict[str, datetime], bool]:
+    """The deactivated and removed people of `org`'s directory, each lower-cased email with
+    when its directory row last changed (`Inactive.since`), and whether the directory held
+    more than one read takes; read and kept as `inactive_keys` reads them. Raises when the
+    directory cannot be read."""
+    departed = await _departed_users(revocation.scim_org(org))
+    people: dict[str, datetime] = {}
+    for email, since in departed.users:
+        people.setdefault(email.lower(), since)
+    return people, departed.capped
+
+
 async def _departed_users(scope: str) -> _Departed:
     found = _departed.get(scope)
     if found is not None:
@@ -165,49 +196,112 @@ async def owners_inactive(
     left and who owns open decisions in `namespace`, the oldest said decision first, each
     with the count in `open_count`, the oldest decision's said time in `waiting_since`, its
     key, writer agent and id in `target_key`, `agent` and `ref`, and the owner's name as
-    that decision's record quotes it in `label`. The count is the people's, a floor when
-    the directory held more than one read takes. The decisions are read under the
-    request's label condition, the rows of the namespace's derived shadow it lets in
-    counted with the namespace's, so the kind's read is each caller's own. A directory
-    read that fails fails the kind."""
+    that decision's record quotes it in `label`. An entry names in `source_class` the class
+    that name is read by, by which the MCP fence tells the label: the copied class of a
+    decision copied from outside Loom, and `imported` for an owner a source named. One
+    whose label quotes an owner a writer or a person signed in gave of a decision written
+    in Loom, or no owner, names none. The count is the people's, a floor when the directory
+    held more than one read takes, or when the read of the per-item decisions stopped at
+    its bound and counted one the caller reviews, which makes each count a floor too; a
+    caller it counted none for is not told that more are open. The decisions are read under
+    the request's label condition, the rows of the namespace's derived shadow it lets in
+    counted with the namespace's, so the kind's read is each caller's own. A writer of the
+    namespace counts its own decisions; every caller counts the per-item decisions of the
+    collection's live mirror they review (`decision_review_rights.inactive_owned`), so a
+    person who took part in a private item's decision is listed its owner with read access,
+    the caller's spellings read only when there is such a mirror. A directory read that
+    fails fails the kind."""
+    from server.memory.app import decision_review_rights  # it imports this module
+    from server.memory.app.decision_trust import caller_ids
+    from server.memory.app.provenance import deciding_actor
+
     inactive = await inactive_keys(org)
-    counts = await store.count_by_owner(org, namespace, inactive.owner_tags)
-    listed = counts[:limit]
-    names = await _quoted_owners(org, namespace, listed) if listed else {}
-    entries = [
-        Entry(
-            kind=DECISION_OWNER_INACTIVE,
-            target_kind="memory",
-            target_key=c.oldest_key,
-            agent=c.oldest_writer[0],
-            # The row decision.review takes.
-            ref=c.oldest_id,
-            revision=None,
-            state="open",
-            label=names.get((c.oldest_key, c.oldest_writer)) or UNNAMED,
-            waiting_since=to_naive_utc(c.oldest_at),
-            open_count=c.open,
+    writes = holds(caller, "writer")
+    counts = await store.count_by_owner(org, namespace, inactive.owner_tags) if writes else []
+    mirror = await decision_mirror.item_mirror(org, namespace) if inactive.owner_tags else ""
+    capped = inactive.capped
+    if mirror:
+        ids = await caller_ids(org, deciding_actor())
+        per_item, floor = await decision_review_rights.inactive_owned(
+            org,
+            namespace,
+            mirror,
+            inactive.owner_tags,
+            writes=writes,
+            spellings=ids.spellings,
+            keys=ids.keys,
         )
-        for c in listed
+        # The mirror read's bound makes a floor only of a count it added to: a caller it
+        # counted nothing for would learn of rows their item lists refuse them.
+        counts, capped = _per_person([*counts, *per_item]), capped or (floor and bool(per_item))
+    listed = counts[:limit]
+    quoted: dict[tuple[str, tuple[str, str, str]], QuotedOwner] = {}
+    for place in sorted({c.namespace for c in listed}):
+        quoted |= await _quoted_owners(org, place, [c for c in listed if c.namespace == place])
+    entries = [_entry(c, quoted.get((c.oldest_key, c.oldest_writer))) for c in listed]
+    return len(counts), capped, entries
+
+
+def _per_person(counts: Sequence[store.OwnerCount]) -> list[store.OwnerCount]:
+    """One count per person of `counts` read in several places (a namespace and its
+    mirror), the sum of their decisions named by the oldest, oldest first."""
+    by_person: dict[int, list[store.OwnerCount]] = {}
+    for c in counts:
+        by_person.setdefault(c.person, []).append(c)
+    merged = [
+        min(held, key=lambda c: (c.oldest_at, c.oldest_key, c.oldest_id))._replace(
+            open=sum(c.open for c in held)
+        )
+        for held in by_person.values()
     ]
-    return len(counts), inactive.capped, entries
+    return sorted(merged, key=lambda c: (c.oldest_at, c.person, c.namespace))
+
+
+def _entry(c: store.OwnerCount, quoted: QuotedOwner | None) -> Entry:
+    """A person's entry, labelled with the owner their oldest decision quotes
+    (`quoted`), else in Loom's own words, which name no class."""
+    return Entry(
+        kind=DECISION_OWNER_INACTIVE,
+        target_kind="memory",
+        target_key=c.oldest_key,
+        agent=c.oldest_writer[0],
+        # The row decision.review takes.
+        ref=c.oldest_id,
+        revision=None,
+        state="open",
+        label=quoted.name if quoted else UNNAMED,
+        waiting_since=to_naive_utc(c.oldest_at),
+        source_class=(quoted.source_class or None) if quoted else None,
+        open_count=c.open,
+    )
 
 
 async def _quoted_owners(
     org: str, namespace: str, counts: Sequence[store.OwnerCount]
-) -> Mapping[tuple[str, tuple[str, str, str]], str]:
-    """The owner's name as each count's oldest decision quotes it, by that decision's key
-    and writer: the active records of its key from other writers may name other owners. A
-    decision whose record quotes none is left out."""
-    oldest = {(c.oldest_key, c.oldest_writer) for c in counts}
-    names: dict[tuple[str, tuple[str, str, str]], str] = {}
-    for record in await active_decision_records(org, namespace, sorted({k for k, _ in oldest})):
-        if (record.memory_key, record.identity) not in oldest:
+) -> Mapping[tuple[str, tuple[str, str, str]], QuotedOwner]:
+    """The owner's name as each count's oldest decision quotes it, with the class that
+    name is read by, by the decision's key and writer: the active records of its key from
+    other writers may name other owners. The class is the copied class the decision is
+    read by (its record's and its writer's row's), else `imported` when the owner's basis
+    is no writer's (`prompt_fence.WRITER_BASES`: quoted from a source, read from a
+    source's own field, or stored with none), as a read of the decision fences that owner
+    whatever its class. A decision whose record quotes no owner is left out."""
+    from server.memory.app.decision import read_class  # its imports reach here
+
+    rows = {(c.oldest_key, c.oldest_writer): _RowClass(c.oldest_class) for c in counts}
+    quoted: dict[tuple[str, tuple[str, str, str]], QuotedOwner] = {}
+    for record in await active_decision_records(org, namespace, sorted({k for k, _ in rows})):
+        row = rows.get((record.memory_key, record.identity))
+        if row is None:
             continue
         people = read_people(parse_record_json(record.record_json), writer_agent=record.identity[0])
-        if people.owner is not None:
-            names[(record.memory_key, record.identity)] = people.owner.name
-    return names
+        if people.owner is None:
+            continue
+        read_by = read_class(record.source_class, row)
+        if not read_by and people.owner_basis not in WRITER_BASES:
+            read_by = "imported"
+        quoted[(record.memory_key, record.identity)] = QuotedOwner(people.owner.name, read_by)
+    return quoted
 
 
 async def gauge_orgs(refused: Collection[str]) -> list[str]:

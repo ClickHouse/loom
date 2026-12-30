@@ -112,17 +112,17 @@ The entry stays in `embedding` until `LOOM_CODE_READY_EMBED_COVERAGE` (0.95) of 
 chunks carry a vector; until then `code.search` answers lexically
 ([freshness](freshness.md)).
 
-| Op                          | Role   | Does                                                                                                                                                                                      |
-| --------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                 |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`, `indexer`                                           |
-| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings  |
-| `code.repo.update`          | admin  | change `forge`, `depends_on`, `org_readable` (a platform admin's) or the `access_token` of a repository added here ([changing a repository's settings](#changing-a-repositorys-settings)) |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                   |
-| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                           |
-| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                          |
-| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                 |
-| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                                            |
+| Op                          | Role   | Does                                                                                                                                                                                     |
+| --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`, `indexer`                                          |
+| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
+| `code.repo.update`          | admin  | change `forge`, `depends_on`, `org_readable` (an org admin's) or the `access_token` of a repository added here ([changing a repository's settings](#changing-a-repositorys-settings))    |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                  |
+| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
+| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                         |
+| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                |
+| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                                           |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
@@ -435,8 +435,9 @@ branch has from the index it is added from:
 - `org_readable` lets every member of the org read the index; a restricted index is
   never org-readable, and an entry written restricted (a taken-back name included) stores
   it off. Restricting an entry later (`code.repo.set_access`) turns it off too, and setting
-  it back to standard does not turn it on again. A platform admin alone may name it, whatever
-  `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` says.
+  it back to standard does not turn it on again. Only an org admin of the entry's org may
+  name it, whatever `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` says; a platform admin
+  may not.
 - `git_extra_branches` (comma-separated globs such as `release/*`) names further branches
   of the remote the entry's mirror carries, fetched at each pass, never indexed by the
   entry itself. Entries that share a mirror with different globs each fetch their own.
@@ -467,11 +468,11 @@ names `embed_reuse_from`, and takes no `org_readable` or `trunk` from the index.
 `code.repo.update` changes what a repository added here says about itself without
 changing what is indexed. A maintainer (role `admin` on the namespace) names the fields:
 
-| Field                                             | Applies                                                                                                                       |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `depends_on`, `org_readable` (a platform admin's) | at once: every process reads the entry within `LOOM_CODE_REPOS_REFRESH_SECONDS`, this one immediately                         |
-| `forge`                                           | at the next ingest pass                                                                                                       |
-| `access_token` (a rotation)                       | at the next fetch; the new token is checked with `git ls-remote` of the entry's branch, then stored sealed and never returned |
+| Field                                         | Applies                                                                                                                       |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `depends_on`, `org_readable` (an org admin's) | at once: every process reads the entry within `LOOM_CODE_REPOS_REFRESH_SECONDS`, this one immediately                         |
+| `forge`                                       | at the next ingest pass                                                                                                       |
+| `access_token` (a rotation)                   | at the next fetch; the new token is checked with `git ls-remote` of the entry's branch, then stored sealed and never returned |
 
 The call takes the entry's account claim, waiting as the other registry writers do,
 reads the row under it and writes only that row: if another change still holds the entry
@@ -497,6 +498,39 @@ An entry another Loom instance indexes takes no `access_token` (`INDEXED_ELSEWHE
 nothing fetches it here, and its indexer builds the index from its own entry. Nor does an
 entry read at a path on the server (`BAD_REPO`), where git uses none. A `forge` the entry's
 remote cannot be read by is refused as an add refuses it (`BAD_FORGE`).
+
+### Reading a repository's settings
+
+The full answer of `code.index_status` holds the entry's settings in `settings`, for a
+repository added here and for an operator's entry: the remote, the branch, where the
+entry is defined (`config` or `registry`), the settings an add takes, and whether an
+access token is stored. `applies` says for each when a change takes effect: `at_once`,
+`next_pass`, `remove_add`, `configuration` for an operator's entry, or `never` for a setting
+that does not apply. An external index has no local mirror, and a public host decides
+the forge for a registry entry. A restricted entry cannot grant access to the whole org.
+The entry's `git_fetch_pr_heads` is a preference.
+Fetching also requires the deployment to allow it.
+
+`at_default` names the ones at the value an
+entry that says nothing has: what `code.repo.add` stores when the call leaves the setting out,
+or for an operator's entry what this deployment gives an entry that leaves the key out. It answers no token, no git proxy identity and no path on
+the server (a remote that is one reads ''), and the remote without user info, query or
+fragment. `depends_on` and `embed_reuse_from` name only namespaces the caller reads, so
+the dashboard's **None** for either can also mean none that the reader can read.
+The brief answer leaves `settings` out.
+
+In **Repositories**, open a branch and choose **Settings**. The editor names the org,
+namespace and branch. When two orgs share a namespace name or the entry belongs to
+another org, the address carries the selected org in `repo_org`. A maintainer can
+change one setting at a time on an entry added through self-service. **Depends on** replaces the
+whole list, including any names hidden from the maintainer, and asks for confirmation.
+**Readable by the whole org** also requires an org admin. On the trunk it also
+opens branches that inherit the trunk's readers to the org. Turning it off leaves
+other grants and inherited access in place. Both settings are live as replicas
+refresh the entry. A new pull request source takes effect on the next
+indexing pass and a new access token on the next fetch. Neither needs a restart.
+The tab also marks settings that need a configuration change and restart, settings
+that require removing and adding the entry again, and those that do not apply.
 
 ### An index another Loom instance builds
 
@@ -1464,14 +1498,17 @@ its line says why. Turning it on there answers 422 `inherit_not_allowed`.
 
 ### Audience grants
 
-A read that names an audience
-([reading for an audience](../../architecture/sharing.md#reading-for-an-audience))
-serves only what both the caller and that audience read. Every audience of the org reads
-the org-readable repositories. Any other repository is served under an audience only when
-its `audience_grants` names it: `group:<id>` for that group and for each of its members,
-and `public` for every audience, since what anyone may read, a group, the whole org and
-each person may read too. `everyone`
-is not a grant, and `public` is never served from a restricted repository.
+A read that names an audience serves only what both the caller and that audience read
+([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)).
+Every audience of the org reads the org-readable repositories. Any other repository is
+served under an audience only when its `audience_grants` names it: `group:<id>` for
+that group and for each of its members, and `public` for every audience, since what
+anyone may read, a group, the whole org and each person may read too. `everyone` is
+not a grant, and `public` is never served from a restricted repository. `public`
+serves only while the org's public grants are on: while they are off, a stored
+`public` stays in the list and serves no one, `code.repo.set_access` refuses to add
+it, and a `public` an operator entry names is stored and serves no one either
+([public grants](../namespaces-and-sharing.md#public-grants)).
 
 The grants are set on the trunk, and a branch that takes its trunk's readers reads its
 trunk's. A branch that keeps its own readers has grants of its own, and is listed in
@@ -1504,6 +1541,7 @@ The refusals:
 | 422 `audience_grants_inherited`                                 | the call names a branch that takes its trunk's readers: set the trunk's                                                                             |
 | 422 `public_grant_restricted`                                   | `public` on a restricted repository                                                                                                                 |
 | 403 `AUTH_INSUFFICIENT`                                         | a group added to a restricted repository by anyone but an org admin who holds a direct admin grant on it; `public` added by anyone but an org admin |
+| 403 `AUTH_INSUFFICIENT`, reason `public_grants_off`             | `public` added while the org's public grants are off                                                                                                |
 | 409 `PRECONDITION_FAILED`, reason `audience_grants_entry_owned` | an operator entry sets the repository's `audience_grants`; `entry` names it                                                                         |
 | 409 `PRECONDITION_FAILED`, reason `preview_changed`             | the confirm's `preview_sha256` is not the hash of the dry run taken again                                                                           |
 
@@ -1559,10 +1597,12 @@ not a list of `group:<id>` and `public` entries, `audience_grants_everyone`,
 
 An opened repository's card lists its trunk's **Audience grants** to every reader of its
 trunk: each group, and **Public: readable outside the org**, each marked **Set here** or
-**Configuration**. A list an operator entry sets is shown and never changed there. The
-controls show only to those the `code.repo.set_access` gate admits on the trunk. A branch
-that keeps its own readers has a list of its own, which the card does not show: set it with
-`loom call code.repo.set_access` on that branch.
+**Configuration**. Unless the card read the org's public grants switch on, which only an
+org admin can read, `public` reads "Public: readable outside the org while the org's
+public grants are on". A list an operator entry sets is shown and never changed there.
+The controls show only to those the `code.repo.set_access` gate admits on the trunk. A
+branch that keeps its own readers has a list of its own, which the card does not show: set
+it with `loom call code.repo.set_access` on that branch.
 
 - A maintainer of a standard repository adds a group (`group:<id>`) and removes any entry.
   Each change sends the whole list as the card shows it, and the server stores that list.

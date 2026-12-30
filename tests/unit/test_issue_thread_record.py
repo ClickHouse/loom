@@ -14,7 +14,8 @@ import pydantic
 import pytest
 
 from server.knowledge.domain import issue_thread
-from server.knowledge.domain.issue_thread import RecordInvalid, compose, parse, record_of
+from server.knowledge.domain.issue_thread import compose, parse, record_of
+from server.knowledge.domain.thread_records import RecordInvalid
 
 OPENED = "2026-02-01T09:00:00+01:00"
 

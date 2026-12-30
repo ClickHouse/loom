@@ -58,7 +58,7 @@ SITES = {
     "server/code/store/index/code_repos.py::_decide_inheritance": "ch_only",
     "server/code/store/index/code_repos.py::change_code_repo_fields": "journal",
     "server/code/store/index/code_repos.py::_change_fields": "ch_only",
-    # The backup groups' table lists, read for a table's group.
+    # The backup groups' table lists, read for a table's group and for a group's tables.
     "server/core/backup_groups.py::group_of": "mention",
     "server/core/backup_groups.py::listed": "mention",
     # The governance inventories, keyed by table.
@@ -73,6 +73,8 @@ SITES = {
     "server/core/governance_fields.py::record_key": "mention",
     "server/core/governance_fields.py::rows_by_key": "mention",
     "server/core/pg_code_repos.py::head_values": "mention",
+    # Reads the table's column names in `system.columns`, and none of its rows.
+    "server/core/pg_code_repos.py::clickhouse_columns": "mention",
     "server/core/pg_code_repos.py::registry_rows": "pg",
     "server/core/pg_code_repos.py::active_counts": "pg",
     "server/core/pg_code_repos.py::row": "pg",

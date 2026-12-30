@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.auth import authz
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from tests.integration import test_branch_inheritance_set as inheritance_set
@@ -64,6 +65,17 @@ async def _listed(suite: Suite, token: str) -> dict[str, dict[str, Any]]:
     )
     assert r.status_code == 200, r.text[:400]
     return {row["namespace"]: row for row in r.json()["repos"]}
+
+
+async def _public_grants(suite: Suite, token: str, enabled: bool) -> None:
+    """Turn the org's public grants on or off, as its org admin `token`: this process
+    applies the change at once."""
+    r = await suite.client.post(
+        "/v1/org.set_public_grants",
+        json={"org": suite.org, "enabled": enabled, "reason": "test"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 200, r.text[:400]
 
 
 async def _maintained(suite: Suite, classification: str) -> tuple[Repository, str]:
@@ -194,8 +206,8 @@ async def test_the_gate_refuses_a_restricted_repository_s_grants_as_any_change_o
 ) -> None:
     """Fails when an org admin who holds no direct grant on a restricted repository, or a
     platform admin whose token does not name it, changes its audience grants or is refused
-    otherwise than for a change of its join policy; or when an org admin whose token names
-    another namespace is told more than of a name the org does not have."""
+    otherwise than for a change of its join policy; or when an org admin, whose token names
+    the repository or another namespace, is not told that a grant to itself lets it in."""
     repo, _ = await _maintained(suite, "restricted")
     callers = {
         "org admin": suite.token("erin", [repo.trunk], ["admin", "org_admin"]),
@@ -209,12 +221,10 @@ async def test_the_gate_refuses_a_restricted_repository_s_grants_as_any_change_o
         changed = await suite.call(token, repo.trunk, join_policy="closed")
         assert refused[who].text == changed.text, who
     assert await _audience_row(suite, repo.trunk) is None
-    # The gate's words for a name the org does not have, as a claim without org admin
-    # draws them: with org admin, such a name passes the gate and is not a repository.
-    ghost = f"code-ghost-{uuid.uuid4().hex[:6]}"
-    erin = suite.token("erin", [repo.b1], ["admin"])
-    unknown = await suite.call(erin, ghost, audience_grants=["group:h"])
-    assert refused["org admin elsewhere"].text.replace(repo.trunk, ghost) == unknown.text
+    # An org admin administers access here, so the gate tells it the way in.
+    for who in ("org admin", "org admin elsewhere"):
+        assert authz.ORG_ADMIN_GRANTS_ITSELF in refused[who].text, who
+    assert authz.ORG_ADMIN_GRANTS_ITSELF not in refused["platform admin"].text
 
 
 async def test_a_maintainer_s_change_keeps_the_configuration_generation_it_replaces(
@@ -244,9 +254,9 @@ async def test_a_maintainer_s_change_keeps_the_configuration_generation_it_repla
 
 
 async def test_public_needs_an_org_admin_and_a_confirmed_dry_run(suite: Suite) -> None:
-    """Fails when `public` is stored without the hash of a dry run taken again, or when a
-    restriction, or an opening of a repository another restriction left it on, leaves it
-    stored."""
+    """Fails when `public` is taken while the org's public grants are off, is stored
+    without the hash of a dry run taken again, or when a restriction, or an opening of a
+    repository another restriction left it on, leaves it stored."""
     from server.code.store.index import code_repo_audience
 
     repo, dana = await _maintained(suite, "standard")
@@ -255,6 +265,10 @@ async def test_public_needs_an_org_admin_and_a_confirmed_dry_run(suite: Suite) -
 
     await suite.grant(repo.trunk, "alice", "admin")
     alice = suite.token("alice", [repo.trunk], ["admin", "org_admin"])
+    off = await suite.call(alice, repo.trunk, audience_grants=["public"])
+    assert off.status_code == 403, off.text[:300]
+    assert off.json()["detail"]["reason"] == "public_grants_off"
+    await _public_grants(suite, alice, True)
     shown = await suite.ok(alice, repo.trunk, audience_grants=["public"])
     preview = shown["audience_preview"]
     assert preview["namespaces"] == [repo.trunk, repo.b3]
@@ -411,7 +425,8 @@ async def test_a_search_over_several_repositories_serves_what_each_audience_read
     and B (standard, served to no audience) searches all three. Fails when an audience is
     served a repository it does not read, refuses the whole search for one it does not
     read (named first, or the deployment's default namespace), or counts the withheld
-    repositories' matches wrong."""
+    repositories' matches wrong; and when B, served to `public`, is served to it while
+    the org's public grants are off."""
     from server.auth import sharing
     from server.code.app.index import repo_registry
     from server.settings import settings
@@ -446,8 +461,14 @@ async def test_a_search_over_several_repositories_serves_what_each_audience_read
     # a withheld repository named first, as `namespace` too, is counted, not refused
     assert _served(await _search(suite, tia, [s, a, b], audience="group:g")) == ([a], 5)
 
+    await _public_grants(suite, alice, True)
     preview = (await suite.ok(alice, b, audience_grants=["public"]))["audience_preview"]
     await suite.ok(alice, b, audience_grants=["public"], preview_sha256=preview["preview_sha256"])
+    assert await under("public") == ([b], 2)
+    # while the org's public grants are off the stored grant serves no one
+    await _public_grants(suite, alice, False)
+    assert await under("public") == ([], 5)
+    await _public_grants(suite, alice, True)
     assert await under("public") == ([b], 2)
     # the deployment's default namespace, which `public` does not read, refuses nothing
     monkeypatch.setattr(settings, "code_namespace", a)

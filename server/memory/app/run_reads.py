@@ -74,7 +74,7 @@ from server.core.errors import (
     ScopeTooLargeError,
 )
 from server.core.label_scope import ItemRef
-from server.core.principals import bot_of
+from server.core.principals import bot_of, subject_in
 from server.core.request_work import Served
 from server.core.ttl_cache import MISS, TtlCache
 from server.memory.domain import labels
@@ -125,9 +125,9 @@ type Reader = tuple[str, str, tuple[str, ...]]
 # insert is acknowledged. Another reader's read of the same namespace is a row of its own:
 # an erasure that deletes one reader's rows leaves the other's read recorded. An erasure
 # that deletes rows makes the entries that stand in for them stale: each step that deletes
-# them, a namespace's, a user's or a session's, moves the org's watermark (`ERASED_KIND`),
-# whose mark each key holds too, and a namespace erasure gives the namespace a new
-# incarnation besides.
+# them, a namespace's, a user's, a session's or a person's, moves the org's watermark
+# (`ERASED_KIND`), whose mark each key holds too, and a namespace erasure gives the
+# namespace a new incarnation besides.
 _SeenKey = tuple[str, str, str, int, str, Reader, int]
 # How long a process takes a row it stored under a run as still held: once an erasure
 # deletes the row, a later read stores it again within this time.
@@ -235,9 +235,10 @@ def request_run() -> str:
 
 
 def claims_of(auth: AuthInfo) -> Claims:
-    """What the writer rule reads of a request's token."""
+    """What the writer rule reads of a request's token, its subject as it is in the org of
+    the request's reach (`subject_in`)."""
     return Claims(
-        subject=str(auth.subject or ""),
+        subject=subject_in(auth, reach.org_of(auth)) if auth.subject else "",
         token_id=str(auth.token_id or ""),
         act=str(auth.act or ""),
         impersonated_by=str(auth.impersonated_by or ""),
@@ -245,7 +246,7 @@ def claims_of(auth: AuthInfo) -> Claims:
         creator=str(auth.creator or ""),
         reads_as_creator=bool(auth.reads_as_creator),
         bot_flagged=bool(auth.bot_flags.in_token()),
-        person=own_namespace.person_behind(auth),
+        person=own_namespace.person_behind(auth, reach.org_of(auth)),
         credential_kind=str(auth.credential_kind or ""),
     )
 
@@ -289,13 +290,24 @@ def writer_key(p: Principal | None, auth: AuthInfo | None) -> str:
 def person_read_as(auth: AuthInfo) -> str:
     """The person a request's item reads are made as: the person a delegated or strict
     acting-for read reads as, '' for a bot reading under its own roles, else the person
-    of the caller's own credential (`reader_subject`)."""
+    of the caller's own credential as it reads in the org of the request's reach
+    (`reader_in`: an operator in another org is `platform:<subject>` there)."""
     bound = reach.current()
     if bound is not None and bound.mode in ("delegated", "strict"):
         return bound.person
     if bound is not None and bound.mode == "attribution":
         return ""
-    return reader_identity.reader_subject(auth)
+    return reader_identity.reader_in(auth, reach.org_of(auth))
+
+
+def item_reader(auth: AuthInfo) -> str:
+    """The person a request's item entries name as their reader: none for a bot's read
+    under a group audience (`reach.Reach.bot_for_group`), whose items its group's members
+    read and no one person; else the person the request reads as (`person_read_as`)."""
+    bound = reach.current()
+    if bound is not None and bound.bot_for_group:
+        return ""
+    return person_read_as(auth)
 
 
 def items_recorded() -> bool:
@@ -443,8 +455,8 @@ class Recording:
     run keys they go under, the caller's own session run that has no begin row yet ('' for
     none), whose begin row goes with the first read recorded under it, the writer identity
     key its item reads go under ('' while items are not recorded, `writer_key`), the
-    person they are read as (`person_read_as`), and whether the call writes
-    (`content_writes.writes`)."""
+    person its item entries name as their reader (`item_reader`), and whether the call
+    writes (`content_writes.writes`)."""
 
     org: str
     principal: Principal
@@ -517,7 +529,7 @@ async def recording(
                 _row(org, key, INCOMPLETE, "", 0, audience, p, ident),
                 room=run_reads_pg.NAMESPACE_ROOM,
             )
-    person = person_read_as(auth) if writer and auth is not None else ""
+    person = item_reader(auth) if writer and auth is not None else ""
     writes = content_writes.writes(op.name, input_obj)
     return Recording(org, p, ident, audience, tuple(keys), begins, writer, person, writes)
 
@@ -582,29 +594,60 @@ async def _record_served(
         # A handler that noted no row may still have served one of each shadow its label
         # scopes let in: every set the request reads there.
         served.fallback_shadows.update(served.admitted)
-    await _record(rec, names, served)
+    await _record(rec, names, served, op=op.name)
 
 
 # The answer fields that hold every row a reply of these content ops serves: a keyed
-# read's `found`, the items of a search, a history or a timeline, the sections of a
-# profile. An answer whose fields are all empty served no row (`_served_none`).
+# read's `found`, the items of a search, a list page, a bulk read, an export page, a
+# history or a timeline, the matches and source entities of a related read, the hits and
+# documents of a file's read, the sections of a pack or a profile, what points at a key,
+# and the pages of briefs, proposals, conflicts and link suggestions, whose counts and
+# keys serve no row. An answer whose fields are all empty served no row (`_served_none`).
 _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.get": ("found",),
     "memory.search": ("results", "taken_up_results", "private_results"),
+    "memory.list": ("entries", "private_entries"),
+    "memory.bulk_get": ("results",),
+    "memory.export_evidence": ("chunks", "digests", "edges"),
     "memory.history": ("rows",),
     "memory.timeline": ("events",),
+    "memory.related": ("results", "source_entities"),
+    "memory.for_file": ("hits", "documents", "document_marks", "anchored_symbols"),
+    "memory.backlinks": (
+        "versions",
+        "digests",
+        "links_in",
+        "links_out",
+        "related",
+        "resting_documents",
+    ),
+    "session.brief_get": ("found",),
+    "session.brief_list": ("briefs",),
+    "memory.proposals": ("proposals",),
+    "conflicts.list": ("rows",),
+    "memory.suggestions": ("suggestions",),
+    "context.pack": ("section_count",),
+    "profile.render": ("labels",),
     "knowledge.get": ("found",),
     "knowledge.search": ("results", "rows", "facet_counts", "glossary"),
-    "profile.render": ("labels",),
 }
 
 
 def _served_none(op: Operation, answer: Any) -> bool:
-    """Whether `answer` says its reply served no row: each field of it that holds the rows
-    a reply of `op` serves is empty (`_SERVED_IN`). False for any other op, and for an
-    answer without those fields."""
+    """Whether `answer` says its reply served no row: no field of it that holds the rows a
+    reply of `op` serves holds one (`_SERVED_IN`, `_holds_row`). False for any other op,
+    and for an answer without those fields."""
     fields = _SERVED_IN.get(op.name)
-    return fields is not None and not any(getattr(answer, f, True) for f in fields)
+    return fields is not None and not any(_holds_row(getattr(answer, f, True)) for f in fields)
+
+
+def _holds_row(value: Any) -> bool:
+    """Whether an answer field holds a served row: any non-empty one, except keyed entries
+    that each answer `found: false`, as a bulk read for another time answers every key whose
+    version did not answer."""
+    if isinstance(value, Mapping):
+        return any(getattr(entry, "found", True) for entry in value.values())
+    return bool(value)
 
 
 async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
@@ -626,7 +669,7 @@ async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
         served.capped.setdefault(shadow, set()).update(entries)
 
 
-async def _record(rec: Recording, names: set[str], served: Served) -> None:
+async def _record(rec: Recording, names: set[str], served: Served, *, op: str) -> None:
     """Store `names`, and what the label columns of the rows of `served` add
     (`label_entries`), as the reads of `rec`'s run keys, and each item served (`items_of`,
     a served task or run line's included) under the keys its reads go under
@@ -644,7 +687,9 @@ async def _record(rec: Recording, names: set[str], served: Served) -> None:
         # new incarnation and deletes its rows, so a read after it is a row to write again.
         # Without a run key, only the item reads are recorded.
         entries = await _entries(rec.org, names, bot=working_bot(p)) if rec.keys else []
-        label_held, item_sets = await label_entries(rec.org, served, namespaces=bool(rec.keys))
+        label_held, item_sets = await label_entries(
+            rec.org, served, op=op, namespaces=bool(rec.keys)
+        )
         if label_held:
             entries = sorted({*entries, *label_held}, key=lambda e: (e.namespace, e.incarnation))
         if item_keys and served.item_sets:
@@ -952,21 +997,21 @@ def _own_entry(name: str, f: NamespaceLabelFacts, bot: str) -> tuple[str, ...]:
 
 
 async def label_entries(
-    org: str, served: Served, *, namespaces: bool = True
+    org: str, served: Served, *, op: str, namespaces: bool = True
 ) -> tuple[set[ServedEntry], set[int]]:
     """What the label columns of the served rows add to the record: each entry of each
-    shadow row's label set, read again for a set this process has not seen, a person
-    entry at incarnation 0; the namespace part of each removal a row carries. A shadow
-    noted without set ids records every set the request may read there, and a target or
-    shadow noted without removals every removal of its target's summary, each counted
-    (`loom.run.reads_label_fallback`). On a shadow whose sets its statements judged in SQL
-    (`Served.capped`), a set the loader did not read records every entry the request held
-    there, which that set is made of. With them, the item set each of those label sets
-    carries (`items_of`); a set the loader did not read carries none, since such a
-    statement admits no set that carries items unread. With `namespaces` false, for a
-    reply recorded under no run key, only the item sets: no removal is read and no
-    fallback counted. LabelStateUnavailable when a set or the summary cannot be read, or a
-    shadow row's set is not found: the record fails closed."""
+    shadow row's label set, read again for a set this process has not seen, a person entry
+    at incarnation 0; the namespace part of each removal a row carries. A shadow noted
+    without set ids records every set the request may read there, and a target or shadow
+    noted without removals every removal of its target's summary, each counted under `op`,
+    the op that served the reply (`loom.run.reads_label_fallback`). On a shadow whose sets
+    its statements judged in SQL (`Served.capped`), a set the loader did not read records
+    every entry the request held there, which that set is made of. With them, the item set
+    each of those label sets carries (`items_of`); a set the loader did not read carries
+    none, since such a statement admits no set that carries items unread. With `namespaces`
+    false, for a reply recorded under no run key, only the item sets: no removal is read and
+    no fallback counted. LabelStateUnavailable when a set or the summary cannot be read, or
+    a shadow row's set is not found: the record fails closed."""
     wanted: dict[str, set[int]] = {}
     for shadow, set_id in served.label_sets:
         wanted.setdefault(shadow, set()).add(set_id)
@@ -979,9 +1024,9 @@ async def label_entries(
     for shadow in served.fallback_shadows:
         # The statement may have served a set the loader did not read.
         out |= {_served_entry(e) for e in served.capped.get(shadow, ())}
-        metrics.count_run_reads_label_fallback("shadow")
+        metrics.count_run_reads_label_fallback("shadow", op)
     for _ in served.fallback_targets:
-        metrics.count_run_reads_label_fallback("target")
+        metrics.count_run_reads_label_fallback("target", op)
     # A shadow row's removals are its target's too.
     summary = served.fallback_targets | {naming.target_of(s) for s in served.fallback_shadows}
     if summary:
@@ -1334,11 +1379,21 @@ async def marked_reads(
 ) -> RunReads:
     """`label_reads` with the separate marker read `reads_of` adds, without the begin row:
     for a write that a run's lost reads refuse. A key read beside the chain marks only its
-    items. Raises `RunReadsUnavailable`."""
-    walked = await label_reads(org, key, chain=chain, extra_keys=extra_keys)
-    keys = list(dict.fromkeys((*walked.chain, *_extra(key, extra_keys))))
-    # Each key holds at most one marker of each kind: incomplete and item incomplete.
-    marked = await _reads().incomplete_of(org, keys, 2 * len(keys), window_start())
+    items. A read with no chain knows its keys before its rows, so its two statements run
+    at once. Raises `RunReadsUnavailable`."""
+
+    async def markers(keys: list[str]) -> set[tuple[str, str]]:
+        # Each key holds at most one marker of each kind: incomplete and item incomplete.
+        return await _reads().incomplete_of(org, keys, 2 * len(keys), window_start())
+
+    if chain:
+        walked = await label_reads(org, key, chain=True, extra_keys=extra_keys)
+        marked = await markers(list(dict.fromkeys((*walked.chain, *_extra(key, extra_keys)))))
+    else:
+        walked, marked = await asyncio.gather(
+            label_reads(org, key, chain=False, extra_keys=extra_keys),
+            markers([key, *_extra(key, extra_keys)]),
+        )
     in_chain = any(kind == INCOMPLETE and run in walked.chain for run, kind in marked)
     lost = {run for run, kind in marked if kind == ITEM_INCOMPLETE}
     return replace(

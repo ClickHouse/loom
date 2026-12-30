@@ -9,10 +9,12 @@ order, and recorded with the host it went to and the caller its token names.
 
 `served(op, body)` validates `body` when the test builds it, with the model `op` answers
 with: a registered op's output model (`OPERATIONS_BY_NAME`), or for a route outside the
-registry (`/v1/admin/...`, `/v1/whoami`) its model in `ROUTE_MODELS`. So a shape change
-fails every journey that reads it. The evidence pack's stream, whose route declares no
-model, is answered as built. `refused(op, error)` answers with a server error as the
-server renders it.
+registry (`/v1/admin/...`, `/v1/whoami`) its model in `ROUTE_MODELS`. So a change to the
+shape of an op's answer, or of the answer of a route whose model has fields, fails every
+journey that reads it. `admin/bots.disable` and `admin/revoke_subject` declare their
+answer as any mapping, so their answers are checked only as one, and the evidence pack's
+stream, whose route declares no model, is answered as built. `refused(op, error)` answers
+with a server error as the server renders it.
 
 The SDK's commands reach the answers through `httpx` (both clients), the server package's
 commands through their one sender, and a worker's `HttpLoom` through `journey.transport`.
@@ -41,7 +43,7 @@ from pydantic import TypeAdapter
 from server.auth.route_models import WhoamiAnswer
 from server.core.errors import LoomServerError, classified, error_help_link
 from server.insights.app.admin_models import SettingSetOutput, SettingsListOutput
-from server.insights.domain.compliance import MANIFEST_SENTENCES
+from server.insights.domain.compliance import SCOPE_STATEMENT
 from server.operations.registry import OPERATIONS_BY_NAME
 
 ORG = "acme"
@@ -128,7 +130,7 @@ def evidence_pack(section: str, pack: bytes, days: tuple[str, str]) -> tuple[Ans
         "until": until,
         "role": "org_admin",
         "scope": "caller_reach",
-        "scope_statement": MANIFEST_SENTENCES["org_admin"],
+        "scope_statement": SCOPE_STATEMENT,
         "sections": [{"section": section, "bytes": len(pack)}],
         "estimated_bytes": len(pack),
         "max_bytes": 2 * 1024**3,

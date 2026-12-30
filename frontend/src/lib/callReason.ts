@@ -203,14 +203,16 @@ export const PAGE_OP_MIN_ROLE = {
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",
+  "memory.consolidate": "writer",
+  "memory.consolidate_apply": "writer",
   "memory.dedup_list": "admin",
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
   "curator.status": "admin",
   // The Proposals tab's "Get opinions…".
   "curator.opinions_request": "admin",
-  // The settings dialog's Document vector search block reads on open; an admin builds and
-  // removes the index from it.
+  // The settings dialog's Vector search tab and Health read the methods; an admin changes a
+  // scope's method from the tab.
   "knowledge.vector_search_status": "viewer",
   "knowledge.vector_search_set": "admin",
   "memory.set": "writer",
@@ -355,6 +357,7 @@ export const PAGE_OP_MIN_ROLE = {
   "code.repo.set_documents": "admin",
   // The card's audience grants (`canCallOn`): Add group, Remove and the public grant.
   "code.repo.set_access": "admin",
+  "code.repo.update": "admin",
   // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
   // page's documents card (`callReason`).
   "knowledge.inspect": "viewer",

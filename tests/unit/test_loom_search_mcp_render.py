@@ -733,6 +733,18 @@ def test_the_text_carries_the_facet_counts_the_structured_result_holds() -> None
     assert "Facet counts" not in plain["content"][0]["text"]
 
 
+def test_a_copied_item_s_line_break_brings_no_marker_together_on_its_line() -> None:
+    """A copied item's text is fenced on its one line. Its line breaks are written as
+    blanks before it is fenced, so text shaped like a fence marker that a break split is
+    read by the fence and never stands whole on the line. Fails when the line is joined
+    after the fence."""
+    from server.transport.mcp_tools import _untrusted
+
+    line = _untrusted("x <<data y\n0123abcd>> z")
+    assert re.fullmatch(r"<<data content ([0-9a-f]{8})>> x <<data y _>> z <</data \1>>", line)
+    assert _untrusted("") == ""
+
+
 def test_facet_counts_that_list_no_value_print_no_fence_note() -> None:
     """Fails when the note on the fence markers is printed for a counts block that fenced
     nothing: each field `none`, or only its other and no-value counts."""
@@ -1267,6 +1279,69 @@ def test_an_answer_at_another_time_counts_the_sections_its_legs_searched() -> No
     out = search_answer(payload, {"query": "freeze"}, "team")
     first = str(out["content"][0]["text"]).splitlines()[0]
     assert first == "loom_search 'freeze': 1 memory, 0 knowledge hit."
+
+
+def test_a_page_counts_no_zero_for_a_section_read_partly_that_it_serves_no_hit_of() -> None:
+    """A page restates each leg its first answer read partly, with no hit where it reads
+    no ref of that section, and the coverage summary names the leg. Fails when the count
+    line of a page prints a zero for such a section, as for one searched with nothing
+    found; when the first answer, which searched it, prints none; or when a page whose
+    budget cut that section's hits leaves out the count that says how many."""
+    from server.transport.mcp_tools import SearchCut, search_answer
+
+    partly = {"state": "partial", "reason": "fanout_limit", "namespaces": ["ops"], "hits": 0}
+    legs = [
+        {"leg": "memory", "state": "searched", "hits": 1},
+        {"leg": "knowledge", **partly},
+        {"leg": "conversations", **partly},
+    ]
+    payload = {
+        **_reviewed_payload(1),
+        **{name: {"results": []} for name in _NOT_RUN_SECTIONS},
+        "coverage": {"complete": False, "summary": "", "legs": legs},
+    }
+
+    def counts(cut: SearchCut | None = None, **arguments: Any) -> str:
+        out = search_answer(payload, {"query": "freeze", **arguments}, "team", cut=cut)
+        return str(out["content"][0]["text"]).splitlines()[0]
+
+    assert counts() == "loom_search 'freeze': 1 memory, 0 knowledge, 0 conversation hit."
+    assert counts(page="page/p@2") == "loom_search 'freeze': 1 memory hit."
+    rest = {"tool": "loom_search", "arguments": {"page": "page/p@4"}}
+    left_out = SearchCut({"reason": "reply_budget", "dropped": 2, "next": rest}, {"knowledge": 2})
+    assert counts(left_out, page="page/p@2") == (
+        "loom_search 'freeze': 1 memory, 0 knowledge (2 more cut) hit."
+    )
+
+
+def test_a_page_names_no_section_read_partly_for_the_audience_that_it_serves_no_hit_of() -> None:
+    """A page that serves no hit of a section read partly for the request's audience
+    prints no count for it, and its coverage summary, which names no leg read partly for
+    an audience, does not name it either: the text says the answer is not complete and
+    nothing of the section. Fails when the count line prints a zero for that section, or
+    when the summary of a read cut to an audience names the leg."""
+    from server.core.read_envelope import ABSENCE_SENTENCE, coverage_add_leg, finish_coverage
+    from server.transport.mcp_tools import search_answer
+
+    cov = Coverage(complete=True, summary="")
+    coverage_add_leg(cov, LegCoverage(leg="memory", state="searched", hits=1))
+    coverage_add_leg(cov, LegCoverage(leg="knowledge", state="partial", reason="audience", hits=0))
+    finished = finish_coverage(cov, empty=False, view="summary", narrowed=True)
+    assert finished.complete is False
+    payload = {
+        **_reviewed_payload(1),
+        **{name: {"results": []} for name in _NOT_RUN_SECTIONS},
+        "coverage": finished.model_dump(mode="json", exclude_none=True),
+    }
+
+    def text(**arguments: Any) -> list[str]:
+        out = search_answer(payload, {"query": "freeze", **arguments}, "team")
+        return str(out["content"][0]["text"]).splitlines()
+
+    summary, counts = text(page="page/p@2")[:2]
+    assert summary == f"Searched memory. {ABSENCE_SENTENCE}"
+    assert counts == "loom_search 'freeze': 1 memory hit."
+    assert text()[1] == "loom_search 'freeze': 1 memory, 0 knowledge hit."
 
 
 @pytest.mark.parametrize("explain", [False, True])

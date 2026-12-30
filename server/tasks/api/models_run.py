@@ -1022,8 +1022,8 @@ class RunGradeInput(BaseModel):
     against the grade — the counts `memory.proposals` shows. Under an
     owner-set `proposal_policy` of mode `auto`, the grade rejects a proposal
     among them once its failed graded runs reach `reject_after_fails`
-    (0 = never). No policy accepts a proposal; a human administrator accepts
-    it with `memory.proposal_decide`."""
+    (0 = never). A separate team promotion rule can publish eligible copies
+    without attesting to them."""
 
     org: str
     namespace: str
@@ -1052,7 +1052,6 @@ class RunGradeInput(BaseModel):
 
 class RunGradeProposal(BaseModel):
     memory_key: str
-    # Always `reject`: no policy accepts a proposal.
     decision: Literal["accept", "reject"]
     # The graded passes and fails of the proposal's current text, as `memory.proposals`
     # counts them: the runs that started at or after that text was first written.
@@ -1071,8 +1070,8 @@ class RunGradeOutput(BaseModel):
     unchanged: int = 0
     # Distinct memories the graded runs used (memories_used).
     memories_counted: int = 0
-    # Proposals the owner-set `auto` policy rejected on this grade, each at
-    # `reject_after_fails` failed graded runs; no policy accepts a proposal.
+    # Proposals the namespace policy decided on this grade, those whose row your label
+    # scope admits; none when that scope cannot be read.
     proposals_decided: list[RunGradeProposal] = Field(default_factory=list)
 
 

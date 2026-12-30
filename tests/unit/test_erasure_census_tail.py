@@ -45,6 +45,17 @@ def no_verified_emails(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(saga_steps, "verified_contact_keys", none)
 
 
+@pytest.fixture(autouse=True)
+def no_waiting_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A completing erasure reads the erasures of its scope left waiting for a reconcile:
+    this ledger holds none."""
+
+    async def none(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(erasure_ledger, "waiting", none)
+
+
 class _CH:
     """Records every statement; counts come from `count`, mutations poll done."""
 
@@ -756,6 +767,7 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.chunks",
         "loom.code_chunks",
         "loom.code_summaries",
+        "loom.content_term_stats",  # term counts its step deletes, uncounted (STEP_ONLY_TABLES)
         "loom.conversation_embeddings",
         "loom.conversation_states",  # counted under the Postgres authority alone
         "loom.document_rules",  # configuration its step deletes, uncounted (STEP_ONLY_TABLES)
@@ -763,6 +775,9 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.erasure_hold_waits",  # held addresses an erasure skipped (STEP_ONLY_TABLES)
         "loom.instance_transfer_parts",  # dropped with its transfer, counted by its org rows
         "loom.instance_transfers",
+        # A registration, retired rather than deleted; its versions that named an erased
+        # accountable person go uncounted (STEP_ONLY_TABLES).
+        "loom.knowledge_sources",
     }:
         assert t in erasure_census.census_tables("namespace"), t
 
@@ -896,6 +911,7 @@ async def _async_noop(*a, **kw):
 
 
 async def test_entity_vectors_delete_sits_beside_the_graph_steps(monkeypatch) -> None:
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _async_noop)
     calls = _record_steps(monkeypatch)
     await h._saga_namespace("o", ["lme-1"], completed=set(), row={}, external=False)
     assert calls.index("entity_vectors.delete") == calls.index("entity_graph.delete") + 1, calls
@@ -904,7 +920,6 @@ async def test_entity_vectors_delete_sits_beside_the_graph_steps(monkeypatch) ->
     import server.erasure.app.backends as eb
 
     monkeypatch.setattr(eb, "all_backends", list)
-    monkeypatch.setattr("server.core.namespace_write_marks.bump", _async_noop)
     monkeypatch.setattr(h, "pin_person_hashes", _async_noop)  # no directory to read
     calls = _record_steps(monkeypatch)
     await h._saga_user_id("o", "alice", completed=set(), row={})
@@ -2928,7 +2943,7 @@ async def test_erasure_export_cuts_an_erasure_failure_written_before_the_upgrade
     read, _after = await handlers._export_audit_log(
         "o", "namespace", "ns", limit=10, shown=erasure_exports._EVERY
     )
-    _events, rows = await handlers._as_the_caller_reads("o", [], read)
+    _events, rows = await handlers._as_answered("o", [], read)
     assert json.loads(str(rows[0]["subject"]))["error"] == "memory.tombstone: ValueError"
     assert rows[1]["subject"] == json.dumps(other)  # another event as stored
 

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ContractView, RungView } from "../api/catalog";
+import { wordLines } from "./catalogCard";
 import { listTimeTitle } from "./format";
 import type { KnowledgeSource, KnowledgeSourceRate } from "./knowledgeSources";
-import { progressText, progressWords, sourceColumns } from "./sourceColumns";
+import { contractColumns, progressText, progressWords, sourceColumns } from "./sourceColumns";
+import { linkPatternLine } from "./sourceContract";
 
 const SOURCE: KnowledgeSource = {
   name: "design-docs",
@@ -90,7 +92,7 @@ describe("a source's list columns", () => {
     });
     expect(columns.mode).toBe("index");
     expect(columns.progress).toBe("1,200 of ~3,000 documents so far");
-    expect(columns.who_reads).toBe("Per provider permissions");
+    expect(columns.who_reads).toBe("Per item");
   });
 
   // Fails when a source with one data set does not show the rung it is read at, or one
@@ -103,6 +105,48 @@ describe("a source's list columns", () => {
     expect(text({ ...SOURCE, contract: three }).mode).toBe("3 data sets");
     expect(text({ ...SOURCE, contract: { ...three, data_sets: [] } }).mode).toBe("—");
     expect(text({ ...SOURCE, contract: null }).mode).toBe("—");
+  });
+
+  // Fails when the row's words or link pattern read otherwise than the catalogue card and
+  // the Contract section print them, a contract that claims no word adds Words, or one
+  // that declares a pattern but claims no word drops Link pattern.
+  it("add the contract's words and link pattern after Mode, as the card words them", () => {
+    const at = "2026-12-01T09:30:00Z";
+    const words = {
+      listing: { declared: true, proven: true, proven_at: at, reason: "" },
+      list_changes: { declared: true, proven: false, proven_at: null, reason: "cursor_gap" },
+      search: { declared: false, proven: false, proven_at: null, reason: "" },
+    };
+    const link_pattern = {
+      pattern: "https://wiki.example.com/p/{id}",
+      proven: false,
+      proven_at: null,
+      reason: "link_pattern:no_match (fixture e0/page-2.json)",
+    };
+    const columns = sourceColumns({ ...SOURCE, contract: { ...contract("index"), words, link_pattern } });
+    expect(columns.map((c) => c.key)).toEqual([
+      "name",
+      "kind",
+      "state",
+      "mode",
+      "words",
+      "link_pattern",
+      "progress",
+      "who_reads",
+      "last_success",
+    ]);
+    expect(columns.find((c) => c.key === "words")).toMatchObject({
+      label: "Words",
+      text: "1 of 2 proven",
+      tip: wordLines(words).join("; "),
+    });
+    expect(columns.find((c) => c.key === "link_pattern")).toMatchObject({
+      label: "Link pattern",
+      text: linkPatternLine(link_pattern),
+    });
+    expect(sourceColumns({ ...SOURCE, contract: contract("index") }).map((c) => c.key)).not.toContain("words");
+    const patternOnly = contractColumns({ ...contract("index"), link_pattern });
+    expect(patternOnly.map((c) => c.key)).toEqual(["link_pattern"]);
   });
 
   // Fails when a running backfill of a source's profile shows no progress while the server
@@ -203,14 +247,33 @@ describe("a source's list columns", () => {
   });
 
   it.each([
-    ["collection_wide", "Everyone here"],
-    ["owner_only", "Its owner"],
-    ["current_team_access", "Its owner and linked members"],
+    ["collection_wide", "Collection-wide"],
+    ["owner_only", "Own account"],
+    ["current_team_access", "Own account"],
+    ["presenters_listed", "Observed"],
     ["unavailable", "Nobody for now"],
     ["toString", "—"],
   ])("word who reads a %s source in a few words", (reader_policy, words) => {
     const access_rule = { reader_policy, reason: "", stores_copy: true, later_matches: false, limits: [] };
     expect(text({ ...SOURCE, access_rule }).who_reads).toBe(words);
+  });
+
+  // Fails when a collection-wide source a person acknowledged does not name the readers
+  // it counted and when, as the source card does.
+  it("word an acknowledged collection-wide source with its readers and date", () => {
+    const at = "2026-12-01T09:30:00Z";
+    const access_rule = {
+      reader_policy: "collection_wide",
+      reason: "",
+      stores_copy: true,
+      later_matches: true,
+      limits: [],
+      reader_count: 12,
+      acknowledged_at: at,
+    };
+    expect(text({ ...SOURCE, access_rule }).who_reads).toBe(
+      `Collection-wide · 12 readers · acknowledged ${listTimeTitle(at)}`,
+    );
   });
 
   // Fails when a reader who administers nothing sees a Rate column the server answers

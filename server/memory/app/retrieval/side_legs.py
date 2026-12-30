@@ -17,6 +17,7 @@ from server.memory.app.retrieval.fact_rank import eligible_sql, no_priors
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
 from server.memory.domain.provenance import fenced_class
+from server.memory.domain.record_kinds import current_record_sql
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
 from server.memory.domain.search_sql import _build_where, bind_unspaced, names_sql
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
@@ -152,6 +153,7 @@ async def _lexical_recall_fallback(
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
                 row_namespace=row_namespace(r),
+                status=str(r.get("status") or ""),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 # The row's tags ride so the post-fusion belt
@@ -206,10 +208,10 @@ async def _pool_page(
 
 
 def _record_identity_where(q: SearchQuery, params: dict[str, Any]) -> list[str]:
-    """The records leg's identity and validity terms, binding their parameters into
-    `params`: agent (a record written without one stays readable), user, the read's
-    session bound (an own_session read scope, the caller's session pick — as on the
-    fact, chunk and digest legs)."""
+    """The records leg's identity terms, binding their parameters into `params`: agent (a
+    record written without one stays readable), user, the read's session bound (an
+    own_session read scope, the caller's session pick — as on the fact, chunk and digest
+    legs)."""
     where: list[str] = []
     if q.scope == "private" and q.agent not in ("*", "-"):
         where.append("r.identity_agent IN {record_agents:Array(String)}")
@@ -264,12 +266,13 @@ async def _search_memory_records(
         "limit": int(limit),
     }
     # The search's label scope, after FINAL: a record whose newest version it leaves out
-    # is not served.
+    # is not served, nor one past its `valid_to`, as memory.record.query serves it.
     where = [
         "r.org = {org:String}",
-        names_sql(q, params, alias="r"),
+        names_sql(q, params, alias="r", table=""),
         "r.status = 'active'",
         "r.tombstoned_at IS NULL",
+        current_record_sql("r"),
     ]
     where += _record_identity_where(q, params)
     recency_expr, temporal_expr = _record_rank_terms(q, params)
@@ -588,6 +591,7 @@ async def _fetch_unmatched_candidates(
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
                 row_namespace=row_namespace(r),
+                status=str(r.get("status") or ""),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 tags=[str(t) for t in (r.get("tags") or []) if t],

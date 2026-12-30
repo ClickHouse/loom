@@ -15,16 +15,17 @@ import pytest
 from tests.unit.test_memory_search_service import StubCH, _q
 
 _PARENT_IN = "c.parent_memory_key IN (SELECT memory_key FROM loom.memory_embeddings FINAL"
+# A chunk's parent is the row of its identity in the namespace the chunk is stored in.
 _PARENT_NOT_IN = (
-    "(c.agent, if(c.user_id = '', '-', c.user_id), "
+    "(c.namespace, c.agent, if(c.user_id = '', '-', c.user_id), "
     "if(c.session_id = '', '-', c.session_id), c.parent_memory_key) NOT IN "
-    "(SELECT agent, if(user_id = '', '-', user_id), "
+    "(SELECT namespace, agent, if(user_id = '', '-', user_id), "
     "if(session_id = '', '-', session_id), memory_key FROM loom.memory FINAL"
 )
 
 # The parents of the chunks a statement names, in both anonymous spellings.
 _KEYED = (
-    "(agent, user_id, session_id, memory_key) IN (SELECT agent, "
+    "(namespace, agent, user_id, session_id, memory_key) IN (SELECT namespace, agent, "
     "arrayJoin(if(user_id IN ('', '-'), ['', '-'], [user_id])), "
     "arrayJoin(if(session_id IN ('', '-'), ['', '-'], [session_id])), "
     "parent_memory_key FROM loom.memory_chunks WHERE org = {org:String} "
@@ -151,6 +152,54 @@ def test_a_read_without_private_notes_leaves_their_chunks_out() -> None:
         assert "status IN (" not in rows  # a replaced note's chunks are in the table still
         assert kept.startswith(f"NOT (min({public}) OR max({public} AND tombstoned_at IS NULL")
     assert "private-to:" not in _chunk_parent_pred(_q(), {})
+
+
+def _without_memory_reads(sql: str) -> str:
+    """`sql` less each subquery of `loom.memory`, which the own-row term of a table that
+    names no writer reads the writer from."""
+    head = "(SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL"
+    while (at := sql.find(head)) >= 0:
+        depth = 0
+        for end in range(at, len(sql)):
+            depth += {"(": 1, ")": -1}.get(sql[end], 0)
+            if depth == 0:
+                break
+        sql = sql[:at] + sql[end + 1 :]
+    return sql
+
+
+def test_a_parent_read_binds_the_readers_own_rows_by_its_own_tables_columns() -> None:
+    """Fails when a read of the parents over `loom.memory_embeddings`, which has no writer
+    column, binds the reader's own rows by `actor`, as the read of `loom.memory` does: the
+    statement fails, and the chunk leg is dropped from every filtered search of a reader
+    with a set read on its own rows alone."""
+    from server.core.label_scope import LabelScope
+    from server.core.naming import shadow_of
+    from server.memory.app.retrieval.chunks import _chunk_parent_pred
+
+    label = LabelScope(
+        targets=("ns",),
+        own_only={shadow_of("ns"): frozenset({12})},
+        own_actor="sa:x",
+        org="clickhouse",
+    )
+    q = _q(
+        label=label,
+        tags=["a"],
+        exclude_tags=["wip"],
+        repo_tags=("repo:0123456789",),
+        private_tag="",
+    )
+    params: dict[str, Any] = {}
+    pred = _chunk_parent_pred(q, params)
+    reads = _parent_reads(pred)
+    assert len(reads) == 4  # the required tags, the excluded, the repositories, the notes
+    for read in reads:
+        assert "actor" not in _without_memory_reads(read), read
+        assert "(agent, user_id, session_id, memory_key) IN (SELECT" in read
+    # The read of the known parents is of `loom.memory`, which names the writer.
+    assert "AND actor = {ls_o:String}" in _without_memory_reads(pred.split(_PARENT_IN)[0])
+    assert params["ls_o"] == "sa:x"
 
 
 def test_a_statement_that_names_its_chunks_tests_their_parents_alone() -> None:

@@ -180,20 +180,20 @@ only as the connection's `?include_per_item=` asks: with none named, a section t
 carries per-item content is inlined only when the token wrote it
 ([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content)).
 When the read leaves out sections the caller may read, the profile ends with one line that
-counts them and names `profile.render`, which serves them. When it inlines sections the
-token wrote that carry per-item content, one more line names those sections, never an
-item, or counts them when their names are too long to list: inlining them is a per-item
-read, so the session's writes carry their items, and readers the items' access lists leave
-out cannot read those writes, whether a write is then kept in the writer's own scope or
-labelled ([outcomes](../architecture/labels.md#outcomes)). The line gives the ways to end
-that: reconnecting with `include_per_item=false` in the connection URL, or deleting the
-sections and reconnecting. On the Claude Code plugin's connection it names the plugin's
-options instead, as its SessionStart line does: `automatic_per_item` at `false` with
-`include_per_item=false` in `server_url`, or deleting the sections, and a new session. A
-per-item read counts toward the writes of the reader's sign-in
-session, bot or token for `LOOM_LABELS_TOKEN_RUN_WINDOW_S`, so the writes of a session
-that does not inline the sections stop carrying their items once that window, which the
-line names, has passed since they were last inlined.
+counts the per-item documents they carry and names `profile.render`, which serves them.
+When it inlines sections the token wrote that carry per-item content, one more line names
+those sections, never an item, or counts them when their names are too long to list:
+inlining them is a per-item read, so the session's writes carry their items, and readers
+the items' access lists leave out cannot read those writes, whether a write is then kept
+in the writer's own scope or labelled ([outcomes](../architecture/labels.md#outcomes)).
+The line gives the ways to end that: reconnecting with `include_per_item=false` in the
+connection URL, or deleting the sections and reconnecting. On the Claude Code plugin's
+connection it names the plugin's options instead, as its SessionStart line does:
+`automatic_per_item` at `false` with `include_per_item=false` in `server_url`, or deleting
+the sections, and a new session. A per-item read counts toward the writes of the reader's
+sign-in session, bot or token for `LOOM_LABELS_TOKEN_RUN_WINDOW_S`, so the writes of a
+session that does not inline the sections stop carrying their items once that window,
+which the line names, has passed since they were last inlined.
 
 A primer that inlines a profile section records the read as the run's reads before it is
 sent, as a call of `profile.render` records them
@@ -906,19 +906,21 @@ an op that changes who administers the org or how its people sign in (`org.admin
 (`org.issuers.*`, `org.domain.*`), whose directory it trusts (`org.set_identity_source`)
 or who a person is (`person.alias_*`), and a setting of the whole org
 (`org.set_retention`, `extraction_policy.set` and `extraction_policy.clear`,
-`org.set_model_calls`), is an administrator's act over HTTP, an SDK, the CLI or the
-dashboard, never an agent's. The reads of what an org trusts (`org.sso.get`,
-`org.issuers.get`, `org.domain.list`, `org.identity_source`) are hidden with their writes,
-and so are the org's accounts (`admin.users`) and its repair queue of failed projections
-(`ops.projection_failures.*`). `org.retention` and `org.model_calls`, which each read one
-value, and `extraction_policy.get` stay callable, and so does
-`delegation.admin_consent.list`, which lists the org's group consents cut to the admin's
-view; granting one and ending one (`delegation.admin_consent.set`,
-`delegation.admin_consent.revoke`) are hidden. `blacklist.add` serves a namespace's
-pattern and refuses `scope` `org` or `global` with `OP_NOT_ON_MCP`: a pattern for a whole
-org or deployment is an administrator's. Every other op that declares the `org_admin` or
-`platform_admin` role, and every other op of the `org`, `person` and `instance` groups, is
-hidden unless an agent has a use for it (`tests/unit/test_mcp_org_admin_ops_hidden.py`).
+`org.set_model_calls`, `org.set_public_grants`), is an administrator's act over HTTP, an
+SDK, the CLI or the dashboard, never an agent's. The reads of what an org trusts
+(`org.sso.get`, `org.issuers.get`, `org.domain.list`, `org.identity_source`) are hidden
+with their writes, and so are the org's accounts (`admin.users`) and its repair queue of
+failed projections (`ops.projection_failures.*`). `org.retention`, `org.model_calls` and
+`org.public_grants`, which each read one setting (`org.public_grants` with counts of the
+org's collections and repositories that hold a grant to `public`), and
+`extraction_policy.get` stay callable, and so does `delegation.admin_consent.list`, which
+lists the org's group consents cut to the admin's view; granting one and ending one
+(`delegation.admin_consent.set`, `delegation.admin_consent.revoke`) are hidden.
+`blacklist.add` serves a namespace's pattern and refuses `scope` `org` or `global` with
+`OP_NOT_ON_MCP`: a pattern for a whole org or deployment is an administrator's. Every
+other op that declares the `org_admin` or `platform_admin` role, and every other op of the
+`org`, `person` and `instance` groups, is hidden unless an agent has a use for it
+(`tests/unit/test_mcp_org_admin_ops_hidden.py`).
 The rule reads the role an op declares: `erasure.request` declares `writer` and stays
 callable. It serves the `session` scope, one session's raw turns in one namespace, and
 refuses `scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` with
@@ -998,10 +1000,10 @@ minus a declared set: the identity and caller fields the server or the client fi
 hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
 schema leaves out, the options `coding`, `tasks` and `atomic` cut to keep under their
 ceilings (more `loom_search` options, and on `coding` the `labels` of `memory.set` and
-`working_memory.set` and three options of `decision.record`), the fixed sets of
-`context` and `recall`, the `include_superseded` of the other roster's `loom_search` on a union
-with `context` (`core+context`, `coding+context`), and the arguments `assistant` sets or
-drops itself. Each omitted field keeps its own rules. On authenticated calls, the
+`working_memory.set` and three options of `decision.record`), the fixed sets of `context`
+and `recall`, the `include_superseded` of the other roster's `loom_search` on a union with
+`context` (`core+context`, `coding+context`), and the arguments `assistant` sets or drops
+itself. Each omitted field keeps its own rules. On authenticated calls, the
 server refuses an `org` the token cannot act in, and `loom_search` drops a `namespace`
 and names it in `ignored_args`. MCP refuses `include_hidden`. For each op with a contract,
 its page in the [operations reference](operations.md) prints the set per toolset.
@@ -1147,6 +1149,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
 | `expand`              | hidden | `links` adds each document hit's readable links under `linked`; the ranking holds.                |
 | `facet_values`        | hidden | Values listed per counted field; at most `knowledge_facet_count_max_values`.                      |
+| `citation_prior`      | hidden | A weight from 0 to 1 that reorders the knowledge hits served by their documents' distinct citers. |
 
 #### `loom_fetch` on `context`
 
@@ -1231,8 +1234,10 @@ values of `search_top_k_max`, `knowledge_fetch_max_items`,
 `live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
 numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
-`loom_op` there routes a count of documents matching text to `insights.query` with
-`doc_sets` and a count of items by facet value to `knowledge.query`, says issues and
+With `LOOM_CH_ANALYSIS_ENABLED=true` on a full server, `loom_op` also routes a count
+of documents matching text to `insights.query` with `doc_sets`. By default MCP omits
+that operation from listings, help and routing. In either case, `loom_op` routes
+a count of items by facet value to `knowledge.query`, says issues and
 releases are read with `loom_search` and `loom_fetch`, names the help call and gives a
 `knowledge.catalog` call as its example, all within the 280 characters the `compact` and
 `plugin` profiles keep, then the empty-result sentence. It names no write op.
@@ -1318,7 +1323,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 114,949 | 114.9 | 28,737 |
+| `core`, `full` | 9 | 118,415 | 118.4 | 29,603 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1327,35 +1332,35 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
 | `recall`, `standard` | 2 | 1,236 | 1.2 | 309 |
-| `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
-| `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
+| `atomic`, `standard` | 11 | 25,918 | 25.9 | 6,479 |
+| `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 74,150 | 74.2 | 18,537 |
-| `assistant`, `standard` | 39 | 73,019 | 73.0 | 18,254 |
-| `all`, `standard` | 89 | 149,218 | 149.2 | 37,304 |
-| `context`, `standard` | 4 | 12,865 | 12.9 | 3,216 |
-| `core+context`, `standard` | 11 | 30,528 | 30.5 | 7,632 |
-| `coding+context`, `standard` | 26 | 51,645 | 51.6 | 12,911 |
+| `readonly`, `standard` | 54 | 74,657 | 74.7 | 18,664 |
+| `assistant`, `standard` | 39 | 73,608 | 73.6 | 18,402 |
+| `all`, `standard` | 89 | 154,113 | 154.1 | 38,528 |
+| `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
+| `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
+| `coding+context`, `standard` | 26 | 51,593 | 51.6 | 12,898 |
 
 Other combinations of the selectors:
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| `atomic`, `compact` | 11 | 20,360 | 20.4 | 5,090 |
-| `tasks`, `compact` | 16 | 15,095 | 15.1 | 3,773 |
+| `atomic`, `compact` | 11 | 20,571 | 20.6 | 5,142 |
+| `tasks`, `compact` | 16 | 14,421 | 14.4 | 3,605 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
-| `readonly`, `compact` | 54 | 57,405 | 57.4 | 14,351 |
-| `assistant`, `compact` | 39 | 58,443 | 58.4 | 14,610 |
-| `all`, `compact` | 89 | 110,871 | 110.9 | 27,717 |
-| `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
-| `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
-| `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 717,968 | 718.0 | 179,492 |
+| `readonly`, `compact` | 54 | 57,613 | 57.6 | 14,403 |
+| `assistant`, `compact` | 39 | 58,746 | 58.7 | 14,686 |
+| `all`, `compact` | 89 | 114,211 | 114.2 | 28,552 |
+| `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
+| `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
+| `coding+context`, `compact` | 26 | 39,545 | 39.5 | 9,886 |
+| `all`, `full` | 89 | 741,750 | 741.8 | 185,437 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,073 | 172.1 | 43,018 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,005 | 97.0 | 24,251 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,375 | 44.4 | 11,093 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,108 | 173.1 | 43,277 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 176,968 | 177.0 | 44,242 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,512 | 97.5 | 24,378 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,323 | 44.3 | 11,080 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 178,003 | 178.0 | 44,500 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1411,9 +1416,11 @@ paging and abstain fields. The text of an answer that carries a `coverage` block
 another time) starts with the block's `summary` sentence, on its own line before
 the JSON. The text of a read that found nothing starts with its `searched` sentence, on
 its own line before the rest. Score components, explanations, retrieval plans and
-costs, hashes and empty fields are dropped. **Why:** some clients hand
-`structuredContent` to the model as well as the text block, and the full
-diagnostic shape costs several thousand tokens for a short answer.
+costs, hashes and empty fields are dropped. What a live source returned is not trimmed:
+the `rows` of a `live.query` call and a table's `constants`, and the `rows` of an
+entity's live read under `fresh`, keep a column named as a dropped field and an empty
+cell. **Why:** some clients hand `structuredContent` to the model as well as the text
+block, and the full diagnostic shape costs several thousand tokens for a short answer.
 `explain: true` on the call returns the full shape. Every read result fits its reply
 budget: at most `mcp_reply_max_chars` characters (48,000 by default), less when the call
 or the connection's URL sends `reply_chars`
@@ -1593,16 +1600,17 @@ so during a rolling upgrade only the token limits the connection: point a client
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an
   assistant answer's token is minted for one namespace, while its subject's personal
-  namespace is the one it may write. For a platform admin's own token, "may read" counts
-  what their claims and their grants and shares open, never platform reach, as for any
-  default namespace. A token whose claim names none, or none it may read, keeps the
+  namespace is the one it may write. For an org admin's own token, "may read" counts
+  what their claims and their grants and shares open, never the org admin's reach, as for
+  any default namespace. A token whose claim names none, or none it may read, keeps the
   caller's default workspace. An `audience` does not move it: a call whose audience does
   not read that namespace is refused as for a namespace that does not exist.
 - **A read names whose rows it reads.** The assistant writes nothing, so its client's own
   agent holds no rows, and a read that names no `agent` is not narrowed to it:
   `memory.ask` reads across agents and `mentor.brief` briefs the namespace's top writer,
   as `memory.search`, `memory.list` and `memory.history` already read across agents.
-  `insights.query` answers open analytical questions in SQL over the tables
+  On a full server with `LOOM_CH_ANALYSIS_ENABLED=true`,
+  `insights.query` answers analytical questions in SQL over the tables
   `insights.catalog` lists, held to the token's org and namespace by ClickHouse
   ([assistant design](../architecture/assistant.md#the-analysis-op)). A
   read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for a
@@ -1637,17 +1645,19 @@ so during a rolling upgrade only the token limits the connection: point a client
   with `explain: false`, so its hits carry no per-hit score breakdown. A
   `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
   a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
-  A call that names no kind answers every kind whole (its `total`, `reason` and settling
-  role) and no rows. A call that names one kind lists up to five of its rows, as many as
-  fit `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind
-  `truncated`). An answer that lists rows keeps the listed kind whole and every other kind
-  as its counts: `kind`, `total`, `truncated`, `capped`, and `groups_total`,
-  `open_conflicts` or `paused_reason` where set, without `reason`, `settle_op`,
-  `settle_role` and `listing_role`, which leaves the bound to the rows. A call that names
-  two kinds is refused with
-  `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind. A
-  `knowledge.query` runs with `limit: 50`, whatever the call sends: its listing offers no
-  `limit`, and `truncated` says when more groups matched than it returned.
+  A call that names no kind answers every kind's `total`, `reason` and settling role,
+  without the counts that are null, and no rows. A call that names one kind lists up to
+  five of its rows, as many as fit `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to
+  fit mark the kind `truncated`). An answer that lists rows keeps the listed kind whole
+  and every other kind as its counts: `kind`, `total`, `truncated`, `capped`, and
+  `groups_total`, `open_conflicts`, `open_total` or `paused_reason` where set, without
+  `reason`, `settle_op`, `settle_role` and `listing_role`, which leaves the bound to the
+  rows. An answer with no rows that is over the bound, or over the `reply_chars` of its
+  call, carries kinds as those counts until it fits, the kinds with nothing waiting first.
+  A call that names two kinds is refused with `VALIDATION_FAILED`, where the op over HTTP
+  lists up to 100 rows of every kind. A `knowledge.query` runs with `limit: 50`, whatever
+  the call sends: its listing offers no `limit`, and `truncated` says when more groups
+  matched than it returned.
   `memory.search`, which the other listings leave to `loom_search`, and
   `knowledge.search`, which `all` and `readonly` list and a `core` connection calls
   through `loom_op`, are listed here so an answer can come from one plane

@@ -24,8 +24,16 @@ from server.memory.domain.passage_trim import trim_chunk_excerpt
 from server.memory.domain.provenance import chunk_class
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_sql import hard_tag_filter, names_key_sql, names_sql, read_bounds
+from server.memory.domain.search_sql import (
+    CHUNKS,
+    EMBEDDINGS,
+    hard_tag_filter,
+    names_key_sql,
+    names_sql,
+    read_bounds,
+)
 from server.memory.domain.search_types import (
+    RowKey,
     SearchHit,
     SearchQuery,
     _CHClient,
@@ -37,6 +45,7 @@ from server.memory.domain.search_types import (
 from server.memory.domain.sensitivity import reads_high
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.store import pg_memory
+from server.memory.store.lookups import held_by_copied_turns
 from server.observability import degradations
 from server.settings import settings
 
@@ -64,13 +73,15 @@ def _chunk_candidates_sql(limit: int, agent_pred: str) -> str:
     `max_threads` pin: on a no-FINAL scan the threads follow the marks
     and a pin of 4 cost 40% (106 -> 150-183 ms). The parent
     key rides along (lazily materialised for the LIMIT rows only) so stage 2
-    can key its parent-date read instead of merging the namespace. The chunk's agent and
-    user ride along too: the rows behind the set chunks among the candidates are read by
-    writer beside stage 2 (`pool.SetRowsAhead`), and under Postgres the parent's head is
-    read by the whole identity (`_ParentHeads`).
+    can key its parent-date read instead of merging the namespace. The chunk's namespace,
+    agent and user ride along too: the rows behind the set chunks among the candidates are
+    read by writer beside stage 2 (`pool.SetRowsAhead`), and under Postgres the parent's
+    head is read by the whole identity in the namespace the chunk is stored in
+    (`_ParentHeads`).
     """
     return f"""
         SELECT
+            c.namespace AS namespace,
             c.agent AS agent,
             c.user_id AS user_id,
             c.session_id AS session_id,
@@ -99,6 +110,7 @@ def _chunk_graph_sql(agent_pred: str) -> str:
     the reads of their parents."""
     return f"""
         SELECT
+            c.namespace AS namespace,
             c.agent AS agent,
             c.user_id AS user_id,
             c.session_id AS session_id,
@@ -122,17 +134,21 @@ def _chunk_graph_sql(agent_pred: str) -> str:
 
 
 class _ParentTerms(NamedTuple):
-    """The terms of a read of the chunks' parents in `loom.memory` (`_chunk_parent_state`)."""
+    """The terms of a read of the chunks' parents (`_chunk_parent_state`)."""
 
     names: list[str]  # the org and the namespace names, which a read of the chunks takes too
     identity: list[str]  # `names`, and the agent of a private, agent-bound read
-    state: list[str]  # what a parent the read serves holds
+    state: list[str]  # what a parent the read serves holds, over `loom.memory`
+    # The same over `loom.memory_embeddings`, whose namespace condition finds the reader's
+    # own rows by their memory row, since the table names no writer (`names_sql`).
+    embedded: list[str]
 
 
 def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> _ParentTerms:
     """Share the fact leg's status rules without depending on a vector projection. The
     identity names the namespace (`names_key_sql`); a row the read's label scope leaves
-    out is one the read would not serve, so the namespace condition is a state term."""
+    out is one the read would not serve, so the namespace condition is a state term,
+    rendered for each table that reads it."""
     from server.memory.domain.temporal_sql import served_status_sql
 
     names = ["org = {org:String}", names_key_sql(q, params, alias="")]
@@ -140,16 +156,20 @@ def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> _ParentTerms:
     if q.scope == "private" and q.agent not in ("*", "-"):
         identity.append("agent = {agent:String}")
         params["agent"] = q.agent
-    state = [
+    served = [
         "tombstoned_at IS NULL",
         served_status_sql(
             include_duplicates=q.include_duplicates,
             include_superseded=q.include_superseded,
             include_proposed=q.include_proposed,
         ),
-        names_sql(q, params, alias=""),
     ]
-    return _ParentTerms(names, identity, state)
+    return _ParentTerms(
+        names,
+        identity,
+        [*served, names_sql(q, params, alias="", table="loom.memory")],
+        [*served, names_sql(q, params, alias="", table=EMBEDDINGS)],
+    )
 
 
 # The chunks a graph proposed to stage 1, as `_chunk_parent_pred` takes them.
@@ -168,8 +188,9 @@ _NB_CHUNKS = (
 def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "") -> str:
     """Exclude an unserved known parent on every read; retain session-only evidence.
 
-    The parent identity keeps anonymous spellings equivalent and named writers
-    and sessions distinct. Canonical rows carry status even without a vector.
+    The parent is the row of the chunk's identity in the namespace the chunk is stored
+    in; the identity keeps anonymous spellings equivalent and named writers and sessions
+    distinct. Canonical rows carry status even without a vector.
     Hard tags additionally require a matching searchable parent, and excluded tags a
     parent key whose searchable rows carry none of them, among the rows within the read's
     user, session and run bounds (`read_bounds`). A pack's repositories (`repo_tags`) leave
@@ -203,7 +224,7 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     if chunks:
         named.append(f"memory_key IN (SELECT parent_memory_key {_named_chunks(terms, chunks)})")
 
-    def parents(kept: str, state: Sequence[str] = terms.state) -> str:
+    def parents(kept: str, state: Sequence[str] = terms.embedded) -> str:
         rows = " AND ".join([*reached, *state, *named])
         return f"(SELECT memory_key FROM loom.memory_embeddings FINAL WHERE {rows} {kept})"
 
@@ -223,7 +244,7 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     if asked:
         # Whatever a note's status: the chunks of one replaced or on trial are in the table
         # too. One served row the read does ask for keeps its key's chunks, as above.
-        served = " AND ".join([*asked, *terms.state])
+        served = " AND ".join([*asked, *terms.embedded])
         notes = parents(
             f"GROUP BY memory_key HAVING NOT (min({asked[0]}) OR max({served}))", state=()
         )
@@ -238,20 +259,24 @@ def _named_chunks(terms: _ParentTerms, chunks: str) -> str:
 
 def _unserved_parent_pred(terms: _ParentTerms, chunks: str) -> str:
     """ClickHouse's exclusion of a chunk whose known parent in `loom.memory` the read
-    would not serve (`_chunk_parent_pred`)."""
+    would not serve (`_chunk_parent_pred`): the parent's row in the namespace the chunk is
+    stored in, where a labelled row's chunks are stored with it. A row of the same identity
+    under the other name decides nothing, so a version the reader's labels hide there (a
+    person's kept version beside the shared one) leaves the chunks of the row it is served
+    as they are."""
     known = terms.identity
     if chunks:
         known = [
             *terms.identity,
-            "(agent, user_id, session_id, memory_key) IN (SELECT agent, "
+            "(namespace, agent, user_id, session_id, memory_key) IN (SELECT namespace, agent, "
             "arrayJoin(if(user_id IN ('', '-'), ['', '-'], [user_id])), "
             "arrayJoin(if(session_id IN ('', '-'), ['', '-'], [session_id])), "
             f"parent_memory_key {_named_chunks(terms, chunks)})",
         ]
     return (
-        "AND (c.agent, if(c.user_id = '', '-', c.user_id), "
+        "AND (c.namespace, c.agent, if(c.user_id = '', '-', c.user_id), "
         "if(c.session_id = '', '-', c.session_id), c.parent_memory_key) NOT IN "
-        "(SELECT agent, if(user_id = '', '-', user_id), "
+        "(SELECT namespace, agent, if(user_id = '', '-', user_id), "
         "if(session_id = '', '-', session_id), memory_key FROM loom.memory FINAL WHERE "
         + " AND ".join(known)
         + " AND NOT ("
@@ -291,7 +316,9 @@ def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str) -> str:
     statement returns: the newest dates of each parent key's live rows, the classes they
     store (`provenance.chunk_class`), and whether one of them is an `external` row no
     attestation covers (`verified`), which probation reads for the chunk; a chunk whose
-    parent the read finds no row of joins 0."""
+    parent the read finds no row of joins 0. While memory.ask's pool holds such rows out
+    a chunk is also read by the class its own row stores, and by the turns it copies when
+    its row stores none (`_judged`)."""
     return f"""
         LEFT JOIN (
             SELECT memory_key AS pd_memory_key,
@@ -302,7 +329,7 @@ def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str) -> str:
                        AS parent_unattested_external
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
-              AND {names_sql(q, params, alias="")}
+              AND {names_sql(q, params, alias="", table=EMBEDDINGS)}
               AND tombstoned_at IS NULL
               AND {keys}
             GROUP BY memory_key
@@ -501,6 +528,7 @@ def _chunk_stage2_one_trip_sql(
                 c.created_at AS created_at,
                 c.parent_memory_key AS parent_memory_key,
                 c.source_url AS source_url,
+                c.source_class AS source_class,
                 c.label_set_id AS label_set_id,
                 c.reach_removed AS reach_removed,
                 c.content AS content,
@@ -528,6 +556,7 @@ def _chunk_stage2_one_trip_sql(
                 c.created_at AS created_at,
                 c.parent_memory_key AS parent_memory_key,
                 c.source_url AS source_url,
+                c.source_class AS source_class,
                 c.label_set_id AS label_set_id,
                 c.reach_removed AS reach_removed,
                 c.content AS content,
@@ -553,6 +582,7 @@ def _chunk_stage2_one_trip_sql(
             c.created_at AS created_at,
             c.parent_memory_key AS parent_memory_key,
             c.source_url AS source_url,
+            c.source_class AS source_class,
             c.label_set_id AS label_set_id,
             c.reach_removed AS reach_removed,
             c.distance AS distance,
@@ -617,9 +647,10 @@ async def _chunk_query(ch: _CHClient, sql: str, params: dict[str, Any]) -> list[
     return await _call_retrying_empty_block(lambda: ch.query_all(sql, params=params), leg="chunk")
 
 
-# A chunk's parent as `_chunk_parent_pred` matches it: (agent, user_id, session_id,
-# parent key), a blank user or session read as '-'.
-_Parent = tuple[str, str, str, str]
+# A chunk's parent as `_chunk_parent_pred` matches it: the row of the chunk's identity
+# and parent key in the namespace the chunk is stored in, a blank user or session read
+# as '-'.
+_Parent = RowKey
 
 
 def _dash(value: Any) -> str:
@@ -628,7 +659,10 @@ def _dash(value: Any) -> str:
 
 
 def _parent_of(r: dict[str, Any]) -> _Parent:
-    return (
+    # Every statement of the leg selects the chunk's namespace: a row without one fails
+    # the head read, which drops the leg, rather than reading its parent nowhere.
+    return _Parent(
+        str(r["namespace"]),
         str(r.get("agent") or ""),
         _dash(r.get("user_id")),
         _dash(r.get("session_id")),
@@ -641,10 +675,13 @@ def _spellings(value: str) -> tuple[str, ...]:
     return ("", "-") if value == "-" else (value,)
 
 
-def _stored(parent: _Parent) -> list[tuple[str, str, str, str]]:
-    """The keys a head of `parent` may be stored under."""
-    agent, user, session, key = parent
-    return [(agent, u, s, key) for u in _spellings(user) for s in _spellings(session)]
+def _stored(parent: _Parent) -> list[RowKey]:
+    """The rows a head of `parent` may be stored as."""
+    return [
+        parent._replace(user_id=u, session_id=s)
+        for u in _spellings(parent.user_id)
+        for s in _spellings(parent.session_id)
+    ]
 
 
 def _ch_text(value: Any) -> str:
@@ -658,11 +695,13 @@ _UNREAD = pg_memory.KeyHeads(None, None, (), False)
 class _ParentHeads:
     """Under Postgres, what the heads say of the chunks' parents, each read once a search.
     They decide what `NOT IN loom.memory FINAL` decides on ClickHouse, by the parent's
-    whole identity: a chunk whose parent has a head the read would not serve is dropped,
-    and one whose parent has none (session-only evidence, a memory.set chunk) stays. A
-    chunk takes the classes of its parent key's live heads under any identity, whether one
-    of them is an `external` head no attestation covers, and, when its session has no
-    digest, their newest dates, as ClickHouse's parent-date join gives them."""
+    whole identity in the namespace the chunk is stored in: a chunk whose parent has a
+    head there the read would not serve is dropped, and one whose parent has none there
+    (session-only evidence, a memory.set chunk) stays. A chunk takes the classes of its
+    parent key's live heads under any identity, whether one of them is an `external` head
+    no attestation covers, and, when its session has no digest, their newest dates, as
+    ClickHouse's parent-date join gives them. A chunk whose parent key has no live head
+    takes no class and repeats no such head, as one the join finds no row for."""
 
     def __init__(self, q: SearchQuery) -> None:
         self._q = q
@@ -682,11 +721,11 @@ class _ParentHeads:
         return [r for r in rows if self._served[_parent_of(r)]]
 
     async def _read_heads(self, parents: Sequence[_Parent]) -> None:
-        keys = [k for p in parents if p[3] for k in _stored(p)]
-        new_keys = sorted({p[3] for p in parents if p[3]} - self._keys.keys())
+        keys = [k for p in parents if p.memory_key for k in _stored(p)]
+        new_keys = sorted({p.memory_key for p in parents if p.memory_key} - self._keys.keys())
         read = await pg_memory.parent_heads(self._q.org, self._q.namespace, keys, new_keys)
         for parent in parents:
-            found = [read.heads[k] for k in _stored(parent) if k in read.heads]
+            found = [h for k in _stored(parent) if (h := read.heads.get(k)) is not None]
             self._served[parent] = all(not h.deleted and h.status in self._statuses for h in found)
         for key in new_keys:
             self._keys[key] = read.key_heads.get(key, _UNREAD)
@@ -795,18 +834,32 @@ async def _graph_stage_one(
     return rows[:want]
 
 
-async def _kept_by_heads(
-    heads: _ParentHeads | None, rows: list[dict[str, Any]], dropped: str
+async def _judged(
+    ch: _CHClient,
+    q: SearchQuery,
+    heads: _ParentHeads | None,
+    rows: list[dict[str, Any]],
+    dropped: str,
 ) -> list[dict[str, Any]]:
-    """Under Postgres (`heads`), `rows` less those of an unserved parent, dated and with
-    their parent's classes; on ClickHouse their statement did all three. A failed read
-    drops every row, noted as `dropped` in the search's `degraded`."""
-    if heads is None:
-        return rows
+    """`rows` as the leg serves them. Under Postgres (`heads`), less those of an unserved
+    parent, dated and with their parent's classes; on ClickHouse their statement did all
+    three. Then, while memory.ask's pool holds `external` rows out, each chunk is read by
+    the class its own row stores, which its statement selects, and one whose row stores
+    none by the turns it copies (`held_by_copied_turns`): one keyed read over those
+    chunks of `rows`, and none when every row stores a class. A failed read drops every
+    row, noted as `dropped` in the search's `degraded`: the class of a chunk it did not
+    read is not known."""
+    if heads is not None:
+        try:
+            rows = heads.fill(await heads.keep(rows))
+        except Exception as e:  # noqa: BLE001 — the fact leg answers without the chunk rows
+            _heads_read_failed(dropped, e)
+            return []
     try:
-        return heads.fill(await heads.keep(rows))
+        return await held_by_copied_turns(rows, org=q.org, namespace=q.namespace, ch=ch)
     except Exception as e:  # noqa: BLE001 — the fact leg answers without the chunk rows
-        _heads_read_failed(dropped, e)
+        degradations.partial("memory.search", dropped, e)
+        log.warning("chunk leg: read of the turns its chunks copy failed, %s: %s", dropped, e)
         return []
 
 
@@ -819,7 +872,7 @@ def _chunk_identity_pred(q: SearchQuery, params: dict[str, Any]) -> str:
     the caller's session pick) holds here as on the fact leg; session_id
     leads the chunk table's sort key after the namespace, so it also prunes
     the scan."""
-    terms = [f"AND {names_sql(q, params, alias='c')}"]
+    terms = [f"AND {names_sql(q, params, alias='c', table=CHUNKS)}"]
     if q.scope == "private" and q.agent not in ("*", "-"):
         terms.append("AND c.agent = {agent:String}")
         params["agent"] = q.agent
@@ -849,7 +902,7 @@ def _chunk_overlap_join(q: SearchQuery, chunk_params: dict[str, Any]) -> tuple[s
                            AS entity_overlap_count
                 FROM loom.memory_embeddings FINAL
                 WHERE org = {{org:String}}
-                  AND {names_sql(q, chunk_params, alias="")}
+                  AND {names_sql(q, chunk_params, alias="", table=EMBEDDINGS)}
                   AND tombstoned_at IS NULL
             ) AS eo ON eo.memory_key = c.parent_memory_key
         """
@@ -971,7 +1024,7 @@ async def _chunk_anchor_windows(
         except Exception as e:  # noqa: BLE001 — neighbour chunks are optional context around the hits
             degradations.partial("memory.search", "chunk_windows_dropped", e)
             log.warning("chunk leg: neighbour window read failed (served without): %s", e)
-    return await _kept_by_heads(heads, neighbor_rows, "chunk_windows_dropped")
+    return await _judged(ch, q, heads, neighbor_rows, "chunk_windows_dropped")
 
 
 def _chunk_neighbor_hit(r: dict[str, Any], q: SearchQuery, q_tokens: set[str]) -> SearchHit:
@@ -1195,7 +1248,7 @@ async def _search_memory_chunks(
     rows = sorted((r for r in rows if not int(r.get("is_neighbor") or 0)), key=_chunk_stage2_order)
     # Under Postgres the candidates' parents were read after stage 1; the window rows are
     # judged after the windows are read.
-    rows = await _kept_by_heads(heads, rows, "chunk_leg_dropped")
+    rows = await _judged(ch, q, heads, rows, "chunk_leg_dropped")
     if not rows:
         return []
 
@@ -1328,6 +1381,7 @@ def _chunk_neighbor_sql(
                 c.session_id AS session_id,
                 c.parent_memory_key AS parent_memory_key,
                 c.source_url AS source_url,
+                c.source_class AS source_class,
                 c.label_set_id AS label_set_id,
                 c.reach_removed AS reach_removed,
                 c.content_sha256 AS content_sha256,

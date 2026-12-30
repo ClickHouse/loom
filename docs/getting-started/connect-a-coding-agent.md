@@ -11,6 +11,16 @@ ClickHouse Loom is the shared memory for Claude Code, Codex and Cursor when thos
 
 ## Short answer
 
+**Sharing findings?** Open **Settings → Tokens → Connect an agent**. Pick the
+client and team memory. Leave out the repository unless you need code lookup.
+Choose **Read and save** for a writer. A reader starts with **Read only**.
+[Verify the connection and the handoff](../features/integrations/mcp-clients.md#connect-an-agent)
+in a second client. This setup uses MCP tools without recording hooks.
+
+The Claude Code and Codex plugins default to `toolset=coding` with both memory and
+code hooks enabled. Leave these settings alone for normal coding. For a read-only
+agent, memory-only hooks or automatic case lookup, [choose a setup](../features/integrations/mcp-clients.md#which-settings-do-i-need).
+
 Use ClickHouse Loom when those agents, or the people running them, share one server and one namespace. Each person holds a token for that namespace. A lesson that names a function or file comes back flagged `changed` when the code changes. The same server holds the code index. For one developer on one machine with no server to run, or for memory inside an application you ship, the [comparison](../guides/compare-coding-agent-memory.md#short-answer) names the other fit from each project's own docs.
 
 On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions, not a test of these three clients. The 92.0% figure holds the reader fixed. [LongMemEval-S](../benchmarks/results.md#longmemeval-s) · [LoCoMo](../benchmarks/results.md#locomo-conversational-qa).
@@ -20,10 +30,9 @@ tools connected to the same self-hosted server. Invite each teammate to the team
 namespace: **Invite people to this namespace** in the namespace picker, with that namespace
 picked, or **Invite** on Namespaces in your org. Each teammate makes their own token, and
 their agents find the facts others save. A teammate without an account is invited by email
-and accepts once signed up; where sign-in is single sign-on only, the email is granted and
-reaches them at their first sign-in. Self sign-up makes accounts in `LOOM_SELF_SIGNUP_ORG`
-only, so for a namespace of another org, or where nobody can sign up, an operator makes
-their token (`loom mint-token`). Install the plugin or MCP entry below; the next
+by an org admin and signs up through the link, in the namespace's org, even where sign-up is
+off; where sign-in is single sign-on only, the email is granted and reaches them at their
+first sign-in. Install the plugin or MCP entry below; the next
 session can recall what an agent saved. What the Claude Code and Codex plugins send to
 Loom is in [data handling](../features/integrations/claude-code.md#data-handling). Conversation recording
 is off by default. In a namespace that is yours alone you turn it on yourself: the
@@ -50,7 +59,7 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
   [VS Code](../features/integrations/vscode.md#local-single-user-server) connect without
   one. Create one in the dashboard with the **My coding agent** credential type: the token
   acts as you on every machine, so the sessions it records are yours, as when you sign in.
-  **Connect an agent** and the first-run checklist pick it for you; at `<server>/settings`
+  For manual setup, open **Advanced setup** or go to `<server>/settings`
   → **Tokens** you pick a type for each token (**Standard** for a script, a CI job or a
   shared bot). Or ask an operator to run
   `loom mint-token --subject <your sign-in email> --org <org> --namespaces <namespace> --roles writer --user-token`.
@@ -175,12 +184,10 @@ get the tools; transcript capture needs a hook, which [Cursor](../features/integ
 has and the others take from a [transcript template](../features/integrations/index.md#transcript-capture-hooks).
 [MCP clients](../features/integrations/mcp-clients.md) covers toolsets and the entry the
 command writes. Then add the [agent instructions](../features/integrations/agent-instructions.md)
-block to a coding client's rule file, so the agent knows when to call the tools; for a
-client other than Cursor, add `?toolset=coding` to the entry's URL (`--toolset coding`
-with `loom install`) so the tools the block names are listed. These clients do not say
-which repository they are in:
-[bind each coding client to its repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository),
-in the project's own MCP file where the client has one.
+block to a coding client's rule file. If the entry has no toolset, pass
+`--toolset coding` to `loom install`. For a project entry with a repository header,
+[bind the client to its repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository)
+and use `schema_profile=standard` to list memory and code tools together.
 
 ## Share a team namespace with separate credentials
 
@@ -290,6 +297,10 @@ revoked credentials and by-ID reads, before relying on a team deployment.
 `loom doctor --client` adds the local wiring checks when you have the CLI.
 
 ### Verify shared memory between Claude Code and Codex
+
+With [guided setup](../features/integrations/mcp-clients.md#connect-an-agent),
+use the two direct tool calls under **Verify a handoff**. A reader only needs
+viewer access. The example below uses the plugins and their operation router.
 
 Connect both plugins to the same authenticated Loom server. Give each client its own
 writer token for the same disposable namespace. The example uses org `acme` and namespace

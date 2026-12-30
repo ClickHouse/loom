@@ -7,6 +7,7 @@ also runs as real SQL on clickhouse-local, where the binary is installed."""
 from __future__ import annotations
 
 import dataclasses
+import re
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -513,8 +514,25 @@ async def test_a_scratchpad_notes_only_the_blocks_its_text_carries(
     assert served == [("c", 0)]
 
     served.clear()
-    text = await wm.render_run_blocks("acme", "c", "run-1", ch=ch, max_chars=19)
-    assert text == "## plan\nship friday" and served == [("c", 0)]
+    # The ask's render counts the blocks' content: "ship friday" is 11 characters.
+    text = await wm.render_run_blocks("acme", "c", "run-1", ch=ch, max_chars=11)
+    assert text == _fenced_block("plan", "ship friday", text) and served == [("c", 0)]
+
+    served.clear()
+    text = await wm.render_run_blocks("acme", "c", "run-1", ch=ch, max_chars=14)
+    assert text == "\n\n".join(
+        [_fenced_block("plan", "ship friday", text), _fenced_block("notes", "sec", text)]
+    )
+    assert served == [("c", 0), (SHADOW, R1_SET)]
+
+
+def _fenced_block(key: str, content: str, text: str) -> str:
+    """The run block `key` as the ask's prompt prints it, under the code `text` opens
+    its first marker with."""
+    opened = re.search(r"<<memory [\w.:/#@+-]+ ([0-9a-f]{8})>>\n", text)
+    assert opened is not None, text
+    nonce = opened.group(1)
+    return f"## run:{key}\n<<memory run:{key} {nonce}>>\n{content}\n<</memory {nonce}>>"
 
 
 def _stored(namespace: str, key: str, version: int, content: str, **columns: Any) -> str:
@@ -591,11 +609,12 @@ async def test_the_run_scratchpad_serves_a_labelled_block_to_its_readers_alone(
 
     text = await wm.render_run_blocks("acme", "c", "run-1", ch=local)
 
+    plan = _fenced_block("plan", "ship friday", text)
     if admitted:
-        assert text == "## notes\nsecret\n\n## plan\nship friday"
+        assert text == f"{_fenced_block('notes', 'secret', text)}\n\n{plan}"
         assert served == [(SHADOW, R1_SET), ("c", 0)]
     else:
-        assert text == "## plan\nship friday" and served == [("c", 0)]
+        assert text == plan and served == [("c", 0)]
 
 
 async def test_a_block_labelled_for_one_person_is_written_under_that_persons_handle(

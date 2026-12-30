@@ -9,9 +9,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.caller_regex import compile_caller_regex
@@ -28,18 +28,24 @@ from server.memory.api.models_context_offload import (
 )
 from server.memory.app import offload_heads
 from server.memory.app.search_pages import PAGE_PREFIX
-from server.memory.store.rows import next_version
+from server.memory.store.rows import next_version, version_over
 from server.settings import settings
 
 _SUMMARY_CHARS = 200
+# The public offload key grammar excludes `~` on both sides of a rolling upgrade.
+_ARCHIVE_PREFIX = "wma~/"
 # A match line of `grep_content`'s answer, `lineno: text`; a context line is `lineno- text`.
 _MATCH_LINE = re.compile(r"^\d+:", re.MULTILINE)
 
 
-def content_key(content: str) -> tuple[str, str]:
+def content_key(content: str, *, archive_user: str | None = None) -> tuple[str, str]:
     """(sha256 hex, content-addressed blob key)."""
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-    return digest, f"blob/{digest[:20]}"
+    if archive_user is None:
+        return digest, f"blob/{digest[:20]}"
+    # Erasure follows the user who owns the archive. Only that user may reuse its key.
+    owned = hashlib.sha256((digest + archive_user).encode("utf-8")).hexdigest()
+    return digest, f"{_ARCHIVE_PREFIX}{owned[:20]}"
 
 
 def default_summary(content: str, *, chars: int = _SUMMARY_CHARS) -> str:
@@ -120,6 +126,25 @@ def _identity_row(input: Any) -> dict[str, Any]:
 
 
 async def handle_context_offload(input: ContextOffloadInput) -> ContextOffloadOutput:
+    return await _write_offload(input, archive=False)
+
+
+class _Parked(NamedTuple):
+    """What an offload stores for its input (`parked`)."""
+
+    raw: bytes
+    sha256: str
+    blob_key: str
+    summary: str
+
+
+def parked(input: ContextOffloadInput, *, archive: bool) -> _Parked:
+    """The bytes, digest, key and summary an offload of `input` stores, decided with no
+    I/O. Raises each refusal the offload makes before it writes: 413 for content over
+    `context_offload_max_bytes`, 422 `RESERVED_BLOB_KEY` for a key under the prefix of
+    memory.search's parked pages and, under the Postgres authority, 422 for a summary, a
+    content type or an identity Postgres cannot store. A caller that plans an archive
+    reads the refusals here (`working_memory._archive_request`)."""
     from fastapi import HTTPException
 
     raw = input.content.encode("utf-8")
@@ -131,20 +156,38 @@ async def handle_context_offload(input: ContextOffloadInput) -> ContextOffloadOu
                 f"content is {len(raw):,} bytes; LOOM_CONTEXT_OFFLOAD_MAX_BYTES is {max_bytes:,}"
             ),
         )
-    sha, auto_key = content_key(input.content)
-    blob_key = input.blob_key.strip("/") or auto_key
+    sha, auto_key = content_key(input.content, archive_user=input.user_id if archive else None)
+    blob_key = auto_key if archive else (input.blob_key.strip("/") or auto_key)
     if blob_key.startswith(PAGE_PREFIX):
         raise ValidationError(
             f"blob keys under {PAGE_PREFIX!r} are memory.search's parked pages",
             code="RESERVED_BLOB_KEY",
         )
     summary = input.summary.strip() or default_summary(input.content)
-    now = _now()
-    expires = now + timedelta(seconds=int(input.ttl_seconds))
     if pg.enabled():
         if not input.summary.strip():
             # A preview, not the caller's text: Postgres stores no NUL.
             summary = summary.replace("\x00", "")
+        offload_heads.refuse_unstorable(
+            **_identity_row(input), content_type=input.content_type, summary=summary
+        )
+    return _Parked(raw, sha, blob_key, summary)
+
+
+async def _write_offload(
+    input: ContextOffloadInput,
+    *,
+    archive: bool,
+    previous_version: int | None = None,
+    uncertain: Callable[[bool], None] | None = None,
+) -> ContextOffloadOutput:
+    raw, sha, blob_key, summary = parked(input, archive=archive)
+    now = _now()
+    expires = now + timedelta(seconds=int(input.ttl_seconds))
+    if uncertain is not None:
+        # Every refusal is behind: the write may land from here.
+        uncertain(True)
+    if pg.enabled():
         await offload_heads.offload(
             _identity_row(input),
             blob_key=blob_key,
@@ -157,7 +200,7 @@ async def handle_context_offload(input: ContextOffloadInput) -> ContextOffloadOu
             expires_at=expires,
         )
     else:
-        await _insert_row(input, blob_key, raw, sha, summary, now, expires)
+        await _insert_row(input, blob_key, raw, sha, summary, now, expires, previous_version)
     lines = input.content.count("\n") + (0 if input.content.endswith("\n") else 1)
     return ContextOffloadOutput(
         blob_key=blob_key,
@@ -178,6 +221,7 @@ async def _insert_row(
     summary: str,
     now: datetime,
     expires: datetime,
+    previous_version: int | None,
 ) -> None:
     """ClickHouse-only: the offload is one `loom.context_blobs` row under its key."""
     await get_client().insert(
@@ -194,7 +238,9 @@ async def _insert_row(
                 "created_at": now,
                 "expires_at": expires,
                 "tombstoned_at": None,
-                "version": next_version(),
+                "version": next_version()
+                if previous_version is None
+                else version_over(previous_version),
             }
         ],
     )
@@ -214,16 +260,16 @@ async def handle_context_fetch(input: ContextFetchInput) -> ContextFetchOutput:
     stored = await _stored(input)
     if stored is None:
         return ContextFetchOutput(found=False, blob_key=input.blob_key)
-    content, content_type, summary, expires_at = stored
+    content = stored.content
     base = ContextFetchOutput(
         found=True,
         blob_key=input.blob_key,
-        content_type=content_type,
-        summary=summary,
+        content_type=stored.content_type,
+        summary=stored.summary,
         total_chars=len(content),
         total_lines=len(content.splitlines()),
         offset=input.offset,
-        expires_at=expires_at,
+        expires_at=stored.expires_at,
     )
     if rx is not None:
         # off the event loop: a scan of a blob of megabytes must not stall the worker
@@ -242,18 +288,26 @@ async def handle_context_fetch(input: ContextFetchInput) -> ContextFetchOutput:
     return base.model_copy(update={"content": piece, "next_offset": nxt})
 
 
-async def _stored(input: ContextFetchInput) -> tuple[str, str, str, datetime | None] | None:
+class _Stored(NamedTuple):
+    content: str
+    content_type: str
+    summary: str
+    expires_at: datetime | None
+    version: int | None = None
+
+
+async def _stored(input: ContextFetchInput) -> _Stored | None:
     """The content, type, summary and expiry of the key's live offload; None for none."""
     if pg.enabled():
         found = await offload_heads.fetch(input.org, input.namespace, input.blob_key)
         if found is None:
             return None
         head, content = found
-        return content, head.content_type, head.summary, to_naive_utc(head.expires_at)
+        return _Stored(content, head.content_type, head.summary, to_naive_utc(head.expires_at))
     # expires_at > now(): the TTL merge is retention, not visibility.
     row = await get_client().query_one(
         """
-        SELECT content, content_type, summary, expires_at
+        SELECT content, content_type, summary, expires_at, version
         FROM loom.context_blobs FINAL
         WHERE org = {org:String} AND namespace = {ns:String} AND blob_key = {key:String}
           AND tombstoned_at IS NULL AND expires_at > now()
@@ -263,9 +317,10 @@ async def _stored(input: ContextFetchInput) -> tuple[str, str, str, datetime | N
     )
     if row is None:
         return None
-    return (
+    return _Stored(
         str(row.get("content") or ""),
         str(row.get("content_type") or ""),
         str(row.get("summary") or ""),
         row.get("expires_at"),
+        row.get("version"),
     )

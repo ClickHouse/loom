@@ -4,11 +4,14 @@ every reader of the whole trace and every answer that serves it."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 import pytest
 
+from scripts.codegen.docs_reference import _class_comments
 from server.identity.app import namespace_validate
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app.curator_draft_review import TRACE as DRAFT_TRACE
 from server.memory.app.curator_draft_review import candidate_of
 from server.memory.app.get_output import row_output
@@ -17,6 +20,7 @@ from server.memory.domain.provenance import classify_trace
 from server.memory.store.rows import MemoryRow
 from server.tasks.domain.session_runs import PASS_AGENT
 from tests.unit.clickhouse_local import CLICKHOUSE, run
+from tests.unit.tracked_files import ROOT
 
 _SRC = "11111111-1111-1111-1111-111111111111"
 _NEXT = "22222222-2222-2222-2222-222222222222"
@@ -128,6 +132,45 @@ def test_a_caller_trace_with_the_prefix_is_refused() -> None:
     with pytest.raises(ValueError, match="memory.set_aside:"):
         dm.caller_trace(dm.set_aside_trace("conversation:t1"))
     assert dm.caller_trace("conversation:memory.set_aside:t1") == "conversation:memory.set_aside:t1"
+
+
+def test_the_dashboard_leaves_out_every_reserved_trace_a_served_row_carries() -> None:
+    """A pin from the dashboard sends back the trace `memory.get` served (`rowFields` in
+    `frontend/src/api/memory.ts`), and the server refuses a reserved one, so the
+    dashboard's list holds every reserved prefix a served row can carry and no prefix a
+    caller may send."""
+    text = (ROOT / "frontend/src/api/memory.ts").read_text(encoding="utf-8")
+    listed = re.search(r"const RESERVED_TRACES = \[(.*?)\];", text, re.DOTALL)
+    assert listed, "RESERVED_TRACES not found in frontend/src/api/memory.ts"
+    dashboard = re.findall(r'"([^"]+)"', listed.group(1))
+    # `memory.get` serves `trace_body`, which a set-aside prefix does not outlive.
+    served = [p for p in dm.RESERVED_TRACES if dm.trace_body(f"{p}t1") == f"{p}t1"]
+    assert sorted(dashboard) == sorted(served)
+
+
+def test_a_caller_trace_under_each_reserved_prefix_is_refused_by_its_name() -> None:
+    """Fails when `caller_trace` takes a trace under a prefix of `RESERVED_TRACES`, or
+    its refusal names another prefix."""
+    assert len(set(dm.RESERVED_TRACES)) == len(dm.RESERVED_TRACES)
+    for prefix in dm.RESERVED_TRACES:
+        with pytest.raises(ValueError) as refused:
+            dm.caller_trace(f"{prefix}t1")
+        assert str(refused.value) == f"`source_trace` may not start with {prefix!r}"
+
+
+def test_the_field_comment_and_the_page_name_every_reserved_prefix() -> None:
+    """The comment of `memory.set`'s `source_trace`, which is also its row in the
+    reference, and the provenance page name in prose the prefixes a caller's trace may
+    not start with. Fails when either is short of a member of `RESERVED_TRACES`."""
+    comment = _class_comments(MemorySetInput)["source_trace"]
+    page = (ROOT / "docs/features/memory/history-and-provenance.md").read_text(encoding="utf-8")
+    refused = re.search(
+        r"The server alone writes a `source_trace` that starts with (.*?) is refused with 422",
+        " ".join(page.split()),
+    )
+    assert refused, "the sentence on the server's traces is not in the page"
+    for text in (comment, refused.group(1)):
+        assert [p for p in dm.RESERVED_TRACES if f"`{p}`" not in text] == [], text
 
 
 def test_a_served_row_answers_the_trace_without_the_marker() -> None:

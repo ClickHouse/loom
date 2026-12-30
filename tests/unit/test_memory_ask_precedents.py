@@ -263,6 +263,98 @@ def test_a_pair_one_of_whose_rows_is_held_is_absent_whatever_the_other_holds(
     assert held.hashes == {("ns", "m2"): H2}
 
 
+# The shadow of the target `n`, and the requested version of `_SHADOW_ROWS`' set 9 row.
+_SHADOW = "n~derived"
+_ASKED, _H3 = str(uuid.UUID(int=3)), "c" * 64
+
+
+def _memory_row(
+    key: str, namespace: str, sha: str, actor: str, label: int = 0, *, n: int
+) -> dict[str, Any]:
+    return {
+        "org": "o", "namespace": namespace, "agent": "a", "user_id": "-",
+        "session_id": "-", "memory_key": key, "memory_id": str(uuid.UUID(int=n)),
+        "version": 1, "actor": actor, "content_sha256": sha, "label_set_id": label,
+        "input_namespaces": ["r1#0"] if label else [],
+    }  # fmt: skip
+
+
+# A window over the target's row and three shadow rows: the caller `sa:x`'s and another
+# writer's of set 7, and another writer's of set 9.
+_SHADOW_ROWS = [
+    _memory_row("k0", "n", H1, "sa:y", n=4),
+    _memory_row("mine", _SHADOW, H2, "sa:x", 7, n=1),
+    _memory_row("theirs", _SHADOW, H1, "sa:y", 7, n=2),
+    _memory_row("asked", _SHADOW, _H3, "sa:y", 9, n=3),
+]
+_SHADOW_IDENTS = [("n", "k0"), (_SHADOW, "mine"), (_SHADOW, "theirs"), (_SHADOW, "asked")]
+
+
+def _evidence_under(monkeypatch: pytest.MonkeyPatch, scope: Any) -> Evidence:
+    """`evidence_for` of `_SHADOW_IDENTS` on clickhouse-local over `_SHADOW_ROWS`, under the
+    label scope `scope`."""
+    from server.core import label_scope
+    from tests.unit.item_link_rows import insert_sql
+
+    async def loaded(org: str, targets: Any) -> Any:
+        return scope
+
+    monkeypatch.setattr(label_scope, "scope", loaded)
+    ddl = clickhouse_local.ddl("memory")
+    ch = clickhouse_local.LocalCH(ddl, insert_sql("loom.memory", _SHADOW_ROWS))
+    return asyncio.run(repo.evidence_for("o", _SHADOW_IDENTS, ch=ch))  # type: ignore[arg-type]
+
+
+@needs_clickhouse
+def test_evidence_for_hashes_the_callers_own_row_of_a_per_item_set_under_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request whose per-item rows are its own (`Rows.OWN`) reads set 7, which carries
+    items, on the caller's own rows. A window holding the caller's row of it is one the
+    precedent's scopes read (`outside_scopes`), so its evidence is read: the caller's own
+    row is hashed and another writer's row of set 7 is absent. Fails when the read names
+    no table, where `own` reads as `none` and the caller's own row is absent too, so the
+    answer is never stored."""
+    from server.core import per_item_scope
+    from server.core.label_scope import LabelScope
+    from server.core.per_item_scope import Items, PerItemScope, Rows
+
+    sets = {_SHADOW: frozenset({7})}
+    scope = LabelScope(
+        targets=("n",), shadows={_SHADOW: (7,)}, per_item=sets, own_actor="sa:x", loaded=sets
+    )
+    hit = SimpleNamespace(
+        memory_key="mine", namespace="n", _row_namespace=_SHADOW, _row_label=(7, (), ())
+    )
+    assert pure.outside_scopes([hit], {"n": scope}, "n") == ""
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.OWN, own_actor="sa:x")):
+        ev = _evidence_under(monkeypatch, scope)
+    assert ev.hashes == {("n", "k0"): H1, (_SHADOW, "mine"): H2}
+
+
+@needs_clickhouse
+def test_evidence_for_hashes_the_callers_own_row_of_a_set_read_on_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a scope that reads set 7 on the caller's own rows alone
+    (`LabelScope.own_only`) and is named by an open publication request for the row of
+    set 9: the caller's own row is hashed, another writer's row of set 7 is absent, and so
+    is the requested version, which no search serves. Fails when the read names no table,
+    which leaves the caller's own row out, or when it reads requested versions."""
+    from server.core.label_scope import LabelScope, RequestedRow
+
+    scope = LabelScope(
+        targets=("n",),
+        org="o",
+        own_only={_SHADOW: frozenset({7})},
+        own_actor="sa:x",
+        loaded={_SHADOW: frozenset({7, 9})},
+        requested={_SHADOW: (RequestedRow(_ASKED, 9, _H3, "n"),)},
+    )
+    ev = _evidence_under(monkeypatch, scope)
+    assert ev.hashes == {("n", "k0"): H1, (_SHADOW, "mine"): H2}
+
+
 def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:
     ch = _StubCH()
     asyncio.run(
@@ -652,13 +744,14 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     assert Settings.model_fields["memory_ask_world_knowledge"].default == "forbid"
     assert await _shape(_input(), base) == await _shape(_input(), at_default)
     assert await _shape(_input(), base) != await _shape(_input(), allow)
-    # At every default the digest is the request's, its label scope's and the mark of the
-    # probation hold alone, with no settings key: a release that adds a setting keeps the
-    # stored precedents.
+    # At every default the digest is the request's, its label scope's, the mark of the
+    # probation hold and the mark that its ask read no raw turn alone, with no settings
+    # key: a release that adds a setting keeps the stored precedents.
     excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
     request = _input().model_dump(exclude=excluded, exclude_defaults=True)
     request["label_scope"] = {"beside": []}
     request["held_turns"] = True
+    request["read_no_turn"] = True
     canonical = json.dumps(request, sort_keys=True, default=str, separators=(",", ":"))
     assert await _shape(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -666,10 +759,10 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
 async def test_ask_shape_marks_the_probation_hold() -> None:
     """While probation holds rows out the shape carries a mark, so the key of an answer
     stored by a build that held no raw turn out, which hashed none, matches no ask made
-    under the hold; with the hold off the shape is the one that build hashed. The hold
-    hashed is the one the ask read (`held_out`), whatever the live setting reads when the
-    shape is hashed. Fails when an answer such a build wrote from an `external` turn is
-    served under the hold, or when the shape reads the setting again."""
+    under the hold; with the hold off the shape carries the setting's value and no such
+    mark. The hold hashed is the one the ask read (`held_out`), whatever the live setting
+    reads when the shape is hashed. Fails when an answer such a build wrote from an
+    `external` turn is served under the hold, or when the shape reads the setting again."""
     from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import Settings
     from tests.unit.test_memory_ask import _input
@@ -683,6 +776,7 @@ async def test_ask_shape_marks_the_probation_hold() -> None:
     excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
     unmarked = _input().model_dump(exclude=excluded, exclude_defaults=True)
     unmarked["label_scope"] = {"beside": []}
+    unmarked["read_no_turn"] = True
     marked = digest({**unmarked, "held_turns": True})
     off = digest({**unmarked, "settings": {"memory_ask_exclude_unverified_external": False}})
     assert marked != digest(unmarked) != off
@@ -766,7 +860,7 @@ def test_a_label_scope_shapes_a_precedent_as_stored_precedents_were_hashed() -> 
     assert shape == (
         '{"scopes":[[["a"],[],false,[["a~derived",[5]]],["g1#0","g2#0"],[],"o",'
         '[["g1#0","g2#0"],[["user:p@o.test","user:p@o.test/bot"],"user:p@o.test/"],'
-        '"user:bot:fam#kept"],[],[],""]]}'
+        '"user:bot:fam#kept"],[],[],"",null]]}'
     )
 
 
@@ -1093,30 +1187,93 @@ async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_ov
 
 
 @pytest.mark.asyncio
-async def test_an_ask_that_shows_source_passages_keeps_no_precedent_under_the_hold(
-    fast_env, settings_override, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("hold", [True, False], ids=["hold_on", "hold_off"])
+@pytest.mark.parametrize("marked", [False, True], ids=["unmoved", "write_mark"])
+async def test_an_ask_that_shows_source_passages_keeps_no_precedent(
+    fast_env, settings_override, monkeypatch: pytest.MonkeyPatch, hold: bool, marked: bool
 ) -> None:
-    """While probation is on, an ask that shows source passages (`bodies: "source"`)
-    neither serves nor stores an answer: probation holds a passage by its evidence row,
-    which no stored window names, so a stored answer may have been written from a passage
-    this ask may not read. The first ask stores one, as a build one version older does;
-    the second is synthesized again and leaves that row as it is. With probation off,
-    whose precedents are keyed apart, such an ask stores one and the fast path serves it.
-    Fails when such an ask is served a stored answer under the hold, before retrieval or
+    """An ask that shows source passages (`bodies: "source"`) neither serves a stored
+    answer nor stores one, with the probation hold on or off: a passage is the text of an
+    evidence row, which no stored window names. The first ask runs with the passage check
+    answering false, so a row is stored under the ask's key; the second is synthesized
+    again and leaves that row as it is, with the namespace unmoved (the read before
+    retrieval would decide) and with its write mark at the first retrieval (the retrieving
+    check would). Fails when such an ask is served a stored answer, before retrieval or
     after it, or stores one."""
     from server.memory.app.ask import pipeline
 
-    with monkeypatch.context() as older:
-        older.setattr(pipeline, "_shows_held_passages", lambda _input, _held: False)
+    settings_override(memory_ask_exclude_unverified_external=hold)
+    with monkeypatch.context() as unchecked:
+        unchecked.setattr(pipeline, "_shows_source_passages", lambda _input: False)
         await _ask(bodies="source")
     assert len(fast_env.inserts) == 1
+    if marked:
+        fast_env.marks["ns"] = fast_env.inserts[0]["retrieved_at"].replace(tzinfo=UTC)
     second = await _ask(bodies="source")
+    assert second.source == "synthesized"
     assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
-    assert second.source == "synthesized" and len(fast_env.inserts) == 1
-    settings_override(memory_ask_exclude_unverified_external=False)
-    await _ask(bodies="source")
-    out = await _ask(bodies="source")
-    assert fast_env.searches == 3 and out.route_reason.startswith("precedent:unmoved")
+    assert len(fast_env.inserts) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_ask_for_an_audience_that_narrows_neither_reuses_nor_stores_a_precedent(
+    fast_env,
+) -> None:
+    """A stored answer names no audience, and one named by the header or by the token is
+    no field of the request's shape. An audience that is the person read as narrows
+    nothing, so its ask shares the caller's precedent. The namespace stays unmoved, so
+    the read before retrieval would decide, and the request's own `precedents: true`
+    changes nothing. Fails when an ask for a narrowing audience is served a stored answer,
+    before retrieval or after it, or stores one."""
+    from server.auth import reach
+
+    group = reach.Reach(org="o", audience=reach.Audience("group", "eng", "group:eng"))
+    own = reach.Reach(org="o", person="ana", audience=reach.Audience("user", "ana", "user:ana"))
+    with reach.bound(group):
+        narrowed = await _ask()
+    assert narrowed.source == "synthesized" and fast_env.inserts == []
+    alone = await _ask()
+    assert alone.source == "synthesized" and len(fast_env.inserts) == 1
+    with reach.bound(group):
+        again = await _ask(precedents=True)
+    assert again.source == "synthesized" and len(fast_env.inserts) == 1
+    assert fast_env.searches == 3
+    with reach.bound(own):
+        served = await _ask()
+    assert served.route_reason == "precedent:unmoved:reused=1" and fast_env.searches == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", [True, False], ids=["hold_on", "hold_off"])
+async def test_two_asks_that_show_source_passages_are_both_synthesized_and_store_nothing(
+    fast_env, settings_override, hold: bool
+) -> None:
+    """Two identical asks that show source passages (`bodies: "source"`) each retrieve and
+    each make their LLM call, and neither stores a precedent, with the probation hold on
+    or off. Fails when the second is served a stored answer or either ask stores one."""
+    settings_override(memory_ask_exclude_unverified_external=hold)
+    first = await _ask(bodies="source")
+    second = await _ask(bodies="source")
+    assert first.source == "synthesized" and second.source == "synthesized"
+    assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
+    assert fast_env.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_two_asks_that_send_recent_turns_are_both_synthesized_and_store_nothing(
+    fast_env,
+) -> None:
+    """Two identical asks that send the same recent turns (`recent_messages`) each
+    retrieve and each make their LLM call, and neither stores a precedent: the turns are
+    part of the ask's key and of no stored window, so a delete by key would not find an
+    answer written from them. Fails when the second is served a stored answer or either
+    ask stores one."""
+    turns = [{"role": "user", "content": "we were talking about the teal room"}]
+    first = await _ask(recent_messages=turns)
+    second = await _ask(recent_messages=turns)
+    assert first.source == "synthesized" and second.source == "synthesized"
+    assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
+    assert fast_env.inserts == []
 
 
 def _record_hit(key: str = "ticket/7") -> Any:
@@ -1505,6 +1662,7 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
         shape["settings"] = shaped
     shape["label_scope"] = {"beside": []}
     shape["held_turns"] = True
+    shape["read_no_turn"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     without_pin = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     assert unpinned == precedent_key(body.query, without_pin)

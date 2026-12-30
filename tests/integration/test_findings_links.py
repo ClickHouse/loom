@@ -32,9 +32,9 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.principals import actor_for
 from server.knowledge.domain.findings import finding_address, parse_finding_address
 from server.knowledge.domain.item_links import agent_asserter, person_asserter
-from server.memory.domain.trust import actor_for
 from server.transport.mcp_op import PERSON_DECISION
 from tests.fixtures import linked_corpus as corpus
 from tests.integration._consolidation import process_stores
@@ -107,8 +107,9 @@ class Space:
     async def write(
         self, item: str, *, key: str = "", namespace: str = corpus.ENG
     ) -> dict[str, Any]:
-        """The agent's finding on `item`: the write's answer."""
-        out = await self.ok(self.agent, "memory.record.write", namespace, **record(item, key))
+        """The agent's finding on `item`, declared as read from nothing: the write's answer."""
+        body = {**record(item, key), "labels": []}
+        out = await self.ok(self.agent, "memory.record.write", namespace, **body)
         return dict(out)
 
     async def graph(self, token: str, item: str = ISSUE_2) -> dict[str, Any]:

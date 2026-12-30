@@ -36,6 +36,7 @@ import httpx
 import pytest
 
 from server.core import pg, set_ids
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.naming import shadow_of
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
@@ -329,7 +330,9 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
 
 def _shadow_document(ch_client: Any, org: str, ns: str, uri: str, entry: str) -> None:
     """The document at `uri` stored again in `ns`'s derived shadow labelled `entry`, with
-    the label set it needs."""
+    the label set it needs, stored as a server stores one
+    (`sequential_quorum_insert_settings`), so a sequentially consistent read on any replica
+    sees it."""
     set_id = set_ids.set_id((entry,))
     ch_client.command(
         "INSERT INTO loom.documents SELECT * REPLACE ({shadow:String} AS namespace,"
@@ -349,6 +352,7 @@ def _shadow_document(ch_client: Any, org: str, ns: str, uri: str, entry: str) ->
         "loom.label_sets",
         [[org, shadow_of(ns), set_id, [entry], "test-suite", 0]],
         column_names=["org", "namespace", "label_set_id", "input_namespaces", "actor", "removed"],
+        settings=sequential_quorum_insert_settings(),
     )
 
 
@@ -1615,7 +1619,7 @@ async def test_under_postgres_an_upload_record_written_while_the_users_step_runs
     counts none. The step runs once more, and the user uploads bytes no held document
     names: that record stays too, the census counts it, and the step run again erases
     the original and deletes the record. Every page is given the erasable originals its
-    step read, with the held namespace, and no held original."""
+    step read, with the held namespace and its derived shadow, and no held original."""
     pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
     from server.erasure.store import steps_pg
     from server.knowledge.store import blobs
@@ -1682,7 +1686,7 @@ async def test_under_postgres_an_upload_record_written_while_the_users_step_runs
 
     # The document of the user's that no hold keeps still names its original, erased by
     # the first run, so each read finds it erasable again.
-    assert [args[:2] + args[4:] for args in deleted] == [[org, user, [ns]]] * 3
+    assert [args[:2] + args[4:] for args in deleted] == [[org, user, [ns, shadow_of(ns)]]] * 3
     assert [sorted(args[3]) for args in deleted] == [
         [erased[2]],
         [erased[2]],

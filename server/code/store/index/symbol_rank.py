@@ -7,9 +7,13 @@ handlers and tests can feed these fixtures directly.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
-from server.code.domain.index.test_conventions import TS_TEST_VARIANT
+from server.code.domain.index.test_conventions import (
+    TS_TEST_DIR_PATTERN,
+    TS_TEST_VARIANT,
+    in_type_test_dir,
+)
 
 _SIG_RETURN_RE = re.compile(r"\)\s*:\s*(?:Promise<)?\s*([A-Za-z_$][\w$]*)")
 
@@ -75,6 +79,26 @@ def _separate_call(row: dict[str, Any], peers: list[dict[str, Any]]) -> bool:
     return not wanted.issubset(covered)
 
 
+class ScipSite(NamedTuple):
+    edge_kind: str
+    caller: str  # bare name
+    target: str  # bare name
+    path: str
+    line: int
+
+
+def scip_site(row: dict[str, Any]) -> ScipSite:
+    """The key `prefer_scip_edges` pairs a parser row with a compiler row on. The commit's
+    risk refresh reads it too (`unit_risk.amp_moved_targets`), so both change together."""
+    return ScipSite(
+        str(row.get("edge_kind", "")),
+        _bare_name(str(row["from_qualified_name"])),
+        _bare_name(str(row["to_qualified_name"])),
+        str(row["path"]),
+        int(row["line"]),
+    )
+
+
 def prefer_scip_edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Prefer the compiler when the edge kind, source site and bare endpoint names agree.
 
@@ -82,27 +106,17 @@ def prefer_scip_edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     Go's parser can report `a.b.util::Recv.Name` for `example.com/a/b::Recv::Name`
     in the compiler index.
     """
-
-    def key(r: dict[str, Any]) -> tuple[str, str, str, str, int]:
-        return (
-            str(r.get("edge_kind", "")),
-            _bare_name(str(r["from_qualified_name"])),
-            _bare_name(str(r["to_qualified_name"])),
-            str(r["path"]),
-            int(r["line"]),
-        )
-
-    compiler: dict[tuple[str, str, str, str, int], list[dict[str, Any]]] = {}
+    compiler: dict[ScipSite, list[dict[str, Any]]] = {}
     for row in rows:
         if str(row["tier"]) == "scip":
-            compiler.setdefault(key(row), []).append(row)
+            compiler.setdefault(scip_site(row), []).append(row)
     if not compiler:
         return rows
     return [
         row
         for row in rows
         if str(row["tier"]) == "scip"
-        or not (peers := compiler.get(key(row)))
+        or not (peers := compiler.get(scip_site(row)))
         or _separate_call(row, peers)
     ]
 
@@ -116,7 +130,7 @@ def prefer_scip_edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # `x.clienttest.tsx`, `__tests__/`, `.stories.tsx`) and a TypeScript
 # declaration file (`next-auth.d.ts` augments a library's `Session`; the
 # repository's `Session` is the Prisma model) are noise paths too.
-SYMBOL_NOISE_PATH_RE = (
+_SYMBOL_NOISE_PATH = re.compile(
     r"(^|/)(tests?|examples?|fuzzers|benchmarks|ci|contrib|third[_-]party|vendor|__tests__|__mocks__)(/|$)"
     r"|(^|/)(test_[^/]+|[^/]+_(test|fuzz))\.(h|hpp|cpp|cc|cxx|py|go|rs|ts|js)$"
     r"|\.(test|spec|servertest|clienttest|stories)\.(ts|tsx|js|jsx|mjs)$"
@@ -126,11 +140,11 @@ SYMBOL_NOISE_PATH_RE = (
 )
 
 
-_SYMBOL_NOISE_PATH = re.compile(SYMBOL_NOISE_PATH_RE)
+SYMBOL_NOISE_PATH_RE = f"{_SYMBOL_NOISE_PATH.pattern}|{TS_TEST_DIR_PATTERN}"
 
 
 def is_noise_path(path: str) -> bool:
-    return bool(_SYMBOL_NOISE_PATH.search(path or ""))
+    return bool(_SYMBOL_NOISE_PATH.search(path or "")) or in_type_test_dir(path or "")
 
 
 def demote_noise_paths(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

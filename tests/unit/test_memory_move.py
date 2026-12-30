@@ -23,7 +23,8 @@ from fastapi import HTTPException
 
 import server.memory.app.handlers as mem_handlers
 import server.memory.app.move as mv
-from server.core.errors import LoomServerError
+from server.core import label_scope
+from server.core.errors import LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256, sha256_value, sha256_value_json
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as memory_repo
@@ -33,6 +34,7 @@ from server.memory.app import conflicts as cf
 from server.memory.app import set_commit
 from server.memory.app import write as write_mod
 from server.memory.app.write_notes import Noted
+from server.memory.domain.decision_schema import window_tag
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import (
     EMBEDDING_PERSISTED_COLS,
@@ -620,6 +622,24 @@ def test_an_already_redirected_source_is_409_naming_its_canonical(
     assert h.set_inputs == [] and h.ch.inserts == []
 
 
+@pytest.mark.parametrize("keep_redirect", [True, False], ids=["redirect", "tombstone"])
+@pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry"])
+def test_a_decision_mined_from_a_rolling_copy_is_not_moved(
+    monkeypatch: pytest.MonkeyPatch, keep_redirect: bool, dry_run: bool
+) -> None:
+    """Fails when a decision carrying a rolling copy's window tag moves to a new key: the
+    copy's window purges it by the lineage edges at its key, which the new key would not
+    carry, so its text would outlive the window."""
+    window = window_tag(datetime(2026, 9, 20, 12))
+    h = _Harness(
+        monkeypatch,
+        source=_source(memory_type="decision", agent="loom-decisions", tags=["decision", window]),
+    )
+    with pytest.raises(ValidationError, match="rolling source's copy"):
+        _move(_inp(agent="loom-decisions", keep_redirect=keep_redirect, dry_run=dry_run))
+    assert h.set_inputs == [] and h.delete_inputs == [] and h.ch.inserts == []
+
+
 def test_hash_precondition_is_409_on_mismatch_and_passes_on_the_current_hash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -896,6 +916,7 @@ def _version(key: str, agent: str, **over: Any) -> Any:
     from server.memory.domain.upstream import Version
 
     row: dict[str, Any] = {
+        "namespace": "ops-alerts",
         "memory_key": key,
         "memory_id": f"id-{agent}-{key}",
         "agent": agent,
@@ -909,8 +930,8 @@ def _version(key: str, agent: str, **over: Any) -> Any:
 
 class _Edges:
     """The edge reads and writes of a move: the stored edges of each key, the edges
-    into the old key, the rows of both keys (`read_keys`, and the old key's history
-    `ladder_versions`), and every `link_edge` call in order."""
+    into the old key, the history of both keys under the names each read's label reads
+    (`ladder_versions`), and every `link_edge` call in order."""
 
     def __init__(
         self,
@@ -922,8 +943,6 @@ class _Edges:
         into: list[Any] | None = None,
         versions: list[Any] | None = None,
     ) -> None:
-        from server.memory.app.upstream import KeysRead
-
         self.links: list[list[dict[str, Any]]] = []
         self.into_reads = 0
         stored = {_FROM: out or [], _TO: at_new or []}
@@ -938,11 +957,9 @@ class _Edges:
             self.into_reads += 1
             return list(into or [])
 
-        async def _read(*_: Any, **__: Any) -> Any:
-            return KeysRead(by_key, set(), {})
-
-        async def _ladder(_org: str, _ns: str, keys: list[str], **_: Any) -> Any:
-            return {k: by_key.get(k, []) for k in keys}, set()
+        async def _ladder(_org: str, _ns: str, keys: list[str], *, label: Any, **_: Any) -> Any:
+            names = label_scope.read_names(label)
+            return {k: [v for v in by_key.get(k, []) if v.namespace in names] for k in keys}, set()
 
         async def _link(*rows: dict[str, Any]) -> None:
             # the redirect row written so far tells a copy from a removal by its order
@@ -951,7 +968,6 @@ class _Edges:
 
         monkeypatch.setattr(mv.operator_edges, "watched_edge_rows", _rows)
         monkeypatch.setattr(mv.operator_edges, "edges_into", _into)
-        monkeypatch.setattr(mv.upstream, "read_keys", _read)
         monkeypatch.setattr(mv.upstream_reads, "ladder_versions", _ladder)
         monkeypatch.setattr(mv._ops, "link_edge", _link)
 
@@ -1016,8 +1032,9 @@ def test_another_live_row_at_the_old_key_keeps_its_edges(
 def test_rows_sharing_the_edges_counts_only_rows_the_caller_may_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The old key keeps its edges for a row the caller cannot read; the count of rows
-    at the new key names none of them."""
+    """The old key keeps its edges for a row the caller cannot read, and the answer names
+    none of them: the old key's edges read as not kept, and the count of rows at the new
+    key leaves them out."""
     h = _Harness(monkeypatch, source=_source(user_id="ann"))
     rows = [
         _version(_FROM, "sre", user_id="ann"),
@@ -1025,11 +1042,12 @@ def test_rows_sharing_the_edges_counts_only_rows_the_caller_may_read(
         _version(_TO, "carol", user_id="ann"),
         _version(_TO, "dave", user_id="bea"),
     ]
-    _Edges(monkeypatch, h, out=[_edge()], versions=rows)
+    e = _Edges(monkeypatch, h, out=[_edge()], versions=rows)
     own_user = ReadFilters(scope="own_user", user_id="ann", session_id=None)
     monkeypatch.setattr(mv, "request_scope", lambda: own_user)
     out = _move(_inp(user_id="ann"))
-    assert out.old_edges_kept is True and out.rows_sharing_edges == 1
+    assert len(e.links) == 1 and e.links[0][0]["from_key"] == _TO
+    assert out.old_edges_kept is False and out.rows_sharing_edges == 1
 
 
 def test_a_row_whose_postgres_head_the_history_lacks_keeps_the_edges(
@@ -1038,12 +1056,12 @@ def test_a_row_whose_postgres_head_the_history_lacks_keeps_the_edges(
     h = _Harness(monkeypatch, source=_source())
     e = _Edges(monkeypatch, h, out=[_edge()])
 
-    async def _read(*_: Any, **__: Any) -> Any:
-        from server.memory.app.upstream import KeysRead
+    async def _heads(_org: str, _ns: str, keys: list[str], *, label: Any, **_: Any) -> Any:
+        # bob's head under the target, committed and not in the history yet.
+        held = "ops-alerts" in label_scope.read_names(label) and _FROM in keys
+        return ({("bob", "-", "-", _FROM): ("id-bob", 3)} if held else {}), set()
 
-        return KeysRead({}, set(), {("bob", "-", "-", _FROM): ("id-bob", 3)})
-
-    monkeypatch.setattr(mv.upstream, "read_keys", _read)
+    monkeypatch.setattr(mv.upstream_reads, "pg_head_versions", _heads)
     assert _move(_inp()).old_edges_kept is True
     assert len(e.links) == 1
 

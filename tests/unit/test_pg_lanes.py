@@ -306,6 +306,7 @@ def _claim(seq: int) -> Any:
         seq=seq,
         attempts=0,
         taken_over=False,
+        undecoded=None,
         suspect=False,
         isolate=True,
         deadline=time.monotonic() + 30,

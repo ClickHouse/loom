@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
@@ -14,6 +13,7 @@ import {
   type KnowledgeSourceUpdateChanges,
   type KnowledgeSourceUpdateResult,
 } from "../api/knowledgeSources";
+import { confirmAction } from "../components/ConfirmDialog";
 import { docsText } from "../lib/docsText";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
@@ -32,41 +32,37 @@ import {
   databaseNotDataSource,
   followItem,
   followPatternProblems,
+  githubItems,
   githubRepositories,
   channelLabel,
   channelName,
+  checkLines,
   detailsHidden,
-  hasMiningSwitch,
   hoursMinutes,
+  ignoreListProblems,
+  ignoreListsChanged,
   isNotionExclusion,
-  isRolling,
   isTrackerItem,
-  LINEAR_DATA_SETS,
   MAX_BACKFILL_DAYS,
-  MINE_DECISIONS_HELP,
-  MINE_DECISIONS_LABEL,
-  miningPending,
-  miningWaitLine,
   notionExclusionProblems,
   notionExclusions,
-  okChannelNames,
   orderedFields,
   patternItemChanged,
   privateRepositoriesLabel,
   proposeItem,
   proposePatternProblems,
   pullsOffLine,
-  pullsStatusLine,
+  renewMessage,
   replaceDatabaseRow,
   repositoryProblems,
-  rollingChoice,
+  rollingDaysHelp,
+  rollingDaysMax,
+  rollingDaysProblem,
   rollingDaysValid,
-  ROLLING_DAYS_HELP,
+  rollingForm,
   ROLLING_DAYS_LABEL,
-  ROLLING_DAYS_MAX,
   ROLLING_DAYS_MIN,
-  ROLLING_DAYS_PROBLEM,
-  ROLLING_NOT_MINED,
+  ROLLING_NO_WINDOW_HELP,
   ROLLING_REDERIVE_HELP,
   ROLLING_REDERIVE_LABEL,
   sameFields,
@@ -78,8 +74,9 @@ import {
   sourceLinks,
   storedFollowItem,
   storedHistoryFields,
+  storedIgnoreLists,
   storedPatternItem,
-  toggleLinearInclude,
+  termsAttested,
   trackerItemSets,
   trackerItemText,
   trackerOptions,
@@ -92,9 +89,13 @@ import {
   unshareBoundOf,
   unshareFields,
   unshareSeconds,
+  REPOSITORY_DEFAULTS,
+  withIgnoreLists,
+  type IgnoreLists,
   type KnowledgeSource,
   type KnowledgeSourceChannel,
-  type KnowledgeSourceRepositoryState,
+  type KnowledgeSourceCheckLine,
+  type RepositoryOptions,
 } from "../lib/knowledgeSources";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
 import {
@@ -107,23 +108,19 @@ import {
   type KnowledgeSourceProposedBoard,
 } from "../lib/sourceBoards";
 import { RecordingSettingsEdit } from "./RecordingSettingsEdit";
-import { NoticeChanged, SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { useClassification } from "./SlackPrivateChannels";
 import { useStore } from "../lib/state";
 import { Alert } from "../components/ui/Alert";
+import type { ModalProps } from "../components/ui/Modal";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
-import { FollowPatterns } from "./FollowPatterns";
 import { IssueHistoryFields } from "./IssueHistoryFields";
-import { LinearArchived, LinearPrivateTeamsFixed } from "./LinearTeamOptions";
-import {
-  DatabaseRefusal,
-  FOLLOW_CHANNELS_LABEL,
-  FOLLOW_NOTHING_READ,
-  NotionExclusionFields,
-  PULLS_LABEL,
-  ProposeSwitch,
-} from "./SourceRegistrationFields";
+import { GithubFilters, GithubOptionsFields, PullsSwitch } from "./sourceKinds/github";
+import { DataSetChecks, LinearArchived, LinearPrivateTeamsFixed } from "./sourceKinds/linear";
+import { DatabaseRefusal, NotionExclusionFields } from "./sourceKinds/notion";
+import { FollowSwitch, ProposeSwitch } from "./sourceKinds/slack";
 import { SourceAuthorTags } from "./SourceAuthorTags";
+import { SourceChecklist } from "./SourceChecklist";
 import { SourceComments } from "./SourceComments";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { BoardRulesField, BoardsField, ProposedBoards, type BoardsKnown } from "./SourceBoards";
@@ -136,9 +133,8 @@ interface Props {
   onClose: () => void;
   onUpdated: () => void;
   onCloseAutoFocus?: (event: Event) => void;
-  /** Closes the dialog and opens the source's waiting list at its channels waiting for the
-   *  mining notice; absent where the page offers no details. */
-  onShowWaiting?: () => void;
+  /** `confirm` where it opens over the source's details. */
+  layer?: ModalProps["layer"];
 }
 
 /** The hours field's top: the bound's, 7 days. */
@@ -148,6 +144,32 @@ const UNSHARE_BOUND_MAX_HOURS = UNSHARE_BOUND_MAX_S / 3600;
  *  a conflict or a server error leaves the outcome unknown. */
 function refused(e: unknown): boolean {
   return e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 409;
+}
+
+/** The update `body` of a github source that states its private repositories' audience,
+ *  sent with the acknowledgement it takes when every reader of the collection then reads
+ *  them: refused without one (`acknowledgement_required`), its dry run answers who reads
+ *  and what the source exposes, and the person's confirm sends that hash beside the
+ *  statement. Null when the person declines, which stores nothing. */
+async function saveAcknowledged(
+  id: { org: string; namespace: string },
+  name: string,
+  body: KnowledgeSourceUpdateChanges,
+): Promise<KnowledgeSourceUpdateResult | null> {
+  try {
+    return await updateKnowledgeSource(id, name, body);
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.detail.reason !== "acknowledgement_required") throw e;
+  }
+  const preview = await updateKnowledgeSource(id, name, { ...body, dry_run: true });
+  // A source that no longer needs one is saved as it was asked.
+  if (!preview.ack_hash) return updateKnowledgeSource(id, name, body);
+  const ok = await confirmAction({
+    title: "Acknowledge who reads the private repositories?",
+    message: renewMessage(preview.reader_count ?? 0, preview.exposure ?? null, "Saving"),
+    confirmLabel: "Acknowledge and save",
+  });
+  return ok ? updateKnowledgeSource(id, name, { ...body, collection_wide_ack: preview.ack_hash }) : null;
 }
 
 /** A slack update's check answered with the notice: the channels it adds are readable, or
@@ -183,16 +205,7 @@ export function EditSourceItemsDialog(props: Props) {
   return <EditSourceItems key={key} {...props} />;
 }
 
-function EditSourceItems({
-  org,
-  namespace,
-  source,
-  canManage,
-  onClose,
-  onUpdated,
-  onCloseAutoFocus,
-  onShowWaiting,
-}: Props) {
+function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated, onCloseAutoFocus, layer }: Props) {
   const mounted = useMounted();
   const whoami = useStore((s) => s.whoami);
   // An ended session keeps the dialog and its input; changes wait for sign-in.
@@ -216,10 +229,6 @@ function EditSourceItems({
   const github = source.kind === "github";
   const [channels, setChannels] = useState(() => slackChannelsOf(source));
   const [removed, setRemoved] = useState<number[]>([]);
-  // The switch as the server holds it, and as the form has it; null: the source has none.
-  const [storedMining, setStoredMining] = useState(hasMiningSwitch(source) ? source.mine_decisions === true : null);
-  const [mining, setMining] = useState(storedMining);
-  const miningChanged = mining !== storedMining;
   // A slack source's follow item as the server holds it (null: none), and the switch and
   // its patterns as the form has them. A changed item replaces the stored one in
   // `add_items`; the switch turned off removes it.
@@ -247,14 +256,22 @@ function EditSourceItems({
   const [comments, setComments] = useState(storedComments);
   const commentsChanged = comments !== storedComments;
   // A shared Drive source's window and re-derive switch likewise; null: the source has
-  // neither (a connected or crawl source keeps the defaults).
-  const [storedRolling, setStoredRolling] = useState(() => rollingChoice(source));
-  const [rollingText, setRollingText] = useState(storedRolling === null ? "" : String(storedRolling.days));
+  // neither (a connected or crawl source keeps the defaults). An attested source that keeps
+  // no window holds no days: its field starts empty, and a value starts a window.
+  const [storedRolling, setStoredRolling] = useState(() => rollingForm(source));
+  const [rollingText, setRollingText] = useState(String(storedRolling?.days ?? ""));
   const [rederive, setRederive] = useState(storedRolling?.rederive ?? null);
-  const rollingValid = storedRolling === null || rollingDaysValid(rollingText);
-  const rollingDays = storedRolling !== null && rollingValid ? Number(rollingText.trim()) : null;
-  const rollingDaysChanged = storedRolling !== null && rollingDays !== null && rollingDays !== storedRolling.days;
-  const rederiveChanged = storedRolling !== null && rederive !== null && rederive !== storedRolling.rederive;
+  // A terms attestation lifts the 30-day limit, to 365 days.
+  const termsLifted = termsAttested(source);
+  // An empty field leaves a source with no window as it is.
+  const rollingBlank = storedRolling?.days === null && !rollingText.trim();
+  const rollingValid = storedRolling === null || rollingBlank || rollingDaysValid(rollingText, termsLifted);
+  const rollingDays = storedRolling !== null && !rollingBlank && rollingValid ? Number(rollingText.trim()) : null;
+  const rollingDaysChanged = rollingDays !== null && rollingDays !== storedRolling?.days;
+  // The switch belongs to a window: the one stored, or the one the field starts.
+  const windowed = storedRolling?.days != null || rollingDays !== null;
+  const rederiveChanged =
+    windowed && storedRolling !== null && rederive !== null && rederive !== storedRolling.rederive;
   // A shared page store source's unshare bound likewise, in hours and minutes; null: the
   // source holds none (another source, or a server that does not answer it).
   const [storedUnshare, setStoredUnshare] = useState(() => unshareBoundOf(source));
@@ -269,7 +286,7 @@ function EditSourceItems({
   // Customer requests are offered, as on the add form, on a restricted place alone.
   const tracker = source.kind === "linear" && items.some(isTrackerItem);
   const [sets, setSets] = useState<Record<number, string[]>>({});
-  const classification = useClassification(org, namespace, tracker);
+  const { classification } = useClassification(org, namespace, tracker);
   const restricted = classification === "restricted";
   const setChanges = tracker ? trackerSetChanges(items, sets, removed, classification === "standard") : [];
   const setsChanged = setChanges.length > 0;
@@ -293,27 +310,32 @@ function EditSourceItems({
   const heldExclusions = items.filter((item, index) => isNotionExclusion(item) && !removed.includes(index)).length;
   // A database's id pasted as an excluded data source: its data sources, to put in its place.
   const [database, setDatabase] = useState<{ database: string; dataSources: string[] } | null>(null);
-  // A github repository's pull request switch and its boards, by row index: Save sends each
-  // changed row again whole, its other fields kept, since an added item replaces the held
-  // one.
+  // A github repository's pull request switch, its ignore lists as typed and its boards, by
+  // row index: Save sends each changed row again whole, its other fields kept, since an
+  // added item replaces the held one.
   const [pulls, setPulls] = useState<Record<number, boolean>>({});
+  const [filters, setFilters] = useState<Record<number, IgnoreLists>>({});
   const [boards, setBoards] = useState<Record<number, number[]>>({});
+  // What every repository added takes, as Add a source gives a new source's repositories.
+  const [newRepositories, setNewRepositories] = useState<RepositoryOptions>(REPOSITORY_DEFAULTS);
   const repositoryStates = new Map((source.sync?.repositories ?? []).map((r) => [r.repository, r]));
   const repositoryChanges = github
     ? items.flatMap((item, index) => {
         if (removed.includes(index)) return [];
         const on = pulls[index] ?? item.pulls === true;
+        const lists = filters[index];
         const chosen = boards[index] ?? itemBoards(item);
         const pullsMoved = on !== (item.pulls === true);
+        const listsMoved = lists !== undefined && ignoreListsChanged(lists, item);
         const boardsMoved = !sameBoards(chosen, itemBoards(item));
-        if (!pullsMoved && !boardsMoved) return [];
+        if (!pullsMoved && !listsMoved && !boardsMoved) return [];
         const { pulls: _, boards: __, ...rest } = item;
         const sent: Record<string, unknown> = {
-          ...rest,
+          ...(listsMoved ? withIgnoreLists(rest, lists) : rest),
           ...(on ? { pulls: true } : {}),
           ...(chosen.length ? { boards: [...chosen].sort((a, b) => a - b) } : {}),
         };
-        return [{ item: sent, pullsMoved, boardsMoved }];
+        return [{ item: sent, pullsMoved, listsMoved, boardsMoved }];
       })
     : [];
   const repositoriesChanged = repositoryChanges.length > 0;
@@ -374,14 +396,12 @@ function EditSourceItems({
     ...(historyChanged && storedHistory ? { issue_event_fields: orderedFields(storedHistory.kind, history) } : {}),
   };
   const switched = {
-    ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
     ...(Object.keys(options).length ? { kind_options: options } : {}),
     ...(daysChanged ? { backfill_days: days } : {}),
   };
   const switchedWords = [
     followChanged && (following ? "channels followed by name" : "channels no longer followed by name"),
     proposeChanged && (proposing ? "channels proposed by name" : "channels no longer proposed by name"),
-    miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
     daysChanged && `threads read back ${fmtInt(days)} ${days === 1 ? "day" : "days"}`,
     tagsChanged && `author tags turned ${tags}`,
     commentsChanged && `comments turned ${comments ? "on" : "off"}`,
@@ -392,11 +412,12 @@ function EditSourceItems({
     archivedChanged && `archived issues ${archived === "retire" ? "retired" : "kept"}`,
     rulesChanged && (rules.length ? "board rules changed" : "board rules cleared"),
     historyChanged && (history.length ? `history fields set to ${history.join(", ")}` : "issue history turned off"),
-    ...repositoryChanges.flatMap(({ item, pullsMoved, boardsMoved }) => {
+    ...repositoryChanges.flatMap(({ item, pullsMoved, listsMoved, boardsMoved }) => {
       const id = String(item.id ?? "");
       const chosen = itemBoards(item);
       return [
         pullsMoved && `pull requests turned ${item.pulls === true ? "on" : "off"} for ${id}`,
+        listsMoved && `filters changed for ${id}`,
         boardsMoved && (chosen.length ? `boards ${chosen.join(", ")} read for ${id}` : `no boards read for ${id}`),
       ];
     }),
@@ -414,24 +435,20 @@ function EditSourceItems({
   // named, for the changes it was refused for, and the changes the person attested.
   const [unattested, setUnattested] = useState<{ stamp: string; names: string[] } | null>(null);
   const [attestedFor, setAttestedFor] = useState<string | null>(null);
+  // A refused github save's checklist, as Add a source shows a refused check's.
+  const [refusedChecks, setRefusedChecks] = useState<KnowledgeSourceCheckLine[] | null>(null);
   // A slack update's check that answered the notice for the channels it adds, and the
   // changes it was answered for; the statement holds for those changes only.
   const [asked, setAsked] = useState<{ stamp: string; notice: string; names: string[] } | null>(null);
   const [ticked, setTicked] = useState<string | null>(null);
   const [busy, setBusy] = useState<"preview" | "save" | "reload" | "approve" | null>(null);
   const [needsReload, setNeedsReload] = useState(false);
-  // A slack source's notice the mining switch rewrote, to post again; Done closes.
-  const [changedNotice, setChangedNotice] = useState("");
-  // A save that turned mining on while read channels wait for the notice that names it:
-  // the answer's step left and how many wait.
-  const [miningWait, setMiningWait] = useState<{ hint: string; n: number } | null>(null);
   const links = github ? [] : sourceLinks(linksText);
   const added = github ? githubRepositories(linksText) : [];
   const stamp = JSON.stringify([
     links,
     added,
     removed,
-    mining,
     tags,
     comments,
     days,
@@ -445,6 +462,8 @@ function EditSourceItems({
     excludedSourcesText,
     excludedCreatorsText,
     pulls,
+    filters,
+    newRepositories,
     boards,
     rules,
     history,
@@ -457,7 +476,6 @@ function EditSourceItems({
     links.length > 0 ||
     added.length > 0 ||
     removals > 0 ||
-    miningChanged ||
     tagsChanged ||
     commentsChanged ||
     daysChanged ||
@@ -483,10 +501,16 @@ function EditSourceItems({
   // The server decides the source's total, counting a link to an item it holds once; its
   // refusal of a total over the cap keeps the review.
   const problems = github ? repositoryProblems(added) : sourceLinkProblems(source.kind, links);
-  // A repository the source holds, named again, would be sent as a new item without its
-  // ignore lists, which would replace the stored ones.
+  // A repository the source holds, named again, would be sent as a new item with the added
+  // repositories' options, which would replace its own.
   const held = added.filter((name) => items.some((item) => String(item.id ?? "") === name.toLowerCase()));
   if (held.length) problems.push(`Already a repository of this source: ${held.join(", ")}.`);
+  // The ignore lists typed: the added repositories', and each held one's edited ones.
+  const typedLists = [
+    ...(added.length ? [newRepositories] : []),
+    ...Object.entries(filters).flatMap(([index, lists]) => (removed.includes(Number(index)) ? [] : [lists])),
+  ];
+  problems.push(...new Set(typedLists.flatMap(ignoreListProblems)));
   const privateAsked = unattested?.stamp === stamp;
   const privateOk = !privateAsked || attestedFor === stamp;
   // The server refuses removing every item: a source with none is retired instead. A slack
@@ -498,7 +522,7 @@ function EditSourceItems({
   if (following) problems.push(...followPatternProblems(includeText, excludeText));
   if (proposing) problems.push(...proposePatternProblems(proposeIncludeText, proposeExcludeText));
   if (storedDays !== null && !daysValid) problems.push(BACKFILL_PROBLEM);
-  if (!rollingValid) problems.push(ROLLING_DAYS_PROBLEM);
+  if (!rollingValid) problems.push(rollingDaysProblem(termsLifted));
   if (!unshareValid) problems.push(UNSHARE_BOUND_PROBLEM);
   if (setChanges.some((item) => !(item.include as string[]).length))
     problems.push("Each team or workspace reads at least one data set.");
@@ -521,6 +545,7 @@ function EditSourceItems({
     setError(null);
     setSaveNote(null);
     setRefusal(null);
+    setRefusedChecks(null);
     setDatabase(null);
     setApproved(null);
     try {
@@ -554,10 +579,7 @@ function EditSourceItems({
           ...setChanges,
           ...addedExclusions,
           ...repositoryChanges.map(({ item }) => item),
-          ...added.map((full) => {
-            const [owner, name] = full.split("/");
-            return { type: "repository", owner, name };
-          }),
+          ...(github ? githubItems({ ...newRepositories, repositories: linksText }) : []),
         ];
         const body: KnowledgeSourceUpdateChanges = {
           ...(links.length ? { add_links: links } : {}),
@@ -569,8 +591,11 @@ function EditSourceItems({
           ...(needsNotice ? { members_notified: true } : {}),
         };
         const sent = Object.keys(body);
-        const out = await updateKnowledgeSource({ org, namespace }, source.name, body);
-        if (!current()) return;
+        const out = await (privateAsked
+          ? saveAcknowledged({ org, namespace }, source.name, body)
+          : updateKnowledgeSource({ org, namespace }, source.name, body));
+        // Declined: nothing was stored, and the form stays as it is.
+        if (!current() || out === null) return;
         const missed = notApplied(out, sent);
         if (missed.length) {
           // An older build served the call without these fields and stored the rest. No
@@ -581,18 +606,6 @@ function EditSourceItems({
           return;
         }
         onUpdated();
-        // The notice says whether a language model reads the channels: a switch alone
-        // rewrote it after the members were told (added channels showed it before). Mining
-        // turned on, links added or not, also answers the read channels left waiting for it.
-        const notice = out.notice ?? "";
-        const hint = slack ? (out.hint ?? "") : "";
-        const waiting = hint ? (out.channels ?? []).filter(miningPending).length : 0;
-        const rewrote = slack && !links.length && miningChanged && notice !== (source.notice ?? "");
-        if (notice && (rewrote || waiting)) {
-          setMiningWait(waiting ? { hint, n: waiting } : null);
-          setChangedNotice(notice);
-          return;
-        }
         onClose();
       }
     } catch (e) {
@@ -600,6 +613,7 @@ function EditSourceItems({
       const lines = slack ? slackRefusalLines(e) : null;
       const pasted = workspace ? databaseNotDataSource(e) : null;
       const unattestedNames = github ? unattestedRepositories(e) : null;
+      if (save && github && refused(e)) setRefusedChecks(checkLines(e));
       if (pasted) {
         // Nothing was written: the row is replaced by the database's data sources.
         setDatabase(pasted);
@@ -636,8 +650,10 @@ function EditSourceItems({
     setItems(out.items);
     setChannels(fresh);
     setRemoved(fresh.flatMap((c, index) => (unsent.includes(c.id) ? [index] : [])));
-    if (!missed.includes(github ? "add_items" : "add_links")) setLinksText("");
-    if (!missed.includes("mine_decisions")) setStoredMining(mining);
+    if (!missed.includes(github ? "add_items" : "add_links")) {
+      setLinksText("");
+      setNewRepositories(REPOSITORY_DEFAULTS);
+    }
     if (!missed.includes("kind_options")) {
       setStoredTags(tags);
       setStoredComments(comments);
@@ -658,6 +674,7 @@ function EditSourceItems({
       setExcludedSourcesText("");
       setExcludedCreatorsText("");
       setPulls({});
+      setFilters({});
       setBoards({});
     }
     setReview(null);
@@ -749,23 +766,21 @@ function EditSourceItems({
       setRemoved([]);
       setSets({});
       setPulls({});
+      setFilters({});
       setBoards({});
       const freshRules = github && fresh.kind_options ? (fresh.kind_options.board_rules ?? []) : null;
       setStoredRules(freshRules);
       setRulesText((freshRules ?? []).join("\n"));
       setBoardsRead((n) => n + 1);
-      const freshMining = hasMiningSwitch(fresh) ? fresh.mine_decisions === true : null;
-      setStoredMining(freshMining);
-      setMining(freshMining);
       const freshTags = fresh.kind_options ? authorTagsChoice(fresh.kind_options) : null;
       setStoredTags(freshTags);
       setTags(freshTags);
       const freshComments = commentsChoice(fresh);
       setStoredComments(freshComments);
       setComments(freshComments);
-      const freshRolling = rollingChoice(fresh);
+      const freshRolling = rollingForm(fresh);
       setStoredRolling(freshRolling);
-      setRollingText(freshRolling === null ? "" : String(freshRolling.days));
+      setRollingText(String(freshRolling?.days ?? ""));
       setRederive(freshRolling?.rederive ?? null);
       const freshUnshare = unshareBoundOf(fresh);
       setStoredUnshare(freshUnshare);
@@ -825,6 +840,7 @@ function EditSourceItems({
       }
       setItems(out.items);
       setPulls({});
+      setFilters({});
       setBoards({});
       setBoardsRead((n) => n + 1);
       const added = out.boards_added ?? [];
@@ -844,34 +860,10 @@ function EditSourceItems({
     }
   };
 
-  if (changedNotice)
-    return (
-      <DialogFrame
-        open
-        onCloseAutoFocus={onCloseAutoFocus}
-        onOpenChange={(open) => {
-          if (!open) onClose();
-        }}
-        title={`Edit items · ${source.name}`}
-      >
-        {miningWait && (
-          <p className="text-sm" role="status">
-            {miningWait.hint}{" "}
-            {onShowWaiting ? (
-              <Link component="button" type="button" size="sm" onClick={onShowWaiting}>
-                {miningWaitLine(miningWait.n)}
-              </Link>
-            ) : (
-              `${miningWaitLine(miningWait.n)}.`
-            )}
-          </p>
-        )}
-        <NoticeChanged notice={changedNotice} names={okChannelNames(source.channels)} onDone={onClose} />
-      </DialogFrame>
-    );
   return (
     <DialogFrame
       open
+      layer={layer}
       onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(open) => {
         if (!open && busy !== "save") onClose();
@@ -879,16 +871,10 @@ function EditSourceItems({
       title={`Edit items · ${source.name}`}
       description={
         slack
-          ? mining === null
-            ? "Add channel links, remove selected channels, follow or propose channels by name, or change how far back this source reads."
-            : "Add channel links, remove selected channels, follow or propose channels by name, change how far back this source reads, or turn decision mining on or off."
+          ? "Add channel links, remove selected channels, follow or propose channels by name, or change how far back this source reads."
           : github
-            ? mining === null
-              ? "Add repositories, remove selected ones, turn a repository's pull requests on or off, or choose the boards it reads."
-              : "Add repositories, remove selected ones, turn a repository's pull requests on or off, choose the boards it reads, or turn decision mining on or off for this source."
-            : mining === null
-              ? "Add content links or remove selected items from this source."
-              : "Add content links, remove selected items, or turn decision mining on or off for this source."
+            ? "Add repositories, remove selected ones, or change a repository's pull requests, filters or boards."
+            : "Add content links or remove selected items from this source."
       }
       footer={
         <>
@@ -985,33 +971,39 @@ function EditSourceItems({
                   />
                 )}
                 {github && item.type === "repository" && !removed.includes(index) && (
-                  <BoardsField
-                    repository={String(item.id ?? "")}
-                    owner={String(item.owner ?? "")}
-                    stored={itemBoards(item)}
-                    chosen={boards[index] ?? itemBoards(item)}
-                    known={known}
-                    onChange={(chosen) => setBoards((held) => ({ ...held, [index]: chosen }))}
-                  />
+                  <>
+                    <div className="ml-6">
+                      <GithubFilters
+                        of={String(item.id ?? "")}
+                        lists={filters[index] ?? storedIgnoreLists(item)}
+                        onChange={(key, value) =>
+                          setFilters((held) => ({
+                            ...held,
+                            [index]: { ...(held[index] ?? storedIgnoreLists(item)), [key]: value },
+                          }))
+                        }
+                      />
+                    </div>
+                    <BoardsField
+                      repository={String(item.id ?? "")}
+                      owner={String(item.owner ?? "")}
+                      stored={itemBoards(item)}
+                      chosen={boards[index] ?? itemBoards(item)}
+                      known={known}
+                      onChange={(chosen) => setBoards((held) => ({ ...held, [index]: chosen }))}
+                    />
+                  </>
                 )}
                 {tracker && isTrackerItem(item) && !removed.includes(index) && (
                   <fieldset
                     aria-label={`Data sets of ${trackerItemText(item, source.teams)}`}
                     className="ml-6 flex flex-wrap gap-3"
                   >
-                    {LINEAR_DATA_SETS.filter((o) => restricted || o.value !== "customer_requests").map((o) => (
-                      <Checkbox
-                        key={o.value}
-                        label={o.label}
-                        checked={(sets[index] ?? trackerItemSets(item)).includes(o.value)}
-                        onCheckedChange={() =>
-                          setSets((held) => ({
-                            ...held,
-                            [index]: toggleLinearInclude(held[index] ?? trackerItemSets(item), o.value),
-                          }))
-                        }
-                      />
-                    ))}
+                    <DataSetChecks
+                      chosen={sets[index] ?? trackerItemSets(item)}
+                      restricted={restricted}
+                      onChange={(next) => setSets((held) => ({ ...held, [index]: next }))}
+                    />
                   </fieldset>
                 )}
               </div>
@@ -1036,6 +1028,12 @@ function EditSourceItems({
             autoFocus
           />
         </div>
+        {github && (
+          <GithubOptionsFields
+            form={newRepositories}
+            set={(key, value) => setNewRepositories((held) => ({ ...held, [key]: value }))}
+          />
+        )}
         {storedRules !== null && <BoardRulesField value={rulesText} onChange={setRulesText} />}
         {github && known && (storedRules?.length || known.proposed.length || known.capped) ? (
           <ProposedBoards
@@ -1063,26 +1061,15 @@ function EditSourceItems({
         )}
         {slack && (
           <div className="space-y-2">
-            <div>
-              <Switch
-                label={FOLLOW_CHANNELS_LABEL}
-                checked={following}
-                onCheckedChange={(on) => setFollowing(on === true)}
-                aria-describedby="source-follow-note"
-              />
-              <p id="source-follow-note" className="mt-1 text-xs text-text-muted">
-                {FOLLOW_NOTHING_READ}
-              </p>
-            </div>
-            {following && (
-              <FollowPatterns
-                idPrefix="source"
-                include={includeText}
-                exclude={excludeText}
-                onInclude={setIncludeText}
-                onExclude={setExcludeText}
-              />
-            )}
+            <FollowSwitch
+              idPrefix="source"
+              on={following}
+              include={includeText}
+              exclude={excludeText}
+              onSwitch={setFollowing}
+              onInclude={setIncludeText}
+              onExclude={setExcludeText}
+            />
             {proposable && (
               <ProposeSwitch
                 idPrefix="source"
@@ -1118,19 +1105,6 @@ function EditSourceItems({
             </p>
           </div>
         )}
-        {mining !== null && (
-          <div>
-            <Switch
-              label={MINE_DECISIONS_LABEL}
-              checked={mining}
-              onCheckedChange={(on) => setMining(on === true)}
-              aria-describedby="source-mining-help"
-            />
-            <p id="source-mining-help" className="mt-1 text-xs text-text-muted">
-              {MINE_DECISIONS_HELP}
-            </p>
-          </div>
-        )}
         {tags !== null && storedTags !== null && (
           <SourceAuthorTags
             value={tags}
@@ -1150,17 +1124,6 @@ function EditSourceItems({
           />
         )}
         {lifecycle && <LinearPrivateTeamsFixed access={lifecycle.privateTeams} />}
-        {mining === null &&
-          source.credential_mode === "shared" &&
-          source.access === "namespace" &&
-          isRolling(source) && (
-            <div>
-              <Switch label={MINE_DECISIONS_LABEL} checked={false} disabled aria-describedby="source-mining-help" />
-              <p id="source-mining-help" className="mt-1 text-xs text-text-muted">
-                {ROLLING_NOT_MINED}
-              </p>
-            </div>
-          )}
         {comments !== null && <SourceComments checked={comments} onChange={setComments} id="source-comments" />}
         {storedRolling !== null && (
           <div>
@@ -1171,18 +1134,18 @@ function EditSourceItems({
                   value={rollingText}
                   onChange={(v: string) => setRollingText(v)}
                   min={ROLLING_DAYS_MIN}
-                  max={ROLLING_DAYS_MAX}
+                  max={rollingDaysMax(termsLifted)}
                   aria-label={ROLLING_DAYS_LABEL}
                   aria-describedby="source-rolling-help"
                 />
               </div>
             </div>
             <p id="source-rolling-help" className="mt-1 text-xs text-text-muted">
-              {ROLLING_DAYS_HELP}
+              {storedRolling.days === null ? ROLLING_NO_WINDOW_HELP : rollingDaysHelp(termsLifted)}
             </p>
           </div>
         )}
-        {rederive !== null && (
+        {rederive !== null && windowed && (
           <div>
             <Switch
               label={ROLLING_REDERIVE_LABEL}
@@ -1270,6 +1233,7 @@ function EditSourceItems({
         />
       )}
       {refusal && <SlackRefusal lines={refusal} />}
+      {refusedChecks && <SourceChecklist lines={refusedChecks} />}
       {database && (
         <DatabaseRefusal
           refusal={database}
@@ -1282,42 +1246,5 @@ function EditSourceItems({
       {saveNote && <Alert role="status" state="warning" text={saveNote} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
-  );
-}
-
-/** A github repository's pull request switch: under it, what turning it off removes, or how
- *  the reading of the pull requests the server holds on stands. */
-function PullsSwitch({
-  id,
-  index,
-  on,
-  stored,
-  state,
-  onSwitch,
-}: {
-  id: string;
-  index: number;
-  on: boolean;
-  stored: boolean;
-  state: KnowledgeSourceRepositoryState | undefined;
-  onSwitch: (on: boolean) => void;
-}) {
-  const n = state?.pull_documents ?? 0;
-  const note = stored && !on ? (n > 0 ? pullsOffLine(id, n) : "") : stored && on ? pullsStatusLine(state) : "";
-  const noteId = `source-pulls-${index}`;
-  return (
-    <div className="ml-6">
-      <Switch
-        label={`${PULLS_LABEL} of ${id}`}
-        checked={on}
-        onCheckedChange={(v) => onSwitch(v === true)}
-        aria-describedby={note ? noteId : undefined}
-      />
-      {note && (
-        <p id={noteId} className="mt-1 text-xs text-text-muted">
-          {note}
-        </p>
-      )}
-    </div>
   );
 }

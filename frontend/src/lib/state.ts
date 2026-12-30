@@ -13,7 +13,8 @@ import {
 import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
-import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
+import type { EarlierCheck } from "./earlierCheck";
+import { invalidateReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
@@ -110,7 +111,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // and starting point (`?scope=`, `?since=`), the PR whose review brief is open (`?pr=`),
   // and a session's timeline (`?session=`, the session it is compared with, the hours it reads
   // and the kind of step it shows).
-  code: ["repo", "tab", "scope", "since", "pr", "session", "compare", "hours", "show"],
+  code: ["repo", "repo_org", "tab", "scope", "since", "pr", "session", "compare", "hours", "show"],
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
@@ -146,7 +147,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // names a page), and `answer_run` the answer it is filtered to: Runs owns `run`.
   // `decisions_mode=sample` opens the Decisions tab in Sample mode, and `sample_of`
   // names the shared collection whose decision sample Sample mode reads in place of the
-  // namespace's.
+  // namespace's. `labelled_view=requests` opens the Labelled outputs tab on its Requests, as a
+  // publication request's worklist entry links them.
   "admin:review_queue": [
     "tab",
     "key",
@@ -166,13 +168,15 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "audit_extractor",
     "decisions_mode",
     "sample_of",
+    "labelled_view",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays. Memories also carries the Status a link sets (`stage=proposed` is
-  // Undecided), its tag filter (`tag`) and its Entity type (`entity_type`).
-  memories: ["memory", "stage", "tag", "entity_type"],
+  // Undecided, `status=kept` Kept for you), its tag filter (`tag`) and its Entity type
+  // (`entity_type`).
+  memories: ["memory", "stage", "status", "tag", "entity_type"],
   // The memory a worklist link opens Clean up at, by its key and its id, which the page
   // drops once it has found the row or read the whole list. Not `key`: the Review queue owns
   // that one, and a navigation keeps the keys its destination owns.
@@ -184,8 +188,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?sources=open`) and the panel's tab (`?sources_tab=catalogue|live`; none is Sources),
   // whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
-  // once and drops), the list's date range (`from`, `to`) and the filter row and facet
-  // filters of its passage search (the `passage_` keys).
+  // once and drops), the list's date range (`from`, `to`), the filter row and facet
+  // filters of its passage search (the `passage_` keys), and the tab the shown
+  // collection's settings are open on (`?settings_tab=`).
   knowledge: [
     "doc",
     "mark",
@@ -211,6 +216,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_source",
     "passage_date",
     "passage_facets",
+    "settings_tab",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
@@ -236,6 +242,12 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "admin:legal_holds": ["tab", "hold", "hold_ns", "all"],
   // Usage carries its open tab (`?tab=clients`).
   "admin:usage": ["tab"],
+  // Namespaces in your org carries the page namespace's open settings and their tab
+  // (`?settings=open&settings_tab=vector_search`).
+  browse: ["settings", "settings_tab"],
+  // Deployment settings carries its search (`?q=`) and whether it lists every setting,
+  // changed or not (`?all=1`); a link to one setting names both.
+  "admin:settings": ["q", "all"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -549,14 +561,22 @@ function linkedSessionHandoff(v: View) {
     : null;
 }
 
+const closedInspector = {
+  inspectedMemoryKey: null,
+  inspectedAgent: "",
+  inspectedOwner: null,
+  inspectedScope: null,
+  inspectedFrom: undefined,
+  inspectedCompare: null,
+};
+
 /** What the URL opens on view `v`: the memory, document or thread its query names. */
 function openedByUrl(v: View): Partial<AppState> {
   const memory = v === "memories" ? urlParam("memory") : null;
   const doc = v === "knowledge" ? urlParam("doc") : null;
   const thread = v === "sessions" ? urlParam("thread") : null;
   return {
-    inspectedMemoryKey: memory,
-    ...(memory ? readInspect(memory) : { inspectedAgent: "", inspectedOwner: null, inspectedScope: null }),
+    ...(memory !== null ? { inspectedMemoryKey: memory, ...readInspect(memory) } : closedInspector),
     ...(doc ? { pendingDocSourceUri: doc } : {}),
     ...(thread ? { pendingConversationThread: { threadId: thread } } : {}),
   };
@@ -604,6 +624,9 @@ export interface AdminBadges {
   /** The labelled outputs waiting for the caller's review (`LABELLED_KIND`), read for a
    *  caller whose whoami says it reviews some; null or absent when not known. */
   labelled?: number | null;
+  /** The open publication requests naming the caller: those Labelled outputs last listed
+   *  (`requestsListed`), else `whoami.publication_requests`. */
+  publicationRequests?: number;
   overCap: boolean;
   newAgents: number;
 }
@@ -647,13 +670,13 @@ export interface AppState {
   /** Bumped after a task changes on the Tasks page: the counts it changed are read again. */
   taskCountsSeq: number;
   /** Namespaces no claim or active grant names that the server admits the token to past
-   *  them (`readsOrg`: an org or platform admin's reach, a `*` claim), opened by link, saved
+   *  them (`readsOrg`: an org admin's reach, a `*` claim), opened by link, saved
    *  pick or a pick from `orgNamespaces` (`lib/ownReach.ts`). Every view and the picker read
    *  a namespace's kind from its row, so each is a token row with the kind the server gave:
    *  merged into `myNamespaces` where its rows do not name them (a pending request's row
    *  stays), and removed from it when whoami loses that reach. */
   reachedNamespaces: MyNamespaceEntry[];
-  /** An org or platform admin's org namespaces (`namespace.list`, `reachOrg`), which the
+  /** An org admin's org namespaces (`namespace.list`, `reachOrg`), which the
    *  picker lists in a group of their own. Never merged into `myNamespaces`, which every
    *  surface of the person's own reads: a pick moves the one picked to `reachedNamespaces`. */
   orgNamespaces: MyNamespaceEntry[];
@@ -766,6 +789,11 @@ export interface AppState {
    *  `/v1/health`, which App reads at sign-in): the admin drawer and the phone's More sheet
    *  list Policies only then. */
   policiesOn: boolean;
+  /** How many publication requests the Labelled outputs page last listed for the caller;
+   *  null until it lists them, and again once whoami is read anew. The Review queue badge
+   *  counts these once known, in place of whoami's count, which counts requests the caller
+   *  no longer passes or whose row has changed since. */
+  requestsListed: number | null;
   /** How many of the viewer's own runs need them (the Runs rail badge, `useRunsBadge`); null
    *  while not known, or when the server cannot count them. */
   runsNeedYou: number | null;
@@ -775,6 +803,8 @@ export interface AppState {
    *  (`readReviewCounts`): the sidebar's badge and the page's tabs draw the same answer.
    *  `failed` when that read failed. */
   reviewWork: Record<string, ReviewWork | "failed">;
+  /** Keep request order even when a refusal clears the visible worklist. */
+  reviewPolls: Record<string, { order: number; check?: EarlierCheck; refusal?: number }>;
   inspect: (
     memoryKey: string | null,
     opts?: {
@@ -784,6 +814,7 @@ export interface AppState {
       namespace?: string;
       exact?: boolean;
       memoryId?: string;
+      listedOriginal?: InspectedScope["listedOriginal"];
       versions?: [string, string];
       from?: "session";
     },
@@ -852,11 +883,7 @@ export const useStore = create<AppState>((set, get) => ({
   pastTimeSeq: 0,
   navNote: null,
   arriveFocus: null,
-  inspectedMemoryKey: null,
-  inspectedAgent: "",
-  inspectedOwner: null,
-  inspectedScope: null,
-  inspectedCompare: null,
+  ...closedInspector,
   memoryTagFilter: null,
   pendingDocSourceUri: null,
   pendingConversationThread: null,
@@ -882,15 +909,17 @@ export const useStore = create<AppState>((set, get) => ({
   setOrgNamespaces: (orgNamespaces) => set((s) => (hasOwnReach(s.whoami) ? { orgNamespaces } : {})),
   setReachRefused: (reachRefused) => set((s) => (readsOrg(s.whoami) ? { reachRefused } : {})),
   // What the reach found (its rows) or refused lasts only while whoami holds it;
-  // withReached put these very row objects in myNamespaces.
+  // withReached put these very row objects in myNamespaces. A whoami read counts the
+  // requests naming the caller afresh, so the count Labelled outputs listed gives way to it.
   setWhoami: (whoami) =>
     set((s) => {
       const orgNamespaces = hasOwnReach(whoami) ? s.orgNamespaces : [];
       return readsOrg(whoami)
-        ? { whoami, orgNamespaces }
+        ? { whoami, orgNamespaces, requestsListed: null }
         : {
             whoami,
             orgNamespaces,
+            requestsListed: null,
             reachRefused: null,
             reachedNamespaces: [],
             myNamespaces:
@@ -918,7 +947,7 @@ export const useStore = create<AppState>((set, get) => ({
         identity,
         deniedNamespace: null,
         linkOpened: null,
-        inspectedMemoryKey: null,
+        ...closedInspector,
         pendingConversationThread: null,
         sessionHandoff: null,
         pendingDocSourceUri: null,
@@ -945,7 +974,7 @@ export const useStore = create<AppState>((set, get) => ({
     set((s) => ({
       view,
       pageMissing: false,
-      inspectedMemoryKey: null,
+      ...closedInspector,
       navSeq: s.navSeq + 1,
       sessionHandoff: linkedSessionHandoff(view),
       navNote: opts.note ?? null,
@@ -966,9 +995,7 @@ export const useStore = create<AppState>((set, get) => ({
     set({
       view,
       sessionHandoff: here ? linkedSessionHandoff(view) : null,
-      ...(here
-        ? openedByUrl(view)
-        : { inspectedMemoryKey: null, inspectedAgent: "", inspectedOwner: null, inspectedScope: null }),
+      ...(here ? openedByUrl(view) : closedInspector),
     });
   },
   arriveFromHistory: (view, place) => {
@@ -984,16 +1011,21 @@ export const useStore = create<AppState>((set, get) => ({
         : thread
           ? { pendingConversationThread: thread }
           : {};
-    const inspected = here ? (place?.inspected ?? null) : null;
+    const saved = here && place && place.inspected !== null;
     set({
       view,
+      ...closedInspector,
       ...opened,
       sessionHandoff: here ? linkedSessionHandoff(view) : null,
-      inspectedMemoryKey: inspected ?? opened.inspectedMemoryKey ?? null,
-      inspectedAgent: inspected ? (place?.inspectedAgent ?? "") : (opened.inspectedAgent ?? ""),
-      inspectedOwner: inspected ? (place?.inspectedOwner ?? null) : (opened.inspectedOwner ?? null),
-      inspectedScope: inspected ? (place?.inspectedScope ?? null) : (opened.inspectedScope ?? null),
-      inspectedFrom: inspected ? place?.inspectedFrom : undefined,
+      ...(saved
+        ? {
+            inspectedMemoryKey: place.inspected,
+            inspectedAgent: place.inspectedAgent,
+            inspectedOwner: place.inspectedOwner,
+            inspectedScope: place.inspectedScope ?? null,
+            inspectedFrom: place.inspectedFrom,
+          }
+        : {}),
     });
     addressPageNamespace();
   },
@@ -1001,37 +1033,52 @@ export const useStore = create<AppState>((set, get) => ({
   openNamespacePicker: (namespacePickerOpen) => set({ namespacePickerOpen }),
   adminBadges: null,
   policiesOn: false,
+  requestsListed: null,
   runsNeedYou: null,
   reviewDecisions: 0,
   reviewWork: {},
+  reviewPolls: {},
   inspect: (inspectedMemoryKey, opts) => {
     const { identity, deniedNamespace } = get();
     // A memory opens in the namespace the page reads (the palette searches that one): a
     // link's unreadable namespace is left first, as Continue leaves it.
-    if (inspectedMemoryKey && deniedNamespace && identity) get().setIdentity(identity);
+    if ((inspectedMemoryKey || opts?.memoryId) && deniedNamespace && identity) get().setIdentity(identity);
     const agent = opts?.agent || "";
     const owner =
-      opts?.userId || opts?.sessionId ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" } : null;
+      opts?.userId !== undefined || opts?.sessionId !== undefined
+        ? { user_id: opts.userId || "-", session_id: opts.sessionId || "-" }
+        : null;
     const scope =
       opts?.namespace || opts?.exact || opts?.memoryId
-        ? { namespace: opts.namespace, exact: !!opts.exact, memoryId: opts.memoryId }
+        ? {
+            namespace: opts.namespace,
+            exact: !!opts.exact,
+            memoryId: opts.memoryId,
+            listedOriginal: opts.listedOriginal,
+          }
         : null;
-    set({
-      inspectedMemoryKey,
+    const writer = {
       inspectedAgent: agent,
       inspectedOwner: owner,
       inspectedScope: scope,
-      inspectedCompare:
-        inspectedMemoryKey && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
       inspectedFrom: opts?.from,
+    };
+    set({
+      inspectedMemoryKey,
+      ...writer,
+      inspectedCompare:
+        inspectedMemoryKey !== null && opts?.versions ? { key: inspectedMemoryKey, versions: opts.versions } : null,
     });
-    // On Memories the open memory is the page's URL (`?memory=`), with the agent, user and
-    // session it was read as and its namespace in the entry's state for a reload.
+    // Back can leave a saved drawer on this entry. A second visit must see the
+    // latest selection or close, with the same scroll position and focus.
+    const place = readPlace(entryState());
+    const saved = place && { loomPlace: { ...place, inspected: inspectedMemoryKey, ...writer } };
     if (get().view === "memories") {
       setViewParam("memory", inspectedMemoryKey, {
-        loomInspect: inspectedMemoryKey ? { key: inspectedMemoryKey, agent, owner, scope } : null,
+        ...saved,
+        loomInspect: inspectedMemoryKey !== null ? { key: inspectedMemoryKey, agent, owner, scope } : null,
       });
-    }
+    } else if (saved) patchEntry(saved);
   },
   searchByTag: (tag) => {
     get().navigate("memories");
@@ -1089,29 +1136,8 @@ export function reviewDecided(): void {
   useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
 }
 
-/** The Review queue's counts for `id` (`sharedReviewWork`), kept in the store for the
- *  namespace. An answer to a read asked before a later decision is dropped: the read after
- *  that decision answers. */
-export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
-  const asked = useStore.getState().reviewDecisions;
-  const keep = (work: ReviewWork | "failed") => {
-    if (useStore.getState().reviewDecisions !== asked) return;
-    useStore.setState((s) => ({ reviewWork: { ...s.reviewWork, [`${id.org}/${id.namespace}`]: work } }));
-  };
-  return sharedReviewWork(id).then(
-    (work) => {
-      keep(work);
-      return work;
-    },
-    (e: unknown) => {
-      keep("failed");
-      throw e;
-    },
-  );
-}
-
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
- *  person's agent calls that name no namespace. An org or platform admin's pick becomes that
+ *  person's agent calls that name no namespace. An org admin's pick becomes that
  *  default only once a fresh list_mine has an active row for it, while it is still the pick,
  *  so their own reach (`hasOwnReach`) never moves those calls. list_mine lists each live claim as a token
  *  row, so a claim that outlived its grant does not count. A namespace the person has just

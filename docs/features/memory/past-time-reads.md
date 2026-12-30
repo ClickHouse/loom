@@ -244,6 +244,14 @@ marker. A key can hold a row today in the namespace and one in its derived shado
 row a read with no time field serves, a served row before a newer one, under either
 memory authority.
 
+A row drawn from documents read through their own access lists ([which reads serve
+per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content))
+is served at another time as today under `include_per_item: true`, and under `false`
+never. Under `"own"`, a list at another time lists the ones the caller wrote, as today's
+list does, but a read by key and a search at another time serve none of them, the
+caller's own included: their statements judge a row by its label set alone, not by its
+writer.
+
 `memory.get_by_id` finds the id's namespace as a read with no time field does, so it
 leaves a soft-deleted namespace out: an id only such a namespace holds answers as one
 that never existed, and `memory.get` with the namespace and key reads it
@@ -510,7 +518,7 @@ measured; `rank_score` is the fusion's, and under `explain` its `score_component
 when the cap seated the key's newest version; `since`, `superseded_at` and `withheld`
 say what happened to the key afterwards.
 
-The answer's `coverage` has the shape described above, and three things are particular
+The answer's `coverage` has the shape described above, and four things are particular
 to a search:
 
 - `todays` is `["ranking", "vectors", "access"]`: the order is computed with today's
@@ -524,6 +532,11 @@ to a search:
   knowledge section answers for documents, and the block merges its entry. A read of
   the kind itself may answer at another level. The coverage sentence says that only
   this namespace was searched.
+- On `memory.search`, `legs` holds the `memory` leg, whose `vector` entry names the scan
+  the statement read, with `skipped` `version_resolved` for a scope whose graph serves a
+  search with no time field ([vector methods of memory
+  scopes](../../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+  The memory section of `search.query` carries no such leg.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be
@@ -598,8 +611,9 @@ exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
 `min_body_chars` and `source_span_chars`, and on `search.query` `namespaces`, a
 `sections` list that names no section answering then, the literal filters
-(`contains`, `match: "all"`, `uri_prefix`), `expand` and, beside `as_of`, the document
-filters (`session_ids`, `source_classes`, `formats`, `block_types`).
+(`contains`, `match: "all"`, `uri_prefix`), `expand`, `citation_prior` and, beside
+`as_of`, the document filters (`session_ids`, `source_classes`, `formats`,
+`block_types`).
 `memory.search_trace` refuses a time field: it scores today's
 vectors.
 
@@ -740,7 +754,19 @@ ingestion by its number and is not combined with a time
 ([reading a document at a past time](../knowledge.md#reading-a-document-at-a-past-time)).
 `knowledge.inspect` with `source_uri` lists the document's ingestions under
 `revisions`, newest first, at most 50. A read at a past time never returns a
-document's original file.
+document's original file. It reads today's row of the document as a read of today
+does, the one the caller is served under the namespace or its derived shadow, so a
+document stored with a label is read by a reader of its label set, and an address whose
+rows the caller may not read answers `found: false`, as one that holds nothing. It reads
+the passages of the namespace and of its derived shadow that the caller's label
+condition admits, and judges each ingestion by the retirements filed under the name it
+is stored under, so a labelled document deleted or replaced by then is not served;
+`knowledge.inspect` dates each revision's retirement the same way. The records
+`knowledge.restore` writes are read under the same names (deleted and restored, below).
+An answer carries the `label` of today's row, and `labelled` as its audience label when
+that row or a passage it serves is stored in the shadow; each passage is masked for the
+document stored where its chunk is. A search hit is read where its chunk is stored too:
+its audience label, masking, title and link are its stored document's.
 
 | Operation          | Answers at `known_as_of`                                  | Block              |
 | ------------------ | --------------------------------------------------------- | ------------------ |
@@ -768,15 +794,26 @@ document's original file.
   now; `title`, `tags`, `ranking` and `vectors` on a search, which ranks with the model,
   the statistics and the reranker in use now.
 - **Gaps.** `todays` counts the answers whose text is an earlier ingestion's.
-  `before_retained_history`: the time is before the namespace's oldest stored
-  ingestion. `retention_window`: the time is older than the chunk retention window,
-  the audit log's, or, in a namespace that holds a document of class `imported`,
+  `before_retained_history`: the time is before the oldest stored ingestion the caller
+  may read, in the namespace or its derived shadow. `retention_window`: the time is
+  older than the chunk retention window, the audit log's, or, in a namespace that holds
+  a document of class `imported` the caller may read, there or in its derived shadow,
   the time a replaced version of such a document is kept
-  (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a chunk
-  or a restore's record of then may be gone.
+  (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a chunk or
+  a restore's record of then may be gone.
   `below_precision`: a retirement is stamped in the second asked, the precision a
-  retirement is recorded to; a delete a restore undid since counts by the restore's
-  record. `knowledge.get` lists it only when a retirement decides the answer: a
+  retirement is recorded to. It counts only when the caller is served the ingestion it
+  retired, judged by that ingestion's own chunks under the label condition the document
+  reads take: the retirement of a document stored with a label counts for a caller whose
+  label scope admits the label, and of one that carries a removal the caller does not
+  hold for none. One whose chunks are gone or stamped by an erasure counts for none
+  either. A delete a restore undid since counts by the restore's record, and only when
+  `audit.list` would serve the caller that record: the record of a document stored with
+  a label counts for a caller whose label scope admits the label
+  ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)),
+  and one whose labels cannot be read counts for none. Such a record still keeps the
+  document it says was deleted at the time asked out of every answer.
+  `knowledge.get` lists it only when a retirement decides the answer: a
   document whose row, live or deleted, was stamped at or before the time asked is
   answered from that stamp, which is exact. `not_recorded`: a document in the answer
   was restored after the time asked with no recorded delete time (`restored_since` on
@@ -804,9 +841,14 @@ document's original file.
   cut at its bound.
 - **Deleted and restored.** A document deleted at the time asked answers
   `found: false`, and so does one whose delete was undone later: the record a
-  `knowledge.restore` writes holds the delete time and the version it restored. A
-  document deleted since is read by its address (`since: "deleted"`) and is not found
-  by a search.
+  `knowledge.restore` writes holds the delete time and the version it restored.
+  `knowledge.restore` restores the namespace's own document, so it files the record
+  under the namespace. A record is read under every name the read takes passages from
+  and leaves out only the passages stored under the name it is filed under: a document
+  at the same address in the derived shadow that was live then is still served. A
+  restore that recorded no delete time marks only an answer that serves passages
+  stored under its name (`restored_since`, `not_recorded`). A document deleted since is
+  read by its address (`since: "deleted"`) and is not found by a search.
 - **Erasure.** A chunk an erasure stamped is never returned, and while an erasure that
   may cover a document is unfinished the document answers as one that does not exist.
 - **Withheld copies.** A copy of an assigned source nobody verified within the bound is
@@ -818,8 +860,8 @@ document's original file.
   `include_superseded` `VALIDATION_FAILED`; a time after now `KNOWN_AS_OF_IN_FUTURE`;
   `as_of` `PAST_TIME_UNSUPPORTED`. A search at a time reads one namespace in relevance
   order: `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`,
-  `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` and `expand` answer
-  `PAST_TIME_UNSUPPORTED`.
+  `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"`, `expand` and
+  `citation_prior` answer `PAST_TIME_UNSUPPORTED`.
 
 A read at a time leaves the receipt today's read leaves and writes nothing else.
 `loom history document` and `loom history search --documents` print these answers with
@@ -829,14 +871,16 @@ the coverage sentence last.
 
 `memory.record.query` takes both time fields and reads the records' version history, not
 the current records. With `known_as_of` it returns the records the query with no time
-field returned at that record time. With `as_of` it returns, for each logical key, the
+field returned at that record time, so a record whose `valid_to` had passed by then is not
+among them, unless it is a requirement, hypothesis, experiment or decision record, which
+that query serves whatever its end. With `as_of` it returns, for each logical key, the
 record that applied at that world time: among the records that had started by then
-(`valid_at`, or the time the record was first written when it states none), the one
-first written last decides the key. It is served while it holds: its status is `active`
-or `superseded`, and its `valid_to` is empty or after the time asked. A time equal to
+(`valid_at`, or the time the record was first written when it states none), the one first
+written last decides the key. It is served while it holds: its status is `active` or
+`superseded`, and its `valid_to` is empty or after the time asked. A time equal to
 `valid_to` is outside the record. A `rejected` or tombstoned record that decides a key
-serves nothing, and no older record of the key comes back. A record written with no key
-is its own logical key. Filters and predicates select as they do with no time field.
+serves nothing, and no older record of the key comes back. A record written with no key is
+its own logical key. Filters and predicates select as they do with no time field.
 
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its
@@ -940,10 +984,10 @@ incomplete.
 
 `retained_from` of `skills` is when the namespace's oldest stored act on a skill was
 recorded, of `guides` when its oldest stored guide revision was written, and of
-`documents` when its oldest stored ingestion was recorded: one aggregate each, with no
-text. A caller who may not write to the namespace is dated from
-the oldest `publish` act, since the time of a draft is its writers' to read. A caller
-who may not read the namespace is given neither.
+`documents` when the oldest stored ingestion the caller may read, in the namespace or
+its derived shadow, was recorded: one aggregate each, with no text. A caller who may not
+write to the namespace is dated from the oldest `publish` act, since the time of a draft
+is its writers' to read. A caller who may not read the namespace is given neither.
 
 The bounds and the counts are read under the caller's read scope: a token bounded to
 one user learns where that user's rows start, not where the namespace's do. While an
@@ -980,7 +1024,7 @@ sets "As recorded at" to the start of the history.
 | `PAST_TIME_UNSUPPORTED` | A time field on a search or an ask with an option [only today's state answers](#search-and-ask), and any time field on `memory.search_trace`.                                                                                                                                                                                                |
 | `PAST_TIME_UNSUPPORTED` | `known_as_of` on `skill.get` with `kind: "builtin"`.                                                                                                                                                                                                                                                                                         |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with a non-zero `revision` on `skill.get` or `namespace.guide_get`.                                                                                                                                                                                                                                                            |
-| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`, `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or `expand`.                                                                                                                                          |
+| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`, `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"`, `expand` or `citation_prior`.                                                                                                                        |
 | `PAST_TIME_UNSUPPORTED` | `lines` or `chars` on a `knowledge.get` at a past time that answers the passages of an earlier ingestion (`as_recorded: "identified"`).                                                                                                                                                                                                      |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with `revision` on `knowledge.get`.                                                                                                                                                                                                                                                                                            |
 | `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`; `known_as_of` with `as_of_basis: "knowledge_time"`.                                                                                                                                                                                                                                                 |
@@ -1098,14 +1142,15 @@ while True:
 
 `loom history list --namespace <ns> --known-as-of <time>` prints a page with its
 coverage, `--all` follows the cursor to the end, and `--fail-incomplete` exits 3 when
-the answer has a gap. `--include-per-item` sends `include_per_item: true`, which asks for
-every key drawn from documents read through their own access lists that you may read,
-within each collection's `bulk_per_item` limit ([which reads serve per-item
+the answer has a gap. Of the keys drawn from documents read through their own access
+lists, a list lists those you wrote. `--include-per-item` sends `include_per_item: true`,
+which asks for every such key you may read, within each collection's `bulk_per_item`
+limit ([which reads serve per-item
 content](../../architecture/access-lists.md#which-reads-serve-per-item-content)). When
 an answer counts keys it left out for want of it, a line before the coverage sentence
-gives the count: each page counts those of its own window, and `--all` adds the pages'
-counts up. When an answer names a collection limit that withheld such keys, a line names
-that limit.
+gives the count and names the flag: each page counts those of its own window, and
+`--all` adds the pages' counts up. When an answer names a collection limit that
+withheld such keys, a line names that limit.
 
 `search` and `ask` take `known_as_of`, `as_of` and `stated_dates_only`. The search
 result carries `coverage`, and each hit `matched_on`, `recorded_at` and `since`:

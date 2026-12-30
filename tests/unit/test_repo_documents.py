@@ -2443,9 +2443,9 @@ async def test_the_pass_gives_the_leg_the_entries_that_hold_the_option(
         "commits:code-a",
         "commits:code-b",
         "walk:code-a",
+        "post:code-a",
         "walk:code-b",
         "documents:code-b",
-        "post:code-a",
         "post:code-b",
     ]
     assert not result.partial and not result.errors

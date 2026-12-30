@@ -191,8 +191,8 @@ def test_status_leads_with_the_state_line(
     code, out, _ = _status(capsys, prog="python -m loom")
     assert code == 0
     assert out.splitlines() == [
-        "curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z",
-        "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+        "curator: ok, mode findings; the next run is due 2027-01-16T07:59:00.000Z",
+        "last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
         "counted proposals 3, flagged 2",
         *REPORT,
     ]
@@ -204,7 +204,7 @@ def test_status_leads_with_the_state_line(
         (
             {"mode": "off", "state": "off", "next_due_at": None, "last_pass": None},
             [
-                "curator: off; no scheduled pass reads this namespace, "
+                "curator: off; scheduled reviews are off, "
                 "and the findings are computed on every call"
             ],
         ),
@@ -212,12 +212,12 @@ def test_status_leads_with_the_state_line(
             {"mode": "findings", "state": "deployment_off", "next_due_at": None},
             [
                 "curator: deployment_off, mode findings; "
-                "an operator has not turned the curator on for this deployment"
+                "scheduled reviews cannot run on this deployment yet"
             ],
         ),
         (
             {"mode": "findings", "state": "waiting", "next_due_at": "2027-01-15T08:00:00.000Z"},
-            ["curator: waiting, mode findings; the first pass is due 2027-01-15T08:00:00.000Z"],
+            ["curator: waiting, mode findings; the first run is due 2027-01-15T08:00:00.000Z"],
         ),
         (
             {
@@ -236,9 +236,9 @@ def test_status_leads_with_the_state_line(
                 },
             },
             [
-                "curator: overdue, mode findings; a pass was due 2027-01-14T07:00:00.000Z "
+                "curator: overdue, mode findings; a run was due 2027-01-14T07:00:00.000Z "
                 "(the worker is behind or stopped)",
-                "last pass: cur-1799827200, started 2027-01-13T07:00:00.000Z, active",
+                "last run: cur-1799827200, started 2027-01-13T07:00:00.000Z, active",
             ],
         ),
         (
@@ -249,9 +249,9 @@ def test_status_leads_with_the_state_line(
                 "last_pass": {**RUNNING["last_pass"], "status": "failed", "outcome": "error"},
             },
             [
-                "curator: failed, mode findings; the last pass failed, "
+                "curator: failed, mode findings; the last run failed, "
                 "and the next is due 2027-01-16T07:59:00.000Z",
-                "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, failed (error), "
+                "last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, failed (error), "
                 "1500 ms; counted proposals 3, flagged 2",
             ],
         ),
@@ -312,8 +312,8 @@ OPINIONS = {
     "unavailable": "",
 }
 ASSIST_HEAD = [
-    "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
-    "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+    "curator: ok, mode assist; the next run is due 2027-01-16T07:59:00.000Z",
+    "last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
     "counted proposals 3, flagged 2",
     "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
     "2 calls, $0.0013",
@@ -375,7 +375,7 @@ def test_status_prints_the_withheld_count_and_lines(
         *ASSIST_HEAD,
         *SERVED,
         "needs a new opinion: 5",
-        "  showing the first 3 of 5; --limit N lists up to 50 a section",
+        "  showing the first 3 of 5; use --limit N to show more (up to 50 per list)",
         *lines,
         *REPORT[1:],
     ]
@@ -506,9 +506,9 @@ OLDER = {"code": "older_misses", "title": "Asked before the mirror rule", "count
 
 
 def _mirrored_lines(answer: dict[str, Any]) -> list[str]:
-    """The lines the command prints between the last pass's lines and the budget's."""
+    """The lines between the last run and the budget."""
     lines = cli_curator.render(answer, "loom curator status", "support").split("\n")
-    return [line for line in lines if not line.startswith(("curator:", "last pass:", "model:"))]
+    return [line for line in lines if not line.startswith(("curator:", "last run:", "model:"))]
 
 
 def test_a_mirrored_namespace_prints_the_note_and_the_waiting_line() -> None:
@@ -575,6 +575,75 @@ BUDGET = {
 }
 
 
+@pytest.mark.parametrize(
+    ("state", "need", "explanation"),
+    [
+        (
+            "deployment_off",
+            "deployment_on",
+            "Scheduled reviews are disabled for this deployment. Ask a deployment operator to check LOOM_CURATOR_ENABLED.",
+        ),
+        (
+            "deployment_off",
+            "fleet_ready",
+            "Loom cannot confirm that all servers support scheduled reviews. Ask a deployment operator to check the rollout.",
+        ),
+        (
+            "waiting",
+            "restricted_serve",
+            "Workers need permission to read this namespace. Ask a deployment operator to check worker access for scheduled reviews.",
+        ),
+        (
+            "ok",
+            "restricted_serve",
+            "Workers need permission to read this namespace. Ask a deployment operator to check worker access for scheduled reviews.",
+        ),
+        (
+            "overdue",
+            "restricted_serve",
+            "Workers need permission to read this namespace. Ask a deployment operator to check worker access for scheduled reviews.",
+        ),
+    ],
+)
+def test_unmet_scheduling_requirement_replaces_the_due_time_and_names_the_next_step(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+    need: str,
+    explanation: str,
+) -> None:
+    """Fails when the schedule promises a review a worker cannot start, or names
+    the deployment switch when an upgrade or read access is the issue."""
+    setup = [
+        _need(code, "pass", "operator", code != need)
+        for code in ("deployment_on", "fleet_ready", "restricted_serve")
+    ]
+    answer = {**ANSWER, **RUNNING, "setup": setup, "state": state}
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys)
+    assert code == 0
+    assert out.splitlines()[:2] == [
+        "curator: scheduled reviews blocked, mode findings",
+        explanation,
+    ]
+    assert "is due" not in out and "was due" not in out
+    assert "cur-1799999940" in out
+    if need != "deployment_on":
+        assert "LOOM_CURATOR_ENABLED" not in out
+
+
+def test_opinion_requirements_do_not_block_scheduled_reviews(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup = [_need("guide", "opinions", "namespace_admin", False)]
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **ASSIST, "setup": setup}))
+    code, out, _ = _status(capsys)
+    assert code == 0
+    assert "the next run is due" in out.splitlines()[0]
+    assert "a namespace admin" in out.splitlines()[1]
+
+
 def test_status_prints_what_is_not_met_after_the_state_and_the_budget_after_the_last_pass(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -585,14 +654,14 @@ def test_status_prints_what_is_not_met_after_the_state_and_the_budget_after_the_
     code, out, _ = _status(capsys, prog="python -m loom")
     assert code == 0
     assert out.splitlines()[:8] == [
-        "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
-        "not met: Title of deployment_on (needed for a pass; an operator can change it)",
+        "curator: scheduled reviews blocked, mode assist",
+        "Scheduled reviews are disabled for this deployment. Ask a deployment operator to check LOOM_CURATOR_ENABLED.",
         "not met: Title of model_on (needed for model opinions; an org admin can change it)",
         "not met: Title of guide (needed for model opinions; a namespace admin can change it)",
         "not met: Title of capture_on (needed for a draftable question; "
         "a namespace admin can change it)",
         "not met: Title of digest_on (needed for digest; reviewer can change it)",
-        "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+        "last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
         "counted proposals 3, flagged 2",
         "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
         "2 calls, $0.0013",
@@ -611,7 +680,9 @@ def test_status_prints_what_is_not_met_after_the_state_and_the_budget_after_the_
         # the curator spends nothing: only what a pass needs is printed.
         (
             {**RUNNING, "setup": SETUP, "budget": BUDGET},
-            ["not met: Title of deployment_on (needed for a pass; an operator can change it)"],
+            [
+                "Scheduled reviews are disabled for this deployment. Ask a deployment operator to check LOOM_CURATOR_ENABLED."
+            ],
         ),
         # Every prerequisite met: no line.
         ({**RUNNING, "setup": [{**entry, "met": True} for entry in SETUP]}, []),
@@ -643,7 +714,11 @@ def test_the_setup_and_budget_lines_follow_the_mode(
     _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **answer}))
     code, out, _ = _status(capsys, prog="python -m loom")
     assert code == 0
-    printed = [line for line in out.splitlines() if line.startswith(("not met:", "budget:"))]
+    printed = [
+        line
+        for line in out.splitlines()
+        if line.startswith(("not met:", "budget:", "Scheduled reviews"))
+    ]
     assert printed == lines
 
 
@@ -2238,6 +2313,28 @@ def test_decisions_against_the_opinion_that_were_not_computed_say_why() -> None:
     )
 
 
+def test_decisions_that_were_not_computed_say_why() -> None:
+    """Fails when decisions that were not counted print as 0, or without their code, or
+    when the queue's figures or the decisions against the model's opinion are left out
+    with them. A server that does not send the field prints the counts."""
+    cut = {
+        **DECIDED,
+        "decided_7d": 0,
+        "accepted_7d": 0,
+        "rejected_7d": 0,
+        "accepted_30d": 0,
+        "rejected_30d": 0,
+        "decided_unavailable": "too_large",
+    }
+    assert _proposal_lines(cut) == [
+        "proposals: 3 pending, oldest 12 days; 5 filed in the last 7 days",
+        "  decided: not computed (too_large); 1 against the model's opinion",
+    ]
+    assert _proposal_lines({**DECIDED, "decided_unavailable": ""})[1] == (
+        DECIDED_LINE + "; 1 against the model's opinion"
+    )
+
+
 def test_no_decided_line_from_a_server_that_sends_no_counts() -> None:
     """Fails when a server one build behind, whose answer holds `decided_7d` alone,
     gets a line of zeros."""
@@ -2292,8 +2389,8 @@ def test_no_draft_decisions_line_from_a_server_that_sends_no_counts() -> None:
 # ------------------------------------------------------- chosen sections and the limit
 
 REPO = Path(__file__).resolve().parents[2]
-CUT_MORE = "; --limit N lists up to 50 a section"
-CUT_MOST = "; 50 is the most a call lists"
+CUT_MORE = "; use --limit N to show more (up to 50 per list)"
+CUT_MOST = "; 50 is the maximum per list"
 
 
 def test_section_and_limit_are_sent_only_when_given(
@@ -2369,7 +2466,7 @@ def test_a_chosen_section_prints_its_lines_and_no_other(
     _, out, _ = _status(capsys, "--section", "stewardship", "--section", "budget")
     assert [line.partition(":")[0] for line in out.splitlines()[:5]] == [
         "curator",
-        "last pass",
+        "last run",
         "model",
         "budget",
         "stewardship",
@@ -2392,7 +2489,7 @@ def _lines(answer: dict[str, Any], limit: int | None = None) -> list[str]:
 def test_a_list_as_long_as_the_limit_says_it_may_be_cut() -> None:
     """Fails when a list the answer cut at the limit reads as the whole list, when a
     shorter one says it was cut, when the line names the default while `--limit` asked
-    for another number, when it offers `--limit` at the most a call lists, or when it
+    for another number, when it offers `--limit` at the maximum per list, or when it
     is not under what the section says of itself."""
     more = f"  showing the first 20, and there may be more{CUT_MORE}"
     full = _lines({"flagged": _listing(20)})
@@ -2436,6 +2533,16 @@ def test_a_list_as_long_as_the_limit_says_it_may_be_cut() -> None:
 
 def _opinions_on(count: int) -> list[dict[str, Any]]:
     return [{**OPINIONS["items"][0], "memory_key": f"proposal-{n}"} for n in range(count)]
+
+
+def test_the_limit_applies_separately_to_current_and_withheld_opinions() -> None:
+    opinion = _opinions_on(1)
+    withheld = [_entry("standup-time", "proposal_changed", "Text changed since opinion")]
+    lines = _lines({"opinions": {"items": opinion, "withheld": withheld}}, limit=1)
+    assert "opinions: 1" in lines and "needs a new opinion: 1" in lines
+    assert sum(line.endswith(CUT_MORE) for line in lines) == 2
+    assert any(line.endswith(": proposal-0") for line in lines)
+    assert any(line.endswith(": standup-time") for line in lines)
 
 
 def test_a_cut_opinion_list_names_its_total() -> None:
@@ -2682,5 +2789,20 @@ def test_the_status_help_names_the_sections_and_the_limit(
     said = " ".join(capsys.readouterr().out.split())
     for name in cli_curator.STATUS_SECTIONS:
         assert f"`{name}`" in said, name
-    for words in ("1 to 50", "loom tasks show", "loom tasks dismiss", "loom learnings show ID"):
+    for words in (
+        "1 to 50",
+        "per list",
+        "does not limit drafts",
+        "loom tasks show",
+        "loom tasks dismiss",
+        "loom learnings show ID",
+        "command printed under the drafts",
+        "keep the namespace and source kind",
+        "replace TEXT with your reason",
+        "current findings even when scheduled reviews are off",
+        "LOOM_CURATOR_ENABLED",
+        "--section flagged --section stale --limit 5",
+        "Dismissing a reminder does not record a review",
+        "Keep it private",
+    ):
         assert words in said, words

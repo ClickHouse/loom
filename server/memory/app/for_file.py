@@ -153,18 +153,21 @@ _WHOLE_ROW = (
 _READ_BYTES = f"if({_WHOLE_ROW}, {{whole_bytes:UInt32}}, {_VALUE_BYTES})"
 
 
-def _select(scope: str, columns: str = "") -> str:
+def _select(scope: str) -> str:
     """The rows read for a file, of the namespaces `scope` names, on the line
     `fact_scope.in_line_params` binds: a row off it, an undecided one, one tagged only with
     repositories other than `repo_tags` (`_repo_tags`), and with `standing_only` a refuted
-    or set-aside one, leaves before the LIMIT, so it takes no served row's place."""
+    or set-aside one, leaves before the LIMIT, so it takes no served row's place. Each row
+    carries the namespace it is stored under, a derived shadow's included, and its label
+    columns, which the run's record notes (`note_selected`)."""
     return f"""
 SELECT
     memory_key, memory_type,
     if({{full_values:UInt8}}, value, substring(value, 1, {_READ_BYTES})) AS value,
     tags, confidence, pinned, CAST(status AS String) AS status_text, agent, updated_at, actor,
     created_at,
-    memory_id, user_id, session_id, version, files, conflict_with,
+    memory_id, namespace, user_id, session_id, version, files, conflict_with,
+    label_set_id, reach_removed,
     source_resource_id, source_trace, source_class, requires_review, temporal_anchor,
     verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, redacted_at,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
@@ -172,7 +175,7 @@ SELECT
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,
     if({{include_source_links:UInt8}}, toString(content_sha256), '') AS source_sha,
     ({{full_values:UInt8}} = 0 AND value_len > {_READ_BYTES}) AS value_truncated,
-    arrayFilter(f -> {_FILE_MATCH}, files) AS matched_files{columns}
+    arrayFilter(f -> {_FILE_MATCH}, files) AS matched_files
 FROM loom.memory FINAL
 WHERE org = {{org:String}} AND {scope}
   AND ({FILE_LISTING_VISIBLE})
@@ -193,7 +196,6 @@ _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
 # The tail of a read's statement: which of its namespaces' rows it keeps, their order and
 # their limit. `_naming_file` keeps those naming the file; this, those its code links name.
 _LINKED = f"  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
-_ROW_NAMESPACE = ", CAST(namespace AS String) AS row_namespace"
 # Rows that name no repository, or one the request's `repo:` tags name.
 _IN_REPO = (
     "(NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
@@ -234,7 +236,7 @@ def _own_sql(names: str, tail: str) -> str:
     for a call with no principal on a deployment with auth off, where `any_actor` says so.
     Otherwise no spelling reads nothing."""
     mine = f"{names} AND ({{any_actor:UInt8}} = 1 OR actor IN {{actors:Array(String)}})"
-    return f"{_select(mine, _ROW_NAMESPACE)}{tail}"
+    return f"{_select(mine)}{tail}"
 
 
 def _taken_up_sql(names: str, keys: str) -> str:
@@ -246,10 +248,7 @@ def _taken_up_sql(names: str, keys: str) -> str:
     that repository's alone, so it is read only for a request that carries its tag, never
     for one that names none; a row with no `repo:` tag is read by its path."""
     order = f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
-    return (
-        f"{_select(f'{names} AND {_IN_REPO}', _ROW_NAMESPACE)}"
-        f"{_naming_file(f'{keys} AND {_IN_REPO}', order)}"
-    )
+    return f"{_select(f'{names} AND {_IN_REPO}')}{_naming_file(f'{keys} AND {_IN_REPO}', order)}"
 
 
 def _whole_bytes() -> int:
@@ -313,10 +312,17 @@ def _age(ts: Any, now: datetime) -> str:
     return "just now"
 
 
+def _namespace_of(hit: Mapping[str, Any]) -> str:
+    """The namespace a row is of as its reader names it: the target of a derived shadow it
+    is stored in (`label_scope.present`)."""
+    return label_scope.present(str(hit.get("namespace") or ""))
+
+
 def _elsewhere(hit: dict[str, Any], home: str) -> bool:
-    """Whether the row is of another namespace than the caller's `home`."""
-    ns = str(hit.get("namespace") or "")
-    return bool(home and ns and ns != home)
+    """Whether the row is of another namespace than the caller's `home`, each named as its
+    reader names it (`_namespace_of`)."""
+    ns = _namespace_of(hit)
+    return bool(home and ns and ns != label_scope.present(home))
 
 
 def _is_team(hit: dict[str, Any], home: str) -> bool:
@@ -518,8 +524,8 @@ def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
     line in every block, which a reader that leaves out a line it was given compares, and
     its writer cannot know the closing marker."""
     body = names + text[len(lead) :].strip()
-    fenced = prompt_fence.fence_data("content", body, prompt_fence.new_nonce(body))
-    return " ".join(part for part in (lead, fenced.replace("\n", " ")) if part)
+    fenced = prompt_fence.data_on_line("content", body, prompt_fence.new_nonce(body))
+    return " ".join(part for part in (lead, fenced) if part)
 
 
 def _shown_state(hit: dict[str, Any]) -> str:
@@ -583,7 +589,7 @@ def _team_line(
     `fence` fences a copied row's text, `text_chars` cuts it (`_body`) and `checks` keeps
     the first of its check lines (`_with_checks`)."""
     named = bool(hit.get("taken_up"))
-    ns = _one_line(str(hit.get("namespace") or ""), _NAMED_KEY_CHARS)
+    ns = _one_line(_namespace_of(hit), _NAMED_KEY_CHARS)
     parts = [
         f'namespace "{ns}"' if named else "",
         f"by {_author(hit)}" if _author(hit) else "",
@@ -676,7 +682,7 @@ def _whole_left_out_line(left: list[dict[str, Any]], home: str) -> str:
     keys = []
     for h in left[:_NAMED_KEYS]:
         key = _one_line(str(h["memory_key"]), _NAMED_KEY_CHARS)
-        ns = _one_line(str(h.get("namespace") or ""), _NAMED_KEY_CHARS)
+        ns = _one_line(_namespace_of(h), _NAMED_KEY_CHARS)
         keys.append(f'{key} (namespace "{ns}")' if _is_team(h, home) else key)
     rest = len(left) - len(keys)
     named = ", ".join(keys) + (f" and {rest} more" if rest else "")
@@ -784,7 +790,7 @@ def _own_name(hit: dict[str, Any], home: str) -> str:
     key = str(hit["memory_key"])
     if not _elsewhere(hit, home):
         return key
-    return f'{key} (namespace "{_one_line(str(hit["namespace"]), _NAMED_KEY_CHARS)}")'
+    return f'{key} (namespace "{_one_line(_namespace_of(hit), _NAMED_KEY_CHARS)}")'
 
 
 # The shortest cut of a row's text that its listing line prints after Loom's labels when it
@@ -898,14 +904,14 @@ class _Opening:
 
 
 def _row_id(hit: dict[str, Any]) -> tuple[str, str]:
-    """What tells a row apart in a block: its namespace and memory_id. A restored
-    namespace keeps the ids, so an id alone can name another namespace's copy."""
-    return str(hit.get("namespace") or ""), str(hit.get("memory_id"))
+    """What tells a row apart in a block: its namespace (`_namespace_of`) and memory_id. A
+    restored namespace keeps the ids, so an id alone can name another namespace's copy."""
+    return _namespace_of(hit), str(hit.get("memory_id"))
 
 
 def _older_ids(hit: dict[str, Any]) -> list[tuple[str, str]]:
     """`_row_id` of each older row `hit` supersedes: the rows of its own namespace."""
-    ns = str(hit.get("namespace") or "")
+    ns = _namespace_of(hit)
     return [(ns, str(old)) for old in hit.get("supersedes_ids") or []]
 
 
@@ -1174,11 +1180,11 @@ def _supersede_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     stay live until the older's author or a maintainer removes it, or a verdict retires it. Two
     key-identified rows (decisions, definitions) never pair: such a row's key is its identity,
     so one cross-linked to another is a second row, not a newer version. Nor does a pinned
-    row under a newer one nobody pinned: a new key close to a pinned rule is flagged
-    conflicted with it after its answer (`set_after_answer`), and the pin keeps the rule
-    standing. A row's peer is looked up in its own namespace: a restored namespace keeps the
-    ids, so `rows` can hold the same pair once a namespace."""
-    by_id = {(r.get("namespace"), str(r.get("memory_id"))): r for r in rows if r.get("memory_id")}
+    row under a newer one nobody pinned: a write answered `pending` close to a pinned rule
+    is flagged conflicted with it after its answer (`set_after_answer`), and the pin keeps
+    the rule standing. A row's peer is looked up in its own namespace: a restored namespace
+    keeps the ids, so `rows` can hold the same pair once a namespace."""
+    by_id = {_row_id(r): r for r in rows if r.get("memory_id")}
     newer_of: dict[int, list[dict[str, Any]]] = {}
     for r in rows:
         # The conflict check links rows of one type only, so a key-identified row's peers
@@ -1186,7 +1192,7 @@ def _supersede_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if r.get("memory_type") in KEY_IDENTIFIED_TYPES:
             continue
         for cid in r.get("conflict_with") or []:
-            peer = by_id.get((r.get("namespace"), str(cid)))
+            peer = by_id.get((_namespace_of(r), str(cid)))
             if peer is None or peer is r:
                 continue
             # The id breaks a tie in time, so a pair links in one direction only.
@@ -1241,13 +1247,15 @@ async def _rows_for(
     standing_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
+    requested: bool = True,
 ) -> list[dict[str, Any]]:
     """One namespace's rows on `line` naming the file or linked to code still in it
     (`linked`: memory_id -> its links here, read alongside the files match; None when that
-    read failed), each stamped with its namespace, those links (`links`), their worst
-    state and the commit that put it there.
+    read failed), each with the namespace it is stored under (`_select`), those links
+    (`links`), their worst state and the commit that put it there.
     `whole_only` keeps decisions and constraints only (the rows printed whole);
-    `standing_only` leaves out refuted and set-aside rows."""
+    `standing_only` leaves out refuted and set-aside rows; `requested` False reads no
+    version an open publication request lets in (`label_scope.without_requested`)."""
     statuses = ["active", "conflicted"] if input.include_conflicted else ["active"]
     params: dict[str, Any] = {
         "org": input.org,
@@ -1263,7 +1271,9 @@ async def _rows_for(
         "include_source_links": int(include_source_links),
         **fact_scope.in_line_params(line),
     }
-    names, keys = await label_scope.terms(params, org=input.org, targets=[namespace])
+    names, keys = await label_scope.terms(
+        params, org=input.org, targets=[namespace], table="loom.memory", requested=requested
+    )
     ch = get_client()
     found, read = await asyncio.gather(
         ch.query_all(_namespace_sql(names, _naming_file(keys)), params), linked
@@ -1315,7 +1325,6 @@ async def _rows_for(
         out.append(
             {
                 **r,
-                "namespace": namespace,
                 "code_state": code_change.worst([a["state"] for a in links]),
                 "code_changed_since": code_change.worst_commit(links),
                 "code_rev": code_change.anchored_commit(links),
@@ -1463,13 +1472,15 @@ async def _merged_rows(
     standing_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
+    requested: bool = True,
 ) -> tuple[list[dict[str, Any]], bool, int]:
     """(rows, links skipped, dropped): the rows on `line` of the caller's namespace, plus
     each readable extra namespace (tag filter on the caller's only), merged in
-    constraint-first order, deduplicated by (namespace, memory_key), cut at top_k; whether
-    the code-links read failed, so a row reached only by a link is missing; and how many
-    of the selected rows the head filter dropped (`current_file_rows`). An extra
-    namespace's failed read is dropped; the caller's own raises."""
+    constraint-first order, deduplicated by (namespace, memory_key), a derived shadow's row
+    under its target's name (`_namespace_of`), cut at top_k; whether the code-links read
+    failed, so a row reached only by a link is missing; and how many of the selected rows
+    the head filter dropped (`current_file_rows`). An extra namespace's failed read is
+    dropped; the caller's own raises. `requested` as in `_rows_for`."""
     extras = await _readable_extras(input)
     linked = asyncio.ensure_future(_linked(input, path, [input.namespace, *extras]))
     try:
@@ -1485,10 +1496,11 @@ async def _merged_rows(
             standing_only=standing_only,
             full_values=full_values,
             include_source_links=include_source_links,
+            requested=requested,
         )
         skipped = linked.result() is None  # read by the own read above
         if not extras:
-            current, dropped = await current_file_rows(input.org, own)
+            current, dropped = await current_file_rows(input.org, own, requested=requested)
             return _supersede_order(current), skipped, dropped
         got = await asyncio.gather(
             *(
@@ -1503,6 +1515,7 @@ async def _merged_rows(
                     standing_only=standing_only,
                     full_values=full_values,
                     include_source_links=include_source_links,
+                    requested=requested,
                 )
                 for ns in extras
             ),
@@ -1520,11 +1533,13 @@ async def _merged_rows(
     seen: set[tuple[str, str]] = set()
     merged: list[dict[str, Any]] = []
     for r in sorted(rows, key=_order_key):
-        k = (str(r["namespace"]), str(r["memory_key"]))
+        k = (_namespace_of(r), str(r["memory_key"]))
         if k not in seen:
             seen.add(k)
             merged.append(r)
-    current, dropped = await current_file_rows(input.org, merged[: int(input.top_k)])
+    current, dropped = await current_file_rows(
+        input.org, merged[: int(input.top_k)], requested=requested
+    )
     return _supersede_order(current), skipped, dropped
 
 
@@ -1596,7 +1611,7 @@ async def _read_own(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    names, keys = await label_scope.terms(params, org=input.org, targets=mine)
+    names, keys = await label_scope.terms(params, org=input.org, targets=mine, table="loom.memory")
     private = record_kinds.private_where("", params)
     names, keys = (" AND ".join([scope, *private]) for scope in (names, keys))
     ch = get_client()
@@ -1614,19 +1629,18 @@ async def _read_own(
             ch, _own_sql(names, _LINKED), params | {"linked": ids}, "linked"
         )
     rows = []
-    # One row a key in a namespace, the best first, as the request's own rows are told
-    # apart; a copy restored into another namespace keeps its id, and a row's links are
-    # its namespace's.
+    # One row a key in a namespace (`_namespace_of`), the best first, as the request's own
+    # rows are told apart; a copy restored into another namespace keeps its id, and a
+    # row's links are those of the namespace it is stored under.
     best: dict[tuple[str, str], dict[str, Any]] = {}
     for r in sorted(found, key=_order_key):
-        best.setdefault((str(r["row_namespace"]), str(r["memory_key"])), r)
+        best.setdefault((_namespace_of(r), str(r["memory_key"])), r)
     for r in best.values():
-        ns = str(r["row_namespace"])
+        ns = str(r["namespace"])
         held = [a for a in links_of.get(str(r["memory_id"]), []) if a.get("namespace", ns) == ns]
         rows.append(
             r
             | {
-                "namespace": ns,
                 "own": True,
                 "code_state": code_change.worst([a["state"] for a in held]),
                 "code_changed_since": code_change.worst_commit(held),
@@ -1635,7 +1649,9 @@ async def _read_own(
             }
         )
     # Postgres owns what is current: among the rows read, a redacted head never reaches guidance.
-    return await current_file_rows(input.org, _supersede_order(sorted(rows, key=_order_key)))
+    return await current_file_rows(
+        input.org, _supersede_order(sorted(rows, key=_order_key)), requested=True
+    )
 
 
 def _extra_names(input: MemoryForFileInput) -> list[str]:
@@ -1742,23 +1758,26 @@ async def _read_taken_up(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    names, keys = await label_scope.terms(params, org=input.org, targets=namespaces)
+    names, keys = await label_scope.terms(
+        params, org=input.org, targets=namespaces, table="loom.memory"
+    )
     private = record_kinds.private_where(private_tag, params)
     names, keys = (" AND ".join([scope, *private]) for scope in (names, keys))
     # The statement ends on ClickHouse at the bound the wait for it has.
     with statement_timeout(_TAKEN_UP_SECONDS):
         found = await get_client().query_all(_taken_up_sql(names, keys), params)
-    # One row a key in a namespace, the best first, as the request's own rows are told
-    # apart: the statement answers them in the block's order.
+    # One row a key in a namespace, a row of its derived shadow included (`_namespace_of`),
+    # the best first, as the request's own rows are told apart: the statement answers them
+    # in the block's order.
     best: dict[tuple[str, str], dict[str, Any]] = {}
     for r in found:
-        best.setdefault((str(r["row_namespace"]), str(r["memory_key"])), r)
+        best.setdefault((_namespace_of(r), str(r["memory_key"])), r)
     of: dict[str, list[dict[str, Any]]] = {ns: [] for ns in namespaces}
     for (ns, _key), r in best.items():
-        of[ns].append(r | {"namespace": ns, "taken_up": True, "code_state": "", "links": []})
+        of[ns].append(r | {"taken_up": True, "code_state": "", "links": []})
     kept = [r for ns in namespaces for r in _supersede_order(of[ns])[:_TAKEN_UP_ROWS]]
     # Postgres owns what is current: a row its head no longer serves is dropped, not refilled.
-    return await current_file_rows(input.org, kept)
+    return await current_file_rows(input.org, kept, requested=True)
 
 
 def _not_answered(team: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1808,18 +1827,20 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
 
 
 async def current_file_rows(
-    org: str, rows: list[dict[str, Any]]
+    org: str, rows: list[dict[str, Any]], *, requested: bool
 ) -> tuple[list[dict[str, Any]], int]:
     """(kept, dropped): Postgres owns visibility and metadata when enabled, so a row its
     head no longer serves at the revision read is dropped and counted. Every row and 0
-    with ClickHouse as the only authority."""
+    with ClickHouse as the only authority. `requested`: whether the read of `rows` let in
+    the versions an open publication request names (`label_scope.without_requested`), so
+    the head read lets them in alike and a requested version served keeps its row."""
     if not rows or not pg.enabled():
         return rows, 0
     keys = [
         (org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
         for r in rows
     ]
-    heads = await memory_reads.guidance_heads(keys)
+    heads = await memory_reads.guidance_heads(keys, requested=requested)
     now = naive_utc_now()
     kept = []
     for row, key in zip(rows, keys, strict=True):
@@ -1869,6 +1890,9 @@ async def guided_file_rows(
     half of what is left (`dispute_mark.row_marks`), so one that is late reads `unknown`
     and the rows are still served."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
+    # Each row as read, with every column its trust fields fold: the trust read reads no
+    # head beside it, which would leave out a requested version served.
+    as_read = [_with_status(row) for row in rows]
     # Nested: `gather` is typed for six awaitables at most.
     (
         (code_states, source_states, flags, upstream, trust, replaced),
@@ -1880,9 +1904,9 @@ async def guided_file_rows(
             if verified_at
             else guidance_code_states(org, rows),
             guidance_source_states(org, rows),
-            guidance_event_flags(org, [_with_status(row) for row in rows]),
+            guidance_event_flags(org, as_read),
             row_flags(org, rows, op="memory.for_file"),
-            trust_fields(org, rows, want=want | GUIDANCE_WIRE),
+            trust_fields(org, as_read, want=want | GUIDANCE_WIRE),
             names_replaced.marks(
                 org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
             ),
@@ -1976,7 +2000,8 @@ async def listing_rows(
     tagged `decision` or `constraint`), for a reader that prints their lines and serves
     no guidance: no definition among them is compared, and each reads `unknown`.
     `include_source_links` carries private checked link metadata for callers that match
-    the listing to retained source windows."""
+    the listing to retained source windows. The listing is read beside a code answer, so it
+    reads no version an open publication request lets in (`label_scope.without_requested`)."""
     path = repo_relative(input.path)
     rows, skipped, _dropped = await _merged_rows(
         input,
@@ -1991,6 +2016,7 @@ async def listing_rows(
         standing_only=True,
         full_values=True,
         include_source_links=include_source_links,
+        requested=False,
     )
     rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
     await guided_file_rows(input.org, rows, namespace="" if whole_only else input.namespace)

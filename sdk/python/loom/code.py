@@ -30,11 +30,69 @@ from loom.file_selection import (
     preview_request,
     shortlist,
 )
-from loom.file_sources import DeferredSources, SourceCatalog
+from loom.file_sources import DeferredSources, SourceCatalog, _digest, check_classes
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
 if TYPE_CHECKING:
     from loom.agent import Agent
+
+
+def search_body(
+    query: str,
+    *,
+    top_k: int = 5,
+    token_budget: int | None = None,
+    path_prefix: str = "",
+    bodies: str | None = None,
+    annotate: bool = True,
+    pattern: str = "",
+    regex: bool = False,
+    case_sensitive: bool = False,
+    path_globs: list[str] | None = None,
+    exclude_globs: list[str] | None = None,
+    langs: list[str] | None = None,
+    namespaces: list[str] | None = None,
+    repo_group: str | None = None,
+    focus_paths: list[str] | None = None,
+    delivered_ranges: list[dict[str, Any]] | None = None,
+    connectivity: Literal["off", "support", "pagerank", "weighted"] = "off",
+    include_lessons: bool = True,
+) -> dict[str, Any]:
+    """The `code.search` body `CodeClient.search` sends for these arguments. It names no
+    org and no namespace: the server fills the deployment's code namespace, and a framework
+    adapter that posts this body through `Agent.automatic_read` blanks the scope that read
+    would otherwise stamp."""
+    body: dict[str, Any] = {
+        "query": query,
+        "top_k": top_k,
+        "path_prefix": path_prefix,
+        "annotate": annotate,
+    }
+    if token_budget is not None:
+        body["token_budget"] = token_budget
+    if bodies is not None:
+        body["bodies"] = bodies
+    if pattern:
+        body.update({"pattern": pattern, "regex": regex, "case_sensitive": case_sensitive})
+    if path_globs:
+        body["path_globs"] = list(path_globs)
+    if exclude_globs:
+        body["exclude_globs"] = list(exclude_globs)
+    if langs:
+        body["langs"] = list(langs)
+    if namespaces:
+        body["namespaces"] = list(namespaces)
+    if repo_group:
+        body["repo_group"] = repo_group
+    if focus_paths:
+        body["focus_paths"] = list(focus_paths)
+    if delivered_ranges:
+        body["delivered_ranges"] = list(delivered_ranges)
+    if connectivity != "off":
+        body["connectivity"] = connectivity
+    if not include_lessons:
+        body["include_lessons"] = False
+    return body
 
 
 class CodeClient:
@@ -109,37 +167,29 @@ class CodeClient:
         no `next_cursor` under fan-out. `repo_group` searches the group's
         members, up to 16, the same way. `repo_group` and `lessons` as in the
         class docstring."""
-        body: dict[str, Any] = {
-            "query": query,
-            "top_k": top_k,
-            "path_prefix": path_prefix,
-            "annotate": annotate,
-        }
-        if token_budget is not None:
-            body["token_budget"] = token_budget
-        if bodies is not None:
-            body["bodies"] = bodies
-        if pattern:
-            body.update({"pattern": pattern, "regex": regex, "case_sensitive": case_sensitive})
-        if path_globs:
-            body["path_globs"] = list(path_globs)
-        if exclude_globs:
-            body["exclude_globs"] = list(exclude_globs)
-        if langs:
-            body["langs"] = list(langs)
-        if namespaces:
-            body["namespaces"] = list(namespaces)
-        if repo_group:
-            body["repo_group"] = repo_group
-        if focus_paths:
-            body["focus_paths"] = list(focus_paths)
-        if delivered_ranges:
-            body["delivered_ranges"] = list(delivered_ranges)
-        if connectivity != "off":
-            body["connectivity"] = connectivity
-        if not include_lessons:
-            body["include_lessons"] = False
-        return await self._agent.transport.post("/v1/code.search", body)
+        return await self._agent.transport.post(
+            "/v1/code.search",
+            search_body(
+                query,
+                top_k=top_k,
+                token_budget=token_budget,
+                path_prefix=path_prefix,
+                bodies=bodies,
+                annotate=annotate,
+                pattern=pattern,
+                regex=regex,
+                case_sensitive=case_sensitive,
+                path_globs=path_globs,
+                exclude_globs=exclude_globs,
+                langs=langs,
+                namespaces=namespaces,
+                repo_group=repo_group,
+                focus_paths=focus_paths,
+                delivered_ranges=delivered_ranges,
+                connectivity=connectivity,
+                include_lessons=include_lessons,
+            ),
+        )
 
     async def file_catalog(
         self,
@@ -180,8 +230,8 @@ class CodeClient:
         ambiguity or a question, inspect the returned search preview before
         selecting files. For quick triage, shortlist suggests files where the
         query and rank agree. A suggestion can miss other relevant files.
-        Pass sources from the same checkout and reader to check for a pair of
-        files when the question describes two stages. The source stays local.
+        Pass sources from the same checkout and reader to check one behavior
+        or two stages against local code. The source stays local.
         A deferred reader runs in a worker thread only for an eligible preview.
         Keep both replies for their trace IDs. A definition
         is an index location, not verification of the current working tree.
@@ -204,12 +254,19 @@ class CodeClient:
             "/v1/code.search", {**scope, **preview_request(query)}
         )
         paths = shortlist(query, namespace, preview)
-        if not paths and sources is not None:
+        if sources is not None and (
+            not paths or check_classes(sources, query, scope["org"], namespace, preview, paths)
+        ):
             if isinstance(sources, DeferredSources):
-                paths = await sources._preview_pair(query, scope["org"], namespace, preview)
+                paths = await sources._check_preview(query, scope["org"], namespace, preview)
             else:
-                paths = sources._preview_pair(query, scope["org"], namespace, preview)
-        return FileSelection(None, definition, preview, paths)
+                paths = sources._check_preview(query, scope["org"], namespace, preview)
+        request = None
+        if not paths and definition is None and len(query) <= 256 and query.isprintable():
+            request = scope["org"], _digest(query)
+        return FileSelection(
+            None, definition, preview, paths, _namespace=namespace, _request=request
+        )
 
     async def pointer_block(
         self,

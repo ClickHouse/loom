@@ -166,6 +166,39 @@ def test_a_module_imported_under_a_patch_is_imported_again_with_the_real_names(
     result.assert_outcomes(passed=3)
 
 
+# `_op_registry_imported` of tests/conftest.py, in a fresh process whose one test file imports
+# no registry, as in a run of a few files. A module-scoped fixture is set up after every
+# session-scoped one and before the first function-scoped one, where
+# `_test_double_bound_at_import_dropped` takes its snapshot: the registry it finds was
+# imported outside every test's window.
+_REGISTRY_TESTS = """
+import sys
+
+import pytest
+
+
+@pytest.fixture(scope="module")
+def registry_held():
+    return "server.operations.registry" in sys.modules
+
+
+def test_the_registry_is_held_before_the_first_function_scoped_fixture(registry_held):
+    assert registry_held
+"""
+
+
+def test_the_op_registry_is_imported_before_the_first_function_scoped_fixture(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest("from tests.conftest import _op_registry_imported  # noqa: F401\n")
+    pytester.makepyfile(test_inner=_REGISTRY_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=1)
+
+
 _PROVIDER_TESTS = """
 def test_a_function_left_in_the_llm_cache():
     from server.llm import client
@@ -211,6 +244,74 @@ def test_a_provider_key_left_installed_is_gone_before_the_next_test(
         "from tests.unit.conftest import _provider_keys_left_empty  # noqa: F401\n"
     )
     pytester.makepyfile(test_inner=_PROVIDER_KEY_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=2)
+
+
+_REQUEST_REPO_TESTS = """
+from contextvars import ContextVar
+
+import pytest
+
+from server.memory.domain import request_repo as rr
+
+# A variable the guard does not name, which it resets only by finding every ContextVar.
+rr._REQUEST_PROBE = ContextVar("loom_request_probe", default="")
+
+MODULE = ("ffffffffff", ("repo:ffffffffff",), "claude-code", "s-module", "main", "ffffffffff")
+
+
+def _publish(repo, client, lineage, branch):
+    rr.set_request_repo(f"repo:{repo}")
+    rr.set_request_repos(f"repo:{repo}")
+    rr.set_request_client(client)
+    rr.set_request_lineage(lineage)
+    rr.set_request_branch(branch)
+    rr._REQUEST_PROBE.set(repo)
+
+
+def _published():
+    return (
+        rr.current_request_repo(),
+        rr.current_request_repos(),
+        rr.current_request_client(),
+        rr.current_request_lineage(),
+        rr.current_request_branch(),
+        rr._REQUEST_PROBE.get(),
+    )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _a_request_published_for_the_module():
+    # Published before the guard's own setup for each test, so only the guard's reset keeps
+    # it from the tests; checked at the end, so a guard that does not put it back errors.
+    _publish("ffffffffff", "claude-code", "s-module", "main")
+    yield
+    assert _published() == MODULE
+
+
+def test_a_request_left_published():
+    _publish("0123456789", "codex", "s-abc", "feat/x")
+    assert _published() == (
+        "0123456789", ("repo:0123456789",), "codex", "s-abc", "feat/x", "0123456789"
+    )
+
+
+def test_the_next_test_starts_with_no_request():
+    assert _published() == ("", (), "", "", "", "")
+"""
+
+
+def test_a_request_left_published_is_gone_before_the_next_test(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest(
+        "from tests.unit.conftest import _request_repo_left_as_found  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_REQUEST_REPO_TESTS)
     result = pytester.runpytest_subprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
     )

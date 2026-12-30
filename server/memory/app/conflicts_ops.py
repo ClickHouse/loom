@@ -6,7 +6,8 @@ import asyncio
 import itertools
 import logging
 import time
-from contextlib import AsyncExitStack, nullcontext
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -17,7 +18,7 @@ from server.core.errors import ValidationError
 from server.core.hashing import sha256_value_json as _sha256
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_conflicts import (
     ConflictBacklog,
     ConflictsAllowlistListInput,
@@ -45,6 +46,8 @@ from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import protection, review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
+from server.memory.domain.proposal_review import pending_review, row_field
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
 from server.memory.store import protection_gate
@@ -57,6 +60,11 @@ log = logging.getLogger(__name__)
 
 # The statuses of a row whose text an allow can bind: served, or on trial.
 _CLAIM_STATUSES: Final = (*SERVED_STATUSES, PROPOSED_STATUS)
+# The fields every projection of a conflict row keeps: the id a resolve names, which is
+# never empty, so a lean answer that drops an empty `memory_key` still tells the prompt
+# fence the row (`prompt_fence.UNCLASSED_PEOPLE_UNDER`); the key; the tier that explains
+# a null value; and a copied row's class, by which the fence reads its text.
+_ROW_ALWAYS: Final = frozenset({"memory_id", "memory_key", "sensitivity", "source_class"})
 # The key pairs an allow records, each with its two content hashes, or None for an
 # exception by key.
 _Pairs = dict[tuple[str, str], tuple[str, str] | None]
@@ -313,21 +321,21 @@ async def handle_conflicts_list(
             content_sha256=_sha256(r["value"]) if r["value"] else "",
             sensitivity=r["sensitivity"],
             capture_origin=str(r.get("capture_origin") or ""),
+            source_class=copied_of(str(r["source_class"])),
         )
         for r in served
     ]
     with sequential_reads() if input.fresh else nullcontext():
         await _attach_claim_order(input, served, out_rows)
-    # The review queue answers within its budget: a decision's trust read gets 40 ms.
+    # The review queue answers within its budget: a decision's trust read gets 40 ms, and
+    # joins its record's class to the row's (`decision_trust.class_with_people`).
     await apply_page_trust(
         input.org,
         [(o, {**r, "namespace": input.namespace}) for o, r in zip(out_rows, served, strict=True)],
         want=wanted_trust_fields(input.fields),
         timeout_s=0.04,
     )
-    project_rows(
-        out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
-    )
+    project_rows(out_rows, _ConflictRow, input.fields, always=_ROW_ALWAYS)
     return ConflictsListOutput(
         rows=out_rows,
         next_before_version=next_before,
@@ -340,45 +348,10 @@ async def handle_conflicts_propose_revision(
 ) -> ConflictsProposeRevisionOutput:
     """Return non-destructive revise/contract/allow suggestions."""
 
-    from server.core.ch import get_client
     from server.memory.store import conflicts as conflicts_repo
 
-    target = await conflicts_repo.lookup_target(input.org, input.namespace, input.memory_id)
-    if target is None:
-        return ConflictsProposeRevisionOutput(found=False)
-
-    peer_ids = list(target.conflict_with)
-    if input.peer_id:
-        peer_ids = [p for p in peer_ids if p == input.peer_id]
-    ids = [input.memory_id, *peer_ids]
-    if not ids:
-        return ConflictsProposeRevisionOutput(found=False)
-
-    ch = get_client()
-    params: dict[str, Any] = {"org": input.org, "ids": ids, "target": input.memory_id}
-    # The request's read scope and label condition bind these rows as they bind
-    # conflicts.list.
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
-    in_scope = scope_and(request_scope(), params)
-    rows = await ch.query_all(
-        f"""
-        -- `AS mid`, not `AS memory_id`: a same-name alias SHADOWS the column,
-        -- so `memory_id IN {{ids:Array(UUID)}}` would compare the String alias
-        -- against UUIDs and match nothing (see live_edges_for_path in
-        -- server/code/store/index/edges.py).
-        SELECT toString(memory_id) AS mid, memory_key, value,
-               pinned, created_at
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}}
-          AND {names}
-          AND memory_id IN {{ids:Array(UUID)}}
-          AND tombstoned_at IS NULL
-          -- A high value is readable by key only, not as a revision suggestion.
-          AND sensitivity != 'high'
-          {in_scope}
-        ORDER BY memory_id = {{target:UUID}} DESC, created_at DESC
-        """,
-        params=params,
+    rows = await conflicts_repo.revision_rows(
+        input.org, input.namespace, input.memory_id, peer_id=input.peer_id, scope=request_scope()
     )
     if not rows:
         return ConflictsProposeRevisionOutput(found=False)
@@ -403,12 +376,42 @@ async def handle_conflicts_propose_revision(
     if target_mem is None:
         # The target is high or outside the read scope: not found, whatever its peers are.
         return ConflictsProposeRevisionOutput(found=False)
-    peer_mems = [m for m in memories if m.memory_id != target_mem.memory_id]
+    heads = {str(r["mid"]): r for r in rows}
+    own = target_mem.memory_id
+    target = heads[own]
+    if not _awaits_decision(target):
+        return ConflictsProposeRevisionOutput(
+            found=True,
+            memories=memories,
+            note=(
+                "This memory no longer needs a conflict decision. Refresh Conflicts. "
+                "No changes were applied."
+            ),
+        )
+    # A previous peer can still help explain the history. Recommend only
+    # comparisons that the same pair of records would let a reviewer settle.
+    named = set(_named(target))
+    peer_mems = [
+        m
+        for m in memories
+        if m.memory_id != own and m.memory_id in named and _flagged_against(heads[m.memory_id], own)
+    ]
+    if not peer_mems:
+        return ConflictsProposeRevisionOutput(
+            found=True,
+            memories=memories,
+            note=(
+                "This memory is still flagged. No open pair is visible. "
+                "The other memory may have changed or be unavailable to you. "
+                "Refresh conflicts and leave this open until you can compare both records. "
+                "No changes were applied."
+            ),
+        )
     peer_local_ids = [m.local_id for m in peer_mems]
 
     suggestions: list[_ConflictRevisionSuggestion] = []
     pinned_peers = [m for m in peer_mems if m.pinned]
-    if target_mem.pinned and peer_mems:
+    if target_mem.pinned:
         suggestions.append(
             _ConflictRevisionSuggestion(
                 decision="revise",
@@ -441,7 +444,7 @@ async def handle_conflicts_propose_revision(
                 ),
             )
         )
-    elif peer_mems:
+    else:
         suggestions.append(
             _ConflictRevisionSuggestion(
                 decision="allow",
@@ -483,9 +486,7 @@ def _awaits_decision(head: Any) -> bool:
     """The row is one side of an unresolved conflict: flagged `conflicted`, and not held
     for a proposal's review, which only `memory.proposal_decide` clears (the write fence
     refuses it here). A resolve decides no other target and writes no other peer."""
-    from server.memory.domain.proposal_review import pending_review
-
-    return str(getattr(head, "status", "") or "") == "conflicted" and not pending_review(head)
+    return row_field(head, "status") == "conflicted" and not pending_review(head)
 
 
 def _judge(head: Any, *, losing: frozenset[str], affected_versions: dict[str, str]) -> bool:
@@ -506,7 +507,11 @@ def _judge(head: Any, *, losing: frozenset[str], affected_versions: dict[str, st
 
 def _named(target: Any) -> list[str]:
     """The peers a row names in `conflict_with`, flagged now or settled earlier."""
-    return list(dict.fromkeys(str(p) for p in (target.conflict_with or []) if p))
+    return list(dict.fromkeys(str(p) for p in (row_field(target, "conflict_with") or []) if p))
+
+
+def _flagged_against(head: Any, own: str) -> bool:
+    return _awaits_decision(head) and own in _named(head)
 
 
 async def _sides(
@@ -523,8 +528,7 @@ async def _sides(
     it reads. A `peer_id` is matched as the target names it.
 
     An ordinary fact is not a resolve's to retire, and a proposal awaiting review is
-    not a resolve's to serve. A row keeps its `conflict_with` once its conflict is
-    settled, so a target names peers settled earlier beside the ones flagged now: a
+    not a resolve's to serve. The links can include earlier decisions: a
     resolve writes the flagged ones and leaves the others as they are. A peer flagged
     only against other rows (a restatement names the value that replaced it, which names
     nothing back) is left as it is too: a resolve decides the target's conflict, never
@@ -542,7 +546,7 @@ async def _sides(
     heads = [await _head(input, p) for p in ([input.peer_id] if input.peer_id else named)]
     # A row is not its own peer, whatever its `conflict_with` says.
     peers = {str(h.memory_id): h for h in heads if h is not None and str(h.memory_id) != own}
-    flagged = [p for p, head in peers.items() if _awaits_decision(head) and own in _named(head)]
+    flagged = [p for p, head in peers.items() if _flagged_against(head, own)]
     if input.peer_id and not flagged:
         return None
     if any(review_policy.shared_scope(head) for head in (target, *(peers[p] for p in flagged))):
@@ -553,14 +557,76 @@ async def _sides(
     return target, peers, flagged
 
 
+def _decided_sides(
+    input: ConflictsResolveInput,
+    target: Any,
+    peers: dict[str, Any],
+    flagged: list[str],
+) -> tuple[list[str], list[str], _Pairs]:
+    """The rows leaving service, the ones staying, and any new exceptions."""
+    from server.memory.store import conflicts as conflicts_repo
+
+    own = str(target.memory_id)
+    if input.decision == "revise":
+        return flagged, [own], {}
+    if input.decision == "contract":
+        return [own], flagged, {}
+    pairs = _wanted_pairs(target, peers)
+    # Check before changing the rows. A missing exception would let
+    # the next write reopen the very same pair.
+    if any(conflicts_repo.allowlist_unstorable(input.org, input.namespace, *p) for p in pairs):
+        raise ValidationError(
+            "the two memory keys are longer than the allowlist can index, so the allow "
+            "cannot be recorded; nothing was written"
+        )
+    return [], [own, *flagged], pairs
+
+
+async def _surviving_rows(
+    input: ConflictsResolveInput,
+    own: str,
+    heads: dict[str, Any],
+    kept: list[str],
+    flagged: list[str],
+) -> dict[str, tuple[str, list[str]]]:
+    """Status and links for each memory a decision keeps.
+    A reference alone can name a former conflict. Look for a live link back
+    before leaving either side in the queue."""
+    import server.memory.store as memory_repo
+
+    deciding = set(flagged)
+    others = {
+        mid: set(_named(heads[mid])) - {mid} - (deciding if mid == own else {own}) for mid in kept
+    }
+    missing = {peer for ids in others.values() for peer in ids if peer not in heads}
+    current = dict(heads)
+    if missing:
+        current.update(
+            await memory_repo.heads_by_ids_for_write(
+                input.org, input.namespace, sorted(missing), strong=True
+            )
+        )
+    links = {mid: set(_named(row)) for mid, row in current.items() if _awaits_decision(row)}
+    still = {mid for mid, ids in others.items() if any(mid in links.get(p, ()) for p in ids)}
+    # Remove a decided pair on both sides so that flags against other
+    # records cannot reopen it. Retirements keep links for an undo.
+    result = {}
+    for mid in kept:
+        drop = (deciding if mid == own else {own}) if input.decision == "allow" else set()
+        links_left = [peer for peer in _named(heads[mid]) if peer not in drop]
+        result[mid] = ("conflicted" if mid in still else "active", links_left)
+    return result
+
+
 async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsResolveOutput:
     """Three decision paths settle a marked conflict:
 
     revise:   the chosen memory wins. Peers are superseded behind it, as the
               conflict resolver retires a row, so `superseded_by` names it.
-    contract: the chosen memory is wrong. It becomes tombstoned;
-              peers restored to active.
-    allow:    both are legitimately distinct. Flip ALL back to active.
+    contract: delete the chosen memory and keep its peers.
+    allow:    keep both and save an exception for each eligible pair.
+
+    A kept memory with another open comparison stays conflicted.
 
     Only rows that await a decision are written, in one write (`settle`): it reads
     every head current, a row that no longer awaits a decision leaves it unmade, a lock
@@ -576,10 +642,37 @@ async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsRes
     return await _resolve_conflict(input)
 
 
+@asynccontextmanager
+async def _hold_for_allow(
+    input: ConflictsResolveInput, target: Any, peers: dict[str, Any]
+) -> AsyncIterator[None]:
+    """Keep the resolver and any merge out until the exception is visible."""
+    from server.core.ch import get_client
+    from server.memory.store import conflict_resolver as resolver_queue
+    from server.memory.store import write_fence
+    from server.memory.store.key_write_lock import KeyBusy, key_write_locks
+
+    if input.decision != "allow":
+        yield
+        return
+    # The resolver takes both keys. A merge may see only one of the peers.
+    keys = [str(row.memory_key) for row in (target, *peers.values())]
+    async with (
+        key_write_locks.hold(
+            input.org, input.namespace, *resolver_queue.key_identity(target), for_review=True
+        ),
+        write_fence.merge_keys(input.org, input.namespace, keys, ch=get_client()) as held,
+    ):
+        if not held:
+            raise KeyBusy()
+        yield
+
+
 async def _resolve_conflict(
     input: ConflictsResolveInput,
     *,
     expected_sha256: dict[str, str] | None = None,
+    expected_versions: dict[str, int] | None = None,
     write_fence_locked: set[str] | None = None,
     write_fence_protected: set[str] | None = None,
 ) -> ConflictsResolveOutput:
@@ -622,23 +715,11 @@ async def _resolve_conflict(
         return unresolved
     target, peers, flagged = sides
     own = str(target.memory_id)  # as stored: the request may spell the id another way
-    pairs: _Pairs = {}
-    if input.decision == "revise":
-        losing, kept = flagged, [own]
-    elif input.decision == "contract":
-        losing, kept = [own], flagged
-    else:  # allow
-        losing, kept = [], [own, *flagged]
-        pairs = _wanted_pairs(target, peers)
-        # Refused before the settle: settled without its pair, the conflict would be
-        # flagged again at the next write.
-        if any(conflicts_repo.allowlist_unstorable(input.org, input.namespace, *p) for p in pairs):
-            raise ValidationError(
-                "the two memory keys are longer than the allowlist can index, so the allow "
-                "cannot be recorded; nothing was written"
-            )
+    losing, kept, pairs = _decided_sides(input, target, peers, flagged)
 
     affected_versions: dict[str, str] = {}
+    heads = {own: target, **peers}
+    survivors = await _surviving_rows(input, own, heads, kept, flagged)
 
     def skip(head: Any) -> bool:
         if expected_sha256 is not None:
@@ -650,39 +731,48 @@ async def _resolve_conflict(
                 if write_fence_locked is not None:
                     write_fence_locked.add(str(head.memory_id))
                 return True
-        return _judge(head, losing=frozenset(losing), affected_versions=affected_versions)
+            # A date or scope correction can reverse the order without editing the text.
+            if (
+                expected_versions is None
+                or expected_versions.get(str(head.memory_id)) != head.version
+            ):
+                return True
+        if _judge(head, losing=frozenset(losing), affected_versions=affected_versions):
+            return True
+        # A new flag after the peer read needs a fresh decision.
+        return bool(head.version != heads[str(head.memory_id)].version)
 
-    retired = await conflicts_repo.settle(
-        input.org,
-        namespace=input.namespace,
-        retire=losing,
-        activate=kept,
-        audit_note=audit_note,
-        when=now,
-        superseded_by=own if input.decision == "revise" else "",
-        skip=skip,
-        expected_sha256=expected_sha256,
-    )
-    if retired is None:
-        return unresolved  # a row left the conflict before the write read it
+    async with _hold_for_allow(input, target, peers):
+        retired = await conflicts_repo.settle(
+            input.org,
+            namespace=input.namespace,
+            retire=losing,
+            survivors=survivors,
+            audit_note=audit_note,
+            when=now,
+            superseded_by=own if input.decision == "revise" else "",
+            skip=skip,
+            expected_sha256=expected_sha256,
+        )
+        if retired is None:
+            return unresolved  # a row left the conflict before the write read it
+        forget_review_counts(input.org, input.namespace)
+        if input.decision == "allow":
+            # Record the pair in conflict_allowlist so check_on_commit skips it on future
+            # writes; every live peer's, flagged or not. The pair follows the settlement: a
+            # resolve that is unmade, refused or failed allowlists nothing, since a pair
+            # hides the conflict from every later write. If this insert fails, a
+            # later write can flag the pair again.
+            await _allow_pairs(input, pairs, now=now, by=by, reason=reason or audit_note)
     # A superseded peer is a new version of a row that is not deleted: `memory.revised`,
     # whose receiver reads it back superseded. The rows a resolve keeps live change only
-    # their status, as on memory.verify: no event.
+    # their status or conflict links, as on memory.verify: no event.
     await webhooks.announce(
         [
             ("memory.revised" if input.decision == "revise" else "memory.tombstoned", row)
             for row in retired
         ]
     )
-    # The badge's cached counts are stale now.
-    forget_review_counts(input.org, input.namespace)
-    if input.decision == "allow":
-        # Record the pair in conflict_allowlist so check_on_commit skips it on future
-        # writes; every live peer's, flagged or not. The pair follows the settlement: a
-        # resolve that is unmade, refused or failed allowlists nothing, since a pair
-        # hides the conflict from every later write. When this insert fails the rows are
-        # active with no pair, and the next write that conflicts flags them again.
-        await _allow_pairs(input, pairs, now=now, by=by, reason=reason or audit_note)
     # A bulk decision needs only one count for the whole batch.
     total, open_conflicts = (
         (None, None)
@@ -807,23 +897,13 @@ async def _resolve_reviewed_pair(
     from server.memory.app import conflict_resolver as resolver
     from server.memory.app.provenance import writer_actor
     from server.memory.store import conflict_resolver as resolver_queue
-    from server.memory.store.key_write_lock import key_write_locks, lock_name
 
     winner, loser = await _bulk_memory_pair(memory_repo, input, item)
     # A pair settled earlier left its loser superseded (a revise) or deleted, which reads
     # as None.
     if any(row is None or row.status == "superseded" for row in (winner, loser)):
         return _bulk_accept_result(item, "stale", "A memory is no longer live")
-    # The resolver settles a pair under the same key locks.
-    names = sorted(
-        {resolver_queue.key_identity(winner), resolver_queue.key_identity(loser)},
-        key=lambda key: lock_name(input.org, input.namespace, *key),
-    )
-    async with AsyncExitStack() as stack:
-        for identity in names:
-            await stack.enter_async_context(
-                key_write_locks.hold(input.org, input.namespace, *identity)
-            )
+    async with resolver._pair_locks(input.org, input.namespace, winner, loser):
         winner, loser = await _bulk_memory_pair(memory_repo, input, item)
         if not _bulk_pair_is_current(winner, loser, item):
             return _bulk_accept_result(item, "stale", "Memory revision or conflict changed")
@@ -839,7 +919,9 @@ async def _resolve_reviewed_pair(
             input.org, input.namespace, winner, loser, cr.RETIRE
         )
         if action is None:
-            return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
+            return _bulk_accept_result(item, "failed", "Undo or Allow both protects this pair")
+        # An older comparison may have missed a restatement or two different measures.
+        action, _ = resolver._check_values(winner, loser, action, confidence=0.0)
         if action != cr.RETIRE or await resolver._outranked(
             input.org, input.namespace, winner, loser
         ):
@@ -863,6 +945,10 @@ async def _resolve_reviewed_pair(
             expected_sha256={
                 item.memory_id: item.memory_sha256,
                 item.peer_id: item.peer_sha256,
+            },
+            expected_versions={
+                str(winner.memory_id): winner.version,
+                str(loser.memory_id): loser.version,
             },
             write_fence_locked=write_fence_locked,
             write_fence_protected=write_fence_protected,

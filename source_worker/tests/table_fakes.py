@@ -52,6 +52,7 @@ OPTIONAL = {
     "private": "is_private",
     "fresh_until": "fresh_until",
     "container": "repository",
+    "partition": "region",
     "acl_emails": "acl_emails",
     "acl_groups": "acl_groups",
     "acl_domains": "acl_domains",
@@ -89,6 +90,7 @@ TYPES = {
     "private": "Nullable(UInt8)",
     "fresh_until": "DateTime64(3)",
     "container": "LowCardinality(String)",
+    "partition": "LowCardinality(Nullable(String))",
     "acl_emails": "Array(String)",
     "acl_groups": "Array(String)",
     "acl_domains": "Array(String)",
@@ -117,6 +119,8 @@ THREAD_TYPES = {
     "author_email": "Nullable(String)",
     "comments": "String",
     "events": "Nullable(String)",
+    "mailbox": "LowCardinality(String)",
+    "conversation_id": "Nullable(String)",
 }
 # The statements of the contract's checks, which `Table.kinds` leaves out by default,
 # and those of them that read the server's own tables, so name no item of the profile.
@@ -218,6 +222,7 @@ class Row:
     deleted: int = 0
     private: int | None = 0
     container: str = ""
+    partition: str | None = ""
     # The row's access list, and when it was read upstream in milliseconds since 1970.
     acl_emails: list[Any] | None = field(default_factory=list)
     acl_groups: list[Any] | None = field(default_factory=list)
@@ -245,7 +250,7 @@ class Row:
     recording_link: str | None = None
     started_at: int | None = None
     participants: str | None = None
-    # An issue thread's columns, by their key in a profile's `thread` block.
+    # A thread's columns, by their key in a profile's `thread` block.
     thread: dict[str, Any] = field(default_factory=dict)
 
 
@@ -454,6 +459,8 @@ class Table(httpx.AsyncBaseTransport):
             marks["deleted"] = row.deleted
         if " AS private" in statement:
             marks["private"] = row.private
+        if " AS partition" in statement:
+            marks["partition"] = row.partition
         return marks
 
     @staticmethod

@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # The events-only dimensions (memory_key, user_id, model, traffic_class,
-# instance_label, build_commit, bot, source, idp_group), the cache columns and
+# instance_label, build_commit, bot, source, idp_group, removal), the cache columns and
 # `response_tokens` exist only on the direct scan; a roll-up row reads them as None / 0.
 _SCAN_DIMS = (
     "memory_key",
@@ -67,6 +67,7 @@ _SCAN_DIMS = (
     "bot",
     "source",
     "idp_group",
+    "removal",
 )
 # Ordinary clock skew; a turn dated further ahead counts in turns_dated_ahead.
 _AHEAD_SLACK = timedelta(seconds=5)
@@ -79,19 +80,20 @@ _GROUP_READS_ORG_BUSY = (
 )
 
 
-def _is_platform_admin() -> bool:
-    """Only a token that wields platform_admin (`AuthorizationClaims.wielded_roles`) sees
-    private spend detail."""
+def _org_admin(org: str) -> bool:
+    """Only an org admin of `org` on a token its principal uses itself (`authz.org_reach`),
+    as every org-wide view asks, sees its private spend detail."""
+    from server.auth import authz
     from server.auth.context import current_auth
-    from server.operations.base import Role
 
     auth = current_auth()
-    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN)
+    return auth is not None and authz.org_reach(auth, org)
 
 
 def _marked_costs_allowed(input: CostSummaryInput) -> bool:
-    """Only a verified operator or complete namespace-day totals include marked spend."""
-    if _is_platform_admin():
+    """Whether marked spend is included: for an org admin of the org, or in complete
+    namespace-day totals."""
+    if _org_admin(input.org):
         return True
     dims = set(input.group_by)
     return (
@@ -362,9 +364,9 @@ async def _summary_reads(
     """The summary's rows; grouped by identity-provider group, the ungrouped row its totals
     come from (None otherwise); and the response cache's totals beside a roll-up (0 on a
     scan, whose rows carry them)."""
-    # The unpriced count derives from each op's model, which for a marked op goes to
-    # a platform admin alone: other callers' counts leave marked ops out.
-    unpriced_marked = _is_platform_admin()
+    # The unpriced count derives from each op's model, which for a marked op goes to an org
+    # admin of the org alone: other callers' counts leave marked ops out.
+    unpriced_marked = _org_admin(input.org)
     summary = cost_store.summary_rows(
         where,
         params,
@@ -567,9 +569,9 @@ async def handle_budget_status(input: BudgetStatusInput) -> BudgetStatusOutput:
     user_id = named_user(input.user_id)
     if user_id and not input.namespace:
         raise ValidationError("namespace is required for a user budget")
-    # The unpriced counts derive from each op's model, which for a marked op goes to a
-    # platform admin alone: other callers' counts leave marked ops out.
-    admin = _is_platform_admin()
+    # The unpriced counts derive from each op's model, which for a marked op goes to an org
+    # admin of the org alone: other callers' counts leave marked ops out.
+    admin = _org_admin(input.org)
     if input.namespace:
         snapshot, unpriced = await asyncio.gather(
             budget_snapshot(input.org, input.namespace, user_id=user_id, for_status=True),

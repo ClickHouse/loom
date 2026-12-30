@@ -136,14 +136,27 @@ async def test_an_org_wide_scope_with_auth_off_leaves_out_the_mirrors() -> None:
     assert scope.accessible and scope.where == f" AND {not_reserved_sql()}"
 
 
-async def test_a_platform_admin_s_org_wide_scope_leaves_out_the_mirrors(
+async def test_an_org_admin_s_org_wide_scope_leaves_out_the_mirrors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.auth import sharing
+
     async def _none(org: str) -> list[str]:
         return []
 
+    async def _no_collection(auth: AuthInfo, org: str) -> list[str]:
+        return []
+
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _none)
-    set_current_auth(_platform_admin())
+    monkeypatch.setattr(sharing, "readable", _no_collection)
+    owner = AuthInfo(
+        subject="owner",
+        org="o",
+        namespaces=("*",),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    set_current_auth(owner)
     assert not_reserved_sql() in (await resolve_org_scope("o")).where
 
 

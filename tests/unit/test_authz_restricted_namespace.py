@@ -7,6 +7,7 @@ directory lookup fails closed."""
 from __future__ import annotations
 
 import dataclasses
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,8 @@ import server.auth.authz as authz
 import server.core.grant_cache as grant_cache
 import server.identity.app.namespace_classification as nc
 import server.identity.app.namespace_kinds as namespace_kinds
+from server.auth import consent, machines, tenancy
+from server.auth.delegation_page import _person
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.code.app.repos import _unreadable_reason
@@ -187,12 +190,14 @@ async def test_other_org_is_refused(restricted) -> None:
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_needs_two_factors_outside_registered_repositories(restricted) -> None:
-    # A directory-only namespace is not a registered repository, despite its code prefix.
-    await _denied(_flat(namespaces=("*",), roles=(Role.PLATFORM_ADMIN,)))
+async def test_a_platform_admin_meets_the_two_factors_with_its_member_role(restricted) -> None:
+    """Fails when the platform role stands in for the token's role on a restricted
+    namespace, or a platform admin's sign-in with the two factors is refused."""
+    await _denied(_flat(namespaces=("*",), roles=(Role.WRITER, Role.PLATFORM_ADMIN)))
     restricted["grants"][(ORG, NS, "alice@x")] = Role.VIEWER
+    await _denied(_flat(roles=(Role.PLATFORM_ADMIN,)))  # no tenant role on the token
     await authz.check_authorized(
-        _flat(roles=(Role.PLATFORM_ADMIN,)), Role.VIEWER, org=ORG, namespace=NS
+        _flat(roles=(Role.WRITER, Role.PLATFORM_ADMIN)), Role.VIEWER, org=ORG, namespace=NS
     )
 
 
@@ -310,6 +315,43 @@ async def test_a_sign_in_reads_on_its_grant_without_naming_the_namespace(
     restricted["grants"][(ORG, NS, "alice@x")] = Role.VIEWER
     await authz._check_restricted(auth, Role.VIEWER, ORG, NS)
     await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=NS)
+
+
+# The page offers a restricted namespace only on the person's own grant, whatever their
+# office, at the lowest of the bot's role, the grant and `writer`. A platform admin signs in
+# with the member role beside theirs (`login.platform_roles`), which alone counts here.
+@pytest.mark.parametrize("office", [("writer",), ("org_admin",), ("writer", "platform_admin")])
+@pytest.mark.parametrize(
+    ("bot", "grant", "offered"),
+    [
+        ("viewer", Role.WRITER, [(NS, "viewer")]),
+        ("writer", Role.VIEWER, [(NS, "viewer")]),
+        ("writer", Role.WRITER, [(NS, "writer")]),
+        ("admin", Role.ADMIN, [(NS, "writer")]),
+        ("viewer", None, []),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_authorization_page_offers_what_the_persons_grant_reaches(
+    restricted,
+    monkeypatch: pytest.MonkeyPatch,
+    office: tuple[str, ...],
+    bot: str,
+    grant: Role | None,
+    offered: list,
+) -> None:
+    async def _live(machine):
+        return [(NS, bot)]
+
+    async def _held(org, auth):
+        return None
+
+    monkeypatch.setattr(machines, "live_roles", _live)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", _held)
+    person = _person(("alice@x", ORG, ["home-alice"], list(office)), datetime.now(UTC))
+    if grant is not None:
+        restricted["grants"][(ORG, NS, "alice@x")] = grant
+    assert await consent.offered({"org": ORG, "read_only": False}, person) == offered
 
 
 @SIGN_INS

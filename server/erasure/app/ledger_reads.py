@@ -67,6 +67,15 @@ async def pg_holds_org(org: str) -> bool:
     return await steps_pg.pg_holds_org(org)
 
 
+def pg_answered_org_tables() -> frozenset[str]:
+    """The ClickHouse tables the org probe (`namespace_census.org_in_use`) leaves out under
+    the Postgres authority, because a boot step copied them and `pg_holds_org` reads their
+    Postgres tables: those of `steps_pg.PG_ORG_COPIES`. None under ClickHouse-only."""
+    if not pg.enabled():
+        return frozenset()
+    return frozenset(steps_pg.PG_ORG_COPIES)
+
+
 async def org_namespaces(org: str) -> list[str]:
     """The namespaces `org` holds rows in, registered or holding memory or documents, as an
     org deletion finds them (`org_deletions.org_namespaces`)."""
@@ -97,12 +106,17 @@ async def names_a_person(
 ) -> bool:
     """Whether one of `erased`, the lower-cased values of the user erasures a fence read,
     names a spelling of one of `people`: one directory read for each person, lower-cased,
-    and none while `erased` is empty. Raises when the directory cannot be read. Under
-    Postgres a caller inside a transaction passes its connection (`conn`)."""
+    and none while `erased` is empty. A person more pairs name than the read takes
+    (`aliases.TooManySpellings`) counts as named, since the read cannot tell. Raises when
+    the directory cannot be read. Under Postgres a caller inside a transaction passes its
+    connection (`conn`)."""
     if not erased:
         return False
     for person in {p.lower() for p in people}:
-        found = await aliases.spellings(org, person, conn=conn)
+        try:
+            found = await aliases.spellings(org, person, conn=conn)
+        except aliases.TooManySpellings:
+            return True
         if any(s.lower() in erased for s in found):
             return True
     return False

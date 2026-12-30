@@ -28,6 +28,7 @@ def _current_heads(monkeypatch: pytest.MonkeyPatch) -> None:
         return {key: {"version": 7, "status": "active"} for key in keys}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
 
 
 def _encode(top_k: int, candidates_total: int, tail: list[_MemorySearchHit], **lists: Any) -> str:
@@ -606,8 +607,11 @@ async def test_a_row_parked_without_its_tags_keeps_its_stored_excerpt(monkeypatc
     assert [r.content_excerpt for r in blank.results] == ["", "", "", ""]
 
 
+@pytest.mark.parametrize("chars", [None, 40])
 @pytest.mark.asyncio
-async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(monkeypatch) -> None:
+async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(
+    monkeypatch, chars
+) -> None:
     """Under `excerpt` a page serves a decision and a constraint parked with their tags as
     stored, as the first page does, and clips a plain row parked with its tags."""
     decision, constraint = search_hit("d", 0.8, ns="n"), search_hit("c", 0.7, ns="n")
@@ -616,7 +620,9 @@ async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(mon
     for row in rows:
         row.content_excerpt = "never " * 100
     decision._row_tags, constraint._row_tags, plain._row_tags = ("decision",), ("constraint",), ()
-    out = await _serve_page(monkeypatch, _encode(3, 3, rows), top_k=3, bodies="excerpt")
+    out = await _serve_page(
+        monkeypatch, _encode(3, 3, rows), top_k=3, bodies="excerpt", snippet_chars=chars
+    )
     assert [r.memory_key for r in out.results] == ["d", "c", "x"]
     assert [r.content_excerpt == "never " * 100 for r in out.results] == [True, True, False]
 
@@ -710,6 +716,7 @@ async def test_a_row_the_readers_label_leaves_out_is_withheld_not_stale(
         return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows={"n~derived": held})
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(label_scope, "scope", scope)
     tail = [labelled("b", 0.8), search_hit("c", 0.7, ns="n"), labelled("d", 0.6)]
     first = [labelled("first", 1), search_hit("plain", 1, ns="n")]
@@ -1043,6 +1050,7 @@ async def test_a_parked_hit_rewritten_since_the_cut_is_dropped_as_stale(monkeypa
         return {key: {"version": 8 if key[5] == "c" else 7, "status": "active"} for key in keys}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     callers_namespaces(monkeypatch, ["n"])
     page = await h.handle_memory_search(MemorySearchInput(**call.arguments))
     assert [hit.memory_key for hit in page.results] == ["b", "d"]
@@ -1057,7 +1065,7 @@ async def test_every_page_of_a_reviewed_only_chain_checks_the_reviews_now(monkey
     stale."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import search as h
-    from server.memory.app.search import output
+    from server.memory.app.search import review_filter
     from server.transport.reply_budget import PARKERS
 
     reviewed = {"a", "b", "c", "d"}
@@ -1067,7 +1075,7 @@ async def test_every_page_of_a_reviewed_only_chain_checks_the_reviews_now(monkey
             hit._reviewed = hit.memory_key in reviewed
         return [hit for hit in hits if hit._reviewed]
 
-    monkeypatch.setattr(output, "enforce_reviewed_only", review)
+    monkeypatch.setattr(review_filter, "enforce_reviewed_only", review)
     callers_namespaces(monkeypatch, ["n"])
     first, store = await _park(
         monkeypatch, cut_answer("a", "b", "c", "d"), 1, top_k=4, reviewed_only=True

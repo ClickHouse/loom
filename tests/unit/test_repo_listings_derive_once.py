@@ -350,7 +350,7 @@ async def _unlinked(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[str
     async def served(org: str, namespace: str, keys: Any = None, *, limit: int) -> list[Any]:
         return memories
 
-    async def link_states(org: str, namespace: str, ids: list[str]) -> list[Any]:
+    async def link_states(org: str, namespaces: list[str], ids: list[str]) -> list[Any]:
         asked.extend(ids)
         return []
 
@@ -539,8 +539,8 @@ def _label_state(
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
 
-    async def org_removals(org: str) -> tuple[Removal, ...]:
-        return removals
+    async def org_removals(org: str) -> Any:
+        return namespace_labels._Removals(removals)
 
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "facts", facts)

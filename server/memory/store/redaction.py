@@ -118,7 +118,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import label_scope, pg
-from server.core.ch import sequential_reads
+from server.core.ch import mutate_org, sequential_reads
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
@@ -155,9 +155,11 @@ _VERSIONS_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
 # part's next merge).
 _EMBEDDINGS_PURGE = "DELETE FROM loom.memory_embeddings"
 _PURGE_ACTOR = "process:memory-redact"
-_CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
+# Public for the scrubs built elsewhere: `run_scrubs` follows a Scrub whose delete is this
+# one with a purge request for the chunk index.
+CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
 # The index whose copies a delete leaves behind, by the delete.
-_PURGED = {_EMBEDDINGS_PURGE: MEMORY_INDEX, _CHUNKS_PURGE: MEMORY_CHUNK_INDEX}
+_PURGED = {_EMBEDDINGS_PURGE: MEMORY_INDEX, CHUNKS_PURGE: MEMORY_CHUNK_INDEX}
 # A kind's record is deleted whole, as the version's other derived rows are: the
 # redacted version row is the marker that a version existed.
 _RECORDS_PURGE = "DELETE FROM loom.memory_records"
@@ -171,6 +173,9 @@ _KIND_KEY = (
     "org = {org:String} AND namespace = {ns:String} "
     "AND schema_name IN {schemas:Array(String)} AND memory_key = {key:String}"
 )
+# not a setting: the records one writer holds at one key, every one of them needed; a key
+# past it is a defect, not a page
+_KEY_RECORDS_MAX = 200_000
 # A decision key's proposals built on one of the records (`base_record_id`, the record
 # each would supersede).
 _PROPOSALS_OF_KEY = (
@@ -255,7 +260,8 @@ async def run_scrubs(
         n = int((row or {}).get("n") or 0)
         counts[s.table] = counts.get(s.table, 0) + n
         if apply and n:
-            await ch.execute(s.update_sql(), params=s.params)
+            orgs = [s.params["org"]] if "org" in s.params else None
+            await mutate_org(orgs, s.update_sql(), params=s.params, client=ch)
             if (spec := _PURGED.get(s.update)) is not None:
                 await index_state.request_purge(
                     spec, s.params["org"], s.params["ns"], actor=_PURGE_ACTOR, ch=ch
@@ -309,11 +315,13 @@ async def delete_code_answers_quoting(
 ) -> None:
     """Every cached code.ask answer whose memory excerpts held any of `keys`: one
     lightweight delete, which the asking request does not wait on."""
-    await (ch or _default_client()).execute(
+    await mutate_org(
+        [org],
         "DELETE FROM loom.code_answers "
         "WHERE org = {org:String} AND hasAny(memory_keys, {keys:Array(String)}) "
         "SETTINGS lightweight_deletes_sync = 0",
         params={"org": org, "keys": keys},
+        client=ch or _default_client(),
     )
 
 
@@ -405,9 +413,11 @@ async def redact_versions(
         "rb": reason_blob,
     }
     for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
-        await ch.execute(
+        await mutate_org(
+            [org],
             f"{update}{mark}\nWHERE {_REDACTED_ROWS}\nSETTINGS mutations_sync = 2",
             params=params,
+            client=ch,
         )
     return copies
 
@@ -480,25 +490,31 @@ async def key_versions(
 
 
 async def kind_records(
-    key: IdentityKey, schemas: Sequence[str], *, ch: _CHClient | None = None
+    key: IdentityKey,
+    schemas: Sequence[str],
+    *,
+    current: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[RecordStamp]:
     """The records of the kind `schemas` that `key`'s writer wrote under the key, each with
-    its schema, the first version stamp it was written at and its fields, oldest first. A
-    kind's record op links no memory, so a record with a `memory_id` is a caller's own and
-    is not read. The current rows are read with the version mirror: a copy a write left
-    after a purge of the mirror is still found. Under Postgres the writer's head of the key
-    and the rows the namespace's pending record jobs carry count too: a record whose send
-    failed is in no ClickHouse table."""
-    ch = ch or _default_client()
+    its schema, the first version stamp it was written at and its fields as first written,
+    or with `current` as they stand at its latest version, oldest first. A kind's record op
+    links no memory, so a record with a `memory_id` is a caller's own and is not read. The
+    current rows are read with the version mirror: a copy a write left after a purge of the
+    mirror is still found. Under Postgres the writer's head of the key and the rows the
+    namespace's pending record jobs carry count too: a record whose send failed is in no
+    ClickHouse table. A key holding more than `_KEY_RECORDS_MAX` records raises."""
     org, namespace, agent, user_id, session_id, memory_key = key
     writer = (
         f"{_KIND_KEY} AND identity_agent = {{agent:String}} "
         "AND user_id = {u:String} AND session_id = {sid:String} AND memory_id IS NULL"
     )
-    rows = await ch.query_all(
+    fields = "argMax" if current else "argMin"
+    rows = await (ch or _default_client()).query_all(
         f"""
         SELECT toString(record_id) AS rid, any(schema_name) AS schema,
-               min(version) AS first_version, argMin(record_json, version) AS fields
+               min(version) AS first_version, max(version) AS last_version,
+               {fields}(record_json, version) AS fields
         FROM (
             SELECT record_id, schema_name, version, record_json
             FROM loom.memory_record_versions WHERE {writer}
@@ -508,9 +524,10 @@ async def kind_records(
         )
         GROUP BY record_id
         ORDER BY first_version, rid
+        LIMIT {{lim:UInt32}}
         {_SEQUENTIAL}
         """,
-        params={
+        {
             "org": org,
             "ns": namespace,
             "schemas": sorted(schemas),
@@ -518,22 +535,46 @@ async def kind_records(
             "agent": agent,
             "u": user_id,
             "sid": session_id,
+            "lim": _KEY_RECORDS_MAX + 1,
         },
     )
+    if len(rows) > _KEY_RECORDS_MAX:
+        raise RuntimeError(f"key {memory_key!r} holds more than {_KEY_RECORDS_MAX} records")
     stamps = [
         RecordStamp(str(r["rid"]), int(r["first_version"]), str(r["fields"]), str(r["schema"]))
         for r in rows
     ]
     if not pg.enabled():
         return stamps
-    stamps += await _postgres_records(key, sorted(schemas))
-    # Each record once, at the first version any copy of it holds.
-    first: dict[str, RecordStamp] = {}
-    for stamp in stamps:
-        held = first.get(stamp.record_id)
-        if held is None or stamp.first_version < held.first_version:
-            first[stamp.record_id] = stamp
-    return sorted(first.values(), key=lambda r: (r.first_version, r.record_id))
+    # Each ClickHouse record with the latest version its copies hold, as `current` picks.
+    read = [(s, int(r["last_version"])) for s, r in zip(stamps, rows, strict=True)]
+    read += [(s, s.first_version) for s in await _postgres_records(key, sorted(schemas))]
+    return _each_once(read, current=current)
+
+
+def _each_once(read: Sequence[tuple[RecordStamp, int]], *, current: bool) -> list[RecordStamp]:
+    """Each record of `read` (each copy of a record, with the latest version it holds)
+    once: at the first version any copy holds, with the fields of the copy written first,
+    or with `current` of the copy written last; oldest first."""
+    copies: dict[str, list[tuple[RecordStamp, int]]] = {}
+    for stamp, last in read:
+        copies.setdefault(stamp.record_id, []).append((stamp, last))
+    out: list[RecordStamp] = []
+    for held in copies.values():
+        chosen = max(held, key=_written_last) if current else min(held, key=_written_first)
+        first = min(stamp.first_version for stamp, _ in held)
+        out.append(chosen[0]._replace(first_version=first))
+    return sorted(out, key=lambda r: (r.first_version, r.record_id))
+
+
+def _written_first(copy: tuple[RecordStamp, int]) -> int:
+    """The version a copy of a record was first written at."""
+    return copy[0].first_version
+
+
+def _written_last(copy: tuple[RecordStamp, int]) -> int:
+    """The latest version a copy of a record holds."""
+    return copy[1]
 
 
 async def _postgres_records(key: IdentityKey, schemas: list[str]) -> list[RecordStamp]:
@@ -792,7 +833,7 @@ async def key_derivative_scrubs(
         ),
         Scrub(
             "loom.memory_chunks",
-            _CHUNKS_PURGE,
+            CHUNKS_PURGE,
             "org = {org:String} AND namespace = {ns:String} AND agent = {a:String} "
             "AND user_id = {u:String} AND parent_memory_key = {k:String} "
             f"AND {stale_chunk}",
@@ -944,6 +985,7 @@ async def redacted_since(after: datetime, *, ch: _CHClient | None = None) -> lis
 
 
 __all__ = [
+    "CHUNKS_PURGE",
     "REDACTED_VALUE",
     "Scrub",
     "SharedCopy",

@@ -19,6 +19,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDocument,
     KnowledgeSourceExclusion,
     KnowledgeSourceInspectOutput,
+    KnowledgeSourceMiningView,
     KnowledgeSourceRevocation,
     KnowledgeSourceSync,
     KnowledgeSourceUnshare,
@@ -145,7 +146,9 @@ def test_inspect_prints_each_section_of_an_assigned_source(
         f"uri_prefix: {PREFIX}",
         "mine_decisions: no",
         "discover_org_wide: no",
+        "disclosure: declassify_role",
         "access_rule:",
+        "  who_reads: Collection-wide",
         "  reader_policy: collection_wide",
         "  stores_copy: yes",
         "  later_matches: yes",
@@ -315,6 +318,33 @@ def test_an_admin_s_profile_prints_its_counts_and_never_its_text(
     assert "  container: none" in bare and "  extractors: 0 rules" not in bare
 
 
+def test_a_source_s_decision_mining_prints_the_card_s_lines(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the view prints as its raw fields rather than the lines the source card
+    prints (`sdk/testdata/mining_view_lines.json`), or an answer without it prints a block."""
+    view = KnowledgeSourceMiningView(
+        origin="issue",
+        default_reason="origin_not_listed",
+        daily_budget_usd=25.0,
+        quiet_period_s=21_600,
+    )
+    lines = _shown(monkeypatch, capsys, _plain(kind="linear", mining=view))
+    assert lines[-5:] == [
+        "Decision mining: off. Off by default: issue sources are not mined until their decision "
+        "quality check passes.",
+        "Mines everything",
+        "Daily budget: $25 (deployment default)",
+        "Spent today (UTC): $0",
+        "Quiet period: 6 h (deployment default)",
+    ]
+    assert not any(line.startswith("mining:") for line in lines)
+    never = KnowledgeSourceMiningView(not_mined="Decisions are mined only from a source shown.")
+    lines = _shown(monkeypatch, capsys, _plain(mining=never))
+    assert lines[-1] == "Decision mining: not mined. Decisions are mined only from a source shown."
+    assert not any("Decision mining" in line for line in _shown(monkeypatch, capsys, _plain()))
+
+
 def test_an_admin_s_unread_record_prints_under_not_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -355,7 +385,7 @@ def test_an_admin_s_unread_record_prints_under_not_read(
     # A record only platform admins are shown is one line, never "none".
     private = {"listing_id": "", "at": "", "counts": {}, "private_only": True}
     lines = _shown(monkeypatch, capsys, _plain(unread=private))
-    assert lines[-1] == "Not read: platform admins only: every item of the source is private"
+    assert lines[-1] == "Not read: not shown: every item of the source is private"
 
 
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
@@ -409,10 +439,10 @@ def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
 def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a default the server dumps prints a line or a `sync:` header, when
-    `silent` or a withheld count of 0 is dropped, when `false` outside `sync` prints
-    nothing, when a field a newer server adds is not printed, or when `config` or
-    `mirrored` prints a line."""
+    """Fails when an empty, null or zero default the server dumps prints a line or a
+    `sync:` header, when `silent` or a withheld count of 0 is dropped, when `false`
+    outside `sync` prints nothing, when a field a newer server adds is not printed, or
+    when `config` or `mirrored` prints a line."""
     assert _shown(monkeypatch, capsys, {"name": "decks", "kind": "gdrive"}) == [
         "name: decks",
         "kind: gdrive",
@@ -427,14 +457,22 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         "mine_decisions: no",
         "discover_org_wide: no",
     ]
+    # The server answers every source's disclosure option, whose default is a word: it
+    # prints after the identity fields and before the blocks.
+    disclosure = "disclosure: declassify_role"
     # The empty `sync` a caller without the source's details is answered holds
     # `silent: false`: it prints no header.
-    assert _shown(monkeypatch, capsys, _plain()) == defaults
+    assert _shown(monkeypatch, capsys, _plain()) == [*defaults, disclosure]
     silent = _plain(sync=KnowledgeSourceSync(silent=True))
-    assert _shown(monkeypatch, capsys, silent) == [*defaults, "sync:", "  silent: yes"]
+    assert _shown(monkeypatch, capsys, silent) == [*defaults, disclosure, "sync:", "  silent: yes"]
     # 0 withheld copies is a withheld source that holds none; null is one not withheld.
     withheld = _plain(sync=KnowledgeSourceSync(copies_withheld=0))
-    assert _shown(monkeypatch, capsys, withheld) == [*defaults, "sync:", "  copies_withheld: 0"]
+    assert _shown(monkeypatch, capsys, withheld) == [
+        *defaults,
+        disclosure,
+        "sync:",
+        "  copies_withheld: 0",
+    ]
 
     # `identity_stream: false` is every source whose worker reads no users and groups.
     streamed = _plain(identity_stream=True, identity_kind="employee")
@@ -442,13 +480,31 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         *defaults,
         "identity_stream: yes",
         "identity_kind: employee",
+        disclosure,
     ]
     rule = KnowledgeSourceAccessRule(reader_policy="unavailable", stores_copy=False)
     assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
         *defaults,
+        disclosure,
         "access_rule:",
+        "  who_reads: Nobody for now",
         "  reader_policy: unavailable",
         "  stores_copy: no",
+        "  capped: no",
+    ]
+    rule = KnowledgeSourceAccessRule(
+        reader_policy="presenters_listed",
+        stores_copy=True,
+        limits=["enumeration_incomplete", "single_presenter_items_held"],
+    )
+    assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
+        *defaults,
+        disclosure,
+        "access_rule:",
+        "  who_reads: Observed",
+        "  reader_policy: presenters_listed",
+        "  stores_copy: yes",
+        "  limits: enumeration_incomplete, single_presenter_items_held",
         "  capped: no",
     ]
 
@@ -1111,14 +1167,18 @@ def test_a_slack_source_names_its_offers_with_the_waiting_ones_and_the_app_step_
 def test_a_slack_source_counts_its_channels_waiting_for_the_mining_notice(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a read channel waiting for the notice that names mining is not counted,
-    named, or confirmed by the printed command, or is said to be settled by removing the
-    app."""
+    """Fails when a read channel waiting for the notice that names mining is not counted
+    in the mining block, or counted twice, named, or confirmed by the printed command, or
+    is said to be settled by removing the app."""
     import shlex
 
     from server.cli.knowledge_source_inspect import SETTLE_UNMINED, SETTLE_UNREAD
     from server.core.hashing import sha256_text
-    from server.knowledge.api.models_sources import KnowledgeSourceChannel
+    from server.knowledge.api.models_sources import (
+        KnowledgeSourceChannel,
+        KnowledgeSourceMiningNotice,
+        KnowledgeSourceMiningView,
+    )
     from tests.unit.test_cli_knowledge_source import _command
 
     since = "2026-12-14T09:00:00+00:00"
@@ -1130,20 +1190,28 @@ def test_a_slack_source_counts_its_channels_waiting_for_the_mining_notice(
     ]
     read = KnowledgeSourceChannel(id="C0000READ", name="eng-api", read_from=since)
     notice = "Loom now reads the public messages of this channel, and a model reads them."
-    entry = _plain(kind="slack", name="notes", channels=[read, *unmined], notice=notice)
+    waiting = KnowledgeSourceMiningNotice(
+        count=2, channels=[c.id for c in unmined], notice_sha256=sha256_text(notice)
+    )
+    mining = KnowledgeSourceMiningView(mine_decisions=True, pending_notice=waiting)
+    entry = _plain(
+        kind="slack", name="notes", channels=[read, *unmined], notice=notice, mining=mining
+    )
     answer_every_call(monkeypatch, 200, entry)
     assert run_source(INSPECT) == 0
-    err = capsys.readouterr().err.strip().split("\n")
-    assert err[:3] == [
-        "Waiting for the mining notice: 2 channels",
+    printed = capsys.readouterr()
+    counted = "Waiting for the mining notice: 2 channels"
+    assert printed.out.splitlines().count(counted) == 1
+    err = printed.err.strip().split("\n")
+    assert err[:2] == [
         f"#eng-1 (C0000MIN1) waits for the mining notice since {since}",
         f"#eng-2 (C0000MIN2) waits for the mining notice since {since}",
     ]
-    said, _, command = err[3].partition("Post the notice in each, then run: ")
+    said, _, command = err[2].partition("Post the notice in each, then run: ")
     again = _command(shlex.split(command)[1:])
     assert said == "" and again.confirm_channel == ["C0000MIN1", "C0000MIN2"]
     assert again.notice_sha256 == sha256_text(notice)
-    assert err[4:] == [SETTLE_UNMINED] and SETTLE_UNREAD not in err
+    assert err[3:] == [SETTLE_UNMINED] and SETTLE_UNREAD not in err
 
 
 def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
@@ -1373,3 +1441,18 @@ def test_a_mail_sources_mailboxes_print_with_their_lines() -> None:
         "  help@example.com\tReading: attested (support queue)\tCredential scope unverified",
         "  news@example.com\tWaiting for the worker's evidence",
     ]
+
+
+def test_inspect_prints_a_mail_sources_terms_line_unchanged(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `inspect` words a mail source's terms itself, or leaves out the line the
+    entry answered or the sender exclusions it stores, which an update replaces whole."""
+    line = (
+        "Copies kept 7 days under the provider's terms; mined decisions purge with them. "
+        "Outside senders' bodies are not stored under the provider's terms"
+    )
+    answer = _assigned(mail_terms_line=line, sender_exclusions=["@example.org", "ben@example.com"])
+    shown = _shown(monkeypatch, capsys, answer)
+    assert f"mail_terms_line: {line}" in shown
+    assert "sender_exclusions: @example.org, ben@example.com" in shown

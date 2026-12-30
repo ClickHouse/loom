@@ -6,12 +6,11 @@ hold a character a reader cannot see. The baseline only shrinks.
 
 An error text is an f-string that stands inside the expression of a `raise`; inside an
 argument of a call whose name ends in `Error`, `Exception` or `Refused`, or is
-`scope_refusal`, `unwielded_note` or a route helper that builds a refusal (`_BUILDERS`);
-inside `super().__init__(...)` of a class whose name ends in `Error`; as the value of a
-local the same function later names inside one of those; or anywhere in a function named
-`refusal` or `refusal_text` or ending in `_refusal`, `_message` or `_error`. A logging
-call's arguments are not read, nor is `server/cli`, which prints to the operator who ran
-it.
+`unwielded_note` or a route helper that builds a refusal (`_BUILDERS`); inside
+`super().__init__(...)` of a class whose name ends in `Error`; as the value of a local the
+same function later names inside one of those; or anywhere in a function named `refusal`
+or `refusal_text` or ending in `_refusal`, `_message` or `_error`. A logging call's
+arguments are not read, nor is `server/cli`, which prints to the operator who ran it.
 
 A counted value is a formatted value whose expression ends in a name that is, or holds
 as a word between underscores, one of `_WORDS`. The expression is read through
@@ -61,7 +60,7 @@ _WORDS = frozenset(
 _THROUGH = frozenset({"sorted", "list", "tuple", "str", "join", "target_of"})
 # The functions that build a refusal from the text they are passed.
 _BUILDERS = frozenset(
-    {"scope_refusal", "unwielded_note", "_refuse", "_refused", "_invalid", "_err", "_role_refused"}
+    {"unwielded_note", "_refuse", "_refused", "_invalid", "_err", "_role_refused"}
 )
 _BUILDER_ENDS = ("Error", "Exception", "Refused")
 _TEXT_FUNCTIONS = frozenset({"refusal", "refusal_text"})
@@ -134,14 +133,13 @@ BASELINE = {
     "server/memory/app/ops.py": 2,
     "server/memory/app/procedure_evolve.py": 1,
     "server/memory/app/promote.py": 1,
-    "server/memory/app/records.py": 1,
     "server/memory/app/reminders.py": 1,
     "server/memory/app/run_feedback.py": 1,
     "server/memory/app/stewardship.py": 6,
     "server/memory/app/update.py": 1,
     "server/memory/app/write.py": 2,
     "server/memory/store/decision_sources.py": 1,
-    "server/router/directory.py": 3,
+    "server/router/directory.py": 2,
     "server/storage/retention_admission.py": 1,
     "server/tasks/app/run.py": 6,
     "server/tracker/app/patch_history.py": 2,
@@ -339,7 +337,7 @@ async def handler(input, caller, auth, row, refused, owner):
     if b:
         raise PermissionError(f"repr {namespaces[0]!r}")
     if c:
-        raise await scope_refusal(f"an attribute {input.from_namespace}", role, org)
+        raise AuthInsufficientError(f"an attribute {input.from_namespace}")
     if d:
         raise ValidationError(f"a join {', '.join(sorted(input.repos))}")
     if e:

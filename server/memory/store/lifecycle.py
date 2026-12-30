@@ -29,7 +29,7 @@ from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
 from server.core.error_summary import error_summary
-from server.core.naming import key_names
+from server.core.naming import key_names, target_of
 from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
@@ -64,6 +64,7 @@ from server.memory.store.rows import (
     created_month,
     identity_key,
     key_in_namespace,
+    memory_head_state,
     next_version,
     row_field,
     version_over,
@@ -219,8 +220,8 @@ async def _judged_on(
 
 
 async def past_deletions[T](write: Callable[[], Awaitable[T]]) -> T:
-    """`write`, which reads its heads and commits a copy of each, again while ClickHouse
-    refuses it for a row deleted since the read: the next read leaves that row out and the
+    """`write`, which reads its heads and commits a copy of each, again while the write
+    is refused for a row deleted since the read: the next read leaves that row out and the
     rest are written. At most LOOM_PG_ADMISSION_ROUNDS times past the first; then 503. For a
     batch that also leaves the rows only a person may change, `protection_gate.rejudged`."""
     for _ in range(1 + settings.pg_admission_rounds):
@@ -247,6 +248,8 @@ async def write_versions_by_ids(
     strict: bool = False,
     exact: bool = False,
     guard_sha256: Mapping[str, str] | None = None,
+    guard_versions: Mapping[str, int] | None = None,
+    guard_row: MemoryRow | None = None,
     whole: bool = False,
     carry: tuple[str, ...] = (),
 ) -> int:
@@ -260,7 +263,10 @@ async def write_versions_by_ids(
     before the call, or it buries a write that lands while the rows are judged. `strong`
     reads read-your-writes, the status mirror's vector rows included.
     `guard_sha256` keeps additional heads at their reviewed hashes through the write
-    fence, without changing those rows.
+    fence, without changing those rows. Use `guard_versions` when the decision
+    also depends on dates, labels or status not covered by the hash. A caller
+    that already has the exact row to guard, even under another storage
+    namespace in the same org, can pass it as `guard_row`.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
     Lifecycle in memory-architecture.md). `judged`: the rows land a verdict reached
     after the write (the conflict resolver's) on the write it judged
@@ -277,7 +283,8 @@ async def write_versions_by_ids(
         return 0
     ch = ch or _default_client()
     ids = [mid for mid in map(str, memory_ids) if mid]
-    all_ids = list(dict.fromkeys([*ids, *(guard_sha256 or {})]))
+    guards = dict.fromkeys([*(guard_sha256 or {}), *(guard_versions or {})])
+    all_ids = list(dict.fromkeys([*ids, *guards]))
     read = await heads_by_ids_for_write(org, namespace, all_ids, ch=ch, strong=strong)
     # Collapse alternate spellings for writes, retaining missing ids for whole writes.
     by_id: dict[str, MemoryRow | None] = {}
@@ -286,9 +293,21 @@ async def write_versions_by_ids(
         by_id.setdefault(str(head.memory_id) if head else mid, head)
     found = list(by_id.values())
     guard_heads: dict[IdentityKey, MemoryRow] = {}
-    for memory_id, expected in (guard_sha256 or {}).items():
+    for memory_id in guards:
         head = read.get(str(memory_id))
-        if head is None or str(head.content_sha256 or "") != expected:
+        if head is None:
+            return 0
+        if (
+            guard_versions
+            and memory_id in guard_versions
+            and head.version != guard_versions[memory_id]
+        ):
+            return 0
+        if (
+            guard_sha256
+            and memory_id in guard_sha256
+            and str(head.content_sha256 or "") != guard_sha256[memory_id]
+        ):
             return 0
         guard_heads[identity_key(head)] = head
     if skip is not None and skip_on is not None:
@@ -307,6 +326,15 @@ async def write_versions_by_ids(
 
     if not rows or (whole and len(rows) < len(found)):
         return 0
+    if guard_row is not None:
+        key = identity_key(guard_row)
+        if (
+            guard_row.org != org
+            or key in guard_heads
+            or any(identity_key(r) == key for r in sources)
+        ):
+            raise ValueError("a guarded row must be a separate head in the same org")
+        guard_heads[key] = guard_row
     await insert_versions_over_heads(rows, sources, ch=ch, exact=exact, guard_heads=guard_heads)
     confirmed = rows
     if on_written is not None:
@@ -503,6 +531,41 @@ async def finish_followups[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
             note_budget_shape(shape)
 
 
+async def _live_source_guards(
+    rows: list[dict[str, Any]],
+    read: Sequence[MemoryRow | None],
+    sources: Sequence[tuple[str, int]],
+    matches: Callable[[MemoryRow], bool],
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
+    ch: _CHClient | None,
+) -> dict[IdentityKey, MemoryRow | None]:
+    """Fence the summary's source heads on ClickHouse as Admission does on Postgres.
+
+    A change since the model read a member refuses the summary. Once we
+    locate the exact heads, checked_write holds them through the insert.
+    """
+    org, namespace = rows[0]["org"], rows[0]["namespace"]
+    expected = {identity_key(r): h for r, h in zip(rows, read, strict=True)}
+    guards = dict(guard_heads or {})
+    expected.update(guards)
+    wanted = dict(sources)
+    for name in key_names(namespace):
+        found = await heads_by_ids_for_write(org, name, list(wanted), ch=ch, strong=True)
+        for mid, head in found.items():
+            key = identity_key(head)
+            if (
+                head.version != wanted.pop(mid)
+                or not matches(head)
+                or (key in expected and memory_head_state(expected[key]) != memory_head_state(head))
+            ):
+                raise pg_memory.AdmissionContendedError("a source changed while it was read")
+            if key not in expected:
+                guards[key] = head
+        if not wanted:
+            return guards
+    raise pg_memory.AdmissionContendedError("a source is no longer live")
+
+
 async def _insert_clickhouse_copies(
     rows: list[dict[str, Any]],
     read: Sequence[MemoryRow | None],
@@ -567,7 +630,7 @@ async def insert_versions_over_heads(
     documented: Sequence[bool] | None = None,
     documents: Sequence[Mapping[str, Any]] = (),
     sources: Sequence[tuple[str, int]] = (),
-    live_sources: bool = False,
+    live_source_matches: Callable[[MemoryRow], bool] | None = None,
     policy: Mapping[tuple[str, str], int] | None = None,
     on_commit: Callable[[], None] | None = None,
     exact: bool = False,
@@ -580,7 +643,8 @@ async def insert_versions_over_heads(
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
     the head is overtaken by it. Under Postgres only over that very version, else 503
     (`heads_unchanged`): a copy never overwrites a write, a relabel or a
-    redaction it did not see; a key with no head read (None) is held to having no live
+    redaction it did not see, and a live copy of a head deleted since it was read is
+    `SourceDeletedError`; a key with no head read (None) is held to having no live
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
@@ -598,10 +662,12 @@ async def insert_versions_over_heads(
     holds at their row's version are settled, and the lanes send a stub of one it did
     not. `documents`, under Postgres: every documented row's search document, whose
     vectors the commit stages for the lanes, which send it after the rows; no settle read
-    runs. `sources`: the revisions the rows copy (`Admission.sources`), with
-    `live_sources` each still its key's live head. `on_commit` is called once the rows
-    are in, before holder cleanup or publication can fail. A commit whose publication is
-    pending is done. `caused`, under Postgres: the jobs the rows cause, enqueued in their
+    runs. `sources`: the revisions the rows copy (`Admission.sources`). With
+    `live_source_matches` each must still match its live head even if versions tie.
+    Postgres checks the predicate at commit. ClickHouse checks it before
+    fencing the exact heads. `on_commit` is called once
+    the rows are in, before holder cleanup or publication can fail. A commit whose
+    publication is pending is done. `caused`, under Postgres: jobs enqueued in the rows'
     commit, so both land or neither does. `reinstates`: the rows bring back older versions
     whole (`namespace.rollback`), so a hypothesis row among them holds the status tags of
     its old version even over a live head.
@@ -612,6 +678,10 @@ async def insert_versions_over_heads(
     if not pg.enabled() or not rows:
         if caused:
             raise ValueError("only a Postgres commit enqueues the jobs it causes")
+        if live_source_matches is not None and sources and rows:
+            guard_heads = await _live_source_guards(
+                rows, read, sources, live_source_matches, guard_heads, ch
+            )
         return await _insert_clickhouse_copies(
             rows,
             read,
@@ -632,7 +702,12 @@ async def insert_versions_over_heads(
         recheck=pg_memory.heads_unchanged(heads),
         head_keys=tuple(heads),
         sources=sources,
-        live_sources=live_sources,
+        live_source_matches=live_source_matches,
+        copies={
+            identity_key(r): e
+            for r, e in zip(rows, read, strict=True)
+            if e is not None and r.get("tombstoned_at") is None
+        },
     )
     plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
     owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
@@ -809,6 +884,7 @@ async def supersede_duplicates(
     on_written: Callable[[list[dict[str, Any]]], None] | None = None,
     on_unconfirmed: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
     judged: bool = False,
+    guard_versions: Mapping[str, int] | None = None,
 ) -> int:
     """Mark near-duplicate memories status='superseded' in BOTH loom.memory
     and loom.memory_embeddings via version re-emit (never an in-place ALTER,
@@ -829,7 +905,8 @@ async def supersede_duplicates(
     re-read confirmed, `on_unconfirmed` those it could not tell about
     (`write_versions_by_ids`). `judged` (a verdict reached after the write): each
     row is superseded at its read version + 1, so a write drawn after that read stays
-    newer. Returns how many were written; with `on_written`, how many were confirmed."""
+    newer. `guard_versions` holds the winning row at the version the resolver judged.
+    Returns how many were written; with `on_written`, how many were confirmed."""
     if not victims:
         return 0
     ch = ch or _default_client()
@@ -854,6 +931,7 @@ async def supersede_duplicates(
         on_written=on_written,
         on_unconfirmed=on_unconfirmed,
         judged=judged,
+        guard_versions=guard_versions,
     )
 
 
@@ -1120,10 +1198,14 @@ async def downgrade_consolidated_dependents(
     A source survives while any version of it is live under either name, whoever
     deletes: what a delete removes never depends on what its caller reads. `served`, a
     request's label condition of one stored row (`label_scope.admits`), picks the
-    summaries counted: those it keeps. With `leave_served` those are left as they are,
-    for a delete that answered as for a missing key and so may change no row its caller
-    reads. Returns (tombstoned, downgraded), the rows written (with `served`, those it
-    keeps). Best effort; the caller never fails on it."""
+    summaries counted: those it keeps. With `leave_served` those are left as they are, so
+    removing versions its caller is not served changes no row the caller reads: for a
+    delete that answered as for a missing key, for a delete of the caller's own kept row,
+    which answers `tombstoned: true`, that took such versions first while a version of the
+    key stays live, and for a delete that took such versions first and whose removal of
+    the kept row then raised, whatever stays live.
+    Returns (tombstoned, downgraded), the rows written (with `served`, those it keeps).
+    Best effort; the caller never fails on it."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
@@ -1765,20 +1847,22 @@ async def tombstone_cascade_by_ids(
     if not written:
         return []
     # A kind's record goes with its writer's row, as on memory.delete; under Postgres the
-    # tombstone's publication retires it (`pg_publish.retire_kind_records`).
+    # tombstone's publication retires it (`pg_publish.retire_kind_records`). The record is
+    # the key's, written under its target whichever name the row is stored under.
     if pg.enabled():
         return tombstoned
+    target = target_of(namespace)
     for kind, keys in sorted(kinds.items()):
         try:
             await tombstone_kind_records(
-                org, namespace, sorted(keys), schema=KINDS[kind].schema, version=kind_version, ch=ch
+                org, target, sorted(keys), schema=KINDS[kind].schema, version=kind_version, ch=ch
             )
         except Exception as e:  # noqa: BLE001 — the row tombstones stand
             _log.warning(
                 "%s records not retired in %s/%s for %d key(s): %s",
                 kind,
                 org,
-                namespace,
+                target,
                 len(keys),
                 error_summary(e),
             )
@@ -1794,9 +1878,11 @@ async def tombstone_by_id(
     skip: Callable[[MemoryRow], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Tombstone `namespace`'s row of memory_id (UUID), cascading to the embeddings
-    tier (see tombstone_cascade_by_ids), and return what that returns; `skip(head)`
-    leaves the head, read current, as it is. A head that moves before the tombstone lands
-    is read and asked of `skip` again, `CONTENDED_TRIES` times in all, then 503.
+    tier (see tombstone_cascade_by_ids), and return what that returns; `namespace` is the
+    name the row is stored under, a labelled row's derived shadow. `skip(head)` leaves the
+    head, read current with no label condition, as it is. A head that moves before the
+    tombstone lands is read and asked of `skip` again, `CONTENDED_TRIES` times in all,
+    then 503.
 
     Used by `memory.dedup_resolve` when the decision is to kill one
     side of the duplicate pair, keyed on the surrogate UUID rather

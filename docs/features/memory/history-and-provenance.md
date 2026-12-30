@@ -45,9 +45,10 @@ A memory nobody decided (`stage=undecided`, see
 rules' reasons. It changes no step: the label a printed line carries says the memory is
 no rule, and the reader asks the user before acting on it. A decision mined from a source that
 no person confirmed adds `discussion_unconfirmed` after it, a decision whose owner or decision
-maker no person confirmed `people_unconfirmed`, where the read reads the decision's record, and
-a decision with a check flag nobody reviewed `check_flags_open`; a decision whose document was
-removed while a person kept it reads `source_removed` instead of a source recheck
+maker no person confirmed `people_unconfirmed`, which a `memory.get` or `memory.get_by_id`
+lists only when it serves the people fields or a field of the review, and a decision with a
+check flag nobody reviewed `check_flags_open`; a decision whose document was removed while a
+person kept it reads `source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
@@ -536,6 +537,33 @@ its `value` (the keys of an object too), `tags`, `redaction_reason`, `rejection_
 and `lock_reason` as well. The dashboard's comparison of two versions names the source
 of such a version `imported`.
 
+A `memory.pin` that restates the live value keeps each of the row's `source_trace`,
+`source_class` and `source_resource_id` its request does not change: a pin of the same
+text says nothing about where the text came from. A trace a request may carry, or a
+resource id, sent back as the row holds it is kept, not named, so a caller that reads a
+row and pins it with both keeps what one that sends neither keeps. The trace kept may be
+one only the server writes, and the class kept is the stored one, so a row that stores
+none keeps none and reads `imported`. A class sent back as a read names it is kept, not
+named, too: `imported` for a row that stores none, and for a decision's row the class a
+read names with the people of its record, which can be another than the one it stores
+([provenance](../provenance.md#copied-text-reaching-a-model)). A pin that names
+`imported` for a decision's row that stores `external` keeps `external`, with no read of
+the record: a read names `imported` there when the record stores it, and stored it would
+return an unattested `external` row to `memory.ask` answers. A caller that means
+`imported` says so with a `memory.set`, or with a pin that names another trace. A pin
+that cannot read the record stores any other class it sends. Another trace, another
+resource id and another class the request names are the caller's, decided as on any
+write. A request that names another trace and no class stores the class that trace gives
+any write, not the stored one, so no version holds a trace beside the class of another
+version. The pin keeps the row's grade and evidence, such as a `cited` row's references,
+when it names no other trace and no other resource id; a pin that names one sets them as
+any write does. The pin restates the live value when it sends the value as it was
+written or as a read serves it: a read can serve an object without its null members and
+empty objects, and a whole float as an integer. For the rest of the write a value sent
+as a read serves it is a changed value: a `read_only` lock refuses it, the reinforcement
+count restarts, and the tags and `evidence_class` are the request's. A pin of another
+value and a `memory.set` store what their request says.
+
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
 `memory.update` or `memory.update_by_id`, whether or not the text changes. A fact that
@@ -560,7 +588,12 @@ is the writer of the version it removed, not who removed it.
   turns is in the caller's [session reach](../../architecture/security.md#session-reach),
   and when the namespace directory or the thread could not be read, which `degraded` names
   as `thread_unread`);
-- the authored links (`memory.link`) touching the row;
+- the newest 50 authored links (`memory.link`) touching the key, both ways, leaving out a
+  link whose other end is a key the caller is not served, as `memory.backlinks` does. A
+  token narrowed to one user or one session is listed only the links whose other end holds
+  a live row of its own that it may read, whatever the row's status, or is a session digest
+  it is served. When the links cannot all be judged, none are listed and `degraded` names
+  `links_unread`;
 - for a key a copy wrote (`memory.copy_to`, `memory.cross_promote`, a copy rule's run),
   `copied_from_namespace` and `copied_from_memory_id`, the lineage the copy stores, and
   `copied_from_key`, the source's key while it is live there. Later writes to the key keep
@@ -606,12 +639,15 @@ A row that an accepted [correction plan](../../architecture/corrections.md#the-p
 published carries the trace `correction:<correction_id>:<item>`, the reviewer as
 `actor`, the class `derived`, the first cited document as `source_resource_id`, and the
 grade `cited` with the references to the cited revisions. A `memory.update` that keeps
-the text keeps the trace; a `memory.set` or `memory.pin` of the row, a revision that
-holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
-starts with `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`,
-`correction:`, `memory.set_aside:` or `live.proven:` (a
-[proven query](../live-queries.md#proven-queries)'s): a caller's write that carries one is
-refused with 422.
+the text and a `memory.pin` that restates it and names no trace and no other class keep
+the trace and the class. Such a pin keeps the document, the grade and the references too,
+unless it names another document; an update that sends the text drops those three. A
+`memory.set` of the row, a pin that names a trace, a revision that holds another text, a
+copy of the row and a restored row drop the trace. The server alone writes a
+`source_trace` that starts with `memory.delete_version:`, `memory.withdraw_version:`,
+`copy_rule:`, `correction:`, `amend:`, `decision_cascade:`, `memory.set_aside:` or
+`live.proven:` (a [proven query](../live-queries.md#proven-queries)'s): a caller's write
+that carries one is refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
@@ -927,7 +963,12 @@ nothing.
   `reviewed`, and `""` clears it. `category` and `scenario` must stay as they are (422
   `key_change`: a new key is a new decision, recorded with `decision.record`); a
   correction that changes nothing answers 422 `no_change`; `fields` with another action
-  answers 422 `fields`.
+  answers 422 `fields`. With `dry_run: true` the correction is checked and not made: it
+  takes no review lease, runs the review's checks, whether its text may be stored
+  ([labels](../../architecture/labels.md#decisions-and-user-corrections)) and what it
+  changes, and answers the decision as it stands with `dry_run: true`, storing and
+  recording nothing. The blacklist and the new version's other checks run on the save
+  alone. `dry_run` with another action answers 422 `dry_run`.
 - `action=accept` with `proposed_revision_id` makes the decision's pending proposed
   revision its current version, said when its statement was, and records a `correct` that
   confirms it; `action=decline` with `proposed_revision_id` drops the revision and writes
@@ -994,19 +1035,20 @@ or `roles_unread` in `degraded`. The actions are decided on the source that spea
 decision, so a failed read of a later document its quote names offers none and names
 `decision_trust: item_facts_unread`.
 
-A review runs under the decision's review lease and decides on the head it reads there:
-two reviews of one decision are ordered, and a review whose decision changed while it
-waited answers 409. A correction whose decision was deleted, before or during its write,
-answers the 404 of a decision that is not there (`no decision with that id`); one whose
-writer has no live record with the decision still there answers 404 `the decision has no
-live record to correct; read it again`; one whose decision changed otherwise answers the
-same 409. Both 404s carry the `memory_id`. A repeat writes no record and finishes any
-write an earlier attempt left undone. A mark always beats a later write by the decision
-extractor; any other write after a review's record (a person's edit, another path's
-reject) wins over it. The audit row (`decision.review`) names the decision, the action,
-the record, whether the caller took part, and for a withdraw whether it reopened the
-decision as an admin, and for an accept or a decline the `proposed_revision_id`; never the
-reason, the note, a field's text or the decision's hashes, which the review's record
+Every review but a correction's dry run runs under the decision's review lease and
+decides on the head it reads there: two reviews of one decision are ordered, and a review
+whose decision changed while it waited answers 409. A correction whose decision was
+deleted, before or during its write, answers the 404 of a decision that is not there
+(`no decision with that id`); one whose writer has no live record with the decision still
+there answers 404 `the decision has no live record to correct; read it again`; one whose
+decision changed otherwise answers the same 409. Both 404s carry the `memory_id`. A
+repeat writes no record and finishes any write an earlier attempt left undone. A mark
+always beats a later write by the decision extractor; any other write after a review's
+record (a person's edit, another path's reject) wins over it. The audit row
+(`decision.review`) names the decision, the action, the record, whether the caller took
+part, and for a withdraw whether it reopened the decision as an admin, for an accept or a
+decline the `proposed_revision_id`, and for a correction's dry run `dry_run: true`; never
+the reason, the note, a field's text or the decision's hashes, which the review's record
 keeps.
 
 | Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                                                                                                              |
@@ -1082,7 +1124,9 @@ namespace got another text, was superseded or was set aside, after the memory wa
 written or confirmed. A memory with a `repo:` tag is marked by the decisions of its own
 repositories and by those with no such tag. An undecided memory, one about a stated time,
 and the types `episodic` and `experiment` are not marked, and a memory linked to the decision
-has its upstream note instead.
+has its upstream note instead. A memory stored in the namespace's derived shadow (a labelled
+memory, or a person's kept version) is marked by the namespace's decisions as any memory is,
+a kept version and the shared one at its key each by its own text.
 
 **Which names.** Products, packages, services, commands, flags, variables and paths that the
 old text used and the new one does not keep in force. The new text must say that the name is
@@ -1118,6 +1162,9 @@ Not found:
 - "gone" said in another language than English;
 - a memory imported after the replacement: it counts as written at its import;
 - a decision that was moved to another key, or deleted with nothing in its place;
+- a decision stored in the namespace's derived shadow: a labelled decision (one written
+  from reads of other namespaces) or a person's kept version. The list is kept for every
+  reader of the namespace, so it holds none;
 - a replaced decision past the newest 4,000 of a namespace, or past the newest 2,000 that
   dropped a name (`loom.memory.names_replaced.cut`, in
   [telemetry](../observability/telemetry.md#retrieval-quality));
@@ -1197,9 +1244,15 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   first. A scrubbed live profile is left out of renders, packs and profile search until the
   worker rebuilds it.
 - Both lock modes refuse it, on the memory's own key and on any profile key it reaches.
-- It deletes cached `memory.ask` and `code.ask` answers and precedents that quoted the key
-  or a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). For a profile key
-  it reaches, the deletion is org-wide: every user's profile has the same key, so it clears
+- It deletes cached `memory.ask` and `code.ask` answers and precedents that list the key or
+  a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). As the
+  [response cache](../../architecture/llm-architecture.md#response-cache) gives them, a
+  cached `memory.ask` answer lists the keys of the rows of its ask's window and of the
+  ranked rows the window leaves out: a memory's key is listed also when those rows hold
+  only a chunk of its long value, its current-state observation, a session digest that
+  compressed it, or a session passage whose extraction served that memory first. A
+  precedent lists the key when its window held the memory's row. For a profile key it
+  reaches, the deletion is org-wide: every user's profile has the same key, so it clears
   every cached answer and precedent in the org whose window held that key, in every
   namespace.
 - The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.
@@ -1340,6 +1393,15 @@ fresh namespace (the caller, or a delegated token's creator, becomes admin; refu
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
 
+A restore is audited under its target by two `namespace.restore` rows. The op's own row
+keeps the snapshot's id and counts and names no namespace but the target. The row the
+restore writes for what it stored names where the snapshot was taken, in `source_org` and
+`source_namespace`, as the payload says it: `audit.list`, `erasure.export` and a snapshot's
+audit tail answer `source_namespace` only to a caller who reads that namespace, and a
+snapshot of another org blank, with `source_org`, to every caller ([reading the
+trail](../observability/audit.md#reading-the-trail)). A namespace the restore creates is
+described as `Restored from a snapshot`.
+
 Under the [Postgres authority](../../architecture/storage-authority.md) a restored JSON
 memory hashes as the text it serves. The restore keeps the hash and the attestation stored
 with each row, and a row verified on ClickHouse carries the hash of the object as ClickHouse
@@ -1417,10 +1479,13 @@ with its entries and its `items` (the mirror and source URI of each document):
 | `true`             | every one the caller's access check admits, except those of another writer that carry a document of a collection whose `bulk_per_item` limit refuses the caller ([per-item limits](../namespaces-and-sharing.md#per-item-limits-of-a-collection)) |
 
 `memories` holds every other memory the caller reads. The answer's `applied` entry counts
-the per-item memories the caller could read that the payload leaves out, and
-`kept_left_out` counts the memories kept for a person that it does not hold, the caller's
-own included when they are left out. Those memories stay in the namespace, and no restore
-of the payload brings them back. The audit tail leaves out the documents a write cited.
+what the payload leaves out of the per-item memories the caller could read by the
+documents they carry, each document once however many memories carry it, and a memory
+kept for a person that carries none as one; under a `bulk_per_item` limit it counts the
+documents the limit refuses. `kept_left_out` counts the memories kept for a person that it
+does not hold, the caller's own included when they are left out. Those memories stay in
+the namespace, and no restore of the payload brings them back. The audit tail leaves out
+the documents a write cited.
 
 Where the deployment has a sealing root (`LOOM_SEALING_SECRET` or `LOOM_SEALING_KMS_KEY`),
 each row carries a `seal`, a keyed hash of the row as the snapshot served it, with the
@@ -1758,6 +1823,23 @@ operation.
   ([reference](../../reference/operations/governance.md#governancelabelled_list)): in the
   dashboard, Review queue → Labelled outputs; `loom call governance.labelled_list`. Not
   served over MCP: the titles it lists go to a person.
+- `memory.delete_unreadable`
+  ([reference](../../reference/operations/memory.md#memorydelete_unreadable)): the
+  `settle:` command `loom worklist --kind label_item_gone` prints under each memory that
+  reads for nobody, as an item of its label left Loom, and `--kind kept_person_inactive`
+  under each memory kept for a person who left; `loom call memory.delete_unreadable`. Not
+  in the dashboard, which cannot open such a memory, and not served over MCP: deleting it
+  is a person's decision ([labels](../../architecture/labels.md#when-items-leave)).
+- `memory.publish_decline`
+  ([reference](../../reference/operations/memory.md#memorypublish_decline)): in the
+  dashboard, Review queue → Labelled outputs → Requests, Decline;
+  `loom call memory.publish_decline`. Not served over MCP: declining is a person's
+  decision.
+- `memory.publish_request`
+  ([reference](../../reference/operations/memory.md#memorypublish_request)): in the
+  dashboard, the memory drawer → Request publication…, which shows who could publish the
+  memory first; `loom call memory.publish_request`. Not served over MCP: who is asked is a
+  person's decision.
 
 ## Limits
 

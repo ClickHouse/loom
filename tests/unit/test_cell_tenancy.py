@@ -37,6 +37,12 @@ def _auth(org: str, *roles: Role) -> AuthInfo:
     )
 
 
+def _org_wide(org: str) -> AuthInfo:
+    """A token of `org` that acts in an org: for `*`, a platform admin's. A `*` claim names
+    no org's namespaces, so a plain `*` token acts in none (`authz.may_act_in_org`)."""
+    return _auth(org, Role.PLATFORM_ADMIN) if org == "*" else _auth(org)
+
+
 class _PG:
     """The cell's Postgres as the check sees it: which orgs it holds, and its mode."""
 
@@ -359,8 +365,19 @@ def test_admit_org_refuses_a_foreign_org_before_the_tenancy_check(
 
     monkeypatch.setattr(tenancy, "ensure_held", _held)
     with pytest.raises(HTTPException):
-        asyncio.run(admit_org(_auth("acme", Role.ORG_ADMIN), "other", "mint a token for"))
-    asyncio.run(admit_org(_auth("acme", Role.ORG_ADMIN), "acme", "mint a token for"))
+        asyncio.run(
+            admit_org(_auth("acme", Role.ORG_ADMIN), "other", "mint a token for", platform=False)
+        )
+    # platform_admin crosses orgs on a platform route alone.
+    with pytest.raises(HTTPException):
+        asyncio.run(
+            admit_org(
+                _auth("acme", Role.PLATFORM_ADMIN), "other", "mint a token for", platform=False
+            )
+        )
+    asyncio.run(
+        admit_org(_auth("acme", Role.ORG_ADMIN), "acme", "mint a token for", platform=False)
+    )
     assert checked == ["acme"]
 
 
@@ -391,7 +408,7 @@ def test_admit_org_refuses_a_subject_the_gate_refuses_before_the_cells_check(
     monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
     admin = _auth("ops", Role.PLATFORM_ADMIN)
     with pytest.raises(HTTPException) as refused:
-        asyncio.run(admit_org(admin, org, "mint a token for"))
+        asyncio.run(admit_org(admin, org, "set a quota for", platform=True))
     assert refused.value.status_code == 403
     assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
     assert "us-1" not in str(refused.value.detail)
@@ -414,7 +431,7 @@ def test_admit_org_checks_a_body_org_the_cell_does_not_check(
 
     monkeypatch.setattr(authz, "check_acted_for", _acted_for)
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
-    asyncio.run(admit_org(_auth("ops", Role.PLATFORM_ADMIN), org, "mint a token for"))
+    asyncio.run(admit_org(_auth("ops", Role.PLATFORM_ADMIN), org, "set a quota for", platform=True))
     assert seen == [acted_in]
     assert calls == [] and cell_pg.writes == []
 
@@ -496,6 +513,59 @@ def test_an_in_flight_cap_for_another_cells_org_is_refused_and_not_stored(
     assert tenant_slots._inflight_overrides == {"held": 3}
 
 
+@pytest.mark.parametrize(
+    ("route", "model", "body", "kept_in"),
+    [
+        (
+            "admin_content_embedding_set",
+            "ContentEmbeddingSetInput",
+            {"daily_tokens": 3},
+            "server.core.embed_controls._controls",
+        ),
+        (
+            "admin_tenant_quota_set",
+            "TenantQuotaSetInput",
+            {"unit": "code_repos", "limit": 3},
+            "server.core.org_quota._limits",
+        ),
+    ],
+    ids=["content_embedding.set", "tenant_quota.set"],
+)
+def test_an_orgs_override_for_another_cells_org_is_refused_and_neither_read_nor_stored(
+    cell_pg: _PG,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    model: str,
+    body: dict[str, Any],
+    kept_in: str,
+) -> None:
+    """A cell sets an org's embedding controls, or its quota, only for an org it holds: for
+    another cell's org no stored override is read, nothing is written and no process
+    changes."""
+    from server.auth import authz
+    from server.core import runtime_overrides
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    load, put, clear = AsyncMock(return_value={}), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(runtime_overrides, "load", load)
+    monkeypatch.setattr(runtime_overrides, "put", put)
+    monkeypatch.setattr(runtime_overrides, "clear", clear)
+    # What the answering process keeps of each org's override.
+    in_process: dict[Any, Any] = {}
+    monkeypatch.setattr(kept_in, in_process)
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    handler, input_model = getattr(admin_routes, route), getattr(admin_routes, model)
+    assert asyncio.run(handler(input_model(org="held", **body), admin)).ok
+    kept = dict(in_process)
+    assert (load.await_count, put.await_count, len(kept)) == (1, 1, 1)
+    with pytest.raises(errors.WrongCellError):
+        asyncio.run(handler(input_model(org="placed-elsewhere", **body), admin))
+    assert (load.await_count, put.await_count, clear.await_count) == (1, 1, 0)
+    assert in_process == kept
+
+
 @pytest.mark.parametrize("first", [False, True])
 def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unheld_org(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, first: bool
@@ -529,7 +599,8 @@ def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unhe
 
 
 # Each platform-admin route that acts in, or reads, the org its body names: its module,
-# input model and body.
+# input model and body. The census refuses a "named" route behind `require_admin` whose
+# body model has an `org` field and no key here.
 _ACCOUNTS = "server.identity.app.admin_account_routes"
 _INSIGHTS = "server.insights.app.admin_routes"
 _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
@@ -547,6 +618,7 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
     "sso_password_link": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
     "bots_create": (_ACCOUNTS, "BotInput", {"name": "b", "org": "beta", "namespace_roles": []}),
     "bots_list": (_ACCOUNTS, "BotsListInput", {"org": "beta"}),
+    "model_calls_set": (_ACCOUNTS, "ModelCallsLockInput", {"org": "beta", "enabled": False}),
     "revoke_subject": (
         _ACCOUNTS,
         "RevokeSubjectInput",
@@ -567,6 +639,8 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         "TenantInflightSetInput",
         {"org": "beta", "per_process": 10},
     ),
+    "admin_content_embedding_set": (_INSIGHTS, "ContentEmbeddingSetInput", {"org": "beta"}),
+    "admin_vector_search_report": (_INSIGHTS, "VectorSearchReportInput", {"org": "beta"}),
 }
 
 
@@ -940,6 +1014,9 @@ _EVERY_ORG_LISTINGS = {
     "bots_list": "test_the_bot_listing_keeps_to_the_orgs_that_admit_the_caller",
     "revocations": "test_the_revocations_leave_out_the_rows_that_name_a_refusing_org",
     "admin_tenant_quota_list": "test_the_quota_listing_leaves_out_an_org_that_refuses_the_caller",
+    "admin_vector_search_report": (
+        "test_the_vector_search_report_keeps_to_the_orgs_that_admit_the_caller"
+    ),
 }
 
 
@@ -1309,7 +1386,8 @@ def test_an_allowed_task_watch_on_a_cell_reaches_its_stream(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A platform admin's watch of its posted tasks in an org this cell holds passes both
-    checks and is keyed in that org."""
+    checks and is keyed in that org under the operator's spelling there, never the
+    member's who shares its name."""
     from server.auth.context import set_current_auth
     from server.tasks.app import wakeups as task_wakeups
     from server.tasks.app import watch_routes
@@ -1320,7 +1398,12 @@ def test_an_allowed_task_watch_on_a_cell_reaches_its_stream(
         set_current_auth(token)
         return await watch_routes._resolve_key("held", "", True, "", token)
 
-    assert asyncio.run(_watch_posted()) == (task_wakeups.poster_key("held", "alice"), None, "alice")
+    operator = "platform:alice"
+    assert asyncio.run(_watch_posted()) == (
+        task_wakeups.poster_key("held", operator),
+        None,
+        operator,
+    )
 
 
 def test_a_task_watch_of_another_orgs_token_says_so() -> None:
@@ -1457,6 +1540,8 @@ ROUTES: dict[str, str] = {
     "/v1/admin/cell.blacklist_global_list POST": "the cell's exact global policy rows",
     "/v1/admin/claim_release POST": "named",
     "/v1/admin/consumers POST": "named",
+    "/v1/admin/content_embedding.set POST": "named",
+    "/v1/admin/credentials.list POST": "every org: each org's entries its view holds",
     "/v1/admin/events.tail POST": "named",
     "/v1/admin/fleet.cost POST": "every org",
     "/v1/admin/models GET": "the cell's model configuration",
@@ -1465,6 +1550,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/models/retry POST": "the cell's model configuration",
     "/v1/admin/models/discard POST": "the cell's model configuration",
     "/v1/admin/models/validate POST": "the cell's model configuration",
+    "/v1/admin/model_calls.set POST": "named",
     "/v1/admin/namespace.adopt POST": "named",
     "/v1/admin/requests.alerts POST": "named",
     "/v1/admin/prompts.evaluate POST": "evaluates prompts: no org's data",
@@ -1481,6 +1567,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/tenant_quota.list POST": "every org",
     "/v1/admin/tenant_quota.set POST": "named",
     "/v1/admin/tenant_inflight.set POST": "named",
+    "/v1/admin/vector_search.report POST": "named",
     "/v1/admin/sso.adopt POST": "named",
     "/v1/admin/sso.link POST": "named",
     "/v1/admin/sso.password_link POST": "named",
@@ -1598,6 +1685,7 @@ _ORG_OPTIONAL = {
     "/v1/admin/sso.adopt POST": _ACTION_ON_EACH_ORG,
     "/v1/admin/sso.password_link POST": _ACTION_ON_EACH_ORG,
     "/v1/admin/sso.unlink POST": _ACTION_ON_EACH_ORG,
+    "/v1/admin/vector_search.report POST": "every org",
     "/v1/auth/agent-signup POST": _SIGN_UP,
     "/v1/auth/self-signup POST": _SIGN_UP,
 }
@@ -1678,21 +1766,39 @@ def _checks(endpoint: Any, checks: set[str]) -> bool:
     return False
 
 
-def _org_optional(endpoint: Any) -> bool:
-    """Whether a route's body model has an `org` field the body may leave out."""
+def _org_fields(endpoint: Any) -> list[Any]:
+    """The `org` field of each body model a route's handler takes."""
     import typing
 
     from pydantic import BaseModel
 
     hints = typing.get_type_hints(endpoint)
     hints.pop("return", None)
-    return any(
-        isinstance(model, type)
-        and issubclass(model, BaseModel)
-        and "org" in model.model_fields
-        and not model.model_fields["org"].is_required()
+    return [
+        model.model_fields["org"]
         for model in hints.values()
-    )
+        if isinstance(model, type) and issubclass(model, BaseModel) and "org" in model.model_fields
+    ]
+
+
+def _org_optional(endpoint: Any) -> bool:
+    """Whether a route's body model has an `org` field the body may leave out."""
+    return any(not field.is_required() for field in _org_fields(endpoint))
+
+
+def _behind(routes: list[Any], gate: Any) -> set[Any]:
+    """The handlers of the routes that run `gate` before the handler: a dependency of the
+    route's router, of the route or of a parameter of the handler."""
+    from fastapi.routing import APIRoute
+
+    from tests.unit.served_routes import flattened
+
+    return {
+        route.endpoint
+        for route in flattened(routes)
+        if isinstance(route, APIRoute)
+        and any(dependency.call is gate for dependency in route.dependant.dependencies)
+    }
 
 
 def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
@@ -1748,6 +1854,22 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     assert optional == set(_ORG_OPTIONAL), (
         f"list in _ORG_OPTIONAL exactly the named routes whose body may leave the org out: "
         f"{sorted(optional ^ set(_ORG_OPTIONAL))}"
+    )
+    from server.insights.app.admin_routes import require_admin
+
+    # The cases that drive a platform admin's route by the org its body names read
+    # _ADMIN_ROUTE_BODIES.
+    platform_admin = _behind(app.routes, require_admin)
+    by_body_org = {
+        endpoints[key].__name__
+        for key in named
+        if endpoints[key] in platform_admin and _org_fields(endpoints[key])
+    }
+    assert by_body_org, "the census finds no route behind `require_admin` with an `org` field"
+    untabled = sorted(by_body_org - set(_ADMIN_ROUTE_BODIES))
+    assert not untabled, (
+        f"these platform-admin routes act in, or read, the org their body names: give each "
+        f"its module, input model and body in _ADMIN_ROUTE_BODIES: {untabled}"
     )
     every = sorted(
         [key for key, how in ROUTES.items() if how == "every org"]
@@ -1961,7 +2083,18 @@ _DISCOVERY = (
     "a flag, not an org: whether search and listing show the source's copies to every "
     "reader their access lists admit; turning it on needs a namespace admin"
 )
-# Every op input field other than `org` that names an org, and how it is checked.
+_FORGE = (
+    "a kind of code host, not an org (the name only holds the letters): where the "
+    "repository's merged pull requests are read from, `forgejo`, `git` or '' for what the "
+    "remote's host says; `code.repo.add_branch` and `code.repo.update` also take null, "
+    "which keeps the stored value"
+)
+_ORG_READABLE = (
+    "a flag, not an org: whether every member of the entry's own org reads the index; an "
+    "org admin's to turn on, and on `code.repo.update` to name "
+    "(repo_admin._require_reach_admin)"
+)
+# Every op input field other than `org` whose name holds `org`, and how it is checked.
 ORG_FIELDS = {
     "memory.copy_to.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
@@ -1977,6 +2110,12 @@ ORG_FIELDS = {
     "knowledge.source.update.discover_org_wide": _DISCOVERY,
     "knowledge.source.worker_assign.discover_org_wide": _DISCOVERY,
     "knowledge.source.worker_assign_preview.discover_org_wide": _DISCOVERY,
+    "code.repo.add.forge": _FORGE,
+    "code.repo.add_branch.forge": _FORGE,
+    "code.repo.update.forge": _FORGE,
+    "code.repo.add.org_readable": _ORG_READABLE,
+    "code.repo.add_branch.org_readable": _ORG_READABLE,
+    "code.repo.update.org_readable": _ORG_READABLE,
 }
 
 
@@ -2184,7 +2323,7 @@ def test_the_held_orgs_are_the_rows_of_the_tenancy_table(
     assert asyncio.run(tenancy.held_orgs()) == ["held"]
     cell_pg.held.add("recorded-since")
     assert asyncio.run(tenancy.held_orgs()) == ["held", "recorded-since"]
-    assert statements == [("SELECT org FROM loom.tenancy", ())] * 2
+    assert statements == [(tenancy._HELD, ())] * 2
     failing = True
     with pytest.raises(RuntimeError):
         asyncio.run(tenancy.held_orgs())
@@ -2599,7 +2738,7 @@ async def test_an_org_wide_token_on_the_callers_own_routes_is_checked_in_its_fal
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(settings, "self_signup_org", "signups")
-    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _auth("*"))
+    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _org_wide("*"))
     checked: list[str] = []
 
     async def _held(org: Any, auth: Any) -> None:
@@ -2617,6 +2756,32 @@ async def test_an_org_wide_token_on_the_callers_own_routes_is_checked_in_its_fal
     await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
     app.assert_not_awaited()
     assert checked == ["signups"]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_org_wide_token_acts_in_no_sign_up_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `*` writer's claim names no org's namespaces, so the caller's routes refuse it
+    before the sign-up org is checked."""
+    from server.transport import tenancy_gate
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(settings, "self_signup_org", "signups")
+    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _auth("*"))
+    held = AsyncMock()
+    monkeypatch.setattr(tenancy, "ensure_held", held)
+    app, send = AsyncMock(), AsyncMock()
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/v1/me/sharing-summary",
+        "headers": [(b"authorization", b"Bearer x")],
+    }
+    await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
+    app.assert_not_awaited()
+    held.assert_not_awaited()
+    assert send.await_args_list[0].args[0]["status"] == 401
 
 
 def test_the_mcp_pre_checks_refusal_row_names_no_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2725,7 +2890,7 @@ def _person(org: str) -> AuthInfo:
     """A token whose subject is an email, which the SCIM deactivation read checks."""
     from dataclasses import replace
 
-    return replace(_auth(org), subject="alice@example.com")
+    return replace(_org_wide(org), subject="alice@example.com")
 
 
 def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
@@ -2738,12 +2903,12 @@ def test_the_mcp_pre_check_checks_an_org_wide_tokens_sign_up_org(
     naming another org is the gate's."""
     rows = _pre_check_rows(monkeypatch)
     for args in ({"memory_key": "k"}, {"memory_key": "k", "org": "placed-elsewhere"}):
-        answer = _pre_check(_auth("*"), args)
+        answer = _pre_check(_org_wide("*"), args)
         assert answer is not None
         assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
         assert "us-1" in str(answer)
     assert rows == [("WRONG_CELL", "placed-elsewhere", False)] * 2
-    assert _pre_check(_auth("*"), {"memory_key": "k", "org": "held"}) is None
+    assert _pre_check(_org_wide("*"), {"memory_key": "k", "org": "held"}) is None
     assert len(rows) == 2
 
 
@@ -2756,7 +2921,7 @@ def test_the_mcp_pre_check_of_a_sign_up_org_configured_here_is_a_503(
     rows = _pre_check_rows(monkeypatch)
     monkeypatch.setattr(settings, "self_signup_org", "sign-up")
     monkeypatch.setattr(cell, "mine", lambda: {"configured_orgs": ["sign-up"]})
-    answer = _pre_check(_auth("*"), {"memory_key": "k"})
+    answer = _pre_check(_org_wide("*"), {"memory_key": "k"})
     assert answer is not None and "result" not in answer, answer
     error = answer["error"]
     assert "not placed yet" in error["message"]
@@ -2782,8 +2947,9 @@ def test_the_mcp_pre_check_checks_the_caller_org_a_tracker_call_acts_in(
 def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
 ) -> None:
-    """Over `_call_tool`, the org the pre-check resolves (and checks when it is the
-    caller's own) is the one the handler runs in: the caller's for a call naming none."""
+    """Over `_call_tool`, the org the pre-check resolves (and checks when it is the caller's
+    own) is the one the handler runs in: the caller's for a call naming none, the named one
+    otherwise."""
     import dataclasses
 
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -2813,10 +2979,12 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch.setitem(
         mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
     )
-    admin = _auth("o", Role.PLATFORM_ADMIN)
+    reader = dataclasses.replace(
+        _auth(args.get("org", "o"), Role.VIEWER), namespaces=("tracker-acme",)
+    )
     arguments = {"namespace": "tracker-acme", "numbers": [1], **args}
     params = {"name": op.mcp_tool_name, "arguments": arguments}
-    result = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "tracker"))["result"]
+    result = asyncio.run(mcp_call._call_tool(1, params, reader, None, "", "tracker"))["result"]
     assert result["isError"] is False, result
     assert ran == checked == [args.get("org", "o")]
 
@@ -2922,7 +3090,9 @@ async def test_an_org_less_or_org_wide_token_on_the_callers_routes_is_served_in_
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(settings, "self_signup_org", "signups")
-    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _auth(token_org))
+    monkeypatch.setattr(
+        "server.auth.jwt.verify_token", lambda _t, *, secret=None: _org_wide(token_org)
+    )
     seen: list[tuple[str, Any]] = []
 
     async def _held(org: Any, auth: Any) -> None:
@@ -2952,7 +3122,7 @@ async def test_an_org_wide_tokens_sign_up_org_is_recorded_or_refused_never_place
     cell_pg.mode = mode
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
     monkeypatch.setattr(settings, "self_signup_org", "signups")
-    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _auth("*"))
+    monkeypatch.setattr("server.auth.jwt.verify_token", lambda _t, *, secret=None: _org_wide("*"))
     app, send = AsyncMock(), AsyncMock()
     scope = {
         "type": "http",

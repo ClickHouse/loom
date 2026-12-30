@@ -144,6 +144,36 @@ response.
 [Reuse a SQL lesson across sessions](../use-cases/self-hosted-clickhouse.md#reuse-sql-lessons-across-agent-sessions)
 to check how a fresh client handles a saved predicate after a schema change.
 
+### Do support handoffs save work?
+
+Compare fresh investigations with the same evidence and runbook. Mark mandatory
+checks before the run. Keep exact matches, similar incidents, misleading leads
+and cases without notes separate. Test each direction between clients. Confirm
+that the matched read reached the agent. Count a repeated optional check only
+when the earlier evidence still applies. A source call can cover several checks.
+
+Run the offline summary from the repository root with Python 3.12 or later.
+
+```bash
+python bench/support_handoff.py results.csv > summary.csv
+```
+
+Each CSV row is a session. Use this header and give every case a `base` arm
+without Loom and the same set of comparison arms for its client.
+
+```csv
+client,case,arm,prior_type,lead_seen,source_calls,total,seconds,pass
+```
+
+`lead_seen` and `pass` are zero or one. `total` counts tokens. Use `repeat`
+to pair repeated runs. Optional columns are `duplicate_optional_checks`,
+`skipped_required_checks`, `verified_seconds` (time to the first verified
+next step) and `model_usd`. Missing observations leave the metric blank.
+Cost per correct resolution includes the cost of failed attempts.
+Compare totals within each client and each prior type. Investigate any skipped
+required check or lost accuracy before treating a time saving as useful.
+This summary describes a pilot and does not establish a savings claim.
+
 ### Namespace health reports
 
 Before you rely on `namespace.audit` and `namespace.validate` to name a misused or

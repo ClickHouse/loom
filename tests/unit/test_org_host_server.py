@@ -10,6 +10,7 @@ import ast
 import asyncio
 import html
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -239,8 +240,9 @@ def test_a_token_of_the_host_org_acts_there_alone() -> None:
 
 def test_org_wide_and_platform_admin_tokens_act_only_in_the_host_org() -> None:
     c = _client()
+    # A token of `*` claims no org's namespaces, the host's included.
     wide = c.post("/v1/probe", headers=_bearer(_token("*"))).json()
-    assert wide == {"acme": True, "beta": False, "other_orgs": False}
+    assert wide == {"acme": False, "beta": False, "other_orgs": False}
     admin = _token("acme", ("platform_admin",))
     assert c.post("/v1/probe", headers=_bearer(admin)).json()["beta"] is False
     # A platform admin of another org is refused, as a token of that org is.
@@ -251,7 +253,8 @@ def test_org_wide_and_platform_admin_tokens_act_only_in_the_host_org() -> None:
 
 def test_an_org_wide_token_acts_in_the_host_org_when_a_call_names_none() -> None:
     """memory.set naming a namespace and no org: over HTTP (`authz_target`) and MCP (the
-    defaults' fill) a `*` token acts in the host's org, not the sign-up org."""
+    defaults' fill) a `*` token acting for a subject acts in the host's org, not the
+    sign-up org. A plain `*` token acts in no org, the host's included."""
     from server.auth.context import caller_org
     from server.core.errors import IdentityIncompleteError
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -259,7 +262,12 @@ def test_an_org_wide_token_acts_in_the_host_org_when_a_call_names_none() -> None
 
     op = OPERATIONS_BY_NAME["memory.set"]
     wide = AuthInfo(
-        subject="ops", org="*", namespaces=("*",), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:gateway",
     )
     with pytest.raises(IdentityIncompleteError):
         gates.authz_target(op, org=None, namespace="ns", auth=wide)
@@ -269,6 +277,7 @@ def test_an_org_wide_token_acts_in_the_host_org_when_a_call_names_none() -> None
         assert gates.authz_target(op, org=None, namespace="ns", auth=wide).org == "acme"
         assert mcp_identity.acting_org(op, {"namespace": "ns"}, wide) == "acme"
         assert caller_org(wide) == "acme" and authz.may_act_in_org(wide, "acme")
+        assert not authz.may_act_in_org(replace(wide, impersonated_by=""), "acme")
     finally:
         org_host.unbind(bound)
 
@@ -351,7 +360,7 @@ def test_an_org_wide_token_on_an_org_host_draws_the_host_orgs_bucket_whatever_th
     assert draw() == ["beta", "beta"]
 
 
-def test_a_platform_admin_wields_org_admin_on_an_org_host() -> None:
+def test_a_platform_admin_wields_nothing_on_an_org_host() -> None:
     info = AuthInfo(
         subject="root",
         org="acme",
@@ -362,8 +371,8 @@ def test_a_platform_admin_wields_org_admin_on_an_org_host() -> None:
     assert info.has_role(Role.PLATFORM_ADMIN)
     bound = org_host.bind("acme")
     try:
-        assert info.wielded_roles == (Role.ORG_ADMIN,)
-        assert not info.has_role(Role.PLATFORM_ADMIN) and info.has_role(Role.ORG_ADMIN)
+        assert info.wielded_roles == ()
+        assert not info.has_role(Role.PLATFORM_ADMIN) and not info.has_role(Role.VIEWER)
     finally:
         org_host.unbind(bound)
 
@@ -386,9 +395,9 @@ def test_org_ops_and_instance_transfers_refuse_on_an_org_host(
     )
     bound = org_host.bind("acme")
     try:
-        with pytest.raises(AuthInsufficientError, match="ORG_ADMIN of that org at most"):
+        with pytest.raises(AuthInsufficientError, match="counts as nothing"):
             orgs._admin()
-        with pytest.raises(AuthInsufficientError, match="ORG_ADMIN of that org at most"):
+        with pytest.raises(AuthInsufficientError, match="counts as nothing"):
             instance_transfers._admin()
     finally:
         org_host.unbind(bound)
@@ -396,8 +405,8 @@ def test_org_ops_and_instance_transfers_refuse_on_an_org_host(
 
 
 def test_an_org_host_refusal_keeps_the_reason_a_token_never_wields_the_role() -> None:
-    """A third-party client's session counts as writer on every host: its refusal says so,
-    not that the own host would run the call."""
+    """A third-party client's session holds a platform_admin it never wields, on every host:
+    its refusal says so, not that the own host would run the call."""
     wields = AuthInfo(
         subject="root",
         org="acme",
@@ -415,7 +424,7 @@ def test_an_org_host_refusal_keeps_the_reason_a_token_never_wields_the_role() ->
     )
     bound = org_host.bind("acme")
     try:
-        assert session.wielded_roles == (Role.WRITER,)
+        assert session.wielded_roles == ()
         assert authz.unwielded_note("no", True, session) == f"no. {authz.UNWIELDED_NOTE}"
         assert authz.unwielded_note("no", True, wields) == f"no. {authz.ORG_HOST_NOTE}"
     finally:
@@ -893,6 +902,7 @@ CENSUS = {
     "server/auth/oauth.py:own_issuer": "c",
     "server/auth/oauth.py:issuer": "b",
     "server/auth/oauth.py:idp_return_issuer": "b",
+    "server/auth/oauth.py:authorize_form": "a",
     "server/auth/oauth.py:authorize_submit": "b",
     "server/auth/oauth.py:connect_approve": "b",
     "server/auth/oauth.py:as_metadata": "b",
@@ -905,6 +915,7 @@ CENSUS = {
     "server/auth/oauth.py:token": "b",
     "server/auth/consent.py:page_origin": "b",
     "server/auth/device.py:device_authorization": "b",
+    "server/auth/client_metadata.py:deployment_issuer": "c",
     "server/auth/dpop.py:targets": "a",
     "server/auth/public_url.py:public_base_url": "c",
     "server/auth/public_url.py:own_origin": "b",
@@ -937,7 +948,7 @@ CENSUS = {
     "server/identity/app/dashboard_routes.py:_from_own_origin": "a",
     "server/identity/app/dashboard_routes.py:dashboard_page": "c",
     "server/identity/app/mail.py:link_base": "c",
-    "server/identity/app/orgs.py:_claim_url": "c",
+    "server/identity/app/orgs.py:claim_url": "c",
     "server/insights/app/security_canary.py:_precheck": "d",
     "server/insights/app/security_canary.py:_round": "c",
     "server/observability/problems.py:_exposure_problems": "d",

@@ -23,8 +23,9 @@ from server.core import naming, runtime_overrides, secrets_at_rest, settings_ove
 from server.core.embedding_space import fingerprint
 from server.core.schema.vector_codec_ddl import CODED_BEFORE, CODED_TABLES
 from server.core.vectors import code_tables
+from server.core.vectors.index import access_sets, methods
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.core.vectors.index.state import SlotValues
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.insights.api.models_provider_setup import ProviderSetupInput
@@ -187,8 +188,8 @@ def _serving_rows(org: str, ns: str, *, generation: str) -> list[dict[str, Any]]
     """The state rows of a namespace whose memory method is `ivf`, both copies built,
     whose `generation` rows hold `generation`: '' for copies read as one cluster."""
     rows = [{"slot": methods.slot("method", "memory"), "value": vi.IVF, "detail": "{}"}]
-    for scope in ("private", methods.MEMORY_CHUNK_SCOPE):
-        of = methods.build_scope("memory", scope)
+    for scope in ("private", CHUNKS_SCOPE):
+        of = methods.build_scope("memory", scope, vi.IVF)
         built = json.dumps({"method": vi.IVF, "reset": 0})
         rows.append(
             {"slot": methods.slot("build", "memory", of), "value": vi.READY, "detail": built}
@@ -203,7 +204,7 @@ def _copy_serves(state: list[dict[str, Any]], table: str, sql: str, org: str, ns
     """Whether the server sends (org, ns) the copy read whose read sets `sql` counts, by its
     own reading of the namespace's state rows (`methods.method_from`, `copy_routers.centroids`)."""
     values = SlotValues.of_rows([r for r in state if (r["org"], r["namespace"]) == (org, ns)])
-    scope = methods.MEMORY_CHUNK_SCOPE if table == "loom.memory_chunk_ivf" else "private"
+    scope = CHUNKS_SCOPE if table == "loom.memory_chunk_ivf" else "private"
     held = methods.method_from(values, ns, "memory", scope)
     # the conflict read, of value rows, routes by the generation's centroids alone
     routed = "leg = 'value'" in sql
@@ -1524,6 +1525,27 @@ def test_the_copy_conflict_read_is_the_peer_read_s_alone() -> None:
     )
 
 
+def test_the_mirror_set_read_ranks_only_the_reader_s_sets() -> None:
+    """A mirror's set read ranks only the reader's sets, and is sent only while they cover
+    at most the fallback share of each mirror: `_ranged` alone builds the read that sends
+    it, and the source search alone calls it."""
+    sent = _function_source("server/knowledge/store/vector_copy.py", "set_candidates")
+    assert "WHERE {' AND '.join(terms)}" in sent
+    # At the documents multiplier, as knowledge_copy's probe reads.
+    assert "vector_search_settings(limit=count, table=COPY_TABLE)" in sent
+    assert 'access_sets.key_ranges(ranges, "set_ranges")' in sent
+    term, _bound = access_sets.key_ranges([("mirror", 1)], "set_ranges")
+    assert term.startswith("(namespace, set_id) IN {set_ranges:")
+    searched = "server/knowledge/app/source_search.py"
+    ranged = _function_source(searched, "_ranged")
+    assert "if any(r.fallback for r in ranges.values())" in ranged
+    callers = _named_elsewhere("server.knowledge.store.vector_copy", "set_candidates")
+    assert [f.split(":")[0] for f in callers] == [searched]
+    assert [rel for rel, _tree in _server_files(re.compile(r"\b_Ranged\("))] == [searched]
+    assert (ROOT / searched).read_text().count("_Ranged(") == 1 and "_Ranged(" in ranged
+    assert "copy_repo.set_candidates(" in _function_source(searched, "rows")
+
+
 def test_every_coded_column_is_ranked_or_says_why_not() -> None:
     ranked = {
         (r.table or code_tables.DEFAULT_TABLE).removeprefix("loom.") + "." + r.column
@@ -1551,6 +1573,9 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "fetch_entity_summaries": "LIMIT 1 BY",
         "edge_rows": "AND entity_text IN (SELECT entity_text FROM top_ents)",
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
+        "set_candidates": "terms = [*where, in_ranges, _OF_SOURCES]",
+        "shadow_nearest": "shadow_ranges_sql(pairs, (), params, clusters=clusters)",
+        "shadow_candidates": "shadow_ranges_sql(pairs, clusters, params)",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         if site.function != "nearest_sql":
@@ -1583,8 +1608,17 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         assert part in scan and part in counted, part
     # The count reads at full precision where the scan of those namespaces does.
     assert 'limit=int(q.top_k), quantized=False if exact else None, table="loom.chunks"' in counted
+    # The cut's scan of the readable shadows and the label count both send that statement;
+    # the label count reads the shadows' rows the audience withheld, under the scan's scope
+    # and at its LIMIT, at full precision where a brute-force request's scans read so.
+    labelled = _function_source(cut.file, "_label_nearest")
+    assert "_common_where(q, withheld=True)" in labelled and "q = _with_cut(q)" in labelled
+    assert "_nearest_keys(q, ch, where, params, exact=q.brute_force)" in labelled
+    assert "_nearest_keys(q, ch, where, params, exact=exact)" in _function_source(
+        cut.file, "_cut_scan"
+    )
     for caller, callee in (
-        (cut.function, "cut_where"),
+        ("_cut_scan", "cut_where"),
         ("cut_where", "_common_where"),
         ("_scan", "_scanned"),
         ("_scanned", "_held_where"),

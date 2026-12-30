@@ -51,6 +51,7 @@ from server.operations.toolsets import (
     CONTEXT_TOOLSET,
     READ_ONLY_TOOLSETS,
     RECALL_TOOLSET,
+    analysis_disabled,
     hidden_from_mcp,
     resolve_toolset,
     toolset_parts,
@@ -143,13 +144,15 @@ def routes_writes(toolset: str | None) -> bool:
     return _has_router(parts) and not _reads_only(parts)
 
 
-def is_hidden(name: str) -> bool:
-    """Whether this deployment keeps the op named ``name`` off MCP, neither listed nor
-    callable: a hidden op, less the compiler-tier upload ops where
-    `mcp_code_upload_tools` serves them."""
+def is_hidden(name: str, *, on_assistant: bool = False) -> bool:
+    """The assistant has its own read roster. Disabled SQL stays off every roster."""
     from server.settings import settings
 
-    return hidden_from_mcp(name, code_upload_tools=settings.mcp_code_upload_tools)
+    if analysis_disabled(name):
+        return True
+    return not on_assistant and hidden_from_mcp(
+        name, code_upload_tools=settings.mcp_code_upload_tools
+    )
 
 
 def reachable(op: Operation, toolset: str | None) -> bool:
@@ -249,8 +252,8 @@ _EXAMPLES: tuple[tuple[str, str], ...] = (
 def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = False) -> str:
     """`loom_op`'s text for a listing whose tool names are ``listed`` and whose
     `routes_writes` is ``writes``. ``read_surface``: the listing has a `context` part, so
-    the text routes counts of documents matching text to `insights.query` document sets
-    and facet breakdowns to `knowledge.query`, says issues and releases are read with the
+    the text routes document counts and facet breakdowns to `knowledge.query`,
+    says issues and releases are read with the
     typed tools, names the help call and gives a catalogue read as its example, with no
     memory example and no namespace sentence; the empty-result rule follows the example.
     It names no write op on either listing."""
@@ -259,8 +262,8 @@ def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = 
         # compact keeps about the first 280 characters: the routing, the help call and the
         # example, which a first line past 224 characters pushes out
         return (
-            f"Run a Loom {kind} by its dotted name. Count text matches with insights.query "
-            "doc_sets, facet values with knowledge.query. Read issues and releases with "
+            f"Run a Loom {kind} by its dotted name. Count text matches and facet values "
+            "with knowledge.query. Read issues and releases with "
             'loom_search and loom_fetch. Help: {"op": "help", "query": "<words>"}.\n'
             'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
             f"one fits. {EMPTY_RESULT_RULE}"
@@ -479,13 +482,28 @@ _INSTEAD: dict[str, str] = {
         "run first",
         "`loom compliance declassify` with --dry-run, then --confirm with the preview's hash",
     ),
+    "memory.publish_request": person_decision(
+        "in the dashboard's memory drawer, Request publication…",
+        "the CLI's `loom call` with this operation",
+    ),
+    "memory.publish_decline": person_decision(
+        "in the dashboard's Review queue → Labelled outputs → Requests, Decline",
+        "the CLI's `loom call` with this operation",
+    ),
+    "memory.delete_unreadable": person_decision(
+        "from the command each `label_item_gone` or `kept_person_inactive` entry of "
+        "`loom worklist` prints",
+        "the CLI's `loom call` with this operation",
+    ),
+    "decision.purge_orphaned": person_decision(
+        "the Review queue's Decisions tab", "loom review purge-orphaned"
+    ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
         "the CLI's `loom call` with this operation",
     ),
     "knowledge.source.held": person_decision(
-        "on the dashboard's Document sources page, where a source's Held link lists each "
-        "held value masked",
+        "in Documents → Sources, where a source's Held link lists each held value masked",
         "`loom sources held` with the source's namespace and name (the SDK CLI)",
     ),
     "knowledge.source.import_archive": person_decision(
@@ -502,6 +520,17 @@ _INSTEAD: dict[str, str] = {
     "person.alias_confirm": person_decision(
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "
         "Connected accounts, then signs in with the alias"
+    ),
+    # A person presents their own connected account, from their own sign-in session.
+    "knowledge.source.presenter_set": person_decision(
+        "in the dashboard's Settings → Connected accounts, Present to, after reading the notice",
+        "the CLI's `loom call` with this operation from the person's own `loom login`",
+    ),
+    # An org admin consolidates registrations of one upstream from the dry run's list of
+    # who loses reach.
+    "knowledge.source.consolidate": person_decision(
+        "in the dashboard's Health → Sources → Duplicates, Consolidate…",
+        "the CLI's `loom call` with this operation, dry_run=true then the confirm",
     ),
     # The org's identity source is trusted by every source declaring org group evidence.
     "org.set_identity_source": person_decision(
@@ -685,6 +714,19 @@ _INSTEAD: dict[str, str] = {
     "org.domain.list": _ORG_TRUST_READ,
     "org.domain.remove": _org_admin_change("releases the org's mail domain"),
     "org.set_retention": _org_admin_change("sets the org's default retention"),
+    "org.platform_grants": operator_read(
+        "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.owner.get": operator_read(
+        "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.owner.set": person_decision(
+        "on the dashboard's Users page, where an org admin changes the owner address under "
+        "Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
     "person.alias_add": _ALIAS_CHANGE,
     "person.alias_remove": _ALIAS_CHANGE,
     "extraction_policy.set": _EXTRACTION_RULES,
@@ -692,6 +734,11 @@ _INSTEAD: dict[str, str] = {
     "org.set_model_calls": person_decision(
         "on the dashboard's Guardrails page, where an org admin switches the org's model "
         "calls off or on",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.set_public_grants": person_decision(
+        "on the dashboard's Guardrails page, where an org admin turns the org's public "
+        "grants on or off",
         "the CLI's `loom call` with this operation",
     ),
     "content.screen_terms.set": person_decision(
@@ -765,6 +812,10 @@ _INSTEAD: dict[str, str] = {
         "on the session timeline a run opens on the dashboard's Runs page, where a person reads "
         "their own coding sessions too",
         "the CLI's `loom call` with this operation",
+    ),
+    "knowledge.vector_search_report": operator_read(
+        "on the Index methods tab of the dashboard's Health page",
+        "`loom knowledge vector-search report`",
     ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
@@ -855,8 +906,16 @@ _PUBLIC_GRANT = (
     "in place of `dry_run=true` grants it. Tell the user which collection to open. "
     f"{_NO_WORKAROUND}"
 )
+_DISCLOSURE = (
+    "Only a person decides a disclosure, in the dashboard: a memory's Publish to the "
+    "namespace in its drawer, which previews what it publishes before it is confirmed, or a "
+    "source's Disclosure setting (Documents → the source → Access), which a namespace admin "
+    f"changes. Tell the user what to publish or set. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
+    "disclosure": _DISCLOSURE,
+    "preview_sha256": _DISCLOSURE,
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,
@@ -884,8 +943,8 @@ _PERSON_FIELD_INSTEAD = {
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),
     "confirm_channels": (
-        "A person confirms a channel's notice: in the dashboard (Document sources → the "
-        "source → Channels waiting for their notice) or with `loom knowledge source update "
+        "A person confirms a channel's notice in Documents → Sources → the "
+        "source → Channels waiting for their notice or with `loom knowledge source update "
         "--namespace <ns> --name <source> --confirm-channel <id>`, which prints the notice to "
         f"post and the command that confirms it, pinned to that notice. {_NO_WORKAROUND}"
     ),
@@ -910,6 +969,11 @@ _PERSON_FIELD_INSTEAD = {
         "A person attests that every reader of the namespace may read the tracker's private "
         "teams, in the dashboard (Add a source, Private teams) or with `loom knowledge source "
         f"add --namespace <ns> --name <source> --private-teams-attested`. {_NO_WORKAROUND}"
+    ),
+    "terms_attestation": (
+        "An org admin records a terms attestation, in the dashboard (Library → Sources → the "
+        "source → Record terms attestation) or with `loom knowledge source update --namespace "
+        f"<ns> --name <source> --terms-attestation <reference>`. {_NO_WORKAROUND}"
     ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
@@ -950,6 +1014,14 @@ _PERSON_FIELD_INSTEAD = {
         "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
         f"user which evidence to set. {_NO_WORKAROUND}"
     ),
+    "audience_admission": (
+        "A namespace admin enrols a bot on a source and binds it to group audiences on their "
+        "own sign-in, in the dashboard (the source's Access → Answer in team channels) or "
+        "with `loom knowledge source update --namespace <ns> --name <source> "
+        "--audience-admission <bot>=group:<id>@<conversation> --dry-run`, then the same "
+        "command with `--preview-sha256 <hash>` in place of `--dry-run`. Tell the user "
+        f"which bot, group and conversation to bind. {_NO_WORKAROUND}"
+    ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "
         "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
@@ -973,8 +1045,9 @@ _PERSON_FIELD_INSTEAD = {
 }
 # The texts of a field whose refusal says something else on one op, by (op, field): an
 # export's `scope_type` is refused only for a person's words and items, a grant's
-# `subject` only for `public`, and an assignment's `profile_digest` only for a digest
-# the source is not bound to.
+# `subject` only for `public`, an assignment's `profile_digest` only for a digest the
+# source is not bound to, and its `upstream_rights` only for a `none` the source does
+# not hold.
 _OP_FIELD_INSTEAD = {
     ("grants.create", "subject"): _PUBLIC_GRANT,
     ("knowledge.source.worker_assign", "profile_digest"): (
@@ -984,6 +1057,13 @@ _OP_FIELD_INSTEAD = {
         "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
         "change another field of an assignment, send the digest it is already bound to. "
         f"{_NO_WORKAROUND}"
+    ),
+    ("knowledge.source.worker_assign", "upstream_rights"): (
+        "A person declares that a worker source's upstream restricts no items per reader, "
+        "which lets every reader of its namespace read it with no acknowledgement: in the "
+        "dashboard (the source's Edit assignment), or over HTTP with `loom call "
+        "knowledge.source.worker_assign` and upstream_rights=none. Declaring per_item stays "
+        f"callable here. {_NO_WORKAROUND}"
     ),
     ("erasure.export", "scope_type"): (
         "Only the speaker scope is refused here: a person previews a person's words and "

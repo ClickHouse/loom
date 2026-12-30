@@ -285,22 +285,26 @@ async def test_a_session_that_is_not_readonly_2_is_refused(password: Path, reado
 async def test_a_turn_reports_its_contract_and_ends_on_the_check_that_fails(
     password: Path,
 ) -> None:
-    """Fails when a turn's last commit leaves out the contract its profile declares or
-    what the turn's checks found, when a turn reads past a failed check, or when a
-    failure does not end the turn with the check's code and name the check."""
+    """Fails when a turn's commit leaves out the contract its profile declares, what it
+    does with the table's access columns or what the turn's checks found, when a turn
+    reads past a failed check, or when a failure does not end the turn with the check's
+    code and name the check."""
     table, loom = Table(_rows(2)), _Held()
     report = await _turn(loom, table, profile(password), http=True)
     assert (report.error, report.counts["uploaded"]) == ("", 2)
-    *earlier, last = loom.sent("commit")
-    assert last["table_contract"] == {
+    contract = {
         "contract": 1,
         "kind": "table",
         "access": "namespace",
         "deletion_mode": "snapshot",
         "permission_lag_s": None,
+        "acl_columns": "use",
         "kit": {"passed": True, "check": "", "detail": ""},
     }
-    assert all("table_contract" not in commit for commit in earlier)
+    *earlier, last = loom.sent("commit")
+    assert earlier
+    assert last["table_contract"] == contract
+    assert all(commit["table_contract"] == contract for commit in earlier)
 
     written = "GRANT INSERT ON feed.documents TO reader"
     for change, code, check, detail in (
@@ -754,6 +758,34 @@ async def test_the_body_read_repeats_the_container_predicate(password: Path) -> 
         assert "`feed`.`documents`.`repository` = {item:String}" in statement, kind
         assert values["item"] == "acme/widgets"
     assert table.kinds() == ["readonly", "walk", "listing", "count", "body", "body", "marks"]
+
+
+async def test_a_partition_column_names_each_listed_and_fetched_row_partition(
+    password: Path,
+) -> None:
+    """Fails when a profile that maps `partition` does not list and fetch each row with
+    its value, as text cut to the put's bound, or when a NULL is not read as none."""
+    table = Table(
+        [
+            Row("1", START_MS, partition="eu-west"),
+            Row("2", START_MS + 1, partition="r" * 200),
+            Row("3", START_MS + 2, partition=None),
+        ]
+    )
+    reader = table.reader(profile(password, "partition"))
+    listed = {item.id: item.partition for page in await _pages(reader) for item in page.items}
+    fetched = {key: (await reader.fetch(key, deadline=_soon())).partition for key in "123"}
+    assert (
+        listed == fetched == {"1": "eu-west", "2": "r" * table_reader.MAX_PARTITION_CHARS, "3": ""}
+    )
+    assert table.kinds() == ["readonly", "walk", "listing", "count", "body", "body", "body"]
+    for kind, statement, _ in table.sent:
+        if kind in ("walk", "listing", "body"):
+            assert "toString(`feed`.`documents`.`region`) AS partition" in statement, kind
+    unmapped = Table([Row("1", START_MS, partition="eu-west")])
+    reader = unmapped.reader(profile(password))
+    assert [item.partition for page in await _pages(reader) for item in page.items] == [""]
+    assert all(" AS partition" not in statement for _, statement, _ in unmapped.sent)
 
 
 async def test_a_stale_table_ends_the_turn_and_retires_nothing(

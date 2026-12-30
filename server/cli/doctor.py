@@ -231,7 +231,7 @@ def _doctor_ch_reachable(settings: Any, ch_host: str) -> tuple[bool, str]:
 def _doctor_preflight_check() -> tuple[str, str, str]:
     """The `clickhouse_preflight` line: FAIL with the fix where boot would
     refuse this ClickHouse; WARN, with every reason, when boot will create the
-    database (the doctor never does), a telemetry table is unreadable or the
+    database (the doctor never does), a fail-soft system table is unreadable or the
     next migration would refuse; PASS otherwise. A missing Keeper has its own line."""
     from server.core.schema import preflight
     from server.settings import settings
@@ -723,16 +723,17 @@ def _doctor_clickhouse_memory_check(settings: Any) -> tuple[str, str, str]:
 # insert: the sign-in/sign-up limits and the single signing-key retire (under
 # ClickHouse-only; the Postgres authority holds both tables in Postgres), task.create's
 # idempotency key (ClickHouse-only: under the Postgres authority a task is a Postgres row),
-# the single coverage ready event, the bucket walk and user erasure of document originals,
-# and a knowledge delete's read after a restore (under the Postgres authority also the read
-# that confirms a head ClickHouse does not hold, an erasure's read of the document ids it
-# refuses afterwards and the originals sweep's ClickHouse read after its read of the
-# unpublished commits), a skill save's compare-and-set and per-namespace bounds, the archive
-# gate of a skill fetch (an archive another replica acknowledged stops the fetch serving),
-# and the order of a namespace's vector index resets and the state read of a write an
-# erasure overtook. Under the Postgres authority that state is Postgres's: the one
-# sequential read of its ClickHouse table left is the boot's copy, before any process
-# serves, which waits for the replica it reads.
+# the single coverage ready event, the one decision that rejects of a change request sent
+# together record, the bucket walk and user erasure of document originals, and a knowledge
+# delete's read after a restore (under the Postgres authority also the read that confirms a
+# head ClickHouse does not hold, an erasure's read of the document ids it refuses afterwards
+# and the originals sweep's ClickHouse read after its read of the unpublished commits), a
+# skill save's compare-and-set and per-namespace bounds, the archive gate of a skill fetch
+# (an archive another replica acknowledged stops the fetch serving), and the order of a
+# namespace's vector index resets and the state read of a write an erasure overtook. Under
+# the Postgres authority that state is Postgres's: the one sequential read of its ClickHouse
+# table left is the boot's copy, before any process serves, which waits for the replica it
+# reads.
 _SEQUENTIAL_TABLES = (
     "auth_attempts",
     "signing_keys",
@@ -743,6 +744,7 @@ _SEQUENTIAL_TABLES = (
     "documents",
     "skills",
     "skill_reviews",
+    "memory_change_requests",
     "chunk_vector_state",
     "audit_log",
 )
@@ -764,15 +766,15 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     ReplicatedMergeTree cluster with more than one replica of those tables. A
     sequential read there waits only for inserts written with `insert_quorum`,
     which Loom's async inserts cannot use, so a recount, a retire, a task.create
-    retry, a ready-event check, the document bucket's walk or user erasure, a
-    knowledge delete's read after a restore, a knowledge head's check, an erasure's
-    evidence read, the originals sweep's read, a skill save's compare-and-set and
-    per-namespace bounds, a skill fetch's archive gate, a vector index reset, the
-    state read of a write an erasure overtook or an audit verifier pass on one replica
-    can miss another's write; under the Postgres authority so can the code-link worker's
-    rescans and its reads of the queue's tail and of its cursors, which then leave a
-    write unlinked until it is rewritten, and a conversation read after a save or a
-    compaction. SharedMergeTree and one server are exact."""
+    retry, a ready-event check, a second reject of a change request, the document
+    bucket's walk or user erasure, a knowledge delete's read after a restore, a
+    knowledge head's check, an erasure's evidence read, the originals sweep's read, a
+    skill save's compare-and-set and per-namespace bounds, a skill fetch's archive gate,
+    a vector index reset, the state read of a write an erasure overtook or an audit
+    verifier pass on one replica can miss another's write; under the Postgres authority
+    so can the code-link worker's rescans and its reads of the queue's tail and of its
+    cursors, which then leave a write unlinked until it is rewritten, and a conversation
+    read after a save or a compaction. SharedMergeTree and one server are exact."""
     from server.core import pg
 
     # Under Postgres the sign-in limits, the keyring, the tasks and the vector index state
@@ -807,12 +809,12 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     return (
         "replica_consistency",
         WARN,
-        f"{tables}: {limits}a coverage ready event, the document bucket's walk or user "
-        "erasure, a knowledge delete's read after a restore, a knowledge head's check, an "
-        "erasure's evidence read, the originals sweep's read, a skill save's compare-and-set "
-        f"and per-namespace bounds, a skill fetch's archive gate{vector} or an audit "
-        f"verifier pass on one replica can miss another's write{worker}. Send every Loom "
-        "process to one replica.",
+        f"{tables}: {limits}a coverage ready event, a second reject of a change request, the "
+        "document bucket's walk or user erasure, a knowledge delete's read after a restore, a "
+        "knowledge head's check, an erasure's evidence read, the originals sweep's read, a "
+        "skill save's compare-and-set and per-namespace bounds, a skill fetch's archive "
+        f"gate{vector} or an audit verifier pass on one replica can miss another's "
+        f"write{worker}. Send every Loom process to one replica.",
     )
 
 
@@ -841,6 +843,36 @@ def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
         "migration is pending. On a ClickHouse that sets them only at creation, a table "
         "that held rows keeps its layout: a retention restamp of it runs as an ALTER UPDATE "
         "mutation, as on a server without lightweight updates, and no action is needed.",
+    )
+
+
+def _doctor_empty_parts_check(settings: Any) -> tuple[str, str, str]:
+    """The `remove_empty_parts` doctor line: WARN naming each replicated table of
+    sequential quorum inserts that `loom migrate` has still to set it on
+    (`server/core/schema/quorum_parts.py`): a boot with no pending file does not."""
+    from server.core.schema import quorum_parts
+
+    try:
+        rows = _doctor_ch_query(
+            settings,
+            quorum_parts.KEEPING_SQL + " FORMAT JSONEachRow",
+            {"db": database(), "tables": list(quorum_parts.TABLES)},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("remove_empty_parts", WARN, f"could not read system.tables: {e}")
+    lacking = quorum_parts.lacking((r["name"], r["engine_full"]) for r in rows)
+    if not lacking:
+        detail = (
+            "no table `loom migrate` sets it on lacks it (it leaves out a loom.namespaces "
+            "partitioned by org)"
+        )
+        return ("remove_empty_parts", PASS, detail)
+    return (
+        "remove_empty_parts",
+        WARN,
+        f"{', '.join(lacking)}: `loom migrate` has still to set `remove_empty_parts = 0`, last "
+        "of the settings. On a table without it, a delete that empties the last part of a "
+        "quorum insert makes every sequentially consistent read fail with code 289.",
     )
 
 
@@ -1091,10 +1123,11 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
 _SOURCES_CAPPED_READ_S = 5.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
-def _in_force(snapshot: Any, name: str) -> Any:
+def setting_in_force(snapshot: Any, name: str) -> Any:
     """Setting `name`'s value as the server applies it, its stored override in `snapshot`
-    (`runtime_overrides.load()`) first, read on the reading line's own connection, so a
-    failed read says so on that line rather than leaving the environment's value."""
+    (a `runtime_overrides.Snapshot`, from `load()` or `stored()`) first, read on the
+    reading line's own connection, so a failed read says so on that line rather than
+    leaving the environment's value."""
     import contextlib
 
     from server.core import runtime_overrides, settings_overrides
@@ -1132,8 +1165,8 @@ def _doctor_overrides_read[T](
 ) -> T:
     """`read(client, snapshot)` on a client of the deployment the doctor checks
     (`check_authority`), `snapshot` being its stored overrides (`runtime_overrides.load()`),
-    which `read` takes in (`_in_force`, `_doctor_overrides`' adopt), all within `timeout_s`.
-    Raises what the read raises, kept when the close raises too."""
+    which `read` takes in (`setting_in_force`, `_doctor_overrides`' adopt), all within
+    `timeout_s`. Raises what the read raises, kept when the close raises too."""
     import asyncio
 
     from server.core import runtime_overrides
@@ -1168,7 +1201,7 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     from server.settings import PERMISSION_LAG_CAP_SETTING as CAP
 
     async def read(client: Any, snapshot: Any) -> tuple[int, int]:
-        cap = int(_in_force(snapshot, CAP))
+        cap = int(setting_in_force(snapshot, CAP))
         return await source_store.count_bound_above(cap, ch=client), cap
 
     try:
@@ -1203,19 +1236,73 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     )
 
 
+_ACK_DUE_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+_ACK_DUE_PAGES = 20  # not a setting: the pages of deadlines one doctor line reads at most
+
+
+def _doctor_collection_wide_ack_check() -> tuple[str, str, str]:
+    """The `collection_wide_ack` doctor line: of the sources read by every reader of
+    their namespace that hold the deadline of an acknowledgement or a declaration they
+    lack, in the orgs the registry lets work run for, how many are past it, so withheld,
+    and how many are due within `knowledge_collection_wide_ack_alert_days` of it, the days
+    the server applies, its stored override first, read on this line's own connection:
+    the count the retirement pass's metric makes (`collection_wide_ack.count_due`). Up to
+    `_ACK_DUE_PAGES` pages of them, the count marked as at least that past them. A WARN
+    while any is withheld or due soon, or while the registry cannot be read, never a FAIL:
+    a withheld source serves nothing, the narrower answer."""
+    from server.core import org_registry
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import collection_wide_ack
+    from server.settings import ACK_ALERT_DAYS_SETTING as ALERT_DAYS
+
+    async def read(client: Any, snapshot: Any) -> tuple[int, collection_wide_ack.DueCount]:
+        refused = await org_registry.work_refused()
+        if refused is None:
+            raise BackendUnavailableError("the org registry is not read", operation="org_registry")
+        days = int(setting_in_force(snapshot, ALERT_DAYS))
+        counted = await collection_wide_ack.count_due(
+            refused, alert_days=days, pages=_ACK_DUE_PAGES, ch=client
+        )
+        return days, counted
+
+    try:
+        days, counted = _doctor_overrides_read(
+            "loom doctor counts sources due an acknowledgement", _ACK_DUE_READ_S, read
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("collection_wide_ack", e, _ACK_DUE_READ_S)
+    if not (counted.withheld or counted.due_soon):
+        return (
+            "collection_wide_ack",
+            PASS,
+            "no source is withheld or due soon for an acknowledgement",
+        )
+    plus = "+" if counted.more else ""
+    return (
+        "collection_wide_ack",
+        WARN,
+        f"{counted.withheld}{plus} source(s) read by every reader of their namespace are "
+        "withheld past the deadline of an acknowledgement or an upstream_rights declaration, "
+        f"and {counted.due_soon}{plus} are due within {days} days ({ALERT_DAYS}). Fix: a "
+        "person admin of each namespace acknowledges or declares each source over HTTP; "
+        "`loom worklist --namespace <ns> --kind acknowledgement_due` and `--kind "
+        "declaration_due` list them.",
+    )
+
+
 _SETTINGS_NOTICES_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 def _doctor_settings_notices_check() -> tuple[str, str, str]:
     """The `settings_notices` doctor line: the notices Deployment settings shows beside a
     value in force (`setting_notices.standing`), each value as the server applies it, its
-    stored override first (`_in_force`). A WARN carrying each notice's sentence while any
-    holds, such as `audit_reads_required` on a two-replica self-hosted ClickHouse, which
+    stored override first (`setting_in_force`). A WARN carrying each notice's sentence while
+    any holds, such as `audit_reads_required` on a two-replica self-hosted ClickHouse, which
     refuses every read it covers while one replica is down; never a FAIL."""
     from server.insights.app import setting_notices
 
     async def read(client: Any, snapshot: Any) -> list[dict[str, Any]]:
-        in_force = functools.partial(_in_force, snapshot)
+        in_force = functools.partial(setting_in_force, snapshot)
         return await setting_notices.standing(client, in_force=in_force)
 
     try:
@@ -1227,6 +1314,35 @@ def _doctor_settings_notices_check() -> tuple[str, str, str]:
     if not notices:
         return ("settings_notices", PASS, "no notice holds for a value in force")
     return ("settings_notices", WARN, " ".join(n["text"] for n in notices))
+
+
+_MIRROR_READINESS_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _doctor_mirror_readiness_check() -> tuple[str, str, str]:
+    """The `mirror_readiness` doctor line: green, red or unknown, each prerequisite that is
+    not green, the rolling window while the switch is on and the fleet mark is red, and,
+    while the switch is off, the restart step of its settings refusal, in the words
+    Deployment settings shows (`mirror_readiness.describe`). A WARN while the switch is on
+    and readiness is not green, since per-item paths then stay off; never a FAIL."""
+    import asyncio
+
+    from server.knowledge.app import mirror_readiness
+
+    async def read(_client: Any) -> mirror_readiness.Readiness:
+        return await mirror_readiness.state()
+
+    try:
+        readiness = asyncio.run(
+            asyncio.wait_for(
+                _doctor_client_read("loom doctor reads mirror readiness", read),
+                timeout=_MIRROR_READINESS_READ_S,
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("mirror_readiness", e, _MIRROR_READINESS_READ_S)
+    level = PASS if mirror_readiness.settled(readiness) else WARN
+    return ("mirror_readiness", level, mirror_readiness.describe(readiness))
 
 
 _VECTOR_COPY_READ_S = 30.0  # not a setting: a bound on one diagnostic read, not on serving
@@ -1351,12 +1467,15 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "replica_consistency",
                     "run_reads_durability",
                     "block_number_columns",
+                    "remove_empty_parts",
                     "restore_backlog",
                     "org_layer_name",
                     "repo_audience_config",
                     "session_search",
                     "sources_capped",
+                    "collection_wide_ack",
                     "settings_notices",
+                    "mirror_readiness",
                     "governance_journal",
                     "backups",
                     "restore_drill",
@@ -1377,12 +1496,15 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_replica_consistency_check(settings),
         _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),
+        _doctor_empty_parts_check(settings),
         _doctor_restore_backlog_check(settings),
         _doctor_org_layer_name_check(settings),
         _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
+        _doctor_collection_wide_ack_check(),
         _doctor_settings_notices_check(),
+        _doctor_mirror_readiness_check(),
         _doctor_governance_journal_check(),
         _doctor_backups_check(settings),
         _doctor_restore_drill_check(settings),
@@ -1855,6 +1977,7 @@ def _doctor_problems() -> list[Any]:
     grades it; with ClickHouse unconfigured or not answering, the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
+        from server.code.app.index import tier_health
         from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
         from server.code.domain.index.repos import known_repo_count
         from server.core import settings_overrides
@@ -1880,6 +2003,8 @@ def _doctor_problems() -> list[Any]:
                 ch_reader_error=detail if status == "failing" else "",
                 code_tier_failures=tiers,
                 code_tier_names="all",  # the host's own view, with the deployment's credentials
+                # the same read as `tiers`; None when it did not run
+                code_tier_passing_lags=tier_health.passing_lags() if tiers is not None else None,
                 out_of_date_gaps=event_coverage_gaps.gaps(),
                 out_of_date_names=True,  # only the operator runs the doctor
                 endpoint_names="hosts",
@@ -2040,6 +2165,9 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # 4d. The SQL surface's grants in Postgres, read through ClickHouse (Postgres only).
     if settings_ok and ch_ok:
         checks += _sql_surface_checks()
+    # 4e. The content warehouses' backups and deleted orgs' warehouses (Postgres only).
+    if settings_ok:
+        checks += _content_backups_checks() + _deleted_org_warehouse_checks()
 
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
@@ -2081,6 +2209,64 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
         return asyncio.run(asyncio.wait_for(go(), timeout=_SQL_SURFACE_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("sql_surface", WARN, f"not checked: {_read_failure(e, _SQL_SURFACE_READ_S)}")]
+
+
+_CONTENT_BACKUPS_READ_S = 60.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _content_backups_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `content_backups` line: what keeps a content
+    warehouse from a window of restorable backups (`content_backups.findings`): what the
+    boot refuses, a Cloud configuration that falls short and a shard with no recent
+    complete backup; nothing under ClickHouse-only."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.app import content_backups
+
+    passed = "every content warehouse holds a backup window"
+    return _findings_line("content_backups", content_backups.findings, passed)
+
+
+def _deleted_org_warehouse_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `deleted_org_warehouses` line: each service of a
+    deleted org's dedicated warehouses that still answers once their backups expired, to
+    delete (`org_delete_content.findings`). A line of its own: a failed read here leaves
+    the `content_backups` line's findings standing. Nothing under ClickHouse-only."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.erasure.app import org_delete_content
+
+    passed = "no deleted org's warehouse is left to delete"
+    return _findings_line("deleted_org_warehouses", org_delete_content.findings, passed)
+
+
+def _findings_line(
+    line: str, findings: Callable[[], Awaitable[list[tuple[str, str]]]], passed: str
+) -> list[tuple[str, str, str]]:
+    """Doctor line `line` from `findings`' (grade, text) pairs, read within
+    `_CONTENT_BACKUPS_READ_S`: a WARN when the read fails, `passed` when it finds nothing."""
+    import asyncio
+
+    from server.core import pg
+
+    async def go() -> list[tuple[str, str]]:
+        try:
+            return await findings()
+        finally:
+            # No pool keyed by this loop stays behind once it closes.
+            await pg.close_pool()
+
+    try:
+        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_BACKUPS_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return [(line, WARN, f"not checked: {_read_failure(e, _CONTENT_BACKUPS_READ_S)}")]
+    if not found:
+        return [(line, PASS, passed)]
+    return [(line, FAIL if grade == FAIL else WARN, text) for grade, text in found]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:
@@ -2170,9 +2356,13 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     if getattr(_args, "capacity", False):
         from server.cli.doctor_capacity import capacity_checks
 
-        checks += capacity_checks(_args.capacity_org, _args.capacity_namespace)
+        checks += capacity_checks(
+            _args.capacity_org, _args.capacity_namespace, check=getattr(_args, "check", False)
+        )
     elif getattr(_args, "capacity_org", None) or getattr(_args, "capacity_namespace", None):
         checks.append(("capacity_scope", FAIL, "scope selection requires --capacity"))
+    if getattr(_args, "check", False) and not getattr(_args, "capacity", False):
+        checks.append(("capacity_check", FAIL, "--check requires --capacity"))
     if getattr(_args, "stray_orgs", False):
         checks += _stray_org_checks(_args.stray_orgs_budget)
     if getattr(_args, "rollback_to", None) is not None:
@@ -2363,6 +2553,14 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         default=None,
         help="Only with --rollback-to: seconds of bot writers to list (600-2592000, default "
         "86400).",
+    )
+    p_doc.add_argument(
+        "--check",
+        action="store_true",
+        help="With --capacity: fail when a vector scope of --capacity-org (of every org "
+        "without it) is past its method's threshold in its knowledge.vector_search_report "
+        "row, read from the stores, or the vector method watch has not completed a pass in "
+        "15 minutes; warn when one is past its report share.",
     )
     p_doc.add_argument("--capacity-org", default=None, help="The single org to observe.")
     p_doc.add_argument(

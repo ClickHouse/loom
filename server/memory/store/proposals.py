@@ -41,7 +41,9 @@ async def _pending(
     captures_of: str | None = None,
     visible_to: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """The WHERE of the pending proposals the request may read (`label_scope`) inside
+    """The WHERE of the pending proposals the request may read (`label_scope`, on the
+    table that names their writer, so it reads the caller's own kept rows at per-item
+    `own` and those of a set a collection limit clamps, `LabelScope.own_only`) inside
     `scope`, narrowed by prefix, tags and keys, with its parameters. `captures_of` keeps
     only captures (session memories waiting for review): '' every capture, an actor the
     captures that actor wrote; None (the default) every proposal. `visible_to` hides the
@@ -50,7 +52,7 @@ async def _pending(
     params: dict[str, Any] = {"org": org}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
         "tombstoned_at IS NULL",
         "status = 'proposed'",
     ]
@@ -158,7 +160,7 @@ async def count_deleted_captures(
     params: dict[str, Any] = {"org": org, "since": int(since)}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
         "tombstoned_at >= toDateTime({since:UInt32})",
         CAPTURE_SQL,
     ]
@@ -304,7 +306,11 @@ async def text_floors(
     are bound a slice at a time, each in one slice, which answers its whole history;
     none, no statement."""
     params: dict[str, Any] = {"org": org, "idents": identities}
-    sql = await label_scope.filled(_TEXT_FLOORS_SQL, params, org=org, targets=[namespace])
+    # By name alone (`/*key*/`), at the names the listing located its rows by on
+    # `loom.memory`: the shadow of the caller's own kept rows among them.
+    sql = await label_scope.filled(
+        _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory"
+    )
     rows = await query_all_sliced(ch, sql, params, "idents")
     return [(str(r["memory_key"]), int(r["floor"])) for r in rows]
 
@@ -334,7 +340,8 @@ async def fetch_previews(
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "pairs": pairs}
-    names = label_scope.key_sql(await label_scope.scope(org, [namespace]), params)
+    label = await label_scope.scope(org, [namespace])
+    names = label_scope.key_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS mid, version, substring(value_preview, 1, 400) AS preview,
@@ -452,3 +459,29 @@ async def rejected_by(
         },
     )
     return {hash_text(r["head_sha"]) for r in rows}
+
+
+async def promotion_groups(
+    ch: _CHClient, org: str, namespace: str, hashes: list[str]
+) -> dict[str, list[str]]:
+    """Bounded groups of identical proposals. An existing fact or a rejected copy
+    holds the whole group for review. Read only the team's own shared rows.
+    Bound the group by the number of rules a team can have."""
+    if not hashes:
+        return {}
+    rows = await query_all_sliced(
+        ch,
+        """
+        SELECT content_sha256, groupArraySorted(100)(memory_key) AS members
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND user_id = '-' AND session_id = '-' AND tombstoned_at IS NULL
+          AND content_sha256 IN {hashes:Array(String)}
+        GROUP BY content_sha256
+        HAVING count() <= 100 AND countIf(status != 'proposed') = 0
+        LIMIT {lim:UInt32}
+        """,
+        {"org": org, "ns": namespace, "hashes": hashes, "lim": len(hashes)},
+        "hashes",
+    )
+    return {hash_text(r["content_sha256"]): list(r["members"]) for r in rows}

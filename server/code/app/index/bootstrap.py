@@ -900,6 +900,7 @@ async def _repair_slice_bindings(
             commit_sha=head,
             git_dir=cfg.git_dir,
             show_file=gitrepo.show_file,
+            is_ancestor=None,  # at the commit it indexed: no row is past it
             ingest_file=ingest_file,
             embedding_model=embedding_model,
             dependents_enabled=True,
@@ -944,6 +945,9 @@ async def _slice_rounds(
                 await reads.prefetch(sources, denylist)
             # A held file ends the round, its peers cancelled before the reads close.
             await gather_or_cancel(*(one(reads, p, sources[p]) for p in batch if p in sources))
+        # a dropped write fails the slice before its cursor moves: the next pass indexes the
+        # slice again
+        reads.check_landed()
     return attempted, partial
 
 

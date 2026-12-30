@@ -9,10 +9,11 @@ import path from "node:path";
 import { TraceMap, originalPositionFor } from "@jridgewell/trace-mapping";
 import { build } from "vite";
 
-// The entry chunk, minified. Besides the shell, it holds the small modules that only lazy
-// views share and that no other chunk always loads with: Rollup merges those into it
-// (experimentalMinChunkSize in vite.config.ts), so a new view can move such a module here.
-const INDEX_BUDGET_BYTES = 122 * 1024;
+// The entry chunk's code, minified, less its preload map (below). Besides the shell, it
+// holds the small modules that only lazy views share and that no other chunk always loads
+// with: Rollup merges those into it (experimentalMinChunkSize in vite.config.ts), so a new
+// view can move such a module here.
+const INDEX_BUDGET_BYTES = 109 * 1024;
 // The stylesheets block first paint on every route; gzipped, as served: Click UI's dark
 // tokens and the shell's components (~23 kB) and Loom's (~14 kB).
 const CSS_BUDGET_GZIP_BYTES = 50 * 1024;
@@ -38,7 +39,18 @@ if (!index) {
   console.error("bundle-budget: no module entry script in index.html");
   process.exit(2);
 }
-const code = fs.readFileSync(path.join(assets, index), "utf8");
+// Less the source map comment this build appends: the served chunk does not hold it.
+const code = fs.readFileSync(path.join(assets, index), "utf8").replace(/\/\/# sourceMappingURL=\S+\n?$/, "");
+// Vite's preload map: the list of chunk files and, at each import(), the indexes of the
+// files that import needs. It names files and evaluates nothing, and it grows with every
+// chunk a view or a dialog is split into, so the index budget leaves it out: code moved
+// out of the entry must not count against it. The boot scripts' budget counts the map as
+// served.
+const preloadFiles = /\b__vite__mapDeps=\(i,m=__vite__mapDeps,d=\(m\.f\|\|\(m\.f=\[([^\]]*)\]\)/.exec(code)?.[1];
+const preloadMapSize =
+  (preloadFiles?.length ?? 0) +
+  [...code.matchAll(/__vite__mapDeps\(\[([\d,]*)\]/g)].reduce((n, m) => n + m[1].length, 0);
+const codeSize = code.length - preloadMapSize;
 const map = new TraceMap(JSON.parse(fs.readFileSync(path.join(assets, `${index}.map`), "utf8")));
 const by = new Map();
 const lines = code.split("\n");
@@ -72,9 +84,13 @@ const wording = /export const WORDING_CHUNK = "([^"]+)"/.exec(
 if (!wording) problems.push("lib/staleChunk.ts declares no WORDING_CHUNK");
 else if (!fs.readdirSync(assets).some((f) => f.startsWith(`${wording}-`) && f.endsWith(".js")))
   problems.push(`no ${wording}-*.js chunk: the build no longer names the wording's file after WORDING_CHUNK`);
-if (code.length > INDEX_BUDGET_BYTES)
+if (preloadFiles === undefined)
   problems.push(
-    `index chunk ${(code.length / 1024).toFixed(1)} kB over the ${INDEX_BUDGET_BYTES / 1024} kB budget. Code only a page uses loads with that page: a client function in a module under src/api/ that src/api.ts re-exports, a role entry in PAGE_OP_MIN_ROLE (src/lib/callReason.ts)`,
+    "no preload map in the entry chunk: the build no longer writes __vite__mapDeps as this script reads it",
+  );
+if (codeSize > INDEX_BUDGET_BYTES)
+  problems.push(
+    `index chunk's code is ${codeSize - INDEX_BUDGET_BYTES} characters over the ${INDEX_BUDGET_BYTES / 1024} kB budget (${(codeSize / 1024).toFixed(1)} kB of code). Code only a page uses loads with that page: a client function in a module under src/api/ that src/api.ts re-exports, a role entry in PAGE_OP_MIN_ROLE (src/lib/callReason.ts)`,
   );
 const css = [...html.matchAll(/<link rel="stylesheet"[^>]*href="[^"]*\/assets\/([^"/]+\.css)"/g)].map((m) => m[1]);
 const cssGzip = css.reduce((n, f) => n + zlib.gzipSync(fs.readFileSync(path.join(assets, f)), { level: 9 }).length, 0);
@@ -99,7 +115,11 @@ if (cssGzip > CSS_BUDGET_GZIP_BYTES)
 for (const [src, n] of by)
   if (n >= 256 && FORBIDDEN_IN_INDEX.some((re) => re.test(src)))
     problems.push(`${src} (${(n / 1024).toFixed(1)} kB) evaluates on every boot — load it when opened`);
-console.log(`bundle-budget: index ${index} ${(code.length / 1024).toFixed(1)} kB; top sources:`);
+// The rows count the whole chunk: the map's file list is in the (unmapped) row, and each
+// index list is in the row of the module whose import() it follows.
+console.log(
+  `bundle-budget: index ${index} ${(codeSize / 1024).toFixed(1)} kB of code and a ${(preloadMapSize / 1024).toFixed(1)} kB preload map; top sources of the whole chunk:`,
+);
 for (const [s, n] of [...by.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12))
   console.log(`   ${(n / 1024).toFixed(1).padStart(6)} kB  ${s}`);
 fs.rmSync(out, { recursive: true, force: true });

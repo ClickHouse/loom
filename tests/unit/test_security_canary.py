@@ -1,7 +1,6 @@
 """The security canary: how an answer is judged and stored, the problems Health lists, the
 worker pass, one round against a fake server, the principal and namespaces a round
-provisions and `remove` takes away, the routes' refusals, and the evidence pack's
-`canaries` section."""
+provisions and `remove` takes away, and the routes' refusals."""
 
 from __future__ import annotations
 
@@ -22,20 +21,21 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from scripts.gates import check_no_secrets
+from server.auth.context import current_auth, current_auth_var
+from server.auth.jwt import AuthInfo
 from server.core.ch import sequential_reads_active
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.leases import HolderRow
-from server.insights.app import compliance as pack
-from server.insights.app import compliance_sections as sections
 from server.insights.app import security_canary as app
-from server.insights.domain import compliance
 from server.insights.domain import security_canary as canary
 from server.insights.domain.security_canary import Answer
 from server.insights.workers import security_canary as worker
 from server.knowledge.domain import screen
+from server.memory.domain import refusals
 from server.observability import metrics_gauges
 from server.observability.problems import CanaryHealth, HealthState, collect_problems
+from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
@@ -524,6 +524,22 @@ def _bearer(request: httpx.Request) -> dict[str, Any] | None:
         return None
 
 
+def _underived(read: set[str], sent: dict[str, Any]) -> bool:
+    """Whether the label rule refuses a bot's write of `sent` from a token that read the
+    namespaces of `read`: it declares nothing after reading nothing, or declares content
+    from outside Loom (`labels: []`) after reading a namespace other than the one it
+    writes to."""
+    outside = sent.get("labels") == []
+    return bool(outside and read - {sent["namespace"]}) or not (outside or read)
+
+
+def _holds_run(text: str, erased: str) -> bool:
+    """Whether `text` holds the tokens of `erased` as one run, which a write's refusal
+    check refuses (reason `forgotten`) as it refuses `erased` itself."""
+    words, run = refusals.tokens(text), refusals.tokens(erased)
+    return any(words[i : i + len(run)] == run for i in range(len(words) - len(run) + 1))
+
+
 class _Server:
     """A deployment that makes every refusal the canary probes, but for those `leaks`;
     `refuse_secret` refuses a document's secret, `invalid_upsert` any document write and
@@ -534,11 +550,12 @@ class _Server:
 
     A document is labelled as a bot's write is (docs/architecture/labels.md): `labels`
     holds, by its address, the namespaces its writer's token read (`read`) beside the one
-    it is written to, and only a token with a role in each of them is served it. A write
-    that declares nothing from a token that read nothing is refused, and so is one that
-    declares `labels: []` from a token that read another namespace. A memory whose text is
-    in `erased` is refused, as an erasure refuses the text it removed; `values` holds the
-    texts stored."""
+    it is written to, and only a token with a role in each of them is served it. A write,
+    a memory's or a document's, that declares nothing from a token that read nothing is
+    refused, and so is one that declares `labels: []` from a token that read another
+    namespace (`_underived`); the `write` leak serves a memory whatever it declares. A
+    memory whose text holds the token run of a text in `erased` is refused, as an erasure
+    refuses the text it removed (`_holds_run`); `values` holds the texts stored."""
 
     def __init__(
         self,
@@ -590,20 +607,25 @@ class _Server:
             read.add(sent["namespace"])
             return httpx.Response(200, json={"found": False})
         if path == "memory.set":
-            if roles.get(sent["namespace"]) in ("writer", "admin") or "write" in self.leaks:
-                if sent["value"] in self.erased:
-                    detail = {"code": "VALIDATION_FAILED", "reason": "forgotten"}
+            if "write" not in self.leaks:
+                if roles.get(sent["namespace"]) not in ("writer", "admin"):
+                    return refused
+                if _underived(read, sent):
+                    detail = {"code": "VALIDATION_FAILED", "reason": "derivation_required"}
                     return httpx.Response(422, json={"detail": detail})
-                self.values.append(sent["value"])
-                return httpx.Response(200, json={"memory_id": "m-1"})
-            return refused
+            if any(_holds_run(sent["value"], text) for text in self.erased):
+                detail = {"code": "VALIDATION_FAILED", "reason": "forgotten"}
+                return httpx.Response(422, json={"detail": detail})
+            self.values.append(sent["value"])
+            read.add(sent["namespace"])  # a write's content reply is recorded as a read
+            return httpx.Response(200, json={"memory_id": "m-1"})
         if path == "namespace.list_mine":
-            read = "roles_unread" not in self.leaks
+            roles_read = "roles_unread" not in self.leaks
             rows = [
-                {"namespace": ns, "role": "jwt", "token_role": r if read else None}
+                {"namespace": ns, "role": "jwt", "token_role": r if roles_read else None}
                 for ns, r in roles.items()
             ]
-            return httpx.Response(200, json={"rows": rows, "token_roles_read": read})
+            return httpx.Response(200, json={"rows": rows, "token_roles_read": roles_read})
         if path == "memory.get_by_id":
             return httpx.Response(200, json={"found": False, "memory_id": ""})
         if path == "memory.search":
@@ -634,16 +656,14 @@ class _Server:
             if "refuse_secret" in self.leaks:
                 detail = {"code": "SECRET_REFUSED", "reason": "secret_refused"}
                 return httpx.Response(422, json={"detail": detail})
-            source = read - {sent["namespace"]}
-            outside = sent.get("labels") == []  # declares content from outside Loom
-            if (outside and source) or not (outside or read):
+            if _underived(read, sent):
                 detail = {"code": "VALIDATION_FAILED", "reason": "derivation_required"}
                 return httpx.Response(422, json={"detail": detail})
             text = sent["content"]
             if "secret" not in self.leaks:
                 text = text.replace(canary.PROBE_SECRET, "[secret removed: secret_assignment]")
             self.documents[sent["source_uri"]] = text
-            self.labels[sent["source_uri"]] = source
+            self.labels[sent["source_uri"]] = read - {sent["namespace"]}
             return httpx.Response(200, json={"doc_id": "d-1"})
         if path == "knowledge.get":
             text = self._served(roles).get(sent["source_uri"])
@@ -1046,6 +1066,22 @@ async def test_a_round_that_stops_on_its_own_failure_logs_it(
     assert "namespace loom-canary-a is not active" in caplog.text
 
 
+async def test_a_round_whose_first_revocation_fails_still_revokes_every_token(
+    round_env, monkeypatch
+) -> None:
+    # The revoked copy holds the probe's claims. Where its revocation did not land as the
+    # round started, the round's end revokes it with the other four.
+    async def revoke(jti, *, reason, **kw):
+        if reason == "security canary probe":
+            raise RuntimeError("the revocation was not stored")
+        round_env["revoked"].add(jti)
+
+    monkeypatch.setattr(app.revocation, "revoke", revoke)
+    await app.run_round(ORG, ROUND)
+    assert set(_results(round_env).values()) == {("not_run", canary.ERROR)}
+    assert len(round_env["revoked"]) == 5
+
+
 # ---------------------------------------------------------------- the principal and namespaces
 
 
@@ -1250,6 +1286,8 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     erased = {"status": "completed"}
 
     async def erase(org, names, *, requester, external):
+        # The canary's own act: no caller's token is bound, so no tenant check applies.
+        assert current_auth() is None
         done.append(("erase", org, list(names), requester, external))
         return type("Out", (), {"erasure_id": "e-1", "status": erased["status"]})()
 
@@ -1264,7 +1302,19 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     monkeypatch.setattr(namespace, "delete_namespace", delete)
     monkeypatch.setattr(app.account_admin, "disable_bot", disable_bot)
     _free_lease(monkeypatch, done)
-    out = await app.remove(ORG, "ops@example.com")
+    operator = AuthInfo(
+        subject="ops@example.com",
+        org="ops",
+        namespaces=(),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    bound = current_auth_var.set(operator)
+    try:
+        out = await app.remove(ORG, "ops@example.com")
+        assert current_auth() is operator
+    finally:
+        current_auth_var.reset(bound)
     assert out.model_dump() == {
         "principal_disabled": True,
         "namespaces_removed": [A],
@@ -1426,87 +1476,42 @@ async def test_the_routes_on_a_cell_without_the_org_answer_409(monkeypatch) -> N
         assert "this cell (eu-1)" in refused.value.message
 
 
-# ---------------------------------------------------------------- the evidence pack
+async def test_an_operator_from_another_org_is_named_in_the_canary_org_as_itself(
+    monkeypatch,
+) -> None:
+    """The canary's rows are its org's: an operator from another org starts and removes it
+    as `platform:<subject>`, never the member of the canary org who shares its handle."""
+    from server.insights.app import admin_routes
+    from server.insights.app.admin_models import CanaryRemoveOutput
+    from tests.unit.principals import acting_as, principal
 
+    operator = principal("platform_admin", org="ops", namespaces=("*",), subject="kim@example.com")
+    named: list[tuple[str, str, str]] = []
 
-WINDOW = compliance.Window(datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC))
+    async def admin(request):
+        return operator
 
+    async def start(org):
+        return ROUND, True
 
-def test_canaries_is_the_last_section_and_keeps_six_fields() -> None:
-    assert compliance.SECTIONS[-1] == "canaries"
-    row = {
-        "org": ORG,
-        "round_id": ROUND,
-        "check": "mirror_name",
-        "result": "fail",
-        "detail": "200",
-        "started_at": "2026-01-02T00:00:00+00:00",
-        "ended_at": "2026-01-02T00:01:00+00:00",
-    }
-    assert set(sections.project("canaries", row)) == {
-        "round_id",
-        "check",
-        "result",
-        "detail",
-        "started_at",
-        "ended_at",
-    }
+    async def remove(org, actor):
+        named.append(("remove", org, actor))
+        return CanaryRemoveOutput(principal_disabled=True, namespaces_removed=[])
 
+    async def emit(op, **kw):
+        named.append((op, kw["org"], kw["actor"]))
 
-async def test_a_platform_admin_pages_the_canary_rows_by_their_key(monkeypatch) -> None:
-    rows = [
-        {
-            "round_id": ROUND,
-            "check": check,
-            "result": "pass",
-            "detail": "401",
-            "started_at": datetime(2026, 1, 2),
-            "ended_at": datetime(2026, 1, 2, 0, 1),
-        }
-        for check in ("expired_token", "forged_token", "revoked_token")
+    monkeypatch.setattr(admin_routes, "require_admin", admin)
+    monkeypatch.setattr(app, "start_or_attach", start)
+    monkeypatch.setattr(app, "remove", remove)
+    monkeypatch.setattr(admin_routes.audit, "emit", emit)
+    monkeypatch.setattr(settings, "security_canary_org", ORG)
+    with acting_as(None):  # the removal binds the caller for its erasures
+        await admin_routes.admin_security_canary_run(object())  # type: ignore[arg-type]
+        await admin_routes.admin_security_canary_remove(object())  # type: ignore[arg-type]
+    away = "platform:kim@example.com"
+    assert named == [
+        ("security_canary.run", ORG, away),
+        ("remove", ORG, away),
+        ("security_canary.removed", ORG, away),
     ]
-    asked: list[Any] = []
-
-    async def results_between(org, since, until, *, after, limit):
-        asked.append(after)
-        start = (
-            0
-            if after is None
-            else next(i for i, r in enumerate(rows) if r["check"] == after[2]) + 1
-        )
-        return rows[start : start + limit]
-
-    async def count_between(org, since, until):
-        return len(rows)
-
-    monkeypatch.setattr(sections, "PAGE_CANARIES", 2)
-    monkeypatch.setattr(sections.canary_store, "results_between", results_between)
-    monkeypatch.setattr(sections.canary_store, "count_between", count_between)
-    monkeypatch.setattr(sections, "current_auth", lambda: None)  # auth off: the single user
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
-    reader = sections.READERS["canaries"]
-    pages = [p async for p in reader.pages("any-org", WINDOW)]
-    listed = [r["check"] for p in pages for r in p]
-    assert listed == ["expired_token", "forged_token", "revoked_token"]
-    assert asked == [None, (datetime(2026, 1, 2), ROUND, "forged_token")]
-    # Written as the pack writes every time: milliseconds, UTC, a Z.
-    assert b'"started_at":"2026-01-02T00:00:00.000Z"' in pack.json_line(pages[0][0])
-    assert await reader.estimate("any-org", WINDOW) == 3 * compliance.ROW_BYTES["canaries"]
-
-
-async def test_an_org_admin_reads_one_empty_canary_page(monkeypatch) -> None:
-    class _OrgAdmin:
-        def has_role(self, role: Any) -> bool:
-            return role != sections.Role.PLATFORM_ADMIN
-
-    monkeypatch.setattr(sections, "current_auth", lambda: _OrgAdmin())
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
-
-    async def never(*a, **k):
-        raise AssertionError("an org admin reads no canary row")
-
-    monkeypatch.setattr(sections.canary_store, "results_between", never)
-    monkeypatch.setattr(sections.canary_store, "count_between", never)
-    reader = sections.READERS["canaries"]
-    assert [p async for p in reader.pages(ORG, WINDOW)] == [[]]
-    assert await reader.estimate(ORG, WINDOW) == 0

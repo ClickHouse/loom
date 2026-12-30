@@ -418,8 +418,10 @@ class SearchHit:
     # under private scope carries its row's.
     tags: list[str] = field(default_factory=list)
     # For a digest hit (source="summary"): the memory keys the digest
-    # compressed (`session_summaries.derived_from`). Lets the reader drop a
-    # digest whose facts already hold window slots. Empty for every other plane.
+    # compressed (`session_summaries.derived_from`). For a current-state observation
+    # (source="observation"): the key of the memory row it repeats, as stored. A
+    # cached model response of memory.ask lists the hit under them
+    # (`ask.synthesis._quoted_keys`). Empty for every other plane.
     derived_from: list[str] = field(default_factory=list)
     # For a chunk hit (source="chunk"): the memory key of the fact the chunk
     # was written under (`memory_chunks.parent_memory_key`). The
@@ -459,6 +461,8 @@ class SearchHit:
     chunk: ChunkRef | None = None
     # A record hit's memory as the record names it; None on every other plane. Not on the wire.
     record_parent: RecordParent | None = None
+    # A chunk can show a different type from the memory that supplied it.
+    chunk_parent_type: str = ""
 
 
 def row_identity(row: Mapping[str, Any]) -> RowIdentity | None:
@@ -487,6 +491,21 @@ def row_namespace(row: Mapping[str, Any]) -> str:
     """The namespace of the memory row a leg read (`SearchHit.row_namespace`); '' when the
     leg did not read it."""
     return str(row.get("namespace") or "")
+
+
+def split_chunk_key(memory_key: str) -> tuple[str, int | None]:
+    """`chunk:<session_id>:<chunk_index>` → (session_id, chunk_index); ("", None)
+    when the key is not a chunk id. The session id keeps its own colons."""
+    if not memory_key.startswith("chunk:"):
+        return "", None
+    body = memory_key[len("chunk:") :]
+    session_id, sep, idx_s = body.rpartition(":")
+    if not sep or not session_id:
+        return "", None
+    try:
+        return session_id, int(idx_s)
+    except ValueError:
+        return "", None
 
 
 @dataclass(frozen=True)
@@ -575,6 +594,19 @@ class Looked:
     # Whether the read of a code scope's repository, which joins the search, was dropped.
     # Apart from `failed`: the search may read the repository's namespace itself.
     repo_dropped: bool = False
+    # Whether it read its namespaces one tier at a time in a scoped token's priority
+    # order, so `unreached` are the ones a tier ended it before. False for a fan-out read
+    # private first, which ends before the public ones, and for a named set, which reads
+    # every name.
+    token_tiers: bool = False
+
+    @property
+    def tier_stopped(self) -> tuple[str, ...]:
+        """The namespaces the vector search of the question ended before at a tier of a
+        scoped token's order, which the search's memory leg names (`fanout_leg`). The legs
+        that read every namespace in scope, the session summaries among them, still read
+        those, so a hit of one of them may be served."""
+        return self.unreached if self.token_tiers else ()
 
     def read(self, scope: Iterable[str]) -> list[str]:
         """The namespaces of `scope` it read to the end."""
@@ -593,6 +625,16 @@ class RowKey(NamedTuple):
     user_id: str
     session_id: str
     memory_key: str
+
+
+class SupersededMatch(NamedTuple):
+    """The replaced row a query matched a hit through (`matched_via_superseded`), and what the
+    hit had of its own: its similarity, None for one the match alone brought, and whether
+    that is below the abstain threshold. A later page checks the row for its own reader."""
+
+    row: RowKey
+    similarity: float | None
+    weak: bool = False
 
 
 class IdentityRecord(Protocol):

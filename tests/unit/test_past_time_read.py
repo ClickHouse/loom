@@ -663,7 +663,7 @@ async def test_a_read_of_a_version_of_a_high_key_is_labelled_and_its_receipt_hol
 
         return _answer
 
-    async def _audit(_org: str, _ns: str, _agent: str, served: Any) -> None:
+    async def _audit(_org: str, _ns: str, _agent: str, served: Any, **_: Any) -> None:
         audited.extend(served)
 
     monkeypatch.setattr(past_time, "read_keys", _ok(past_time.PastRead({"k": answer}, coverage)))
@@ -1691,6 +1691,114 @@ async def test_the_read_answers_when_every_statement_does(
     assert list(read.answers) == ["k"]
     assert read.answers["k"].verdict == "no_recorded_assertion"
     assert read.coverage.namespace == "ns" and read.coverage.todays == ["access"]
+
+
+_MIRROR = "acl-0123456789abcdef01234567"
+
+
+async def test_a_read_shown_under_its_collection_names_the_collection_in_its_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the coverage of a read made in a mirror names the mirror."""
+    _stub(monkeypatch, "none")
+    read = await past_time.read_keys(
+        "o", _MIRROR, ("a", "-", "-"), ["k"], INSTANTS, shown="ns", admitted=True
+    )
+    assert read.coverage.namespace == "ns"
+    assert _MIRROR not in read.coverage.model_dump_json()
+    unshown = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
+    assert read.coverage == unshown.coverage
+
+
+@pytest.mark.parametrize("high", [False, True])
+async def test_a_past_read_by_id_of_a_per_item_decision_never_names_its_mirror(
+    monkeypatch: pytest.MonkeyPatch, high: bool
+) -> None:
+    """A per-item decision lives in its collection's mirror, which a read by id at another
+    time reads once the list of the item it governs from admits the caller. Fails when the
+    answer, its coverage included, names the mirror, or a `high` version's audit row is
+    filed under it or written without the entry of the item, which leaves the row to
+    every reader of the collection."""
+    from server.core import audit_label
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, read_filters_bound
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.app import decision_mirror, handlers, id_namespace, read_receipts
+    from server.observability import audit
+
+    version = INSTANTS.record_ns - 1
+    _stub(monkeypatch, "none", served=True)
+    row = _row(version, namespace=_MIRROR, memory_type="decision")
+    audited: list[tuple[str, list[dict[str, Any]]]] = []
+    item = "chat://o/general/1700000000.000100#source-1"
+
+    async def versions_at(*_a: Any, **_k: Any) -> dict[Any, list[MemoryRow]]:
+        return {KEY: [row]}
+
+    async def version_rows(*_a: Any, **_k: Any) -> dict[Any, MemoryRow]:
+        return {(KEY, version): row}
+
+    async def bounds_and_heads(*_a: Any, **_k: Any) -> Any:
+        return {KEY: _bounds(version, high=high)}, {KEY: _head(version)}, None
+
+    async def held_by_none(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def collection_of_id(org: str, memory_id: str) -> tuple[str, str]:
+        return "ns", _MIRROR
+
+    async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> Any:
+        assert (namespace, live) == (_MIRROR, True)
+        return KEY
+
+    async def admitted_item(org: str, collection: str, mirror: str, key: str) -> str:
+        assert (collection, mirror, key) == ("ns", _MIRROR, KEY[3])
+        return item
+
+    async def emit_many(event: str, *, namespace: str, subjects: Any, **_: Any) -> None:
+        assert event == "memory.sensitive_read"
+        audited.append((namespace, subjects))
+
+    monkeypatch.setattr(past_time.store, "versions_at", versions_at)
+    monkeypatch.setattr(past_time.store, "version_rows", version_rows)
+    monkeypatch.setattr(past_time.store, "bounds_and_heads", bounds_and_heads)
+    monkeypatch.setattr(past_time, "key_of_id", key_of_id)
+    monkeypatch.setattr(audit, "emit_many", emit_many)
+    monkeypatch.setattr(id_namespace, "namespace_for_id", held_by_none)
+    monkeypatch.setattr(handlers, "_history_namespace_of_id", held_by_none)
+    monkeypatch.setattr(decision_mirror, "collection_of_id", collection_of_id)
+    monkeypatch.setattr(decision_mirror, "admitted_item", admitted_item)
+    asked = MemoryGetByIdInput(org="o", memory_id=_MEMORY_ID, as_of=_ASKED)
+    token = read_receipts._notes.set(read_receipts._Bag())
+    try:
+        with read_filters_bound(None, WHOLE_NAMESPACE):
+            out = await handlers._memory_get_by_id_at(asked, INSTANTS)
+    finally:
+        read_receipts._notes.reset(token)
+    assert (out.found, out.verdict, out.namespace, out.access) == (True, "value", "ns", "per_item")
+    assert out.coverage is not None and out.coverage.namespace == "ns"
+    assert _MIRROR not in out.model_dump_json()
+    subject = {
+        "memory_key": KEY[3],
+        "memory_id": str(row.memory_id),
+        "version": version,
+        # the item's entry: the collection's shadow, no label set, the item in the mirror
+        # by the keyed hash of its address
+        audit_label.FIELD: [
+            {
+                "namespace": "ns~derived",
+                "input_namespaces": [],
+                "label_set_id": 0,
+                "reach_removed": [],
+                "items": [
+                    {
+                        "mirror": _MIRROR,
+                        "address_hmac": decision_mirror.item_hmac(_MIRROR, item),
+                    }
+                ],
+            }
+        ],
+    }
+    assert audited == ([("ns", [subject])] if high else [])
 
 
 # ------------------------------------------------------------------ an id's namespaces

@@ -32,6 +32,20 @@ export function OriginBadge({ origin }: { origin: DecisionOrigin }) {
   return <Badge size="sm" state="neutral" text={ORIGIN_WORDS[origin].badge} />;
 }
 
+export const PER_ITEM_BADGE = "Visible to the item's list only";
+export const PER_ITEM_TIP = "Only people the item's list admits read this decision.";
+
+/** The badge of a decision only the people its item's list admits read (`access:
+ *  per_item`), said in words with its tooltip; nothing for any other decision. */
+export function PerItemBadge({ access }: { access?: string }) {
+  if (access !== "per_item") return null;
+  return (
+    <TipTarget tip={PER_ITEM_TIP}>
+      <Badge size="sm" state="neutral" text={PER_ITEM_BADGE} />
+    </TipTarget>
+  );
+}
+
 /** "Said by Ben · 12:34 into the recording · Nov 3, 2026, 14:12 UTC" for a quote located in
  *  a turn; "Said between 10:00 and 15:00 into the recording" for a meeting quote known by its
  *  section only; no line when neither is served. Then the quote's link. */
@@ -240,6 +254,24 @@ export function SourceGoneBanner() {
   );
 }
 
+/** The line a decision shows while its remaining sources state it again after a privacy
+ *  removal, the server's refusal of every review action meanwhile. */
+export const BEING_UPDATED = "Being updated from its remaining sources; review it after the update finishes.";
+
+/** A decision one of whose versions its remaining sources are stating again after a privacy
+ *  removal took the document its words came from: its review actions wait, and when that
+ *  version is the current one it holds no text and its quote is a remaining source's. */
+export function RederivingBanner() {
+  return (
+    <Alert
+      role="status"
+      state="info"
+      size="small"
+      text={`A privacy removal took the document one of this decision's versions came from. ${BEING_UPDATED}`}
+    />
+  );
+}
+
 // Whether a person stands behind a mined decision, and what people's reviews of it did. A
 // recorded decision carries no confirmation label: its writer stands for it.
 
@@ -323,7 +355,7 @@ export interface QueueFacts {
 
 /** The kinds the Decisions tab lists only under their own filter: a decision that waits for
  *  nothing else is not in its default view. */
-export const FILTERED_KINDS = ["owner_inactive"] as const satisfies readonly ReviewKind[];
+export const FILTERED_KINDS = ["owner_inactive", "owner_unadmitted"] as const satisfies readonly ReviewKind[];
 export type FilteredKind = (typeof FILTERED_KINDS)[number];
 
 /** Whether `kind` is one the Decisions tab lists only under its own filter. */

@@ -5,23 +5,24 @@ words out of every later discussion write (docs/architecture/speaker-erasure.md)
 
 Steps, in order: `speaker.suppress` (entries first, closing the race with a sync),
 `speaker.decisions` (quotes are matched on the person's turns at the head and in the
-versions below it, so before the rewrite and the purge), `speaker.entities` (the person's
-entity records in reach and the rows naming them, found by the scope's emails),
+versions below it, so before the rewrite and the purge), `speaker.entities` (the
+person's entity records in reach and the rows naming them, found by the scope's emails),
 `speaker.rewrite`, `speaker.code_rows` (the code plane's rows by the person's code-host
-logins, stripped of their text), `speaker.receipts` (the read receipts, citation credits
-and ledger rows that name the person by an identifier that is no Loom user id),
-`speaker.purge_versions`, then
-`verify.residue`. The decisions, rewrite and purge steps cover each mirror the request
-includes as well. Each step is idempotent per page. `speaker.suppress` first copies the
-preview record under the erasure's id: each document the preview listed with every name it
-matched, which the stored edits narrow. The decisions and rewrite steps record what they
-are about to change in `loom.speaker_erasure_items` before the write, and the purge acts on
-what they recorded; the receipts and entities steps record nothing and find their rows
-again on each run. Every list is read page by page, so no count of the person's items stops
-an erasure. A legal hold wins: a held document is listed, left, and erased by the release
-runner registered at the end of this module. The entities step binds no hold: it plans from
-the records it deletes last, so no release could find a held document's mention links of
-the person again.
+logins, stripped of their text), `speaker.receipts` (the read receipts, citation credits,
+ledger rows and other read records that name the person by an identifier that is no Loom
+user id, in ClickHouse), `speaker.pg_reads` (the runs' reads Postgres holds under its
+authority, by the same rule), `speaker.purge_versions`, then `verify.residue`. The
+decisions, rewrite and purge steps cover each mirror the request includes as well. Each
+step is idempotent per page. `speaker.suppress` first copies the preview record under the
+erasure's id: each document the preview listed with every name it matched, which the
+stored edits narrow. The decisions and rewrite steps record what they are about to change
+in `loom.speaker_erasure_items` before the write, and the purge acts on what they
+recorded; the receipts, Postgres reads and entities steps record nothing and find their
+rows again on each run. Every list is read page by page, so no count of the person's
+items stops an erasure. A legal hold wins: a held document is listed, left, and erased by
+the release runner registered at the end of this module. The entities step binds no hold:
+it plans from the records it deletes last, so no release could find a held document's
+mention links of the person again.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import admits_org_wide, note_view_admitted, org_wide_view_read
 from server.code.app import person_rows
-from server.core import governance_journal, leases, pg
+from server.core import governance_journal, grant_cache, leases, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client
 from server.core.datetimes import naive_utc_now
@@ -96,12 +97,14 @@ from server.erasure.domain.speaker_match import (
 )
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store import hold_waits as waits_store
+from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import (
     pg_ledger,
     speaker_code_rows,
     speaker_items,
     steps_ledgers,
     steps_memory,
+    steps_pg,
 )
 from server.erasure.store import speaker_suppressions as entries_store
 from server.erasure.store import steps_graph as graph_steps
@@ -154,6 +157,7 @@ from server.memory.app import decision_purge, speaker_decisions
 from server.memory.domain.decision_verdicts import Judged, Kept
 from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import MemoryKey, pr_citation
+from server.memory.domain.run_reads import ERASED_KIND as RUN_READS_ERASED
 from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import KEEP_OUT_MAX_SETTING, settings
@@ -187,6 +191,7 @@ SPEAKER_STEP_NAMES = (
     "speaker.rewrite",
     "speaker.code_rows",
     "speaker.receipts",
+    steps_pg.PG_SPEAKER_STEP,
     "speaker.purge_versions",
 )
 # The steps with Postgres writes, each marked in the Postgres ledger once they commit.
@@ -196,9 +201,13 @@ SPEAKER_PG_STEPS = frozenset(
         "speaker.derived",
         "speaker.added",
         "speaker.rewrite",
+        steps_pg.PG_SPEAKER_STEP,
         "speaker.purge_versions",
     }
 )
+# Of those, the one that writes Postgres alone, whose rows written after the erasure
+# completed a replay on a promoted node would delete (`replay.later_writes`).
+SPEAKER_PG_ONLY_STEPS = frozenset({steps_pg.PG_SPEAKER_STEP})
 _SLACK_ITEMS = ("slack_thread", "slack_channel_day")
 # The run's detail key of the namespaces `speaker.suppress` wrote a limited entry in.
 _LIMITED = "limited_namespaces"
@@ -580,11 +589,11 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
         return "org"
     view_needed = False
     if len(named) > 1:
-        if not authz.org_wide_admin(auth, org):
+        if not authz.org_reach(auth, org):
             raise AuthInsufficientError(across_namespaces(org))
         view_needed = True
     elif not await authz.row_in_scope(org, named[0], Role.ADMIN):
-        if not authz.org_wide_admin(auth, org):
+        if not authz.org_reach(auth, org):
             raise _needs_admin(named[0])
         view_needed = True
     if view_needed:
@@ -600,7 +609,7 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
         except ClassificationUnavailable:
             note_answered_unverified()
             raise _needs_admin(named[0]) from None
-    return "org" if authz.org_wide_admin(auth, org) else "scope"
+    return "org" if authz.org_reach(auth, org) else "scope"
 
 
 def registered_detail(auth: AuthInfo | None, reach: DecisionReach) -> str:
@@ -608,9 +617,7 @@ def registered_detail(auth: AuthInfo | None, reach: DecisionReach) -> str:
     confirms from, which the receipt's scope sentence follows whoever reads it
     (`scope_sentences.requester_view`). A detail key an older build keeps as it reads it,
     where a key of the stored scope would make it unreadable there."""
-    view = requester_view(
-        reach, "platform_admin" if auth is None or authz.is_platform_admin(auth) else "org_admin"
-    )
+    view = requester_view(reach, "platform_admin" if auth is None else "org_admin")
     return json.dumps({**_fresh_detail(), "view": view}, sort_keys=True, separators=(",", ":"))
 
 
@@ -2909,37 +2916,92 @@ async def _mark_pg_step(run: SpeakerRun, name: str) -> None:
 
 
 async def receipt_scope(run: SpeakerRun) -> tuple[list[str], list[str]]:
-    """(namespaces, spellings) of `speaker.receipts`. The namespaces: the stored scope's
-    and every mirror they have had, a deleted one included, since a private receipt of a
-    mirrored item is filed under the mirror's name. The spellings: the values those
-    namespaces' receipts, citation credits, ledger rows and spend rollup rows name the
-    person by, lower-cased, less each address that names a Loom principal
-    (`aliases.held_by_loom_principal`), whose rows only a user erasure takes. Every address
-    is checked before the step sends a statement, once per run (`run.principals`), and a
-    check that cannot be read raises, so the step never runs on a partial list."""
+    """(namespaces, spellings) of `speaker.receipts` and `speaker.pg_reads`. The
+    namespaces: the stored scope's and every mirror they have had, a deleted one included,
+    since a private receipt of a mirrored item is filed under the mirror's name, as a run's
+    read of a mirrored item is. The spellings: the values those namespaces' receipts,
+    citation credits, ledger rows, spend rollup rows and other read records name the person
+    by, the runs' reads Postgres holds under its authority included, lower-cased, less each
+    address that names a Loom principal (`aliases.held_by_loom_principal`), whose rows only
+    a user erasure takes. Every address is checked before the step sends a statement, once
+    per run (`run.principals`), and a check that cannot be read raises, so the step never
+    runs on a partial list."""
+    return await _receipt_scope(run.org, run.scope, run.person, run.principals)
+
+
+async def _receipt_scope(
+    org: str, scope: SpeakerScope, person: HashedPerson, principals: dict[str, bool]
+) -> tuple[list[str], list[str]]:
+    """`receipt_scope` of a stored scope, its person and the principal checks already
+    read."""
     from server.erasure.app.saga_steps import mirrors_of  # it imports this module
 
-    mirrors = await mirrors_of(run.org, list(run.scope.namespaces))
-    namespaces = list(dict.fromkeys([*run.scope.namespaces, *mirrors]))
-    values = await steps_ledgers.speaker_values(
-        run.org, namespaces, emails=run.person.emails, slack_ids=run.person.slack_ids
-    )
-    unmapped, addresses = sm.receipt_spellings(run.person, values)
-    for a in sorted(addresses - run.principals.keys()):
-        run.principals[a] = await aliases.held_by_loom_principal(run.org, a)
-    return namespaces, sorted(unmapped | {a for a in addresses if not run.principals[a]})
+    mirrors = await mirrors_of(org, list(scope.namespaces))
+    namespaces = list(dict.fromkeys([*scope.namespaces, *mirrors]))
+    emails, slack_ids = person.emails, person.slack_ids
+    values = await steps_ledgers.speaker_values(org, namespaces, emails=emails, slack_ids=slack_ids)
+    if pg.enabled():
+        values += await steps_pg.speaker_pg_values(
+            org, namespaces, emails=emails, slack_ids=slack_ids
+        )
+    unmapped, addresses = sm.receipt_spellings(person, values)
+    for a in sorted(addresses - principals.keys()):
+        principals[a] = await aliases.held_by_loom_principal(org, a)
+    return namespaces, sorted(unmapped | {a for a in addresses if not principals[a]})
 
 
 async def step_receipts(run: SpeakerRun) -> int:
     """The receipts and citation credits that name the person by an identifier that is no
-    Loom user id, and their ledger rows scrubbed (`SPEAKER_RECEIPT_SQL`,
-    `SPEAKER_CREDIT_SQL`, `SPEAKER_EVENT_SQL`). A person found only by a transcript name,
-    or only by a Loom principal's address, has no spelling: nothing is sent."""
+    Loom user id, their ledger rows scrubbed (`SPEAKER_RECEIPT_SQL`, `SPEAKER_CREDIT_SQL`,
+    `SPEAKER_EVENT_SQL`), and the other read records ClickHouse holds that name them so:
+    the runs' reads, the answer records and labels, the misses, the exposure rows and the
+    searches' trace rows (`steps_ledgers.delete_speaker_reads`). A person found only by a
+    transcript name, or only by a Loom principal's address, has no spelling: nothing is
+    deleted. On every run, whatever it deleted, it moves the org's watermark of runs' reads
+    (`run_reads.ERASED_KIND`), so each process records again a read whose row a run
+    deleted, a run cut short before the move included. It reads the spellings from
+    ClickHouse and Postgres and deletes in ClickHouse alone; under the Postgres authority
+    its one Postgres write is the watermark move. It marks nothing: a replay after a
+    Postgres restore never runs it, since run again then it would delete what a person
+    still served added after the erasure."""
     namespaces, spellings = await receipt_scope(run)
-    if not spellings:
+    deleted = 0
+    if spellings:
+        deleted = await steps_ledgers.delete_speaker_receipts(run.org, namespaces, spellings)
+        deleted += await steps_memory.scrub_speaker_events(run.org, namespaces, spellings)
+        deleted += await steps_ledgers.delete_speaker_reads(run.org, namespaces, spellings)
+    await grant_cache.changed(run.org, kind=RUN_READS_ERASED)
+    return deleted
+
+
+async def step_pg_reads(run: SpeakerRun) -> int:
+    """Under the Postgres authority, the runs' reads and their item entries Postgres holds
+    that name the person by an identifier that is no Loom user id, by `speaker.receipts`'
+    rule and spellings (`steps_pg.delete_pg_speaker_reads`); then the org's watermark of
+    runs' reads moves, as for the receipts step, a Postgres write under the authority; then
+    the step is marked in the erasure's ledger row by its id, in a transaction of its own
+    (`_mark_pg_step`), since a replay runs outside the saga scope. A watermark move lost
+    before the mark is made again when the step reruns, whose deletes then find nothing.
+    It reads the spellings from ClickHouse and Postgres and deletes and marks in Postgres
+    alone, so a replay after a Postgres restore runs it on the restored copy, and one after
+    a ClickHouse restore leaves it out. Under ClickHouse, nothing."""
+    if not pg.enabled():
         return 0
-    deleted = await steps_ledgers.delete_speaker_receipts(run.org, namespaces, spellings)
-    return deleted + await steps_memory.scrub_speaker_events(run.org, namespaces, spellings)
+    namespaces, spellings = await receipt_scope(run)
+    deleted = await steps_pg.delete_pg_speaker_reads(run.org, namespaces, spellings)
+    await grant_cache.changed(run.org, kind=RUN_READS_ERASED)
+    await _mark_pg_step(run, steps_pg.PG_SPEAKER_STEP)
+    return deleted
+
+
+async def pg_reads_written_after(org: str, scope_value: str, after: datetime) -> int:
+    """The rows `speaker.pg_reads` of the stored speaker scope `scope_value` would delete
+    that were first read at or after `after`: what the step, run again on Postgres
+    restored to a point, would delete that was written after the erasure completed
+    (`replay.later_writes`)."""
+    scope = parse_speaker_scope(scope_value)
+    namespaces, spellings = await _receipt_scope(org, scope, HashedPerson.of_scope(org, scope), {})
+    return await steps_pg.pg_speaker_reads_after(org, namespaces, spellings, after)
 
 
 # ============================================================
@@ -2973,9 +3035,10 @@ async def speaker_residue(run: SpeakerRun) -> dict[str, int]:
     and titles still in a head, versions below a rewritten head, restorable deleted
     documents, the documents past the preview's a stored version of which names the
     person that the saga did not record, late or recorded decisions still stored, rule notes
-    still naming the person, receipts, ledger rows and spend rollup rows still naming
-    them, code rows of the person's logins, read again, that still hold text, and the
-    person's entity rows in the erasure's reach. Decision statements: a short count passes
+    still naming the person, receipts, ledger rows, spend rollup rows and other read
+    records still naming them (a run's reads in Postgres too under its authority), code
+    rows of the person's logins, read again, that still hold text, and the person's entity
+    rows in the erasure's reach. Decision statements: a short count passes
     an erasure with rows live. Every list is read a page at a time. EntityKeyUnavailable
     while the entity hash key cannot be loaded and the scope holds an email."""
     with decision_reads():
@@ -3146,10 +3209,7 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
 
     for key, n in (await speaker_added.residue(run)).items():
         _bump(out, key, n)
-    namespaces, spellings = await receipt_scope(run)
-    counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
-    for table, n in counted.items():
-        _bump(out, table if table in steps_ledgers.SPEAKER_TABLES else f"events:{table}", n)
+    await _receipt_residue(run, out)
     code = await speaker_code_rows.count_code_rows(
         run.org, run.code_namespaces(), await run.logins()
     )
@@ -3163,6 +3223,16 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
         for table, n in (await entity_person_residue(run.org, entity_keys, reach)).items():
             _bump(out, table, n)
     return out
+
+
+async def _receipt_residue(run: SpeakerRun, out: dict[str, int]) -> None:
+    namespaces, spellings = await receipt_scope(run)
+    counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
+    if pg.enabled():
+        recorded = erasure_mutations.recorded_at()
+        counted |= await steps_pg.count_pg_speaker_reads(run.org, namespaces, spellings, recorded)
+    for table, n in counted.items():
+        _bump(out, f"events:{table}" if table in steps_ledgers.SPEAKER_EVENT_TABLES else table, n)
 
 
 async def _decision_residue(run: SpeakerRun, out: dict[str, int]) -> None:
@@ -3221,6 +3291,7 @@ SPEAKER_STEPS: tuple[SpeakerStep, ...] = (
     ("speaker.rewrite", step_rewrite),
     ("speaker.code_rows", step_code_rows),
     ("speaker.receipts", step_receipts),
+    (steps_pg.PG_SPEAKER_STEP, step_pg_reads),
     ("speaker.purge_versions", step_purge_versions),
 )
 
@@ -3241,7 +3312,6 @@ async def replay_steps(
     run does, the decisions found again: the restore took back the items the saga
     recorded (`replay.replay`)."""
     from server.erasure.app.saga_steps import ErasureStepError
-    from server.erasure.store import mutations as erasure_mutations
 
     async with saga_claim(org, erasure_id):
         run = await start_run(org, erasure_id, scope_value, row, replay=not discover, restored=True)
@@ -3288,9 +3358,10 @@ async def _discussion_head(org: str, namespace: str, source_uri: str) -> bool:
 async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     """The decisions just mined from a held turn-mapped document (a meeting, a chat or a
     page whose map names its blocks' authors) that quote a person an entry of the namespace
-    keeps out, judged at its head by the entry's match there, and in each version below it a
-    decision cites as the release judges them (`_judged_at_head`, not a mirror's): memory is
-    not held, so they go now. Those whose current version quotes the person are purged
+    keeps out (of the namespace it mirrors, for a mirror's copy, which holds no entry),
+    judged at its head by the entry's match there, and in each version below it a decision
+    cites as the release judges them (`_head_match`, `_judged_at_head`): memory is not
+    held, so they go now. Those whose current version quotes the person are purged
     (`_reached`): their keys are written on the document's wait row first, and the keys
     that row names already, which an earlier purge left unconfirmed and no read finds
     again, are purged with them. Those only an earlier version or a proposal of which
@@ -3299,10 +3370,13 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     SpeakerPurgeIncomplete when a key is still unconfirmed or a kept decision's change is
     left: the mining try fails, and the next one tries again, as the release does for the
     row's keys. Answers the keys purged: 0, with one keyed read, in a namespace with no
-    entry; 0 for a head that is absent, deleted or not turn-mapped, also when the entries
-    cannot be read (SuppressionUnreadable only for a turn-mapped head)."""
+    entry (a mirror's registry read before it); 0 for a head that is absent, deleted or
+    not turn-mapped, also when the entries cannot be read (SuppressionUnreadable only for
+    a turn-mapped head)."""
+    home = await mirrors.home_of(org, namespace)
+    mirror = home != namespace
     try:
-        sup = await suppression.suppressor(org, namespace)
+        sup = await suppression.suppressor(org, home)
     except suppression.SuppressionUnreadable:
         if not await _discussion_head(org, namespace, source_uri):
             return 0
@@ -3312,13 +3386,12 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     d = (await speaker_documents.load_current(org, namespace, [source_uri])).get(source_uri)
     if d is None:
         return 0
-    address = address_sha256(source_uri)
     hold_ids: tuple[int, ...] | None = None
     # Each entry with the keys it purges, those it keeps changed (`_quoting_earlier`) and
     # the person's turns.
     found: list[tuple[SuppressionEntry, set[MemoryKey], dict[MemoryKey, frozenset[str]], int]] = []
     for hit in sup.hits(_item(d)):
-        m = match_turn_map(hit.person, d.turn_map, d.text, selected=hit.selected_for(address))
+        m = _head_match(hit, d, mirror=mirror)
         if not m.turn_ids:
             continue
         if hold_ids is None:
@@ -3332,9 +3405,9 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             )
         if not hold_ids:
             return 0
-        se = await speaker_entries.entry(org, namespace, hit.entry_id)
+        se = await speaker_entries.entry(org, home, hit.entry_id)
         if se is not None:
-            judged = await _judged_at_head(org, namespace, d, m, se, mirror=False)
+            judged = await _judged_at_head(org, namespace, d, m, se, mirror=mirror)
             reach = _reached(se, judged)
             found.append((se, reach, _quoting_earlier(se, judged, reach), len(m.turn_ids)))
     keys: set[MemoryKey] = set()
@@ -3508,26 +3581,33 @@ def _release_retitle(se: SuppressionEntry, d: LoadedDoc, *, mirror: bool) -> dat
     return speaker_text.neutral_title_time(d.turn_map, d.row.ingested_at)
 
 
-def _release_plan(
-    se: SuppressionEntry, d: LoadedDoc, *, mirror: bool, erased: bool
-) -> tuple[DocMatch, datetime | None]:
-    """What the release changes in a head: the person's turns and participants, and the
-    time of a neutral title (None: the title stays). In an included mirror, as
-    `plan_document` judges a mirror's document: none is listed, narrowed or given a title
-    choice (the entry's choices are those of the namespace it mirrors, by address, and
+def _head_match(
+    se: SuppressionEntry, d: LoadedDoc, *, mirror: bool, erased: bool = False
+) -> DocMatch:
+    """The person's turns and participants in the head `d` as the release judges them. In
+    an included mirror, as `plan_document` judges a mirror's document: none is listed or
+    narrowed (the entry's choices are those of the namespace it mirrors, by address, and
     leave a copy at the same address alone), and a match by a name alone is none, since
     another person may share the name. In a scope namespace by the entry's choices: the
     entry does not say which documents the preview listed, so a match by a name alone
     counts there, in a held document the saga planned to rewrite, but not in one it
     recorded `erased` (`erased`), whose head held none of the person's selected turns: the
     saga keeps such a head when it names them by a name alone, and so does the release."""
-    if mirror:
-        m = match_turn_map(se.person, d.turn_map, d.text, selected=None)
-    else:
-        address = address_sha256(d.source_uri)
-        m = match_turn_map(se.person, d.turn_map, d.text, selected=se.selected_for(address))
-    if m.basis == "name_only" and (mirror or erased):
-        return _NO_MATCH, None
+    selected = None if mirror else se.selected_for(address_sha256(d.source_uri))
+    m = match_turn_map(se.person, d.turn_map, d.text, selected=selected)
+    return _NO_MATCH if m.basis == "name_only" and (mirror or erased) else m
+
+
+def _release_plan(
+    se: SuppressionEntry, d: LoadedDoc, *, mirror: bool, erased: bool
+) -> tuple[DocMatch, datetime | None]:
+    """What the release changes in a head: the person's turns and participants
+    (`_head_match`), and the time of a neutral title (None: the title stays, as it does
+    for a match by a name alone that counts as none). In an included mirror no title
+    choice is given (`_release_retitle`)."""
+    m = _head_match(se, d, mirror=mirror, erased=erased)
+    if m is _NO_MATCH:
+        return m, None
     return m, _release_retitle(se, d, mirror=mirror)
 
 

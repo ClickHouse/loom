@@ -1,6 +1,8 @@
 """Local source selection for a copy guarded by a named option."""
 
+import ast
 from textwrap import indent
+from unittest.mock import Mock
 
 import pytest
 from loom.file_catalog import from_files
@@ -273,13 +275,10 @@ def test_an_unrelated_helper_can_share_the_scope_but_cannot_replace_the_option()
 
 
 def test_a_checkout_with_no_copy_candidate_does_not_need_a_syntax_tree(monkeypatch):
-    from loom import file_branches
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("No guarded write in this listing")
-
-    monkeypatch.setattr(file_branches.ast, "parse", unexpected)
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
     _catalog(_IMPL.replace("output[name] = selected", "output.update(selected)"))
+    parse.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -462,3 +461,21 @@ def test_loaded_results_also_name_the_direction(ask):
         assert deferred
         for select in (local, deferred):
             assert select.shortlist(ask, expected_commit=_REV) == expected
+
+
+def test_a_copy_check_and_call_inspection_share_a_parse_within_one_build(monkeypatch):
+    from tests.unit.test_sdk_file_handoffs import _catalog as linked
+
+    sources = {
+        "src/transform.py": _IMPL,
+        "src/options.py": "def apply(data): return convert(data)\n",
+    }
+    catalog = linked(sources, links=((1, 0, 0, 0),))
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
+    for run in (1, 2):
+        local = catalog.with_sources(sources, expected_commit=catalog.commit)
+        assert local and local.shortlist(_QUERY, expected_commit=catalog.commit) == (
+            "src/transform.py",
+        )
+        assert sum(call.args[0] == _IMPL for call in parse.call_args_list) == run

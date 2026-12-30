@@ -138,9 +138,11 @@ describe("a GitHub add", () => {
     ]);
     expect(checklist().parentElement).toHaveAttribute("aria-live", "polite");
     // Each line's icon; its own drawing is nested in it.
-    const icons = checklist().querySelectorAll("li > div > svg");
-    expect(icons).toHaveLength(6);
-    for (const icon of icons) expect(icon).toHaveAttribute("aria-hidden", "true");
+    for (const line of lines) {
+      const icons = line.querySelectorAll("svg:not(svg svg)");
+      expect(icons).toHaveLength(1);
+      expect(icons[0]).toHaveAttribute("aria-hidden", "true");
+    }
     expect(lines[5]).toHaveTextContent("Index: every issue is copied and kept current");
     expect(add).toBeEnabled();
     const body = lastBody();
@@ -151,7 +153,7 @@ describe("a GitHub add", () => {
       private_key: "-----BEGIN PRIVATE KEY-----\nc2VjcmV0LWtleS1ib2R5...ZXN0cw\n-----END PRIVATE KEY-----\n",
     });
     fireEvent.click(add);
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("issues", undefined, true, true));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("issues", undefined, true, true, ""));
     expect(lastBody().dry_run).toBe(false);
     expect(lastBody()).not.toHaveProperty("kind_options");
     expect(document.body.textContent ?? "").not.toContain(SECRET);

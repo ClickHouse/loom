@@ -553,6 +553,7 @@ def test_a_memory_is_read_by_id_without_being_served(monkeypatch: pytest.MonkeyP
     live = SimpleNamespace(
         version=9,
         value="The plan is $10.",
+        value_text='"The plan is $10."',
         agent="cli",
         user_id="carol",
         session_id="-",
@@ -575,8 +576,10 @@ def test_a_memory_is_read_by_id_without_being_served(monkeypatch: pytest.MonkeyP
     found = asyncio.run(handlers.readable_by_id(ORG, NS, "live"))
     assert found is not None and (found.version, found.user_id) == (9, "carol")
     assert found.content_sha256 == served_content_sha256(live.value)
-    # The provenance pointer a correction plan's read matches its own write by.
+    # The provenance pointer a correction plan's read matches its own write by, and the
+    # hash the row's write took of the value its stored text holds.
     assert found.source_trace == "correction:c1:price"
+    assert found.written_sha256 == served_content_sha256(live.value)
     # A tombstoned or absent row, and a `high` row past its retention, read as nothing.
     assert asyncio.run(handlers.readable_by_id(ORG, NS, "absent")) is None
     assert asyncio.run(handlers.readable_by_id(ORG, NS, "expired")) is None
@@ -1754,8 +1757,8 @@ async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
     async def promoted(*_: Any, **__: Any) -> Any:
         return SimpleNamespace(promotion_event="p1")
 
-    async def resolved(*_: Any, **__: Any) -> None:
-        return None
+    async def resolved(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"resolution_revision": "2"}
 
     monkeypatch.setattr(record_writes, "require_rollout", ready)
     monkeypatch.setattr(corrections_apply, "reviewer_subjects", reviewing)
@@ -1763,7 +1766,7 @@ async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
     monkeypatch.setattr(corrections_store, "latest", gone)
     monkeypatch.setattr(audit, "emit", emit)
     monkeypatch.setattr(promote, "handle_memory_promote", promoted)
-    monkeypatch.setattr(reports_app, "handle_knowledge_reports_update", resolved)
+    monkeypatch.setattr(reports_app, "updated_report", resolved)
     body = KnowledgeCorrectionsApplyInput(
         org=ORG, namespace=NS, correction_id="cor-" + "0" * 20 + "-01", approved_sha256="a" * 64
     )

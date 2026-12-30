@@ -147,6 +147,7 @@ class ConversationsClient:
         ref: str | None = None,
         window: int = 3,
         max_chars: int = 2000,
+        mode: Literal["default", "sketch"] = "default",
         include_messages: bool = False,
         limit: int = 100,
         offset: int = 0,
@@ -156,6 +157,10 @@ class ConversationsClient:
         """Fetch one thread by id, or the turns around a search hit's `ref`.
 
         Pass exactly one of `thread_id` and `ref`.
+
+        With `mode="sketch"`, `turns` holds a chronological sample of the
+        thread page or ref window. Its text shares one `max_chars` budget.
+        Pass a sampled turn's `ref` to `get` to read around it.
 
         A thread read returns the thread row and a message count;
         `include_messages=True` also returns a slice of messages for replay.
@@ -181,6 +186,8 @@ class ConversationsClient:
         """
         payload: dict[str, Any] = self._identity(agent_id)
         payload.update(_session_field(thread_id, ref))
+        if mode != "default":
+            payload.update({"mode": mode, "max_chars": max_chars})
         if ref is not None:
             payload.update({"window": window, "max_chars": max_chars})
         else:

@@ -1235,12 +1235,12 @@ run of the erasure runs it, a resumed one whose checkpoint names it too. While a
 document still names the user after three rewrites the step fails: the erasure's status
 names the step and counts the versions that still name the user, `erasure_recovery`
 retries it, the erasure ends abandoned after 5 attempts, and the server log
-names how many addresses still name the user and their namespaces. A run of the step
-that finds no name waits for no write, a resumed one too: where the run before it
-stopped during a rewrite or the wait after it, and the resume comes within the claim's
-60 seconds and the margin of that rewrite's end, a write the stopped run met can store
-the name after the erasure, and `loom erasure-re-verify --completed-since … --resume`
-rewrites it. A write reads the
+names how many addresses still name the user and as many of their namespaces as one line
+holds, with a count of the rest. A run of the step that finds no name waits for no write,
+a resumed one too: where the run before it stopped during a rewrite or the wait after it,
+and the resume comes within the claim's 60 seconds and the margin of that rewrite's end,
+a write the stopped run met can store the name after the erasure, and
+`loom erasure-re-verify --completed-since … --resume` rewrites it. A write reads the
 rewritten row with sequential consistency under the ClickHouse authority; under the
 Postgres authority the head, rewritten first, answers for the name, and a source with no
 head or with a row newer than its head is read again with sequential consistency
@@ -1504,9 +1504,9 @@ days (`document_marks.event_namespaces_page`, one key range of the events), gate
 capped as `repo`'s are, so marks that all closed in the 30 days still show the days they
 closed. `namespace.worklist`'s `stale_section` kind counts the alarming open marks
 (`returned_only = 0`) up to 1,000 and lists the oldest, with the section's address and
-no code detail, so every viewer is answered the same. Both statements leave the withheld
-copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the count or
-the page.
+no code detail, so every viewer is listed the same sections. Both statements leave the
+withheld copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the
+count or the page.
 `stewardship.list` counts each document item's open marks in one statement, and
 `stewardship.get`, `stewardship.assign` and `stewardship.review` count their document's
 with the same read, so every stewardship answer's document item carries `open_marks`.
@@ -1608,11 +1608,16 @@ model, so a re-run after the fixes finds nothing.
 not indexed yet (`not_indexed`): those have no indexed head to resolve at. A pending
 backticked name waits out its window with no finding.
 
-**Links.** A parse stores the Markdown links of the text in the record's `md_links`
+**Links.** Parse version 8 refreshes the stored links of unchanged documents on the
+regular reconciliation pass once the decision links gate is open. During a rolling
+upgrade, a reader of version 7 accepts a version 8 record. A write at version 7
+can still leave a false link until that pass. No migration is needed.
+
+A parse stores the Markdown links of the text in the record's `md_links`
 (`md_links.links`): inline and reference links outside fenced code, HTML blocks (the line
-that opens one included), code spans, comments and the passages the original hid
-([hidden text](#hidden-text)), at most 500, each with its section
-key, line, target as written and one or two addresses; a text with more sets
+that opens one included), code spans and comments (over the lines of one paragraph too)
+and the passages the original hid ([hidden text](#hidden-text)), at most 500, each with
+its section key, line, target as written and one or two addresses; a text with more sets
 `md_links_cut`. A link's key is its ordinal in `md_links`, its place in the text, so the
 same link twice on a line is two places and a long target never lengthens a cursor. A
 repository document's relative link to a Markdown file is the file's document address
@@ -1631,7 +1636,7 @@ read the target (an unreadable namespace, a withheld copy) or no live document i
 the two read alike.
 
 **Not checked.** Links are trusted only in a record at `LINKS_SINCE_PARSE_VERSION` (4) or
-later, current for its document's text (`CURRENT_SQL`, `_current_of_live`).
+later, current for its document's text (`CURRENT_SQL`, `current_of_live`).
 `document_parses.parse_coverage` counts the live documents with no current record and
 those with one from before the links were stored; `skipped` names them per rule as "not
 checked", with the anchor worker's state when its reconcile leg is off, and the finding
@@ -1684,10 +1689,12 @@ under the server's embedding model (the cosine of two sums is the cosine of two 
 Every chunk read leaves out the chunks of passages the original hid (`hidden = 0`, [hidden
 text](#hidden-text)), so their embeddings are never compared. The rule reads, per
 namespace and model on the chunks' sort key: each document's sections and highest chunk
-index (`section_counts`, which leaves out a document kept out of the content checks),
-then, side by side, the sections whose chunks cover 400 characters or more
-(`section_spans`, no vector; overlapping windows count once, a hidden passage between two
-chunks not at all) and the chunk vectors in pages of about 16 MiB of float32, as
+index (`section_counts`, which leaves out a document kept out of the content checks; a
+person's kept document in the derived shadow and the shared one in the target at one
+address are two documents, each read by its namespace, address and version, and never a
+pair of each other), then, side by side, the sections whose chunks cover 400 characters or
+more (`section_spans`, no vector; overlapping windows count once, a hidden passage between
+two chunks not at all) and the chunk vectors in pages of about 16 MiB of float32, as
 fixed-width RowBinary rows of the column's own BFloat16 (`section_vectors_page`; a cast to
 Float32 would double the bytes and take most of the statement's time). A page spans at
 most its rows of chunk indexes, so the chunks hidden passages leave out never lengthen
@@ -1714,14 +1721,15 @@ passages included: which passages a read leaves out is decided from the document
 never their text. The verified pairs and the same texts join into groups (union-find); a
 group in 5 or more documents is shared boilerplate, listed once (its first 10 places) and
 not counted. A compared section is named by its parse record when the record's section at
-the chunks' first offset has the chunks' heading path, else by that path. The full report
-compares up to 5,000 sections and skips the rule above that, naming `finding:
-near_duplicate_sections`, which compares up to 20,000 sections, whole documents in address
-order, and names the rest in `skipped`; a report of one document compares its own sections
-with those, and reads only the texts it holds. A page never splits a group, and every cut
-(documents past the bound, candidates past the 2,000 verified sections, texts past the
-first 10,000 shared ones) is a `skipped` line and leaves the finding partial. Every list a
-statement binds is cut to what one form field carries.
+the chunks' first offset has the chunks' heading path, else by that path; a same text's
+place by the record that holds it. The full report compares up to 5,000 sections and skips
+the rule above that, naming `finding: near_duplicate_sections`, which compares up to
+20,000 sections, whole documents in address order, and names the rest in `skipped`; a
+report of one document compares its own sections with those, and reads only the texts it
+holds. A page never splits a group, and every cut (documents past the bound, candidates
+past the 2,000 verified sections, texts past the first 10,000 shared ones) is a `skipped`
+line and leaves the finding partial. Every list a statement binds is cut to what one form
+field carries.
 
 **Keeping a document out.** `knowledge.update_metadata check: false` stores
 `loom.documents.check_off`, a sticky column every text write, mirror pass and sync
@@ -2513,11 +2521,9 @@ closed on any error. Closed, a parse writes version 6 (`anchor_grammar.parse_ver
 with no new pair, each entry `not_linked_yet`, and adds no edge; an undeclared edge still
 ends and a dropped part still closes, so a version-6 record never sits beside an edge its
 text no longer names. A version-6 record whose frontmatter cannot be read keeps the pairs
-of the record before it, so they still name its live edges when the gate opens and the
-record reads current. Open, a version-6 record whose frontmatter names decisions
-(`anchor_grammar.names_decisions`: a `decisions` property, a skipped one or a
-`decisions` link warning) is behind its text (`anchor_grammar.parse_current`), and every
-other version-6 record stays current. The reconcile queues one `decisions_behind` focus
+of the record before it so they still name its live edges. Once the gate opens, the
+regular pass refreshes records written before version 8, including records whose
+frontmatter names no decisions. The reconcile queues one `decisions_behind` focus
 item per org (`anchor_reconcile._queue_decisions_behind`, on the org's first turn that
 reads the gate open, and again after a page of the org reads it closed), served before
 the org's rest, so a resting org links them within a pass. In place of a second item, a
@@ -2528,7 +2534,7 @@ while the gate reads closed. The item pages those records with
 `document_parses.decisions_behind_page`, which names `org` and `parse_version` in an
 explicit `PREWHERE`, since ClickHouse moves no condition of a `FINAL` read there; a key it
 returns from an older version is read again by `needs`.
-Once every such record is version 7, an item costs one scan of the org's prefix of
+Once every such record is at least version 7, an item costs one scan of the org's prefix of
 `document_parses` before its short page ends it.
 
 **Confirm.** A confirm entry with `seen_decision` (or a `mark_id` of a decision mark) is

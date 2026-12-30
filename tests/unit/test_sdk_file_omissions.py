@@ -461,3 +461,50 @@ def test_possessive_keeps_the_owner_of_a_contrasting_parser_result(report):
 )
 def test_possessive_contrast_cannot_change_the_parser_result(a, b):
     _select((_SUCCESS + " " + _OMITTED).replace(a, b))
+
+
+_CONTRAST = (
+    "Why does a record parse correctly with a stamp suffix but contain no stamp details? "
+    "Show where that suffix is verified and where the resulting record is assembled without it."
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _CONTRAST,
+        "How can my record parse with a valid stamp suffix yet retain no stamp details? "
+        "Point out where the result is built without it and where the stamp suffix is checked.",
+        "How can a record parse successfully with a stamp suffix but have no stamp details? "
+        + _OMITTED,
+        _SUCCESS
+        + " Point out where the suffix is checked and where the record is built without it.",
+    ],
+)
+def test_a_parse_and_a_missing_field_can_share_a_subject(query):
+    _select(query, answer=True)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("record parse", "token parse"),
+        ("correctly", "incorrectly"),
+        ("stamp suffix", "tag suffix"),
+        ("but contain no", "but contain"),
+        ("but contain no", "or contain no"),
+        ("stamp details", "tag details"),
+        ("stamp details", "stamp keys"),
+        ("suffix is verified", "suffix is never verified"),
+        ("resulting record", "resulting entry"),
+        ("without it", "with it"),
+        ("without it", "without it for empty records"),
+    ],
+)
+def test_the_shared_subject_keeps_both_constraints(old, new):
+    assert old in _CONTRAST
+    _select(_CONTRAST.replace(old, new))
+
+
+def test_a_contrast_question_still_requires_an_omitted_value():
+    _select(_CONTRAST, _READ.replace("if stamp.is_empty()", "save(stamp); if stamp.is_empty()"))

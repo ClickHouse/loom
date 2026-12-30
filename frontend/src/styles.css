@@ -368,8 +368,13 @@ body {
     color: inherit;
     cursor: pointer;
   }
-  .dialog-close:hover {
+  .dialog-close:hover:not(:disabled) {
     background: var(--click-button-iconButton-color-primary-background-hover);
+  }
+  .dialog-close:disabled {
+    background: var(--click-button-iconButton-color-disabled-background-default);
+    color: var(--click-button-iconButton-color-disabled-text-default);
+    cursor: not-allowed;
   }
 
   /* Click UI's navigation title: 12 px medium, sentence case, muted. It labels a group
@@ -762,12 +767,6 @@ textarea[aria-invalid="true"]:focus-visible {
 .tq-inbox:focus-visible,
 .scroll-fade [data-nav]:focus-visible,
 tr[data-row]:focus-visible {
-  outline-offset: -2px;
-}
-/* Click UI's split button clips its halves (overflow: hidden), so its focus ring is drawn
-   inside each half; on any split button, wherever it sits (ui/SplitButton). */
-.split-button button:focus-visible,
-.split-button [data-testid="split-button-dropdown"]:focus-visible {
   outline-offset: -2px;
 }
 /* A list row's body is one stretched button (`data-row-open`): the ring goes round the
@@ -1430,8 +1429,7 @@ tr[data-row]:focus-visible {
    stroke; a checked row Click UI's Table row tint, its checkbox carrying the state. The
    scroll margin leaves room for the row's focus ring (2 px out, 2 px wide) when it is
    scrolled to an edge. The browser lays out and paints only the rows in view; a row not
-   drawn yet holds its list's measured height: a thread 73 px, a document 101, a memory 126,
-   and under 640 px, where a row's meta takes its own line, 99, 123 and 148 (below). */
+   drawn yet reserves the same space as its loading placeholder at each width. */
 @layer components {
   .list-row {
     --list-row-height: 73px;
@@ -1481,7 +1479,7 @@ tr[data-row]:focus-visible {
   }
   .list-row[data-doc-row],
   .list-row-skeleton[data-kind="document"] {
-    --list-row-height: 101px;
+    --list-row-height: 104px;
   }
   .list-row[data-card],
   .list-row-skeleton[data-kind="memory"] {
@@ -1506,7 +1504,7 @@ tr[data-row]:focus-visible {
     }
     .list-row[data-doc-row],
     .list-row-skeleton[data-kind="document"] {
-      --list-row-height: 123px;
+      --list-row-height: 102px;
     }
     .list-row[data-card],
     .list-row-skeleton[data-kind="memory"] {
@@ -1895,12 +1893,11 @@ tr[data-row]:focus-visible {
       display: flex;
       width: 100%;
     }
-    .repo-action .split-button > div > button {
+    .repo-action .split-button > div > button:first-child {
       flex: 1;
     }
   }
-  /* Under a coarse pointer the split button's menu half (a div that ui/SplitButton makes a
-     button) is a 44 px target like every other button. */
+  /* Keep the menu trigger at the touch target size. The primary action fills the rest. */
   @media (pointer: coarse) {
     .repo-action [data-testid="split-button-dropdown"] {
       display: grid;
@@ -1959,6 +1956,25 @@ tr[data-row]:focus-visible {
      the rows. The row's name says its parent type, so the indent is for the eye only. */
   .term-depth {
     padding-inline-start: calc(var(--depth, 0) * var(--spaces-5));
+  }
+  /* Document rows form one list. Keep each card's stroke for focus and selection. */
+  .library-documents > .list-row:not(:first-child) {
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+  }
+  .library-documents > .list-row:not(:last-child) {
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
+  .library-documents > .list-row + .list-row:not([data-active]) {
+    border-top-color: transparent;
+  }
+  /* A CardHorizontal surface for a source list with tabs and its own headings. */
+  .library-sources {
+    border: 1px solid var(--click-card-horizontal-default-color-stroke-default);
+    border-radius: var(--click-card-horizontal-radii-all);
+    background: var(--click-card-horizontal-default-color-background-default);
+    padding: var(--click-card-horizontal-space-md-y) var(--click-card-horizontal-space-md-x);
   }
   /* The Library beside its places (views/LibraryTree.tsx), where <main> has room
      (lib/useTreeHeight.ts): 16.5rem fits "Shared with you" and three levels of a 20-char title. */

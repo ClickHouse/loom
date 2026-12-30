@@ -17,6 +17,7 @@ from server.core import (
     election_fence,
     governance_journal,
     hourly_partitions,
+    org_registry,
     pg,
     restore_horizon,
     settings_overrides,
@@ -745,6 +746,7 @@ async def test_the_redaction_rows_past_the_horizon_are_deleted(
     assert seen == [
         (
             "DELETE FROM loom.memory_redactions WHERE redacted_at < now() - $1::interval "
+            f"AND {org_registry.pg_unfenced_sql('memory_redactions.org')} "
             f"AND {election_fence.fence(2, 3)}",
             (timedelta(hours=25), False, None),
         )

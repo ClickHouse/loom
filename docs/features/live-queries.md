@@ -219,11 +219,11 @@ any other writer's `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
 `knowledge.ingest`, `knowledge.update_metadata`, `knowledge.delete`,
 `knowledge.bulk_delete`, `knowledge.move`, `knowledge.restore` or
 `knowledge.dedup_resolve` at a card's address answers 422 `LIVE_CARD_LOCKED`. A write that
-leaves the card exactly as it is and sends no `derived_from`, `replaces` or `change_note`
-passes, so `loom rechunk` cuts a card again under new window settings or a new embedder,
-and the card stays the cards writer's. No other document replaces a card: a `replaces`
-entry naming one answers 422 `replaces_unknown`, and a frontmatter `replaces` or
-`supersedes` entry naming one is a `link_warning`.
+leaves the card exactly as it is, its `source_class` too, and sends no `derived_from`,
+`replaces` or `change_note` passes, so `loom rechunk` cuts a card again under new window
+settings or a new embedder, and the card stays the cards writer's. No other document
+replaces a card: a `replaces` entry naming one answers 422 `replaces_unknown`, and a
+frontmatter `replaces` or `supersedes` entry naming one is a `link_warning`.
 
 An applied `live.source.remove` retires every document under the source's card prefix,
 `live-card:<name>:`, whoever wrote it, and `cards_retired` counts them. One a legal hold
@@ -292,7 +292,7 @@ in every answer.
 | `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read, except a mapped operation the source worker cut at its byte bound, which answers none. A reduction cut off answers no groups, with the handle it read.                                                                                                             |
 | `cut_off`      | `series`                  |                                                                                                          | A PromQL call returned more series than the source's `max_series`: the first ones by their labels are kept, `truncated` is true and `rows_total` counts them all. Narrow the query's selectors or aggregate it ([PromQL sources](#promql-sources)).                                                                                                                              |
 | `skipped`      | `budget`                  |                                                                                                          | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)).                                                                                                                                                                                                 |
-| `skipped`      | `audience`                |                                                                                                          | The operation reads a person's account, which no audience reads: call it without the audience ([read for an audience](#read-for-an-audience)).                                                                                                                                                                                                                                   |
+| `skipped`      | `audience`                |                                                                                                          | Nothing was sent: the audience does not read the call's namespace, or the operation reads a person's account, which no audience reads. Call it without the audience only for an answer you keep to yourself ([read for an audience](#read-for-an-audience)).                                                                                                                     |
 | `refused`      | `mapping_changed`         | `text`                                                                                                   | Nothing was sent: the mapped operation's tool or endpoint changed. The operator mounts the new mapping and an admin approves it ([a changed tool](../guides/live-mapped-operations.md#a-changed-tool)).                                                                                                                                                                          |
 | `skipped`      | `identity`                |                                                                                                          | Nothing was sent: the call reads as a person, and a `connected` call has no person behind it, an `obo` call has no person or no consent (a bot alone, another token of the person, or acting for a person without a delegation), or the person has no account on the mapped source's account profile ([credential modes](../guides/live-mapped-operations.md#credential-modes)). |
 | `skipped`      | `owner`                   |                                                                                                          | Nothing was sent: a `connected` operation reads only for its account's owner, in their own sign-in session or under their personal agent token that carries `live_accounts`, never through another token of theirs, a bot's delegation or acting-for.                                                                                                                            |
@@ -311,12 +311,15 @@ matches cannot be read answers its sentence alone.
 A request sent for an audience (its `audience` field, over HTTP the `X-Loom-Audience`
 header, or a token bound to one by its `aud_principal` claim) runs a call only in a
 namespace both you and the audience read
-([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). A call to
-an operation in any other namespace answers `not_found`, as an operation that does not
-exist does, and nothing is sent to its source. So does an operation whose spec keeps it
-to a role or a subject (`role:writer`, `role:admin`, `subject:<s>`), whatever your own
-role: the audience reads as a viewer and is no subject. Close matches, handle pages and
-the search operations a search runs follow the same rule. A call to an operation that
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). A call in
+a namespace you read and the audience does not answers `skipped` with reason `audience`,
+names no source, and sends nothing: you read that namespace, so the answer tells you
+nothing new, and its leg in the answer's `coverage` says that the answer left out live
+evidence for the audience. A call in a namespace you cannot read answers `not_found`, as an
+operation that does not exist does. So does an operation whose spec keeps it to a role or
+a subject (`role:writer`, `role:admin`, `subject:<s>`), whatever your own role: the
+audience reads as a viewer and is no subject. Close matches, handle pages and the search
+operations a search runs read only where the audience reads. A call to an operation that
 reads a person's account (`connected` or `obo`, by its own credential mode or else its
 source's) answers `skipped` with reason `audience`: that account reads for its person
 alone, and close matches list no such operation. Its leg keeps the answer's `coverage`
@@ -329,7 +332,7 @@ audience, a search lists the hit of each operation the audience may call, and th
 source's card lists those operations alone: none that reads a person's account, whose
 calls answer `skipped: audience`, none its spec keeps to a role or a
 subject, and none in a namespace the audience does not read, such as a bot's working
-namespace in its delegated or strict run, whose calls answer `not_found`. The hit's
+namespace in its delegated or strict run, whose calls answer `skipped: audience`. The hit's
 `next` and the card's example call of each operation carry the audience, so a call made
 from either reads for it too, and the hit's `audience_label` is its namespace's as read
 for the audience ([result labels](../architecture/security.md#result-labels)). The
@@ -392,14 +395,19 @@ back and reset before another call takes it, or closed
 The calls of a request share the reply budget, the `reply_chars` the request sends or
 the transport's ceiling. Each call needs what its rows add to the reply, measured as they
 were read and, over MCP, as they are sent: a row copied from outside Loom with the fences
-around its text, and the reply with the line before the text that says what they mean.
-The budget left after the reply's other fields is shared in equal parts. Over MCP those
-fields are measured as the reply writes them: each cut's `next` as the connection calls
-it (through `loom_op` it is longer than its dump), the coverage sentence on its line
-before the JSON and what the reply adds from the request, with room kept for a hint. A
-part a call does not need goes back to the others: a call within its share answers whole
-beside a large one, which answers the rest. A call larger than its share answers the
-whole rows that fit, a preview, never a row cut in two, with:
+around its text, a `table` row with those around the `constants` fenced beside it, and
+the reply with the line before the text that says what they mean. The budget left after
+the reply's other fields is shared in equal parts. Among those fields every time the
+reply names (a call's `stats.elapsed_ms`, a coverage leg's `ms`, and for a composite call
+each part's `elapsed_ms` and the times its parts' answers name) is counted at its widest,
+six digits before any fraction, or as written when that is longer, so the same call sent
+again is fitted alike whatever time it takes, a composite call's entry to its share too.
+Over MCP those fields are measured as the reply writes them: each cut's `next` as the
+connection calls it (through `loom_op` it is longer than its dump), the coverage sentence
+on its line before the JSON and what the reply adds from the request, with room kept for
+a hint. A part a call does not need goes back to the others: a call within its share
+answers whole beside a large one, which answers the rest. A call larger than its share
+answers the whole rows that fit, a preview, never a row cut in two, with:
 
 - `truncated` and `cut`: `reason` is `reply_budget`, or `transport_ceiling` when the
   transport's own ceiling (over MCP, `mcp_reply_max_chars`) is the bound, and
@@ -718,6 +726,11 @@ written after the answer as its asker. Its value holds:
 - `registration` and `source_id`, the live source it ran on, `as_of`, when it ran, and
   `run`, 12 hex of the answer's run, which never holds the run's id.
 
+Under the ClickHouse authority `memory.get` serves the value as its JSON column renders it
+([versions](memory/history-and-provenance.md#versions-memoryhistory)): without the
+`example` of a statement with no parameter, without an `as_of` that is null, and with a
+whole `Float64` value of `example` as an integer.
+
 An answer is offered ad hoc SQL only beside the approved operations it may run: its system
 block lists those operations, and a call names a live source as their addresses do. A set
 whose live sources have no operation the answer may run offers no `live.query`, so an
@@ -748,7 +761,10 @@ or operation whose credential mode is `connected` or `obo`), from an operation w
 is written. The literals can still come from the question and the earlier messages the
 caller sent. None is kept until every live process runs the migration that indexes the
 records' writers for erasure. The server alone writes the record's `source_trace`,
-`live.proven:<12 hex of the run>`.
+`live.proven:<12 hex of the run>`. A `memory.pin` that restates a record and names no
+trace keeps the trace. A refusal offers a pinned record only when the pin also sent back
+the record's type and its `live-table:` tags: a pin stores the type and the plain tags of
+its request, and the offer reads both.
 
 A statement refused as `sql_refused` on a ClickHouse source then offers, in its rewrite's
 `proven_queries`, up to three of the source's proven queries over the tables it names: one
@@ -784,9 +800,10 @@ recorded once as a rejected candidate that holds no value, with the reason, coun
 only while one of its records in the window may be copied into a spec, one not classed
 `high` and with no label of its own, since an approval takes its golden parameters from
 such a record. Only records still present count: a deleted or erased record stops counting
-at once, and so does a record of a removed source of the same name. A worker pass proposes
-nothing until every live process runs the migration that indexes the records' writers for
-erasure.
+at once, and so does a record of a removed source of the same name. Each record counts for
+the person whose answer kept it: someone else who pins it, or revises it without changing
+its text, adds no one to the count. A worker pass proposes nothing until every live
+process runs the migration that indexes the records' writers for erasure.
 
 Only the namespace's admins see a draft or decide it. They review it in Review queue →
 Definitions, under **Proposed operations**, or list it with `loom definitions list`

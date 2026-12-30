@@ -263,7 +263,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -626,7 +627,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -871,7 +873,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -1058,7 +1061,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -1302,7 +1306,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -2062,7 +2067,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -2216,7 +2222,8 @@
                 "declared": true,
                 "proven": true,
                 "proven_at": "2001-02-03T04:05:06Z",
-                "reason": "x"
+                "reason": "x",
+                "enumeration_complete": true
               }
             },
             "clocks": {
@@ -2280,7 +2287,8 @@
                   "declared": true,
                   "proven": true,
                   "proven_at": "2001-02-03T04:05:06Z",
-                  "reason": "x"
+                  "reason": "x",
+                  "enumeration_complete": true
                 }
               },
               "lag_bounds": {
@@ -2292,7 +2300,8 @@
               "terms": {
                 "storage": "x",
                 "bounded_days": 1,
-                "note": "x"
+                "note": "x",
+                "outside_bodies": "allow"
               },
               "credential_mode": "x",
               "data_sets": [
@@ -2347,7 +2356,8 @@
                     "declared": true,
                     "proven": true,
                     "proven_at": "2001-02-03T04:05:06Z",
-                    "reason": "x"
+                    "reason": "x",
+                    "enumeration_complete": true
                   }
                 },
                 "link_pattern": {
@@ -2615,7 +2625,8 @@
                 "declared": true,
                 "proven": true,
                 "proven_at": "2001-02-03T04:05:06Z",
-                "reason": "x"
+                "reason": "x",
+                "enumeration_complete": true
               }
             },
             "clocks": {
@@ -2679,7 +2690,8 @@
                   "declared": true,
                   "proven": true,
                   "proven_at": "2001-02-03T04:05:06Z",
-                  "reason": "x"
+                  "reason": "x",
+                  "enumeration_complete": true
                 }
               },
               "lag_bounds": {
@@ -2691,7 +2703,8 @@
               "terms": {
                 "storage": "x",
                 "bounded_days": 1,
-                "note": "x"
+                "note": "x",
+                "outside_bodies": "allow"
               },
               "credential_mode": "x",
               "data_sets": [
@@ -2746,7 +2759,8 @@
                     "declared": true,
                     "proven": true,
                     "proven_at": "2001-02-03T04:05:06Z",
-                    "reason": "x"
+                    "reason": "x",
+                    "enumeration_complete": true
                   }
                 },
                 "link_pattern": {
@@ -3229,7 +3243,11 @@
               "namespace": "x",
               "reason": "namespace_erased"
             }
-          ]
+          ],
+          "can_disclose": true,
+          "disclosure_target": "x",
+          "can_share": true,
+          "can_request_publication": true
         },
         "format": "x",
         "parser": "x",
@@ -3832,7 +3850,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -4128,7 +4147,11 @@
                   "namespace": "x",
                   "reason": "namespace_erased"
                 }
-              ]
+              ],
+              "can_disclose": true,
+              "disclosure_target": "x",
+              "can_share": true,
+              "can_request_publication": true
             },
             "format": "x",
             "parser": "x",
@@ -4731,7 +4754,8 @@
                   "mode": "x",
                   "state": "current",
                   "last_synced_at": "2001-02-03T04:05:06Z",
-                  "lag_bound_s": 1
+                  "lag_bound_s": 1,
+                  "mining_queued": 1
                 }
               ],
               "sources_current": 1,
@@ -5003,7 +5027,8 @@
                 "params": {
                   "k": "x"
                 }
-              }
+              },
+              "access": "x"
             }
           ],
           "edges": [
@@ -5378,7 +5403,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -5806,7 +5832,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -6052,7 +6079,8 @@
                   "mode": "x",
                   "state": "current",
                   "last_synced_at": "2001-02-03T04:05:06Z",
-                  "lag_bound_s": 1
+                  "lag_bound_s": 1,
+                  "mining_queued": 1
                 }
               ],
               "sources_current": 1,
@@ -6174,7 +6202,8 @@
                       "mode": "x",
                       "state": "current",
                       "last_synced_at": "2001-02-03T04:05:06Z",
-                      "lag_bound_s": 1
+                      "lag_bound_s": 1,
+                      "mining_queued": 1
                     }
                   ],
                   "sources_current": 1,
@@ -6940,6 +6969,21 @@
           }
         },
         {
+          "field": "disclosure",
+          "body": {
+            "memory_key": "x",
+            "value": {
+              "k": "x"
+            },
+            "disclosure": {
+              "target": "x",
+              "disclose_items": [
+                "x"
+              ]
+            }
+          }
+        },
+        {
           "field": "dry_run",
           "body": {
             "memory_key": "x",
@@ -7097,6 +7141,16 @@
           }
         },
         {
+          "field": "preview_sha256",
+          "body": {
+            "memory_key": "x",
+            "value": {
+              "k": "x"
+            },
+            "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        },
+        {
           "field": "private",
           "body": {
             "memory_key": "x",
@@ -7245,6 +7299,16 @@
         }
       ],
       "response": {
+        "disclosure_preview": {
+          "items": [
+            "x"
+          ],
+          "item_count": 1,
+          "target_readers": 1,
+          "newly_reading": 1,
+          "readers_over": 1,
+          "preview_sha256": "x"
+        },
         "applied": [
           {
             "field": "x",
@@ -7390,6 +7454,13 @@
           "body": {
             "query": "x",
             "brute_force": true
+          }
+        },
+        {
+          "field": "citation_prior",
+          "body": {
+            "query": "x",
+            "citation_prior": 1.0
           }
         },
         {
@@ -7616,7 +7687,10 @@
                 "x"
               ],
               "direction": "out",
-              "authority": "strong"
+              "authority": "strong",
+              "attributes": {
+                "x": "x"
+              }
             }
           }
         },
@@ -7904,7 +7978,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -8252,7 +8327,8 @@
                       "params": {
                         "k": "x"
                       }
-                    }
+                    },
+                    "access": "x"
                   }
                 }
               ],
@@ -8482,7 +8558,8 @@
                       "params": {
                         "k": "x"
                       }
-                    }
+                    },
+                    "access": "x"
                   }
                 }
               ],
@@ -8690,7 +8767,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,

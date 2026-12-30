@@ -177,7 +177,9 @@ class NativeTreatment(TestCase):
             self.assertEqual(mcp_settings(protocol, baseline), "")
             config = tomllib.loads(mcp_settings(protocol, loom))
             compact = {**protocol, "loom_mcp": {"schema_profile": "compact"}}
+            standard = {**protocol, "loom_mcp": {"schema_profile": "standard"}}
             compact_config = tomllib.loads(mcp_settings(compact, loom))
+            standard_config = tomllib.loads(mcp_settings(standard, loom))
             self.assertEqual(mcp_settings(compact, baseline), "")
         server = config["environment"]["mcp_servers"][0]
         self.assertEqual(server["url"], "http://owned-loom:7777/mcp?toolset=coding")
@@ -187,6 +189,10 @@ class NativeTreatment(TestCase):
         self.assertEqual(
             compact_config["environment"]["mcp_servers"][0],
             {**server, "url": server["url"] + "&schema_profile=compact"},
+        )
+        self.assertEqual(
+            standard_config["environment"]["mcp_servers"][0]["url"],
+            "http://owned-loom:7777/mcp?toolset=coding&schema_profile=standard",
         )
         for slot in (baseline, loom):
             settings = tomllib.loads(agent_settings(protocol, slot))["agent"]

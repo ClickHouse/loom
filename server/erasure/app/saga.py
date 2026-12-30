@@ -35,15 +35,12 @@ from server.core.background import create_deferred_task
 from server.core.datetimes import iso_utc_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
-    BackendUnavailableError,
     GovernanceOutboxUnavailable,
     HoldsUnreadableError,
-    OverloadedError,
     caller_text,
 )
 from server.core.governance_fields import FiledOn
 from server.core.naming import is_mirror_name
-from server.core.pg import PostgresUnavailableError
 from server.erasure.api.erasure import (
     CopyReachedOut,
     ErasureRequestInput,
@@ -108,15 +105,10 @@ log = logging.getLogger(__name__)
 # and a person's steps delete none, so their receipts name no bucket copy.
 _ORIGINALS_SCOPES = frozenset({"namespace", "user_id"})
 
-# Failures of the moment (a store that refused or timed out, a busy lease): one
-# warning line, no traceback.
-_TRANSIENT_FAILURES = (
-    ErasureBackendError,
-    BackendUnavailableError,
-    PostgresUnavailableError,
-    OverloadedError,
-    HoldsUnreadableError,
-)
+# Failures of the moment (an erasure backend that failed or timed out, a store that cannot
+# answer now or a busy lease, as `pg.STORE_NOT_NOW` lists them, legal holds that could not
+# be read): one warning line, no traceback.
+_TRANSIENT_FAILURES = (ErasureBackendError, *pg.STORE_NOT_NOW, HoldsUnreadableError)
 
 
 def _gives_back_attempt(e: BaseException) -> bool:
@@ -716,19 +708,28 @@ async def _handed_off(run: _Run) -> ErasureRequestOutput:
     return _in_progress(run)
 
 
-# The steps with a Postgres side: the authority's own, the replay answers' (a cache with
-# a Postgres copy), the attribution opt-out adder's (the registry row it rewrites is a
-# head) and the label reach's (the heads of other namespaces labelled with an erased name),
+# The steps with a Postgres side: the authority's own, the replay answers' (a cache with a
+# Postgres copy), the attribution opt-out adder's (the registry row it rewrites is a head),
+# the audience bindings' accountable person's (the source registry rows it rewrites are
+# heads) and the label reach's (the heads of other namespaces labelled with an erased name),
 # which a Postgres restore undoes, and a speaker saga's that write through the memory and
-# knowledge funnels (`speaker.suppress` is ClickHouse only). Sagas of either authority
-# run the three named here, and none marks the ledger row: each runs again after a
+# knowledge funnels or delete the runs' reads Postgres holds (`speaker.pg_reads`;
+# `speaker.suppress` writes in ClickHouse only, and `speaker.receipts` deletes there, whose one
+# Postgres write is the watermark move). Sagas of either authority run `idempotency.delete`,
+# `namespaces.forget_optout_adder`, `knowledge_sources.forget_accountable` and
+# `label_reach.STEP`, and none of the four marks the ledger row: each runs again after a
 # restore of either store, the label reach's ClickHouse half finding what it took gone. A
-# run again of an abandoned saga runs those its ledger row does not record
-# (`_run_steps`); a reconcile after a restore replays them or takes them off a checkpoint
+# run again of an abandoned saga runs those its ledger row does not record (`_run_steps`); a
+# reconcile after a restore replays them or takes them off a checkpoint
 # (`erasure.app.replay`).
 PG_STEPS = (
     PG_ONLY_STEPS
-    | {"idempotency.delete", "namespaces.forget_optout_adder", label_reach.STEP}
+    | {
+        "idempotency.delete",
+        "namespaces.forget_optout_adder",
+        "knowledge_sources.forget_accountable",
+        label_reach.STEP,
+    }
     | speaker_saga.SPEAKER_PG_STEPS
 )
 
@@ -904,8 +905,9 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
 
 async def _record_completed(run: _Run) -> ErasureRequestOutput:
     """The terminal rows of a run whose steps all ran: the webhook event, the governance
-    receipt, the completed row, the Postgres ledger row and the audit receipt; then a
-    speaker saga's removal requests. A refused governance receipt leaves the saga open
+    receipt, the rows of the erasures of its scope it ends the wait of (`_end_waits`),
+    the completed row, the Postgres ledger row and the audit receipt; then a speaker
+    saga's removal requests. A refused governance receipt leaves the saga open
     (`_receipt_refused`)."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     # After the census and before the checkpoint: a crash in between reopens the saga,
@@ -917,13 +919,18 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     census = _census(run.verify)
     reach = await _reach(run, census, completed_at)
-    # Before the completed row, so every completed erasure has its record; a run that
-    # stops in between writes the same record id again, and the first body is kept.
+    # Before the completed row, so every erasure this run completes has its record; one
+    # whose wait it ends (`_end_waits`) gets none from it. A run that stops in between
+    # writes the same record id again, and the first body is kept.
     try:
         await governance_journal.record(_receipt_change(run, completed_at, census, reach))
     except GovernanceOutboxUnavailable as e:
         return await _receipt_refused(run, e)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
+    # Before the completed row: a read or the write of the waiting rows that fails here
+    # leaves this erasure open, and its next run ends the waits. After that row no run
+    # would.
+    await _end_waits(run, completed_at)
     await checkpoint(
         row=row,
         status="completed",
@@ -953,6 +960,91 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         copies_reached=_reach_out(reach),
         steps_completed=sorted(run.completed),
     )
+
+
+def _erased_what_it_would(
+    row: Mapping[str, Any], waiting: Mapping[str, Any], *, pin_required: bool
+) -> bool:
+    """Whether the run whose ledger row is `row` erased at least what the erasure of the
+    same stored scope whose waiting row is `waiting` would: every person hash that row
+    pins is one `row` pins, and that row holds no label reach plan or the plan `row`
+    holds, compared as decoded JSON. False for a `detail` that is no JSON object or
+    whose pin is no list, which shows neither, and with `pin_required` for a row that
+    pins none."""
+    detail = str(waiting.get("detail") or "")
+    try:
+        held = json.loads(detail) if detail else {}
+    except ValueError:
+        return False
+    if not isinstance(held, dict):
+        return False
+    pinned = receipts.pinned_person_hashes(waiting)
+    if pinned is None and (pin_required or receipts.PINNED_PERSON_HASHES in held):
+        return False
+    if not set(pinned or ()) <= set(receipts.pinned_person_hashes(row) or ()):
+        return False
+    plan = held.get(label_reach.PLAN_KEY)
+    mine = receipts.key_of(str(row.get("detail") or ""), label_reach.PLAN_KEY)
+    return plan is None or plan == mine
+
+
+async def _end_waits(run: _Run, completed_at: datetime) -> None:
+    """Write as completed at `completed_at` the erasures of the run's stored scope left
+    waiting for `loom reconcile` that were requested no later than it and that it erased
+    at least what they would (`_erased_what_it_would`): their rows refuse the intake the
+    scope may reach, and nothing else of the deployment ends them. Under the Postgres
+    authority a row also keeps waiting while its Postgres ledger row lists a shared head
+    or a summary entry, which its own ClickHouse steps delete by and no other erasure
+    reads, and a user's row while it pins no person hash, since its Postgres ledger row
+    may hold a pin it lacks; each erasure ended is completed in the Postgres ledger, which
+    the policy read lists there. Each gets an `erasure.completed` audit row under its own
+    id that names this erasure. A run that stops after the write leaves that audit row
+    unwritten and the Postgres row to the recovery pass: its next run no longer reads the
+    row as waiting, and completes this erasure at a later time. An erasure whose id the
+    write does not answer, its row having stopped waiting since the read, gets neither.
+    None for a speaker erasure, which refuses no memory intake and whose saga owes its
+    removal requests. A read or the write of the waiting rows that fails raises; a
+    Postgres completion that fails is left to the recovery pass (`_complete_ledger_row`),
+    and the audit write never raises."""
+    input, row = run.input, run.row
+    if input.scope_type == "speaker":
+        return
+    postgres = pg.enabled()
+    ended: list[dict[str, Any]] = []
+    for waiting in await erasure_ledger.waiting(
+        input.org, input.scope_type, input.scope_value, until=run.requested_at
+    ):
+        if str(waiting["id"]) == run.erasure_id or not _erased_what_it_would(
+            row, waiting, pin_required=postgres and input.scope_type == "user_id"
+        ):
+            continue
+        if postgres and any(await erasure_pg_ledger.shared_erased(input.org, str(waiting["id"]))):
+            continue
+        ended.append(waiting)
+    if not ended:
+        return
+    written = await erasure_ledger.end_waits(
+        [(input.org, str(w["id"])) for w in ended], completed_at
+    )
+    for waiting in ended:
+        if str(waiting["id"]) not in written:
+            continue
+        if postgres:
+            await _complete_ledger_row(input.org, str(waiting["id"]), completed_at)
+        await audit.emit(
+            event_type="erasure.completed",
+            org=input.org,
+            namespace=audit_namespace(input.scope_type, input.scope_value),
+            actor=audit_actor(row),
+            subject={
+                "erasure_id": str(waiting["id"]),
+                "scope_type": input.scope_type,
+                "scope_value": shown_scope(input.scope_type, input.scope_value),
+                "requester": str(waiting["requester"]),
+                "ended_by": run.erasure_id,
+            },
+            request_id=str(waiting["id"]),
+        )
 
 
 async def _receipt_refused(run: _Run, e: GovernanceOutboxUnavailable) -> ErasureRequestOutput:
@@ -1289,6 +1381,9 @@ async def _saga_user_id(
             await _step(name, _beside_holds_by_user, fn, org, user_id)
         else:
             await _step(name, fn, org, user_id)
+    # The deletes write no mark: one after the last of them, so a stored answer retrieved
+    # before this point is not served without a fresh retrieval.
+    await _marks.bump(org, _marks.ORG_WIDE, "erasure")
 
     # External backends fail closed: they raise ErasureBackendError on a
     # transient failure and return 0 only for "nothing to erase". `_do_step`
@@ -1375,6 +1470,11 @@ async def _saga_namespace(
 
         return run
 
+    # The deletes write no mark: the org is marked as moved before the first step, so a
+    # stored answer retrieved before this point is not served without a fresh retrieval.
+    from server.core import namespace_write_marks as _marks
+
+    await _marks.bump(org, _marks.ORG_WIDE, "erasure")
     # Before the sources retire: what each table and push source's owner is told.
     await _step(
         owner_notices.CAPTURE_STEP,
@@ -1389,6 +1489,8 @@ async def _saga_namespace(
                 await _step(name, _marked, _held(fn))
             else:
                 await _step(name, _marked, fn)
+    # And after the last delete, for a stored answer retrieved while the steps ran.
+    await _marks.bump(org, _marks.ORG_WIDE, "erasure")
     # Once Loom's own deletes are done, the outbox's among them: each owner told, and what
     # was sent checkpointed even when the call's deadline stops the step. The external
     # backends below hold no source copies.

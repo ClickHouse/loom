@@ -14,18 +14,21 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.core import request_work
-from server.core.background import bounded_gather
+from server.core.background import bounded_gather, close_unstarted
 
-_unreadable: ContextVar[bool] = ContextVar("authz_unreadable", default=False)
+# `note_unreadable` and its flag live in `request_work`, so a read below the auth layer notes a
+# failure too (`public_grants.serves`); the flag is read there at each call, never by a second name.
+from server.core.request_work import note_unreadable as note_unreadable
 
 
 class _Heard:
     """Whether the read a `noting_unverified` awaits answered as if refused because a read
-    its check needed failed."""
+    its check needed failed, and whether the note stays with that read (`apart`)."""
 
-    __slots__ = ("noted",)
+    __slots__ = ("apart", "noted")
 
-    def __init__(self) -> None:
+    def __init__(self, *, apart: bool = False) -> None:
+        self.apart = apart
         self.noted = False
 
 
@@ -39,13 +42,15 @@ def note_answered_unverified() -> None:
     failed (`row_in_scope`'s found=False): its row is the server's. Kept on
     the request's work bag, which the tasks a handler gathers share, rather
     than in a ContextVar they would copy, and told to the `noting_unverified`
-    read running."""
-    bag = request_work.current()
-    if bag is not None:
-        bag.answered_unverified = True
+    read running; inside one `apart`, told to that read alone."""
     heard = _heard.get()
     if heard is not None:
         heard.noted = True
+        if heard.apart:
+            return
+    bag = request_work.current()
+    if bag is not None:
+        bag.answered_unverified = True
 
 
 def answered_unverified() -> bool:
@@ -53,35 +58,32 @@ def answered_unverified() -> bool:
     return bag is not None and bag.answered_unverified
 
 
-async def noting_unverified[T](read: Awaitable[T]) -> tuple[T, bool]:
+async def noting_unverified[T](read: Awaitable[T], *, apart: bool = False) -> tuple[T, bool]:
     """`read`'s answer, and whether it answered as if refused because a read the check
     needed failed (`note_answered_unverified`), there or in a task it gathered, whether or
     not a request bag is bound: for a caller that must not pass such an answer on as whole.
-    An enclosing `noting_unverified` hears it too."""
-    outer, own = _heard.get(), _Heard()
+    An enclosing `noting_unverified` hears it too. With `apart`, neither it nor the request
+    hears it, from `read` or any read nested in it: for a read that answers none of the
+    request's rows (a count), whose caller refuses its answer for itself."""
+    outer = _heard.get()
+    own = _Heard(apart=apart or (outer is not None and outer.apart))
     token = _heard.set(own)
     try:
         return await read, own.noted
     finally:
         _heard.reset(token)
-        if own.noted and outer is not None:
+        if own.noted and outer is not None and not apart:
             outer.noted = True
 
 
 def reset() -> None:
     """Forget any failed read noted so far: at a request's start (a batch's
     earlier entry may have left one set) and before one access decision."""
-    _unreadable.set(False)
-
-
-def note_unreadable() -> None:
-    """A read the current check needs failed, and it carries on as if the
-    read found nothing."""
-    _unreadable.set(True)
+    request_work.unreadable_read.set(False)
 
 
 def unreadable() -> bool:
-    return _unreadable.get()
+    return request_work.unreadable_read.get()
 
 
 async def noting_failures[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
@@ -102,34 +104,39 @@ async def noting_failures[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
 async def gather_noted[T](limit: int, aws: Iterable[Awaitable[T]]) -> list[T]:
     """The results of `aws` in order, at most `limit` awaited at once (`bounded_gather`).
     Each runs in a task of its own, which keeps a failed read it notes to itself, so one
-    noted by any of them is noted here too."""
+    noted by any of them is noted here too. A coroutine of `aws` that never started, as
+    after another's failure, is closed, so it does not warn that it was never awaited."""
 
     async def run(aw: Awaitable[T]) -> tuple[T, bool]:
         return await aw, unreadable()
 
-    done = await bounded_gather(limit, map(run, aws))
+    pending = list(aws)
+    try:
+        done = await bounded_gather(limit, map(run, pending))
+    finally:
+        close_unstarted(pending)
     if any(noted for _, noted in done):
         note_unreadable()
     return [result for result, _ in done]
 
 
-def marks_unverified[**P](check: Callable[P, Awaitable[None]]) -> Callable[P, Awaitable[None]]:
+def marks_unverified[**P, R](check: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     """A PermissionError `check` raises after `note_unreadable` gets
     `unverified = True`. A failed read stays noted for the enclosing check,
     which may refuse on its own account after this one returned."""
 
     @functools.wraps(check)
-    async def checked(*args: P.args, **kwargs: P.kwargs) -> None:
-        token = _unreadable.set(False)
+    async def checked(*args: P.args, **kwargs: P.kwargs) -> R:
+        token = request_work.unreadable_read.set(False)
         try:
-            await check(*args, **kwargs)
+            return await check(*args, **kwargs)
         except PermissionError as e:
-            if _unreadable.get():
+            if request_work.unreadable_read.get():
                 setattr(e, "unverified", True)  # noqa: B010 — PermissionError declares no field
             raise
         finally:
-            if not _unreadable.get():
-                _unreadable.reset(token)
+            if not request_work.unreadable_read.get():
+                request_work.unreadable_read.reset(token)
 
     return checked
 

@@ -37,7 +37,6 @@ if TYPE_CHECKING:  # source_rules imports this module
     from server.knowledge.domain.source_rules import Rule
 
 ADDRESS_PREFIX = "slack://"
-QUIET_S = 6 * 3600  # not a setting: how long a conversation stays quiet before it is mined
 RELIST_S = 2 * 86400  # not a setting: leg 1 lists the last two UTC days again every turn
 CHANNEL_STATUSES = (
     "ok",
@@ -87,7 +86,9 @@ TITLE_SEPARATOR = " · "
 # and the last completed one started, whether a stopped channel's documents are all
 # handed to removal (`removal` "done"), the ts of the oldest message Slack returned to the
 # last completed walk (`oldest_seen`) and to the pending walk so far (`walk_oldest`), the
-# highest top the pending walk listed from (`walk_top`), how many stored copies below
+# highest top the pending walk listed from (`walk_top`), the `since` below which a cut
+# leg 1 handed the pending walk days with newer messages (`walk_owed`, which holds the
+# channel's synced-through time until the walk is below it), how many stored copies below
 # `oldest_seen` that walk kept (`beyond_api_window`, decimal), and how many documents the
 # pending walk, else the last completed one, counted as walked (`walk_documents`, decimal;
 # `source_passes.walked_documents`). A channel a follow item reads also holds its state
@@ -99,10 +100,12 @@ TITLE_SEPARATOR = " · "
 # "propose" ('' for any other), when it was offered (`proposed_since`) and, while nothing
 # of it is read, whether the app was in it at the last turn that listed the app's
 # channels (`in_channel` "1", else ''). A private source's channel also holds when its
-# members were last read (`members_read_at`) and how many (`members_count`, decimal), and
-# its member list state (`acl_state`, one of ACL_STATES). A channel that is read holds
-# whether the notice its members were last told named mining (`mining_notice`, one of
-# MINING_NOTICE; '' on an entry an older build wrote, read by `normalize_mining_notice`).
+# members were last read (`members_read_at`) and how many (`members_count`, decimal), the
+# `members_read_at` of that read once it identified every member (`identified`) and every
+# copy holds its list (`members_identified_at`, '' otherwise), and its member list state
+# (`acl_state`, one of ACL_STATES). A channel that is read holds whether the notice its
+# members were last told named mining (`mining_notice`, one of MINING_NOTICE; '' on an
+# entry an older build wrote, read by `normalize_mining_notice`).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",
@@ -116,6 +119,7 @@ ENTRY_DEFAULTS = {
     "oldest_seen": "",
     "walk_oldest": "",
     "walk_top": "",
+    "walk_owed": "",
     "beyond_api_window": "",
     "walk_documents": "0",
     "follow": "",
@@ -129,13 +133,14 @@ ENTRY_DEFAULTS = {
     "in_channel": "",
     "members_read_at": "",
     "members_count": "",
+    "members_identified_at": "",
     "acl_state": "",
     "mining_notice": "",
 }
 # Whether a read channel's members were told that a language model reads its messages to
 # find decisions: the notice they were last told named it, did not, or did not and the
 # source's mining was turned on since, so the channel waits for a notice that names it.
-# Only `named` lets the mining leg read the channel's documents (`mining_hold`).
+# Only `named` lets the decision mining worker read the channel's documents (`mining_hold`).
 MINING_NOTICE = ("named", "not_named", "pending")
 # The status a read channel shows while the source mines and the channel waits for a
 # notice that names mining: it is read, and none of its documents is mined.
@@ -148,7 +153,8 @@ MINING_CONFIRMED = "mining_confirmed"
 # second), written by that update alone: a read channel waits for a notice that names
 # mining since then, or since its reading started when that is later (`mining_since`).
 MINING_ON_AT = "mining_on_at"
-# Why a mining leg must not mine a Slack document now (`mining_hold`): '' when it may.
+# Why the decision mining worker must not mine a Slack document now (`mining_hold`): ''
+# when it may.
 MiningHold = Literal["", "no_entry", "notice"]
 # A followed channel's states: waiting for its notice to be confirmed, read, stopped (the
 # app left it or a pattern no longer matches; its copies retired), past the follow limit
@@ -197,7 +203,7 @@ _WALKLESS_KEYS = frozenset(
 _WALKLESS_STATES = frozenset(
     {"pending_notice", "stopped", "overlap", "proposed", "awaiting_member"}
 )
-_ACL_KEYS = frozenset({"members_read_at", "members_count", "acl_state"})
+_ACL_KEYS = frozenset({"members_read_at", "members_count", "members_identified_at", "acl_state"})
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
 _FIRST_LINE = 200  # not a setting: ItemMeta.first_line's bound
@@ -501,11 +507,11 @@ def mining_hold(entries: Mapping[str, Any], channel: str, *, source_mines: bool)
     return ""
 
 
-def mining_hold_of(detail: Mapping[str, Any], *, source_mines: bool) -> Callable[[str], MiningHold]:
-    """`mining_hold` of each channel of a Slack source, from its sync state's `detail`:
-    its stored channel entries, a mining confirmation no sync turn has taken yet
-    (MINING_CONFIRMED) counting at once (`settled_mining_notice`), an entry an older build
-    wrote read as the source mines (`source_mines`)."""
+def mining_entries(detail: Mapping[str, Any], *, source_mines: bool) -> Mapping[str, Any]:
+    """A Slack source's channel entries as `mining_hold` reads them, from its sync state's
+    `detail`: as stored, with a mining confirmation no sync turn has taken yet
+    (MINING_CONFIRMED) counting at once (`settled_mining_notice`, an entry an older build
+    wrote read as the source mines: `source_mines`)."""
     from server.knowledge.domain.slack_follow import confirmations  # it imports this module
 
     raw = detail.get("slack_channels")
@@ -517,8 +523,7 @@ def mining_hold_of(detail: Mapping[str, Any], *, source_mines: bool) -> Callable
         for cid, c in confirmations(detail.get(MINING_CONFIRMED)).items()
         if isinstance(entries.get(cid), dict)
     }
-    entries = {**entries, **taken}
-    return lambda channel: mining_hold(entries, channel, source_mines=source_mines)
+    return {**entries, **taken} if taken else entries
 
 
 def walks_read(entry: Mapping[str, Any]) -> bool:
@@ -670,6 +675,18 @@ def member_access(members: Sequence[str], ids: Mapping[str, MemberIdentity]) -> 
         who.email for m in members if (who := ids.get(m)) is not None and who.human and who.email
     }
     return AccessList(emails=tuple(sorted(emails)))
+
+
+def identified(members: Sequence[str], ids: Mapping[str, MemberIdentity]) -> bool:
+    """Whether every member of a private channel is known to its access list: a human
+    member by a confirmed email, which the list names, and a bot, an app's user or a
+    deactivated account as no person, which reads nothing as one (the app that answers
+    in the channel is such a member, and its user is not told apart from another app's).
+    A member whose identity was not read, or a human whose email Slack does not confirm,
+    leaves the list without them, so the members are not all known."""
+    return all(
+        (who := ids.get(m)) is not None and (bool(who.email) or not who.human) for m in members
+    )
 
 
 def channel_prefix(team_id: str, channel_id: str) -> str:
@@ -1387,13 +1404,6 @@ def stored_ts(turn_map: TurnMap) -> frozenset[str] | None:
     return frozenset(found)
 
 
-def quiet_enough(revision: str, now: datetime) -> bool:
-    """Whether a document's last message (its revision stamp) is QUIET_S old: mined only
-    then. A stamp that does not parse does not wait."""
-    at = parse_iso_aware(revision)
-    return at is None or (now - at).total_seconds() >= QUIET_S
-
-
 def day_meta(
     *,
     item_id: str,
@@ -1771,7 +1781,6 @@ __all__ = [
     "MINING_ON_AT",
     "MINING_PENDING_NOTICE",
     "NOTICE_AUDIENCES",
-    "QUIET_S",
     "RELIST_S",
     "REMOVAL_CAUSE",
     "RULE_SCOPES",
@@ -1800,6 +1809,7 @@ __all__ = [
     "excluded_by",
     "excluded_mark",
     "excluding_entries",
+    "identified",
     "iso_second",
     "listing_sha256",
     "listed_ids",
@@ -1809,8 +1819,8 @@ __all__ = [
     "mentioned",
     "message_meta",
     "message_text",
+    "mining_entries",
     "mining_hold",
-    "mining_hold_of",
     "mining_since",
     "mining_turned_on",
     "normalize_mining_notice",
@@ -1822,7 +1832,6 @@ __all__ = [
     "parse_ts",
     "people_label",
     "permalink",
-    "quiet_enough",
     "reaction_names",
     "read_floor",
     "read_floor_days",

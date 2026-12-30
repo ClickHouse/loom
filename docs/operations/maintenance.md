@@ -197,9 +197,11 @@ was seen; `SELECT * FROM loom.memory_drops WHERE namespace = '…' ORDER BY ts D
 shows the items (`item` holds a key or field name, never used as a metric label).
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
 `extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
-`chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
-write answered), `set.verdict` (a new key's step after its answer that failed,
-`step_failed`, or was cancelled at shutdown, `cancelled`) and `conflict.deferred`.
+`chunk.split`, `restates.mark` (restatements of a replaced value left unflagged: a probe
+read that failed, `read_failed`, or a flag not written after the write answered),
+`set.verdict` (a `memory.set`'s step after its answer that failed, `step_failed`, was
+cancelled at shutdown, `cancelled`, or whose every insert of its document was dropped,
+`document_dropped`) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's
@@ -224,7 +226,8 @@ every listed namespace, its restorable memories and graph history included.
 
 The saga checkpoints each step in `loom.erasure_requests` (`ReplacingMergeTree`, rows read
 for 89 days, dropped at 90). After its steps it runs a residue census over every table the
-read paths touch; any row still in scope fails the saga, and the final row carries
+read paths touch; any row it counts fails the saga (in some of the tables reads keep adding
+to, it counts only up to the request's second), and the final row carries
 `residue_count`, `residue`, `verified_at` and `census`. A backend that cannot confirm
 deletion fails the saga closed; the `erasure_recovery` worker retries it idempotently until
 `max_attempts`, then leaves it `failed`. Every saga deletes the rows in scope, a tombstoned

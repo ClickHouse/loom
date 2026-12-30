@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from tests.integration._resources import unique_org
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import NODE_SCRIPT, repo_config
 
 pytestmark = pytest.mark.asyncio
 
@@ -907,16 +907,10 @@ async def _refusal_rows(repo: Any, cfg: Any) -> list[dict[str, Any]]:
     return [{**r, "blob_sha": _text(r["blob_sha"])} for r in rows]
 
 
-async def test_a_refused_backfill_is_recorded_left_out_and_retired_with_its_path(
-    env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A binary at the head with no row is backfilled, refused and recorded with its blob;
-    the next measure leaves it out, and the row retires once the head drops the path."""
+def _spy_backfills(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The paths each reconcile hands its backfill, one list per measure."""
     from server.code.app.index import reconcile
-    from server.settings import settings
 
-    repo, cfg, work, embedder = env
-    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
     backfills: list[list[str]] = []
     real_backfill = reconcile.backfill_missing
 
@@ -925,6 +919,19 @@ async def test_a_refused_backfill_is_recorded_left_out_and_retired_with_its_path
         return await real_backfill(repo, cfg, head, missing, **k)
 
     monkeypatch.setattr(reconcile, "backfill_missing", backfill)
+    return backfills
+
+
+async def test_a_refused_backfill_is_recorded_left_out_and_retired_with_its_path(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A binary at the head with no row is backfilled, refused and recorded with its blob;
+    the next measure leaves it out, and the row retires once the head drops the path."""
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    backfills = _spy_backfills(monkeypatch)
     head = _commit(work, {"src/lib.cpp": _LIB, "src/logo.bin": b"\x89PNG\r\n\x1a\n\x00\x01\x02"})
     await _index(repo, cfg, embedder, head, ["src/lib.cpp"])
     blob = _git(work, "rev-parse", f"{head}:src/logo.bin")
@@ -953,3 +960,49 @@ async def test_a_refused_backfill_is_recorded_left_out_and_retired_with_its_path
     assert {**retired, "version": row["version"]} == {**row, "retired": 1}
     assert retired["version"] > row["version"]
     assert await repo.ingest_refusals(cfg.org, cfg.namespace) == {}
+
+
+async def _file_row(repo: Any, cfg: Any, path: str) -> dict[str, Any]:
+    """The newest version of `path`'s `code_files` row, tombstoned or not."""
+    (row,) = await repo._ch.query_all(
+        "SELECT path, lang, indexed_commit, blob_sha, chunk_count,"
+        " tombstoned_at IS NOT NULL AS retired"
+        " FROM loom.code_files FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String}",
+        {"org": cfg.org, "ns": cfg.namespace, "path": path},
+    )
+    return {k: _text(v) for k, v in row.items()}
+
+
+async def test_a_path_whose_head_content_no_parser_reads_retires_and_is_then_refused(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A path indexed as shell whose head holds a script run by `node`, which no parser
+    reads. Fails when the heal skips it and leaves the shell rows live. The heal tombstones
+    them; the next measure backfills the path, records its refusal at the blob, and the one
+    after leaves it out."""
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    backfills = _spy_backfills(monkeypatch)
+    shell = b'#!/bin/sh\ngrep_shim() {\n  exec grep "$@"\n}\ngrep_shim "$@"\n'
+    first = _commit(work, {"src/lib.cpp": _LIB, "src/bin/grep": shell})
+    await _index(repo, cfg, embedder, first, ["src/lib.cpp", "src/bin/grep"])
+    before = await _file_row(repo, cfg, "src/bin/grep")
+    assert (before["lang"], before["retired"]) == ("shell", 0) and before["chunk_count"] > 0
+    assert await repo.live_symbols_for_path(cfg.org, cfg.namespace, "src/bin/grep", "treesitter")
+
+    head = _commit(work, {"src/bin/grep": NODE_SCRIPT})
+    await _reconcile(repo, cfg, head)
+    assert await _file_row(repo, cfg, "src/bin/grep") == {**before, "retired": 1}
+    model = embedder.model_name
+    assert await repo.live_chunks_for_path(cfg.org, cfg.namespace, "src/bin/grep", model) == []
+    live = await repo.live_symbols_for_path(cfg.org, cfg.namespace, "src/bin/grep", "treesitter")
+    assert live == []
+
+    await _reconcile(repo, cfg, head)
+    blob = _git(work, "rev-parse", f"{head}:src/bin/grep")
+    assert await repo.ingest_refusals(cfg.org, cfg.namespace) == {"src/bin/grep": blob}
+    await _reconcile(repo, cfg, head)
+    assert backfills == [[], ["src/bin/grep"], []]

@@ -75,6 +75,10 @@ GITHUB_ATTESTED = "attested"
 # needed beyond the items the probe reads, for the source's board rules or for boards on
 # items the probe does not read.
 GITHUB_PROJECTS_READ = "projects_read"
+# A gdrive probe's config key: whether it asks for the permission list of the newest file
+# it lists, as a per-item add's probe does: such a source reads each file's list, which
+# the store gives only to an account that may share the file.
+GDRIVE_PERMISSIONS = "permissions"
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
 
@@ -124,6 +128,9 @@ class Probe:
     # What the credential says of the source's own config (slack: the workspace's
     # `team_id`).
     found_config: dict[str, Any] = field(default_factory=dict)
+    # gdrive asked for permissions (GDRIVE_PERMISSIONS): True when the store refused the
+    # account the permission list of the newest file listed.
+    permissions_unread: bool = False
     # Slack: each channel checked, by id, with the name and the status Slack answered.
     names: dict[str, str] = field(default_factory=dict)
     statuses: dict[str, str] = field(default_factory=dict)
@@ -305,13 +312,18 @@ async def _probe_gdrive(
         found, more = await _gdrive_first_pages(
             gdrive, token, checked, files, mime_types, prefixes, include
         )
+        found.sort(key=lambda f: str(f.get("modifiedTime") or ""), reverse=True)
+        unread = bool(
+            config.get(GDRIVE_PERMISSIONS)
+            and found
+            and await gdrive.sharing_shown(token, str(found[0]["id"])) is False
+        )
     except gdrive.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except gdrive.NotFound as e:
         raise SourceUnreachable(f"{e}; share it with the service account") from None
     except gdrive.VendorError as e:
         raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
-    found.sort(key=lambda f: str(f.get("modifiedTime") or ""), reverse=True)
     titles = [str(f.get("name") or "") for f in found[:SAMPLE_TITLES]]
     # A trashed file, or one of a kind the source does not read, lists nothing: add and
     # update refuse it; check and rotate, which test the credential, do not.
@@ -331,6 +343,7 @@ async def _probe_gdrive(
         items=checked,
         foreign=foreign,
         trashed=trashed,
+        permissions_unread=unread,
     )
 
 
@@ -471,7 +484,7 @@ async def _probe_notion(
     found: list[dict[str, Any]] = []
     more = False
     sampled = 0
-    with _page_store_errors():
+    with page_store_errors():
         if reads_workspace(items):
             # One page of what is shared with the integration, the latest edit first.
             shared = await notion.search(credential, object_type="page")
@@ -505,7 +518,7 @@ async def _probe_notion(
 
 
 @contextlib.contextmanager
-def _page_store_errors() -> Iterator[None]:
+def page_store_errors() -> Iterator[None]:
     """A page store request's failure as a probe's: a refused token, an id the integration
     does not see, or a store that refused or failed the request."""
     from server.clients import notion
@@ -527,7 +540,7 @@ async def _check_exclusions(excluded: Sequence[str], credential: Credential) -> 
     (`data_sources`) to exclude instead. A database's id stored past them still keeps its
     rows out (`kinds.notion.excluded`). `exclude_creator` ids are only checked for their
     form: reading people takes a capability an integration may lack."""
-    with _page_store_errors():
+    with page_store_errors():
         for data_source_id in excluded[-SAMPLE_ITEMS:]:
             await _excluded_data_source(credential, data_source_id)
 
@@ -1260,6 +1273,7 @@ __all__ = [
     "Probe",
     "SourceTimedOut",
     "SourceUnreachable",
+    "page_store_errors",
     "probe",
     "require_boards_readable",
     "resolve",

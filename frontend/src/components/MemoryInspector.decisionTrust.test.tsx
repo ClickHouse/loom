@@ -5,6 +5,7 @@ import type { DecisionConfirmation, MemoryDetail, MyNamespaceEntry, WhoAmI } fro
 import { CURRENT_LABEL, compareLabel, versionLabel } from "../lib/pastTimeWords";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
+import { PER_ITEM_BADGE, PER_ITEM_TIP } from "./DecisionTrust";
 import { MemoryInspector } from "./MemoryInspector";
 
 // A decision in the drawer: where it came from beside its type, who said its outcome under
@@ -173,6 +174,21 @@ describe("MemoryInspector decision trust", () => {
     expect(screen.queryByText(BANNER)).toBeNull();
   });
 
+  // Fails when a decision only its item's list admits reads like one every reader of the
+  // namespace reads, or says so by colour alone.
+  it("badges a per-item decision in words, with the tooltip that says who reads it", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...DECISION, access: "per_item" });
+    await open();
+    const badge = screen.getByText(PER_ITEM_BADGE).closest<HTMLElement>("[role=note]");
+    expect(badge).not.toBeNull();
+    badge?.focus();
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(PER_ITEM_TIP);
+    cleanup();
+    vi.mocked(getMemory).mockResolvedValue(DECISION);
+    await open();
+    expect(screen.queryByText(PER_ITEM_BADGE)).toBeNull();
+  });
+
   it("marks the quote's flagged words and lists its check flags under it", async () => {
     vi.mocked(getMemory).mockResolvedValue({
       ...DECISION,
@@ -205,6 +221,18 @@ describe("MemoryInspector decision trust", () => {
     vi.mocked(getMemory).mockResolvedValue({ ...DECISION, source_gone: true });
     await open();
     expect(screen.getByText(BANNER)).toBeInTheDocument();
+  });
+
+  // Fails when a decision its remaining sources are stating again shows no reason for its
+  // empty text, or loses the quote of the source that still supports it.
+  it("says a decision is being updated from its remaining sources, with their quote", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...DECISION, value: "", rederiving: true });
+    render(<MemoryInspector identity={identity} memoryKey="beta-date" onClose={() => {}} onChanged={() => {}} />);
+    expect(
+      await screen.findByText(/one of this decision's versions came from\. Being updated from its remaining sources/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Said by Ben · 12:34 into the recording · Nov 3, 2026, 14:12 UTC")).toBeInTheDocument();
+    expect(screen.queryByText(BANNER)).toBeNull();
   });
 
   it("labels the decision's confirmation and reads its review history when opened", async () => {

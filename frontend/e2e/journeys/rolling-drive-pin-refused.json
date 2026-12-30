@@ -1,0 +1,15 @@
+{
+  "op": "knowledge.suites.publish",
+  "refusal": {
+    "status": 422,
+    "detail": {
+      "code": "VALIDATION_FAILED",
+      "message": "case 'deck-review': `pins[0].key` names a document of the rolling source 'acme-decks', whose terms keep derived copies at most 28 days, so a suite cannot pin it",
+      "reason": "pin_rolling",
+      "field": "pins[0].key",
+      "case_id": "deck-review",
+      "category": "input",
+      "retryable": false
+    }
+  }
+}

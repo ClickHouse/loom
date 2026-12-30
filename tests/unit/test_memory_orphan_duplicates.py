@@ -357,7 +357,9 @@ async def _reported(ch: LocalCH, *keys: str) -> list[dict[str, Any]]:
     """The rows of the `orphan_duplicates` check of a report scoped to `keys`."""
     label = label_scope.every_row("ns")
     params: dict[str, Any] = {"org": "clickhouse", "lim": 50, "keys": list(keys)}
-    sql = label_scope.fill(namespace_validate._CHECKS["orphan_duplicates"][2], label, params)
+    sql = namespace_validate._filled(
+        namespace_validate._CHECKS["orphan_duplicates"][2], label, params
+    )
     return await namespace_validate._orphan_duplicates(ch, sql, params, label)
 
 

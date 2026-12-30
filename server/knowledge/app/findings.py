@@ -13,9 +13,10 @@ with the record's own text.
 
 Every record read here is the namespace's own active version of the key
 (`memory_records.target_records`). The links read and the confirmation read it under the
-request's label scope, so a record the scope hides reads as missing to both; a record
-write decides on it whatever its writer may read. A record write and a confirmation
-leave every row of the finding with the removal entries of the version they read.
+request's label scope while its `valid_to` has not passed, so a record the scope hides, or
+one past its end, reads as missing to both; a record write decides on it whatever its
+writer may read or its end. A record write and a confirmation leave every row of the
+finding with the removal entries of the version they read.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.ifc import copied_class
+from server.core.listed_names import quoted_name
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import relations
@@ -196,7 +198,7 @@ async def _finding_of(
     n = link_relation(await load_relations(org, ref.namespace), link.relation, address, owner)
     if isinstance(n, relations.Refusal):
         raise ValidationError(
-            f"Not stored: schema {ref.schema} links by relation {link.relation}: "
+            f"Not stored: schema {quoted_name(ref.schema)} links by relation {link.relation}: "
             f"{relation_sentence(n.reason)}; a namespace admin registers the schema again with "
             "another relation.",
             reason=n.reason,
@@ -390,7 +392,7 @@ def _confirmed_link(
 def _relation_refused(ref: FindingRef, link: SchemaLink, reason: str) -> Exception:
     return _refused(
         ValidationError(
-            f"Nothing was confirmed: schema {ref.schema} links by relation "
+            f"Nothing was confirmed: schema {quoted_name(ref.schema)} links by relation "
             f"{link.relation}: {relation_sentence(reason)}.",
             reason=reason,
             field="link.relation",
@@ -416,10 +418,10 @@ async def handle_knowledge_links_confirm(
     from is not served it; each other row of the finding that carries other entries,
     a repeat's own included, is written again with the record's. A finding outside the
     namespace, whose record the caller's label scope hides, or with no active schema or
-    record, answers 404 as a missing one, before the finding's lease and again under it;
-    the record is read under the lease, so a rewrite that moved the link answers 409
-    `finding_changed`; a link the link store refuses (a relation retired meanwhile)
-    answers 422 with its reason."""
+    record (one past its `valid_to` included), answers 404 as a missing one, before the
+    finding's lease and again under it; the record is read under the lease, so a rewrite
+    that moved the link answers 409 `finding_changed`; a link the link store refuses (a
+    relation retired meanwhile) answers 422 with its reason."""
     with query_tag("knowledge.links.confirm"):
         document_rules.require_person("link_confirm")
         org, ns = input.org, input.namespace
@@ -497,12 +499,12 @@ async def resolve_records(
     the record's own text, or None when the reader sees none. A record is seen only in
     `namespaces`, the reader's own (a finding address names its namespace, and a finding
     links only from the version the namespace itself holds), only by a request that reads
-    whole namespaces, since records are keyed with no user, only while it is active, and
-    only when the request's label scope admits it (`memory_records.target_records`); none
-    is seen when the records cannot be read, and a links read then drops their links,
-    still answers and names `knowledge: finding_records_unread` in `degraded`. One keyed
-    record read and one schema read per distinct schema, gathered; none without a finding
-    address."""
+    whole namespaces, since records are keyed with no user, only while it is active and its
+    `valid_to` has not passed, and only when the request's label scope admits it
+    (`memory_records.target_records`); none is seen when the records cannot be read, and a
+    links read then drops their links, still answers and names
+    `knowledge: finding_records_unread` in `degraded`. One keyed record read and one schema
+    read per distinct schema, gathered; none without a finding address."""
     refs = {a: r for a in addresses if (r := parse_finding_address(a)) is not None}
     out: dict[str, RecordNode | None] = dict.fromkeys(refs)
     readable = {a: r for a, r in refs.items() if r.namespace in namespaces}

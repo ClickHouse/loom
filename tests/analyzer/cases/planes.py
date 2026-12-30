@@ -18,13 +18,14 @@ import sys
 import types
 import typing
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
 from server.core import label_scope
 from server.core.label_scope import LabelScope
-from server.core.naming import not_reserved_sql
+from server.core.naming import not_reserved_sql, shadow_of
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import copy_freshness
@@ -186,6 +187,7 @@ _SKIP_HANDLERS = {
     "handle_conversation_append",
     "handle_conversation_compact",
     "handle_decision_record",
+    "handle_decision_record_op",
     "handle_decision_precedents",
     "handle_observe_record",
     "handle_observe_crystallize",
@@ -215,7 +217,6 @@ _SKIP_HANDLERS = {
 _FILL_INERT = frozenset(
     {
         "namespace_validate",
-        "grants",
         "_grants_invites",
         "context_offload",
         "knowledge",
@@ -683,9 +684,23 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         content_sha256="x",
         ch=ch,
     )
+    # A turn just appended to a derived shadow: whether another copy holds its key's vector.
+    await R.vector_held(
+        ORG, f"{NS}~derived", "t1", "m1", embedding_model="m", label_sets=(21,), ch=ch
+    )
+    # A turn addressed under either name, a shadow copy of the request's own first.
+    await R.message_home(ORG, NS, AGENT, "t1", "m1", writer="human:a@x.io", user_id="u1", ch=ch)
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)
     await R.saved_message_ids(
-        ORG, NS, AGENT if f else "*", "t1", ["m1", "m2"], scope=pinned, user_id="u1", ch=ch
+        ORG,
+        NS,
+        AGENT if f else "*",
+        "t1",
+        ["m1", "m2"],
+        scope=pinned,
+        user_id="u1",
+        reach=reach,
+        ch=ch,
     )
     await R.list_saved_messages(
         ORG,
@@ -696,6 +711,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         listed=1264,
         conversation_id="t1" if f else None,
         before=(_DT, "t1", "m1") if f else None,
+        reach=reach,
         ch=ch,
     )
     for table in R.SAVED_MESSAGE_TABLES:
@@ -703,6 +719,8 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
             table, ORG, NS, AGENT, "t1", "m1", user_id="u1", remove=f, when=_DT, ch=ch
         )
     await R.namespace_logging_enabled(ORG, NS, ch=ch)
+    # conversation.compact: every live turn, with whether a summary may take it.
+    await R.live_messages(ORG, NS, AGENT, "t1", ch=ch)
     await R.tombstone_messages(ORG, NS, AGENT, "t1", ["m1"], when=_DT, ch=ch)
     await R.tombstone_embedding_if_message_gone(ORG, NS, AGENT, "t1", "m1", ch=ch)
     # conversation.undo_import: the batch's size, its next page, that page tombstoned, and
@@ -712,7 +730,13 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     writers = ["human:a@x.io", "process:tok"]
     await B.batch_size(ORG, NS, writers, "imp_0123456789abcdef", ch=ch)
     await B.batch_page(ORG, NS, writers, "imp_0123456789abcdef", turns=1000, ch=ch)
-    page = {(AGENT, "t1"): ["m1", "m2"], (AGENT, "t2"): ["m3"]}
+    # A thread under both names: in the derived shadow its embeddings keep to the caller's
+    # copies' label set.
+    page = {
+        (NS, AGENT, "t1", 0): ["m1", "m2"],
+        (f"{NS}~derived", AGENT, "t1", 21): ["m2"],
+        (NS, AGENT, "t2", 0): ["m3"],
+    }
     await B.tombstone_batch_page(ORG, NS, writers, "imp_0123456789abcdef", page, when=_DT, ch=ch)
     await B.left_titled_threads(ORG, NS, writers, "imp_0123456789abcdef", threads=10, ch=ch)
 
@@ -855,6 +879,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await K.mark_docs_superseded(ORG, NS, {"doc://a": 5}, when=_DT, ch=ch)
     await K.retire_versions(ORG, NS, [("doc://a", 5)], embedding_models=["m"], when=_DT, ch=ch)
+    # An embedding rebuild's snapshot and publication: every retirement again under its label.
+    await K.carry_retirements("m2", ch=ch)
     await K.delete_versions(ORG, NS, [("doc://a", 5)], ch=ch)
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
     # A label credit's read of whether the request may read a live document, label only.
@@ -893,6 +919,11 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(ORG, [NS], uri_contains="doc", ch=ch)
     await document_marks.stale_page(
         ORG, [NS], repo_id="", after=document_marks.STALE_START, limit=10, uri_contains="doc", ch=ch
+    )
+    # The worklist's stale sections: the class and the text's hash of the live documents
+    # whose headings a label spells.
+    await D.head_columns(
+        ORG, NS, ["doc://a"], ("source_class", "content_sha256"), deleted=False, ch=ch
     )
     # A folder of the documents (`knowledge.list` with `delimiter`): the top, and a later
     # page of a folder under the filters a list takes.
@@ -937,21 +968,26 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await S.read_pending_drops(DOCS, ORG, ch=ch)
     await S.read_fill_wait(DOCS, ORG, [NS, "n2"], ch=ch)
     await S.read_fill_wait(DOCS, ORG, None, ch=ch)
-    await V.copy_revision_rows(
-        ORG,
-        NS,
-        "doc://a",
-        revision=2,
-        upto_version=5,
-        to_namespace="n2",
-        to_version=7,
-        model="m",
-        dim=8,
-        stamp=(0, 0, 0),
-        created_at=_DT,
-        table=DOCS.index_table,
-        ch=ch,
-    )
+    # The fill starts of one slot alone: a derived shadow's clusters build's.
+    build = S.slot_fill_wait(DOCS, "build/documents/derived")
+    await S.slot_fill_wait_seconds(build, ORG, [NS], ch=ch)
+    # A move's, and one out of a derived shadow, whose chunks give each vector.
+    for source in (NS, shadow_of("n2")):
+        await V.copy_revision_rows(
+            ORG,
+            source,
+            "doc://a",
+            revision=2,
+            upto_version=5,
+            to_namespace="n2",
+            to_version=7,
+            model="m",
+            dim=8,
+            stamp=(0, 0, 0),
+            created_at=_DT,
+            table=DOCS.index_table,
+            ch=ch,
+        )
     # A restore's fill, and the status's count of live chunks, in a namespace whose rows
     # never expire and in one whose rows expire.
     for days in (0, 7):
@@ -983,28 +1019,32 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every copy row of `loom.chunk_ivf` written inside ClickHouse: those of a moved
-    revision's chunks, of a re-flagged revision's, and of a tag rewrite's."""
+    revision's chunks, of a re-flagged revision's, of a relabelled one's and of a tag
+    rewrite's, each out of a namespace whose copy holds every chunk and out of a derived
+    shadow, whose chunks give each vector."""
     from server.knowledge.store import vector_copy as C
     from server.knowledge.store.chunks import ChunkFlags, RevisionMove
 
     stamp = (30, 365, 7)
     flags = ChunkFlags(idx=(0, 1), reason=("", "hidden"), passage=("", "p"), hidden=(0, 1))
-    for f in (None, flags):
-        await C.copy_revision_rows(
-            ORG,
-            NS,
-            "doc://a",
-            revision=2,
-            upto_version=5,
-            to_namespace="n2" if f is None else NS,
-            to_version=7,
-            stamp=stamp,
-            created_at=_DT,
-            flags=f,
-            ch=ch,
-        )
     move = RevisionMove("doc://a", revision=2, upto_version=5, to_version=7, tags=["t"])
-    await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, created_at=_DT, ch=ch)
+    for source in (NS, shadow_of(NS)):
+        for f, labels in ((None, None), (flags, None), (None, (7, ["legal#0:public"]))):
+            await C.copy_revision_rows(
+                ORG,
+                source,
+                "doc://a",
+                revision=2,
+                upto_version=5,
+                to_namespace="n2" if f is None and labels is None else source,
+                to_version=7,
+                stamp=stamp,
+                created_at=_DT,
+                flags=f,
+                labels=labels,
+                ch=ch,
+            )
+        await C.copy_revisions_rows(ORG, source, [move], stamp=stamp, created_at=_DT, ch=ch)
 
 
 async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1047,6 +1087,51 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await vector_centroids.delete_generations_below(ORG, NS, "documents", "", generation=3, ch=ch)
+
+
+async def _shadow_clusters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a derived shadow's clusters (`shadow_clusters`): its copy rows by
+    label set and cluster, a training sample of one set, streamed, a rewrite batch of
+    one clustered set, the models a cluster id holds rows of, which the retire moves
+    back into the fresh tier, a recall check's sample of one set and its sampled vectors
+    again by key, and the set's nearest rows within the ranges a reader of that set
+    alone reads, exact over set 0 and the set, or codes first over set 0 and the set's
+    probed clusters."""
+    from unittest import mock
+
+    from server.knowledge.store import vector_copy as C
+
+    async def streamed(
+        _client: Any, sql: str, params: dict[str, Any], _layout: Any, **_: Any
+    ) -> AsyncIterator[Any]:
+        # The recorder has no raw_stream: the statement is recorded, and no row read.
+        for row in await ch.query_all(sql, params):
+            yield row
+
+    shadow = shadow_of(NS)
+    await C.set_sizes(ORG, shadow, model=MODEL, ch=ch)
+    with mock.patch.object(C.ch_stream, "fixed_rows", streamed):
+        await C.sample_set(
+            ORG, shadow, model=MODEL, dim=8, set_id=3, rows=10, of=100, seed=1, ch=ch
+        )
+    await C.rewrite_rows(
+        ORG, shadow, model=MODEL, ids=(5, 6), after=(3, 0, "", 0, 0), rows=8, within_set=True, ch=ch
+    )
+    await C.clustered_models(ORG, shadow, ch=ch)
+    await C.set_recall_sample(ORG, shadow, model=MODEL, set_id=3, vectors=10, of=100, seed=1, ch=ch)
+    await C.set_recall_vectors(ORG, shadow, model=MODEL, keys=[(3, "a.md", 0, 1)], ch=ch)
+    exact = c["exact"]
+    await C.shadow_nearest(
+        ORG,
+        shadow,
+        model=MODEL,
+        vector=[0.5] * 8,
+        count=11,
+        pairs=[(shadow, 0), (shadow, 3)] if exact else [(shadow, 0)],
+        clusters=() if exact else [(shadow, 3, 0), (shadow, 3, 5)],
+        exact=exact,
+        ch=ch,
+    )
 
 
 async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1126,6 +1211,122 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
         await C.delete_dead(copy, ORG, NS, model=MODEL, scope="private", keys=dead, wait=wait)
     await C.namespaces(copy, after=C.FIRST_NAMESPACE)
     await C.delete_namespace(copy, ORG, NS)
+
+
+async def _memory_shadow_clusters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a derived shadow's memory clusters (`shadow_clusters`): its copy
+    rows by label set and cluster, the rows each set of its memories gives the copy, a
+    training sample of one set, streamed, a set's rewrite batch, recall sample and kept
+    vectors, and the read of its key ranges, each whole or within routed clusters, codes
+    first and at full precision; and the state of its build unit under its target, read
+    alone and as a pass reads every due target's, and a purge request of the shadow."""
+    from unittest import mock
+
+    from server.core.vectors.index import state as S
+    from server.memory.domain.vector_index import MEMORY_INDEX
+    from server.memory.store import vector_copy as C
+
+    async def streamed(
+        _client: Any, sql: str, params: dict[str, Any], _layout: Any, **_: Any
+    ) -> AsyncIterator[Any]:
+        # The recorder has no raw_stream: the statement is recorded, and no row read.
+        for row in await ch.query_all(sql, params):
+            yield row
+
+    shadow = shadow_of(NS)
+    await C.set_sizes(ORG, shadow, model=MODEL, ch=ch)
+    await C.set_source_rows(ORG, shadow, model=MODEL)
+    with mock.patch.object(C.ch_stream, "fixed_rows", streamed):
+        await C.sample_set(ORG, shadow, model=MODEL, dim=8, set_id=3, rows=10, of=100, seed=1)
+    await C.rewrite_set_rows(ORG, shadow, model=MODEL, dim=8, set_id=3, ids=(5, 6), rows=10)
+    await C.set_recall_sample(ORG, shadow, model=MODEL, dim=8, set_id=3, vectors=10, seed=1)
+    key = (3, "private", "a", "-", "-", "k", 1, "value")
+    await C.set_recall_vectors(ORG, shadow, model=MODEL, keys=[key])
+    exact = c["exact"]
+    await C.shadow_candidates(
+        ORG,
+        model=MODEL,
+        scope="private",
+        vector=[0.0] * 8,
+        pairs=[(shadow, 0), (shadow, 3)] if exact else [(shadow, 0)],
+        clusters=() if exact else [(shadow, 3, 5)],
+        count=40,
+        multiplier=None if exact else 4.0,
+        seconds=1,
+        exact=exact,
+        ch=ch,
+    )
+    unit = MEMORY_INDEX.shadow_unit
+    await S.build_state(unit, ORG, NS, ch=ch)
+    await S.build_states(unit, pairs=[(ORG, NS)], ch=ch)
+    await S.request_purge(MEMORY_INDEX, ORG, shadow, actor="worker", ch=ch)
+
+
+_ACL_MIRROR = "acl-0123456789abcdef01234567"
+# A set row the write holds, one stale, so the write's insert renders; a drifted copy row,
+# so the upkeep's re-stamp renders; a count's read that calls for every write it makes;
+# one set in the namespace, so its delete renders; and the delete's poll finds it done.
+_ACCESS_SET_ROWS = rows_by_substring(
+    {
+        "AS stale FROM loom.vector_access_sets": [{"set_id": 7, "rows": 1, "stale": True}],
+        "AS held, any(d.want) AS want": [
+            {
+                "source_uri": "doc://a",
+                "held": 0,
+                "want": 7,
+                "keys": ["owner"],
+                "live_version": 3,
+            }
+        ],
+        "AS changed": [
+            {
+                "changed": 1,
+                "counted": 0,
+                "zero_rows": 0,
+                "zero_total": 0,
+                "unstamped": 2,
+                "copy_rows": 3,
+                "unlisted": 0,
+                "cut": 1,
+                "orphans": [11],
+            }
+        ],
+        "count() AS n FROM loom.vector_access_sets": [{"n": 1}],
+        "is_done = 0": [],
+        "system.mutations": [
+            {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
+        ],
+    }
+)
+
+
+async def _mirror_access_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The access sets of an access mirror: a reader's sets, the search of their key
+    ranges of the coded copy, a write's set rows, a list change's re-stamp, a sync
+    turn's audit and count, and a namespace erasure's delete."""
+    from server.core.vectors.index import access_sets
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_access_sets
+    from server.knowledge.store import access_sets as store
+    from server.knowledge.store import vector_copy as C
+
+    await access_sets.reader_sets(ORG, [_ACL_MIRROR], ["anyone", "owner"], ch=ch)
+    where = ["org = {org:String}", "namespace IN {nss:Array(String)}"]
+    params = {"org": ORG, "nss": [_ACL_MIRROR], "q": SMALL_VEC}
+    await C.set_candidates(
+        where,
+        params,
+        ranges=[(_ACL_MIRROR, 0), (_ACL_MIRROR, 7)],
+        source_ids=["s1"],
+        count=64,
+        ch=ch,
+    )
+    await store.ensure(ORG, _ACL_MIRROR, {7: ["owner"]}, ch=ch)
+    await store.restamp(ORG, _ACL_MIRROR, {"doc://a": store.Move({0, 7}, 9, 3)}, ch=ch)
+    await store.stamp_drift(ORG, _ACL_MIRROR, "s1", ch=ch)
+    await store.refresh(ORG, _ACL_MIRROR, model=MODEL, ch=ch)
+    with erasure_mutations.saga_scope("erasure-corpus"):
+        await steps_access_sets.delete_access_sets_by_namespace(ORG, _ACL_MIRROR, ch=ch)
 
 
 async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1259,15 +1460,16 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
 
 
 async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of the memory index: its writes and purge request, the build's
-    walk of both legs, counts and checks, the fill of the staging table, its parts, the
-    graphs' mutation and its state, the swap, the reads of a stored vector's candidates
-    of each leg, the read that loads the graphs, a search's candidates and a write's
-    conflict read of the same rows, the counts of a scope's value rows and of those a
-    writer's user and session keep, and the rows a dry run prices a graph by."""
+    """Every statement of the memory index: its writes and purge request, the state of
+    each scope's build unit and of each namespace's whole build, the build's walk of both
+    legs over one scope's rows, counts and checks, the fill of the staging table, its
+    parts, the graphs' mutation and its state, the swap, the reads of a stored vector's
+    candidates of each leg, the read that loads the graphs, a search's candidates and a
+    write's conflict read of the same rows, the counts of a scope's value rows and of
+    those a writer's user and session keep, and the rows a dry run prices a graph by."""
     from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
-    from server.erasure.store import steps_ledgers
+    from server.erasure.store import steps_index_vectors, steps_ledgers
     from server.memory.domain.vector_index import MEMORY_INDEX
     from server.memory.store import vector_index as V
 
@@ -1276,33 +1478,46 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     S._cache[(MEMORY_INDEX, ORG)] = (
         math.inf,
         S._State(
-            MEMORY_INDEX,
-            [{"namespace": NS, "slot": "method", "value": "hnsw"}],
-            frozenset({NS}),
-            8,
+            MEMORY_INDEX, [{"namespace": NS, "slot": "method", "value": "hnsw"}], frozenset({NS}), 8
         ),
     )
     await S.request_purge(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
     await S.request_purge_within(MEMORY_INDEX, ORG, NS, actor="process:x", ch=ch)
     S.forget(MEMORY_INDEX, ORG)
-    await S.graph_bytes_held(MEMORY_INDEX, ORG, NS, ch=ch)
+    await S.graph_bytes_held(MEMORY_INDEX, ORG, NS, "private", ch=ch)
+    await S.build_states(MEMORY_INDEX, ch=ch)
+    # The budget's reads with and without the whole builds of a process below the
+    # scopes' migration, which it weighs while one may be live (`S.budget_states`,
+    # `S.graph_bytes_held`), and the sweep's read of their `build` rows once none is.
+    await ch.query_all(S.sql(MEMORY_INDEX).whole_build_states)
+    await ch.query_all(S.sql(MEMORY_INDEX).graph_bytes_held)
+    await ch.query_all(S.sql(MEMORY_INDEX).graph_bytes_held_whole)
+    await S.read_slots(MEMORY_INDEX, ["build"], ch=ch)
+    await S.build_state(MEMORY_INDEX, ORG, NS, "private", ch=ch)
+    await S.org_build_states(MEMORY_INDEX, ORG, ch=ch)
+    await S.read_fill_wait(MEMORY_INDEX, ORG, [NS], ch=ch)
+    await S.write_reset_every_index(MEMORY_INDEX, detail="{}", actor="process:x", ch=ch)
+    await S.write_build(
+        MEMORY_INDEX, ORG, NS, "building", detail="{}", actor="process:x", scope="private", ch=ch
+    )
+    store = V.ScopeStore("private")
     start = '["agent", "a", "-", "-", "k"]'
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
-    await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
+    await store.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
     # The walk's reads, fills and counts in a namespace whose rows never expire and in one
     # whose rows expire, in the graph table and the staging table.
     for table in (MEMORY_INDEX.index_table, MEMORY_INDEX.staging_table):
         for days in (0, 7):
-            await V.missing(ORG, NS, **span, table=table, days=days, ch=ch)
-            await V.fill(ORG, NS, **span, rows=10, table=table, days=days, ch=ch)
-        await V.partition_ids(ORG, NS, model="m", table=table, ch=ch)
-        await V.stored_key(ORG, NS, model="m", table=table, ch=ch)
+            await store.missing(ORG, NS, **span, table=table, days=days, ch=ch)
+            await store.fill(ORG, NS, **span, rows=10, table=table, days=days, ch=ch)
+        await store.partition_ids(ORG, NS, model="m", table=table, ch=ch)
+        await store.stored_key(ORG, NS, model="m", table=table, ch=ch)
     for days in (0, 7):
         expiry: dict[str, Any] = {"days": days, "grace_s": 3600}
         expiry["table"] = MEMORY_INDEX.index_table
-        await V.counts(ORG, NS, model="m", after="", upto=start, **expiry, ch=ch)
-        await V.counts(ORG, NS, model="m", after=start, upto=None, **expiry, ch=ch)
-    await V.parts(ORG, NS, model="m", table=MEMORY_INDEX.index_table, ch=ch)
+        await store.counts(ORG, NS, model="m", after="", upto=start, **expiry, ch=ch)
+        await store.counts(ORG, NS, model="m", after=start, upto=None, **expiry, ch=ch)
+    await store.parts(ORG, NS, model="m", table=MEMORY_INDEX.index_table, ch=ch)
     await index_staging.parts(MEMORY_INDEX, ["0a1b"], ch=ch)
     await index_staging.materialize(MEMORY_INDEX, "0a1b", ch=ch)
     await index_staging.materialize_state(
@@ -1310,17 +1525,17 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await index_staging.replace(MEMORY_INDEX, "0a1b", table=MEMORY_INDEX.index_table, ch=ch)
     await index_staging.staged(MEMORY_INDEX, ch=ch)
-    await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
+    await store.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("agent", "a", "-", "-", "k", 1, "value")
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
-    await V.warm(ORG, NS, **read, table=MEMORY_INDEX.index_table, ch=ch)
-    await V.staging_load_probe(ORG, NS, **read, ch=ch)
-    await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    await store.warm(ORG, NS, **read, table=MEMORY_INDEX.index_table, ch=ch)
+    await store.staging_load_probe(ORG, NS, **read, ch=ch)
+    await store.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
     for leg in ("value", "key"):
         of = (*own[:6], leg)
-        await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
-    await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
+        await store.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
+    await store.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
     # A search's candidates, and a write's conflict read of the same rows, unfolded.
     for read in (V.candidates, V.leg_rows):
         await read(
@@ -1339,9 +1554,14 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     writer = ["user_id = {scope_uid:String}", "session_id = {scope_sid:String}"]
     bound = {"scope_uid": "u", "scope_sid": "s"}
     await V.scope_rows(ORG, NS, model="m", scope="private", terms=writer, params=bound, ch=ch)
-    await V.graph_rows(ORG, NS, model="m", dim=8, ch=ch)
+    await V.graph_rows(ORG, NS, scope="private", model="m", dim=8, ch=ch)
     await V.indexed(ch=ch)
-    await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
+    await steps_ledgers.delete_index_build_row(
+        ORG, NS, table="loom.memory_vector_state", slot="build/memory/private", ch=ch
+    )
+    await steps_index_vectors.drop_partitions_by_namespace(
+        ORG, NS, table="loom.memory_vectors", scope="private", ch=ch
+    )
 
 
 def _class_key(base: str) -> str:
@@ -1543,26 +1763,44 @@ async def _memory_chunk_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None
     )
 
 
-# A part of an index table is found, so its declared index is read.
-_BUDGET_ROWS = rows_by_substring({"SELECT rows FROM system.parts": [{"rows": 1}]})
+# A part of an index table is found, so its declared index is read, and the table's part
+# limit is read.
+_BUDGET_ROWS = rows_by_substring(
+    {
+        "SELECT rows FROM system.parts": [{"rows": 1}],
+        "max_parts_in_total": [
+            {"engine": "MergeTree", "own": "", "plain": 100_000, "replicated": 100_000}
+        ],
+    }
+)
 
 
 async def _vector_index_budget(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of the vector index memory budget: the cache's size, its bytes on the
     replica or on every replica, a part's rows and its table's declared index, the
-    active parts of one table and of the service, and those of a graph table and of an
-    org's partitions in it."""
+    active parts of one table and its part limit, and those of a graph table and of an
+    org's partitions in it; and the part limits of several tables, as the parts gauge
+    reads them."""
     from server.core.vectors.index import budget
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
 
     await budget.index_cache_bytes(ch=ch)
     await budget._cache_bytes(ch)
     await budget.loaded_bytes("chunk_vectors", "all_1_1_0", ch=ch)
-    budget._managed = None
+    budget.reset_levels()
     await budget.part_room("chunk_vectors", 1, ch=ch)
-    await budget.service_parts(ch=ch)
     await budget.table_parts(DOCS, "loom.chunk_vectors_2", ch=ch)
     await budget.org_parts(DOCS, "loom.chunk_vectors_2", ORG, ch=ch)
+    tables = ["chunk_vectors", "memory_vectors"]
+    await ch.query_all(budget.MAX_PARTS_OF, params={"loom_db": "loom", "tables": tables})
+
+
+async def _ledger_engine(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The read of the migrations ledger's engine, which picks the MergeTree layout of
+    the tables a migration creates."""
+    from server.core.schema import replicated_mergetree
+
+    await replicated_mergetree.deployment_uses_replicated_mergetree(ch, None)  # type: ignore[arg-type]
 
 
 async def _vector_index_warm(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1580,9 +1818,11 @@ async def _vector_index_warm(ch: RecordingCH, c: dict[str, Any]) -> None:
     await warm.evicted_replicas(["loom.chunk_vectors", "loom.chunk_vectors_2"], seconds=160, ch=ch)
     await warm.read_shares([ORG], ch=ch)
     read: dict[str, Any] = {"model": "m", "count": 160, "candidate_list": 256, "seconds": 60}
-    own = ("agent", "a", "-", "-", "k", 1)
+    own = ("private", "a", "-", "-", "k", 1, "value")
     await docs.warm(ORG, NS, of=("doc://a", 0, 1), **read, table=DOCUMENT_INDEX.index_table, ch=ch)
-    await memory.warm(ORG, NS, of=own, **read, table=MEMORY_INDEX.index_table, ch=ch)
+    await memory.ScopeStore("private").warm(
+        ORG, NS, of=own, **read, table=MEMORY_INDEX.index_table, ch=ch
+    )
 
 
 # The candidate statement finds one index row, so the keyed read renders.
@@ -1683,6 +1923,23 @@ async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
         await D.document_heads(ORG, NS, ["doc://a"], deleted=True, ch=ch)
     finally:
         pg_documents.head_hashes = real  # type: ignore[assignment]
+
+
+async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Catalog reads on physical tables. The event views require a provisioned analyst."""
+    from server.insights.domain import analysis, report
+    from server.insights.store.report import statement
+
+    for text in (
+        "SELECT actor, count() AS n FROM memory WHERE confidence > 0.25 "
+        "GROUP BY actor ORDER BY n DESC LIMIT 10",
+        "SELECT tag, toStartOfMonth(dated_at) AS month, count() AS n "
+        "FROM documents ARRAY JOIN tags AS tag WHERE tag LIKE 'section:%' GROUP BY tag, month",
+        "SELECT DISTINCT memory_key FROM memory_record_conflicts WHERE resolved_at IS NULL",
+        "SELECT sum(used_count) FROM memory_usage_totals",
+    ):
+        sql, params = statement(report.parse(text), "loom", ORG, NS)
+        await ch.query_all(analysis.wrap_statement(sql, 100), params=params)
 
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1796,10 +2053,11 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
     await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
-    await C.lookup_target(ORG, NS, _UUID, ch=ch)
+    scope = ReadFilters(scope="own_user", user_id="u1", session_id=None) if f else WHOLE_NAMESPACE
+    await C.revision_rows(ORG, NS, _UUID, peer_id=None, scope=scope, ch=ch)
     await C.mark_active_by_ids(ORG, [_UUID], ch=ch, namespace=NS)
     await C.settle(
-        ORG, namespace=NS, retire=[_UUID], activate=[], audit_note="note", when=_DT, ch=ch
+        ORG, namespace=NS, retire=[_UUID], survivors={}, audit_note="note", when=_DT, ch=ch
     )
     await B.find_active_pattern(_UUID, org=ORG if f else None, ch=ch)
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)
@@ -1848,9 +2106,11 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
-    # A redacted kind version's records: the two reads, then each purge and its count.
+    # A redacted kind version's records: the two reads, then each purge and its count. The
+    # records with their current fields too, as a narrowing reads them.
     await R.key_versions(key, [_UUID], ch=ch)
     await R.kind_records(key, ["decision", "hypothesis"], ch=ch)
+    await R.kind_records(key, ["decision"], current=True, ch=ch)
     record_scrubs = R.kind_record_scrubs(ORG, NS, "k1", [_UUID], ["decision", "hypothesis"])
     await R.run_scrubs(record_scrubs, apply=False, ch=ch)
     for s in record_scrubs:
@@ -1934,6 +2194,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await EQ.pending_count(
         org=ORG, namespace=NS, agent=AGENT if f else None, user_id="alice" if f else None, ch=ch
     )
+    await EQ.session_waiting(ORG, NS, AGENT, "alice", "s1", enqueued_by="sa:bot", ch=ch)
     # a request still waiting on its last day before the queue's TTL
     await EQ.drop_expiring(ch=ch, org_filter=ORG if f else None, namespace_filter=NS if f else None)
     await EC.community_assignment(ch, org=ORG, namespaces=[NS, "n2"], entities=["nate", "sam"])
@@ -2003,18 +2264,20 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     RD.clear_cache()
     await RD.resolve(ORG, NS, ch=ch)
     await CF.prefetch_write_config(ORG, NS, "preference", "k1")
-    await fetch_timeline(
-        org=ORG,
-        namespace=NS,
-        entities=["nate"] if f else (),
-        tags=["ops"] if f else None,
-        memory_key_prefix="user_" if f else "",
-        since=_DT if f else None,
-        until=_DT if f else None,
-        order="asc" if f else "desc",
-        ch=ch,
-        scope=WHOLE_NAMESPACE,
-    )
+    timeline: dict[str, Any] = {
+        "org": ORG,
+        "entities": ["nate"] if f else (),
+        "tags": ["ops"] if f else None,
+        "memory_key_prefix": "user_" if f else "",
+        "since": _DT if f else None,
+        "until": _DT if f else None,
+        "order": "asc" if f else "desc",
+        "ch": ch,
+        "scope": WHOLE_NAMESPACE,
+    }
+    await fetch_timeline(namespace=NS, **timeline)
+    # The read of the namespace's per-item decisions in its mirror, which takes no total.
+    await fetch_timeline(namespace=NS, memory_type="decision", total=False, **timeline)
 
 
 async def _list_score(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2070,6 +2333,26 @@ async def _list_instruction_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
         ids,
+        None,
+    )
+
+
+async def _list_kept(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.list `kept_only`: the label sets of the person's kept rows in the namespace's
+    shadow, in the page, its count and the score order."""
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app.query import _list_by_score
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
+
+    kept = {"kept_sets": (3, 4)}
+    every = Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+    await list_by_namespace(every, scope=WHOLE_NAMESPACE, preview=True, limit=101, ch=ch, **kept)
+    await count_by_namespace(every, scope=WHOLE_NAMESPACE, ch=ch, **kept)
+    await _list_by_score(
+        MemoryListInput(org=ORG, namespace=NS, agent="*", sort_by="score", kept_only=True),
+        None,
+        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        {"ref_states": None, "id_prefix": "", **kept},
         None,
     )
 
@@ -2310,6 +2593,15 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     )
 
 
+async def _citation_credit_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The read of citation credits: the distinct citers of each item, which a search's
+    citation prior reads."""
+    from server.knowledge.store import citation_credits
+
+    items = [("memory", NS, "k1"), ("document", NS, "doc://a")]
+    await citation_credits.credit_counts(ORG, items, days=30, ch=ch)
+
+
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The session-run ledger reads: the run under an id, the sessions of a run, the idle
     sweep's two legs, a run's spend over its window, the items its receipts name, and the
@@ -2499,6 +2791,22 @@ async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     where = {"path": "svc", "exact": "", "prefix": "svc/"}
     await code_plane_reads.scope_decided(ORG, NS, **where, limit=200, ch=ch)
     await code_plane_reads.scope_undecided_count(ORG, NS, **where, ch=ch)
+
+
+async def _owner_counts(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The open decisions of each owner who left, in one namespace and across the org, each
+    with the class its oldest decision's row stores (`count_by_owner`); then a namespace's
+    open owned decisions, of those owners and of any owner, from the first and from a
+    cursor (`open_owned_rows`)."""
+    from server.memory.store import decision_owners
+
+    owners = {"decision:owner:email:a@example.com": 1, "decision:owner:handle:b": 2}
+    await decision_owners.count_by_owner(ORG, NS, owners, ch=ch)
+    await decision_owners.count_by_owner(ORG, None, owners, ch=ch)
+    await decision_owners.open_owned_rows(ORG, NS, sorted(owners), limit=1000, ch=ch)
+    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, ch=ch)
+    after = (_DT, "decision:a", "m-1")
+    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, after=after, ch=ch)
 
 
 async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -2833,16 +3141,26 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     member count `namespace.inventory` takes over a collection's lineage, the requests
     `grants.pending_for_me` reads, here an org admin's second window under a claim, and
     the admins a draft skill's answer names besides its contributors; `grants.list`
-    reads through its handler."""
+    reads through its handler, and the people a collection-wide source's acknowledgement
+    counts for a grant to everyone. Of the two reads of one subject's grant that the grant
+    and membership writes take, the empty handler cases reach neither: they stop at
+    `collection_wide_ack.keeping()` in `grants.create` and `grants.approve`, whose
+    heartbeat read they do not answer, before either read. The filled `grants.approve`, a
+    dry run, renders `find_any_grant`, and `find_active_grant` is driven here."""
     from server.identity.store import grants as grants_repo
 
+    await grants_repo.find_active_grant(ORG, NS, "alice", ch=ch)
     await grants_repo.list_active(ORG, NS, ch=ch)
     await grants_repo.active_admin_subjects(
         ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
     )
     await grants_repo.member_count(ORG, ["col-a", "col-b"], held={}, ch=ch)
     # The readers a user erasure's status counts over the lineages of the org's sources.
-    await grants_repo.reader_counts(ORG, ["col-a", "col-b"], ch=ch)
+    await grants_repo.reader_counts(ORG, ["col-a", "col-b"], public=False, ch=ch)
+    # The people a grant to everyone admits, which a collection-wide source's
+    # acknowledgement counts: their number, and which of those the grants name are among
+    # them.
+    await grants_repo.org_people_among(ORG, ["alice", "bob@x.io"], ch=ch)
     await grants_repo.pending_to_decide(
         ORG,
         ["alice", "alice@x.io"],
@@ -3400,7 +3718,17 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.used_since(ORG, NS, [pin], days=30, ch=ch)
     # The scheduled pass's selection and its read of one namespace's mode.
     await store.opted_in(limit=20, refused=["x"], ch=ch)
+    await store.opted_in(limit=20, refused=["x"], findings_only=True, ch=ch)
     await store.pass_mode(ORG, NS, ch=ch)
+    await store.publication_keys(
+        ORG,
+        NS,
+        prefix="tips/",
+        tags=["share-with-team", "auto-publish", "lesson"],
+        limit=20,
+        offset=0,
+        ch=ch,
+    )
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
     # A request's read of the proposals it names.
@@ -3446,6 +3774,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.edges_of_decisions(ORG, [key], ch=ch)
     await store.edges_of_documents(ORG, NS, ["a.md"], namespace=NS, ch=ch)
     await store.edges_of_documents(ORG, NS, ["a.md"], ch=ch)
+    # A source's edges, a mirrored one's by the suffix its copies' addresses end in.
+    await store.edges_of_source(ORG, NS, "drive", limit=500, uri_suffix="#s1", ch=ch)
     await store.set_edge_state([edge], state="retired", cause="deleted", ch=ch)
     await store.set_edge_state(
         [edge], state="kept", kept_by="pinned", judged_version=3, scrub_text=True, ch=ch
@@ -3479,6 +3809,18 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
 
 
+async def _decision_orphans(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements over a mirror's orphaned decisions
+    (`server.memory.store.decision_orphans`): whether it holds one, the capped count with
+    its oldest, the ids a purge reads and its keys read again before the mark."""
+    from server.memory.store import decision_orphans as store
+
+    await store.exists(ORG, _ACL_MIRROR, ch=ch)
+    await store.count(ORG, _ACL_MIRROR, 10_001, ch=ch)
+    await store.ids(ORG, _ACL_MIRROR, 10_000, ch=ch)
+    await store.still_orphaned(ORG, _ACL_MIRROR, ["decision:a", "decision:b"], ch=ch)
+
+
 # The edge `edges_of_decisions` reads of the drive's key: its speaker is on the version
 # `stamp_versions` empties, so the stamp's rewrite and read-back render.
 _DECISION_EDGE_ROWS = rows_by_substring(
@@ -3503,6 +3845,30 @@ _DECISION_EDGE_ROWS = rows_by_substring(
 )
 
 
+async def _decision_sample_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements a decision sample's precision stratum draws and scores by
+    (`server.memory.store.decision_sample`): the candidates of the namespace and of its
+    live mirror, with and without the withhold term a draw passes (`withheld`), and the
+    edges on the labelled documents."""
+    from server.memory.store import decision_sample as store
+
+    await store.mined_candidates(
+        ORG,
+        NS,
+        [_ACL_MIRROR],
+        item_mirror=_ACL_MIRROR,
+        origins=["meeting", "chat"],
+        per_origin=5,
+        seed=7,
+        since=_dt.datetime(2027, 1, 1),
+        until=_dt.datetime(2027, 3, 31),
+        sources=["wiki"],
+        exclude=_WITHHELD.sql if c["withheld"] else None,
+        ch=ch,
+    )
+    await store.edges_on_items(ORG, [NS, _ACL_MIRROR], [(NS, "a.md", 3)], ch=ch)
+
+
 async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements on the proposals a source stated
     (`server.memory.store.decision_proposals`): a key's pending ones, every one it stores
@@ -3519,6 +3885,7 @@ async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         proposal_id=_UUID,
         base_record_id=_UUID,
         record_json='{"outcome": "x"}',
+        source_class="derived",
         said_at=_DT,
         doc_namespace=NS,
         source_uri="a.md",
@@ -3531,6 +3898,7 @@ async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         version=5,
     )
     await store.insert(ORG, proposal, ch=ch)
+    await store.by_id(ORG, proposal.key, _UUID, ch=ch)
     await store.set_state(ORG, proposal, "superseded", ch=ch)
 
 
@@ -3566,17 +3934,19 @@ _ACTIVE_DECISION_ROWS = rows_by_substring(
 
 async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a record rewritten in place (`server.memory.store.record_rewrites`):
-    the read of a key's records, its active records and their field rows; the insert of
-    each record again at a higher version and the read of the ones that landed; and the
-    erasure form's deletes of their lower rows and of the conflict rows naming them, every
-    one or (a person's keys cleared) those of an owner or decision maker ref holding one of
-    the keys. `whole` is a bound parameter, so one insert shape serves both forms."""
+    the read of a key's records, its active records and their field rows, and of the
+    versions a copy's target holds of them; the insert of each record again at a higher
+    version and the read of the ones that landed; and the erasure form's deletes of their
+    lower rows and of the conflict rows naming them, every one or (a person's keys
+    cleared) those of an owner or decision maker ref holding one of the keys. `whole` is a
+    bound parameter, so one insert shape serves both forms."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.store import record_rewrites as store
 
     key = (ORG, NS, SCHEMA_NAME, "k1")
     ids, names = [_UUID], ["outcome", "owner"]
     await store.stored(*key, ids, names, ch=ch)
+    await store.versions(*key, ids, ch=ch)
     change = store.Restamp(
         record_json='{"outcome": "x"}',
         status="superseded",
@@ -3587,6 +3957,42 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
     await store.delete_below(*key, ids, names, version=6, ch=ch)
     await store.delete_below(*key, ids, names, version=6, conflict_keys=["pk-1"], ch=ch)
+
+
+async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a mined decision moved between the two stores of its collection
+    (`server.memory.store.decision_moves`): the read of the decisions a source's documents
+    hold edges to, the read of the keys whose copy landed, the reads of what the move
+    copies through a writer's own path, every keyed copy and the edges' copy with the
+    count each is checked against (each count answers a row, so each insert is rendered),
+    a narrowing's read of the key's versions and its copy of the review records onto
+    another decision, with its count, and the read of the record ids the extractor holds at
+    the key (`records.writer_record_ids`)."""
+    from server.memory.domain.decision_schema import SCHEMA_NAME
+    from server.memory.domain.lineage import EXTRACTOR_WRITER
+    from server.memory.store import decision_moves as store
+    from server.memory.store import records
+
+    await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
+    await store.memory_versions(ORG, NS, "k1", ch=ch)
+    await store.key_history(ORG, NS, "k1", ch=ch)
+    await store.copied_keys(ORG, ["k1"], from_namespace=NS, to_namespace="ns2", ch=ch)
+    await store.embedding_rows(ORG, NS, "k1", ch=ch)
+    await store.chunk_rows(ORG, NS, "k1", ch=ch)
+    await store.proposal_rows(ORG, NS, "k1", ch=ch)
+    await store.copy_rows(ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", ch=ch)
+    await store.copy_edges(ORG, "k1", from_namespace=NS, to_namespace="ns2", scope="", ch=ch)
+    await store.copy_reviews(
+        ORG,
+        _UUID,
+        from_namespace=NS,
+        to_namespace="ns2",
+        to_memory_id=_UUID,
+        to_key="k1~0123456789abcdef",
+        hashes={"0" * 64},
+        ch=ch,
+    )
+    await records.writer_record_ids(ORG, NS, SCHEMA_NAME, "k1", EXTRACTOR_WRITER, ch=ch)
 
 
 async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3677,8 +4083,9 @@ async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The review queue's keyset reads (`server.memory.store.review_queue`): S-Q1's waiting
     keys with the default kinds, then the unconfirmed kind with every filter and a cursor,
-    its counts alone, and the open decisions of departed owners; then S-Q2's marked keys,
-    with and without a key and a cursor."""
+    its counts alone, the open decisions of departed owners and those whose owner their
+    item's list does not admit; then S-Q2's marked keys, with and without a key and a
+    cursor."""
     from server.memory.domain.review_state import DEFAULT_KINDS
     from server.memory.store import review_queue as store
 
@@ -3707,6 +4114,10 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     owned = replace(bare, since=None, kinds=("owner_inactive",))
     await store.queue_keys(
         ORG, NS, owned, aliases=(), after=None, limit=25, owner_tags=("decision:owner:k1",), ch=ch
+    )
+    unadmitted = replace(bare, since=None, kinds=("owner_unadmitted",))
+    await store.queue_keys(
+        ORG, NS, unadmitted, aliases=(), after=None, limit=25, unadmitted=("m1",), ch=ch
     )
     await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
     await store.marked_keys(ORG, NS, memory_key="decision:k1", after=marked_after, limit=25, ch=ch)
@@ -3975,6 +4386,34 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.pass_order(ch=ch)
 
 
+async def _disclosure_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The Disclosures list's page of a target's disclosure audit rows, first and past its
+    cursor, the first boot's read of the item sets every disclosure names under the
+    Postgres memory authority, and the rollback doctor's read of the registered sources
+    that turned disclosure off: counted against ClickHouse's registry, and under the
+    Postgres memory authority the controls rows alone, since the registry is there."""
+    from unittest.mock import patch
+
+    from server.cli import doctor_rollback
+    from server.core import pg
+    from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION
+    from server.memory.store import declassify
+
+    await declassify.disclosures(ORG, NS, since=_DT, cap=50)
+    await declassify.disclosures(ORG, NS, since=_DT, cap=50, before=(_DT, "h1"))
+    await declassify.disclosed_sets(ch)
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        ch.calls.append(("query_all", sql, dict(params), None))
+        return [{"n": 0}] if "count()" in sql else []
+
+    doctor_rollback.rollback_checks(DISCLOSURE_MIGRATION - 1, query=query)
+    with patch.object(pg, "enabled", return_value=True):
+        doctor_rollback.rollback_checks(
+            DISCLOSURE_MIGRATION - 1, query=query, pg_query=lambda sql, params: []
+        )
+
+
 async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a source's exclusion rules: the active rows of some sources
     (without and with their profile rows), the rules version, the deployment's ruled
@@ -4145,6 +4584,8 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
             ORG,
             NS,
             CopyRuleConditions.model_validate(conditions),
+            team="team",
+            rule_id="runbooks",
             now=_DT,
             scope=scope,
             limit=1001,
@@ -4211,6 +4652,7 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
+    await store.promotion_groups(ch, ORG, NS, ["ab" * 32])
     await store.text_floors(ch, ORG, NS, [(AGENT, "-", "-", "k1", "ab" * 32)])
     await proposals.graded_counts(ch, ORG, NS, ["k1", "k2"], scope, floors={"k1": 1})
     await conversations.live_threads(ORG, NS, ["t1", "t2"], reach=mine_only(NS), ch=ch)
@@ -4234,9 +4676,11 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The evidence rows `memory.evidence` reads with the thread and turn each names, then,
-    under the whole namespace, the caller's session reach and the live turns of those
-    threads in it."""
+    """The evidence rows `memory.evidence` reads with the thread and turn each names, under
+    the namespace the memory is stored in, its derived shadow for a fact a capture stored
+    apart, and its target, then, under the whole namespace, the caller's session reach and
+    the live turns of those threads in it."""
+    from server.core.naming import shadow_of
     from server.memory.api.models_lifecycle import MemoryEvidenceInput
     from server.memory.app import evidence_turns
 
@@ -4246,12 +4690,13 @@ async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
         else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
     )
     inp = MemoryEvidenceInput(org=ORG, namespace=NS, agent=AGENT, memory_key="k1")
-    await evidence_turns.evidence_rows(ch, inp, [_UUID], scope)
+    await evidence_turns.evidence_rows(ch, inp, [_UUID], scope, shadow_of(NS))
 
 
 async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The memory rows `memory.evidence` reads with their class: the key's head under a
-    `*` user or session, and the source memories a derived row's links cite."""
+    `*` user or session, the links of a row stored apart, read under its derived shadow and
+    its target, and the source memories a derived row's links cite."""
     from server.memory.api.models_lifecycle import MemoryEvidenceInput
     from server.memory.app import evidence_reads
 
@@ -4264,6 +4709,7 @@ async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:
         org=ORG, namespace=NS, agent=AGENT, user_id="*", session_id="*", memory_key="k1"
     )
     await evidence_reads._key_head(ch, inp, scope)
+    await evidence_reads._belief_links(ch, inp, _UUID, shadow_of(NS))
     await evidence_reads._source_memories(ch, inp, [_UUID], scope)
 
 
@@ -4722,7 +5168,7 @@ async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         if f:
             await copy_repo.ranked_in_runs(where, common | {"q": SMALL_VEC}, limit=4, ch=ch)
         uris = ["policies/refunds.md"]
-        page = VectorPage(uris=tuple(uris), versions=(2,), doc_ords=(0,), rows=4)
+        page = VectorPage(namespaces=(NS,), uris=tuple(uris), versions=(2,), doc_ords=(0,), rows=4)
         dim = len(SMALL_VEC)
         for copy in (False, True):
             await nd_store.section_vectors_page(
@@ -4733,8 +5179,8 @@ async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
                 NS,
                 model=MODEL,
                 dim=dim,
-                sections=[(uris[0], 0, "")],
-                versions={uris[0]: 2},
+                sections=[(NS, uris[0], 0, "")],
+                versions={(NS, uris[0]): 2},
                 copy=copy,
                 ch=ch,
             )
@@ -4796,6 +5242,16 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await answered_before(literal, [(NS, "policies/returns.md")], ch=ch)
     whole = DocSetFilter(contains="ERR_QUOTA_EXCEEDED", contains_whole=True)
     await recent_page(replace(literal, docset=whole), ch=ch)
+
+
+async def _stack_recent_read(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The memory stack's recent layer: the rows it picks from the columns it filters and
+    orders by, read whole."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+
+    asked = MemoryStackInput(org=ORG, namespace=NS, agent=AGENT)
+    await stack._stack_recent(ch, asked, stack._StackFill(budget=1000))
 
 
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -5072,6 +5528,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "decision_owners.counts",
+            "server.memory.store.decision_owners",
+            _owner_counts,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "served_excerpts",
             "server.memory.store.code_plane_reads",
             _served_excerpts,
@@ -5091,6 +5555,14 @@ def cases() -> list[Case]:
             "read_receipts.revision_reads",
             "server.memory.store.receipt_reads",
             _revision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "citation_credits.reads",
+            "server.knowledge.store.citation_credits",
+            _citation_credit_reads,
             {},
         )
     )
@@ -5195,6 +5667,17 @@ def cases() -> list[Case]:
         )
     )
     out.append(
+        Case("decision_orphans", "server.memory.store.decision_orphans", _decision_orphans, {})
+    )
+    out.append(
+        Case(
+            "decision_sample_reads",
+            "server.memory.store.decision_sample",
+            _decision_sample_reads,
+            {"withheld": (False, True)},
+        )
+    )
+    out.append(
         Case(
             "decision_proposals",
             "server.memory.store.decision_proposals",
@@ -5212,6 +5695,15 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("record_rewrites", "server.memory.store.record_rewrites", _record_rewrites, {}))
+    out.append(
+        Case(
+            "decision_moves",
+            "server.memory.store.decision_moves",
+            _decision_moves,
+            {},
+            rows=rows_by_substring({"SELECT count() AS n FROM": [{"n": 1}]}),
+        )
+    )
     out.append(
         Case(
             "record_query.at",
@@ -5436,6 +5928,7 @@ def cases() -> list[Case]:
             rows=versioned,
         )
     )
+    out.append(Case("disclosure_reads", "server.memory.store.declassify", _disclosure_reads, {}))
     out.append(Case("store_check", "server.knowledge.store.store_check", _store_check, {}))
     out.append(
         Case(
@@ -5540,6 +6033,7 @@ def cases() -> list[Case]:
             {"state": (False, True), "marker": (False, True)},
         )
     )
+    out.append(Case("memory_list_kept", "server.memory.app.query", _list_kept, {}))
     out.append(
         Case(
             "memory_list_decision_filters",
@@ -5602,10 +6096,29 @@ def cases() -> list[Case]:
         Case("vector_copy", "server.knowledge.store.vector_copy", _vector_copy, {}),
         Case("vector_copy.split", "server.knowledge.store.vector_copy", _vector_copy_split, {}),
         Case(
+            "vector_copy.shadow_clusters",
+            "server.knowledge.store.vector_copy",
+            _shadow_clusters,
+            {"exact": (False, True)},
+        ),
+        Case(
             "memory_vector_copy",
             "server.memory.store.vector_copy",
             _memory_vector_copy,
             {"copy": ("facts", "chunks")},
+        ),
+        Case(
+            "memory_vector_copy.shadow_clusters",
+            "server.memory.store.vector_copy",
+            _memory_shadow_clusters,
+            {"exact": (False, True)},
+        ),
+        Case(
+            "mirror_access_sets",
+            "server.knowledge.store.access_sets",
+            _mirror_access_sets,
+            {},
+            _ACCESS_SET_ROWS,
         ),
         Case(
             "vector_centroids.build_generations",
@@ -5649,6 +6162,7 @@ def cases() -> list[Case]:
             {"ch_cluster": ("", "default")},
             _BUDGET_ROWS,
         ),
+        Case("migrations_ledger_engine", "server.core.schema.replicated_mergetree", _ledger_engine),
         Case(
             "vector_index_warm",
             "server.core.vectors.index.warm",
@@ -5704,7 +6218,20 @@ def cases() -> list[Case]:
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
-        Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
+        Case("insights_reports", "server.insights.store.report", _insights_reports, {}),
+        Case(
+            "ledger_repos",
+            "server.insights.store.audit",
+            _ledgers,
+            {"filters": (False, True)},
+            rows=rows_by_substring(
+                {
+                    "SELECT memory_id, conflict_with, status": [
+                        {"memory_id": _UUID, "conflict_with": [], "status": "conflicted"}
+                    ]
+                }
+            ),
+        ),
         Case("principal_calls", "server.insights.store.principal_calls", _principal_calls, {}),
         Case(
             "session_receipt",
@@ -5738,4 +6265,5 @@ def cases() -> list[Case]:
             ),
         ),
     ]
+    out.append(Case("stack.recent", "server.memory.app.stack", _stack_recent_read, {}))
     return out

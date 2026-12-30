@@ -129,8 +129,12 @@ async def test_unseen_stem_is_dropped_and_the_raw_word_kept() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "word", ["running", "run\u200bning", "run\u00adning", "run\ufeffning", "run\u2060ning"]
+)
 async def test_precursor_sends_raw_tokens_and_drops_the_unseen_stem(
     monkeypatch: pytest.MonkeyPatch,
+    word: str,
 ) -> None:
     from server.memory.app.retrieval import lexical as ms
     from server.memory.domain.search_types import SearchQuery
@@ -151,10 +155,10 @@ async def test_precursor_sends_raw_tokens_and_drops_the_unseen_stem(
         query_vec=[0.1],
         top_k=5,
         search_mode="bm25_hybrid",
-        query_text="running on k8s",
+        query_text=f"{word} on k8s",
     )
     await ms._bm25_precursor(object(), q)  # type: ignore[arg-type]
-    assert "running" in seen["tokens"] and "k8s" in seen["tokens"]
+    assert seen["tokens"] == ["runn", "running", "k8s"]
     assert "runn" in seen["drop_if_unseen"] and "running" not in seen["drop_if_unseen"]
 
 

@@ -4,11 +4,11 @@ every state row they write, for the unit tests of the two ops
 
 `install` replaces each read of `server/knowledge/app/vector_search_option.py` with the
 world's own: the documents namespace's state row (`World.row`), the slots of every class
-in its own state table (`World.slots_of`), the classes the namespace holds, the caller's
-roles, the memory budget, the rows a memory or class graph would hold, the graph tables'
-parts and the deployment states. Every replica holds every graph loaded
-(`every_graph_warm`). A write lands in `World.written` and in the rows the next read of
-its state table returns.
+in its own state table (`World.slots_of`), the classes the namespace and its derived
+shadow hold, the shadow's copy rows by label set, the caller's roles, the memory budget,
+the rows a memory or class graph would hold, the graph tables' parts and the deployment
+states. Every replica holds every graph loaded (`every_graph_warm`). A write lands in
+`World.written` and in the rows the next read of its state table returns.
 """
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ from typing import Any
 import pytest
 
 from server.auth import authz, machines
-from server.core import instances
-from server.core.schema import preflight
+from server.core import instances, naming
+from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import budget, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -30,8 +30,11 @@ from server.core.vectors.index.classes import VectorClass
 from server.knowledge.app import vector_index_read
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_index as repo
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import class_index_build
+from server.memory.app import shadow_clusters as memory_shadow_clusters
 from server.memory.app import vector_index_build as memory_build
 from server.memory.domain.vector_index import MEMORY_INDEX, state_spec
 from server.settings import settings
@@ -69,11 +72,23 @@ class World:
         # them, and the coded copy does.
         self.expired = 0
         self.written_7d = 0
-        # The rows the memory namespace's graph would hold: a value and a key row a head.
+        # The rows the memory namespace's graph would hold: a value and a key row a head;
+        # and those its chunk graph would hold.
         self.memory_rows = 0
+        self.memory_chunk_rows = 0
+        # The memory scopes a dry run priced the graph of (`graph_rows`), in order, each
+        # with whether the chunk graph's rows were priced too.
+        self.priced: list[tuple[str, bool]] = []
+        # The index tables each budget read counted as rebuilt (`budget.weigh`), in order.
+        self.weighed: list[tuple[str, ...]] = []
         # The rows each other class's graph of the namespace would hold, by class.
         self.class_rows: dict[str, int] = {}
         self.present: frozenset[str] | Exception = frozenset({"documents"})
+        # The classes the namespace's derived shadow holds rows of, its live chunks and
+        # its copy rows of each label set, the rows its memories give each set too.
+        self.shadowed: frozenset[str] | Exception = frozenset()
+        self.shadow_chunks = 0
+        self.shadow_sets: dict[int, int] = {}
         # The caller administers the namespace (None: a refusal that could not be
         # verified), and holds the platform admin role.
         self.admin: bool | None = True
@@ -97,8 +112,12 @@ class World:
         # The rows of the documents namespace in the staging table.
         self.staged = 0
         # The rows `index_state.read_slots` reads: the generation, maintenance, table
-        # and copy rows of the documents namespace.
+        # and copy rows of the documents namespace, and the `build` and `generation`
+        # rows of its memory copy.
         self.generation: list[dict[str, Any]] = []
+        # The (namespace, slot) of each `ready` memory `build` row its `ivf` build wrote
+        # under the namespace's current reset (`state.SlotValues.clustered`).
+        self.clustered: set[tuple[str, str]] = set()
         # The oldest generation of centroids the namespace stores (0 for none).
         self.oldest = 0
         # Each graph table's active parts and the org's of them, whether every live
@@ -109,14 +128,20 @@ class World:
         self.tables_fleet = True
         self.counted: list[str] = []
         self.org_counted: list[str] = []
-        # Whether the deployment is a managed service, and the active parts of all its
-        # tables.
-        self.managed = False
-        self.service_parts = 0
+        # The part budget of a graph or copy table (`budget.part_budget`), by table
+        # without its database; vector_index_part_budget for one not named.
+        self.part_budgets: dict[str, int] = {}
         # The `total` each row's detail records, by (namespace, slot): a copy's live rows.
         self.totals: dict[tuple[str, str], int] = {}
         # The namespace's searches of the last day, and those its fallback answered.
         self.searches: tuple[int, int] | Exception = (0, 0)
+        # The namespace's live access mirror ('' for none), and its live chunk rows.
+        self.mirror: str | Exception = ""
+        self.mirror_chunks = 0
+        # The threshold watch's rows of the namespace, of every class, and the classes
+        # each read of them asked for.
+        self.threshold: list[watch_store.SlotRow] | Exception = []
+        self.threshold_read: list[tuple[str, ...]] = []
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -139,7 +164,7 @@ class World:
         )
         index_state._fleet[DOCUMENT_INDEX] = (now, instances.Below(10**12, 10**12, None))
         index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-            {NS: state}, 10**12, 10**12, now
+            {(NS, ""): state}, 10**12, 10**12, now
         )
         return state
 
@@ -221,14 +246,16 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
     every_graph_warm(monkeypatch)
 
-    async def build_state(spec: vi.IndexSpec, org: str, namespace: str, **_: Any) -> vi.IndexState:
+    async def build_state(
+        spec: vi.IndexSpec, org: str, namespace: str, scope: str = "", **_: Any
+    ) -> vi.IndexState:
         if namespace != NS:
             return vi.index_state({"org": org, "namespace": namespace})
         return vi.index_state({**w.row, "placed": w.slots.get((NS, spec.graph_slot), "")})
 
     async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> index_state.SlotValues:
         if spec != DOCUMENT_INDEX:
-            return index_state.SlotValues(w.values(spec))
+            return index_state.SlotValues(w.values(spec), clustered=w.clustered)
         asked = vi.index_state(w.row).asks_graph()
         vectors = {key: index_state.SlotVectors(MODEL, n) for key, n in w.totals.items()}
         return index_state.SlotValues(
@@ -273,13 +300,32 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     ) -> None:
         w._record(spec, ns, slot, value, detail, actor)
 
+    async def write_scope_reset(
+        spec: vi.IndexSpec,
+        org: str,
+        ns: str,
+        scope: str,
+        reason: str,
+        *,
+        followers: Any = (),
+        actor: str,
+        **_: Any,
+    ) -> None:
+        for unit in (scope, *followers):
+            slot = vi.unit_slot(spec, vi.RESET, unit)
+            w._record(spec, ns, slot, "", json.dumps({"reason": reason}), actor)
+
     async def fleet_at(ch: Any, migration: int) -> bool:
         if migration == DOCUMENT_INDEX.tables_migration:
             return w.tables_fleet
         return w.fleet and (w.fleet_runs is None or migration <= w.fleet_runs)
 
-    async def graph_rows(org: str, namespace: str) -> int:
+    async def graph_rows(org: str, namespace: str, scope: str, *, chunks: bool) -> int:
+        w.priced.append((scope, chunks))
         return w.memory_rows
+
+    async def chunk_graph_rows(org: str, namespace: str) -> int:
+        return w.memory_chunk_rows
 
     async def class_graph_rows(cls: str, org: str, namespace: str) -> int:
         return w.class_rows.get(cls, 0)
@@ -288,8 +334,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         assert table == DOCUMENT_INDEX.index_table
         return dict.fromkeys(scopes, w.ttl_days)
 
-    async def declared_width(spec: vi.IndexSpec, **_: Any) -> int:
-        return WIDTH
+    async def declared_index(spec: vi.IndexSpec, **_: Any) -> tuple[int, str]:
+        return WIDTH, vector_index_ddl.width_quantization(WIDTH)
 
     async def read_slots(spec: vi.IndexSpec, slots: Any, **_: Any) -> list[dict[str, Any]]:
         return [r for r in w.generation if r["slot"] in slots]
@@ -299,7 +345,22 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def live_chunks(org: str, namespace: str, *, days: int = 0, **_: Any) -> int:
         assert days in (0, w.ttl_days)
+        if namespace == w.mirror:
+            return w.mirror_chunks
+        if namespace == naming.shadow_of(NS):
+            return w.shadow_chunks
         return w.chunks - w.expired if days else w.chunks
+
+    async def set_sizes(org: str, shadow: str, **_: Any) -> dict[int, dict[int, int]]:
+        assert shadow == naming.shadow_of(NS)
+        return {set_id: {0: n} for set_id, n in w.shadow_sets.items()}
+
+    async def source_set_rows(org: str, ns: str, **_: Any) -> dict[int, int]:
+        assert ns == NS
+        return dict(w.shadow_sets)
+
+    async def live_mirror(org: str, ns: str) -> str:
+        return await _value(w.mirror)
 
     async def read_ttl_grace_s(table: str) -> int:
         assert table == DOCUMENT_INDEX.index_table and w.ttl_days
@@ -309,12 +370,19 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         return w.written_7d
 
     async def classes_present(org: str, ns: str, **_: Any) -> Any:
-        return await _value(w.present)
+        return methods.Present(await _value(w.present), await _value(w.shadowed))
+
+    async def shadow_classes(org: str, ns: str, cls: str, **_: Any) -> Any:
+        assert ns == NS
+        return await _value(w.shadowed) & {cls}
 
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return w.admin
 
-    async def weigh(org: str, ns: str, own_table: str, **_: Any) -> budget.Weight:
+    async def weigh(
+        org: str, ns: str, own_table: str, *, rebuilt: Any = (), **_: Any
+    ) -> budget.Weight:
+        w.weighed.append(tuple(rebuilt))
         return await _value(w.weight)
 
     async def parts_used(table: str, **_: Any) -> int:
@@ -330,11 +398,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         w.org_counted.append(table)
         return w.org_parts.get(table, 0)
 
-    async def managed_service(**_: Any) -> bool:
-        return w.managed
-
-    async def service_parts(**_: Any) -> int:
-        return w.service_parts
+    async def part_budget(table: str, **_: Any) -> int:
+        return w.part_budgets.get(table, settings.vector_index_part_budget)
 
     monkeypatch.setattr(index_state, "build_state", build_state)
     monkeypatch.setattr(index_state, "slot_values", slot_values)
@@ -345,32 +410,45 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(index_state, "write_build", write_build)
     monkeypatch.setattr(index_state, "write_slot", write_slot)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
-    monkeypatch.setattr(index_state, "declared_width", declared_width)
+    monkeypatch.setattr(index_state, "write_scope_reset", write_scope_reset)
+    monkeypatch.setattr(index_state, "declared_index", declared_index)
     monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(repo, "live_chunks", live_chunks)
+    monkeypatch.setattr(copy_repo, "set_sizes", set_sizes)
+    monkeypatch.setattr(memory_shadow_clusters, "source_set_rows", source_set_rows)
     monkeypatch.setattr(repo, "written_7d", written_7d)
     monkeypatch.setattr(repo, "fallback_searches", lambda *a, **k: _value(w.searches))
     monkeypatch.setattr(memory_build, "graph_rows", graph_rows)
+    monkeypatch.setattr(memory_build, "chunk_graph_rows", chunk_graph_rows)
     monkeypatch.setattr(class_index_build, "graph_rows", class_graph_rows)
     monkeypatch.setattr(repo, "parts", lambda *a, **k: _value(w.parts))
     monkeypatch.setattr(repo, "staged_rows", lambda *a, **k: _value(w.staged))
     monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: _value(w.version))
     monkeypatch.setattr(methods, "classes_present", classes_present)
+    monkeypatch.setattr(methods, "shadow_classes", shadow_classes)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(budget, "weigh", weigh)
     monkeypatch.setattr(budget, "parts_used", parts_used)
     monkeypatch.setattr(budget, "table_parts", table_parts)
     monkeypatch.setattr(budget, "org_parts", org_parts)
-    monkeypatch.setattr(budget, "managed_service", managed_service)
-    monkeypatch.setattr(budget, "service_parts", service_parts)
+    monkeypatch.setattr(budget, "part_budget", part_budget)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(option, "fleet_at", fleet_at)
+    monkeypatch.setattr(option.mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(option, "read_ttl_grace_s", read_ttl_grace_s)
     monkeypatch.setattr(option, "_platform", lambda: w.platform)
     monkeypatch.setattr(option.retention_stamp, "index_ttl_days", index_ttl_days)
     monkeypatch.setattr(option, "get_embedder", lambda: Embedder())
     monkeypatch.setattr(option, "get_client", lambda: object())
     monkeypatch.setattr(option, "writer_actor", lambda: "user:ada")
+
+    async def namespace_slots(org: str, namespace: str, classes: Any) -> Any:
+        assert (org, namespace) == (ORG, NS)
+        w.threshold_read.append(tuple(classes))
+        rows = await _value(w.threshold)
+        return {cls: [r for r in rows if r.slot.split("/")[1] == cls] for cls in classes}
+
+    monkeypatch.setattr(option.watch_store, "namespace_slots", namespace_slots)
     vector_index_read.reset_skips()
     return w

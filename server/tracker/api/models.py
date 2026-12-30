@@ -20,7 +20,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, PerItemEcho
 from server.knowledge.api.models_links import GraphEdge
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
@@ -533,7 +533,7 @@ class TrackerLegStatus(BaseModel):
     namespace: str = ""
 
 
-class TrackerDuplicateCheckOutput(AudienceEcho):
+class TrackerDuplicateCheckOutput(AudienceEcho, PerItemEcho):
     # duplicate_of | related | none — `none` carries no items (file it)
     verdict: str = "none"
     # [{kind, number, repo, url, title, state, state_reason, component, created_at,
@@ -927,7 +927,7 @@ class TrackerSourceSetMappingInput(BaseModel):
     mapping: dict[str, Any] | None = Field(
         None,
         description="As tracker.source.add's `mapping`; on a switch to store external, omitted "
-        "keeps the stored one.",
+        "keeps the stored one; refused, `null` included, with store loom or a `store_spec`.",
     )
     dry_run: bool = Field(False, description="Check and write nothing.")
     store: TrackerStore | None = Field(

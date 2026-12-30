@@ -10,8 +10,15 @@ import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, fieldError } from "../components/ui";
 import { humanizeError } from "../lib/errorWords";
-import { createNamespace, PROTECT_LATER, setsProtection, takenLine, useNameTaken } from "../lib/memoryProtection";
-import { existedLine, NAMESPACE_NAME } from "../lib/namespace";
+import {
+  createNamespace,
+  PROTECT_LATER,
+  setsProtection,
+  existedLine,
+  takenLine,
+  useNameTaken,
+} from "../lib/memoryProtection";
+import { isOwnPlace, NAMESPACE_NAME } from "../lib/namespace";
 
 interface Props {
   open: boolean;
@@ -196,6 +203,12 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
               Writer and admin joins always need approval. Turn this on if even viewers should be reviewed first.
             </p>
           </div>
+        )}
+        {nameValid && !isOwnPlace(trimmed, whoami?.subject) && (
+          <p className="text-xs text-text-muted">
+            Curator checks shared memory for issues daily by default. It calls no model and leaves proposals for review.
+            Change this in Team settings.
+          </p>
         )}
         {person && (
           <Checkbox

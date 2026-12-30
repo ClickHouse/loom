@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 from uuid import UUID
 
-from server.core import naming
+from server.core import label_scope, naming
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.logging_config import log_value
@@ -19,9 +19,18 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+# The request's memo of the live holders `namespace_for_id` read for an id (`read_holders`).
+_HOLDERS: Final = "id_namespace.holders"
+
 
 async def namespace_for_id(
-    org: str, memory_id: str, role: Role = Role.VIEWER, *, strong: bool, own_actor: str = ""
+    org: str,
+    memory_id: str,
+    role: Role = Role.VIEWER,
+    *,
+    strong: bool,
+    own_actor: str = "",
+    via_request: bool = False,
 ) -> str | None:
     """The one namespace holding a live head of `memory_id` (restored namespaces keep the
     ids) that the caller reaches with `role`, as `one_reached_holder` answers it. A head in
@@ -29,12 +38,93 @@ async def namespace_for_id(
     reserved shadow name, and the target is answered, so the caller fetches the row through
     its label scope (a revision that moved the id leaves it under both names, which count
     once). `strong`: the holders are read current. `own_actor`: a write's writer, whose own
-    shadow rows count as held (`label_scope.OWN_ACTOR_COLUMNS`)."""
+    shadow rows count as held (`label_scope.OWN_ACTOR_COLUMNS`).
+
+    `via_request`, with viewer: a caller that reaches no holder still gets the target of a
+    shadow where an open publication request naming it lets it read this row
+    (`namespace_labels.requested_rows`), never a soft-deleted target: `namespace.delete`
+    leaves the requests on its shadow open. Only a caller whose next read renders the label
+    scope passes it, since that scope serves the requested version alone, and it then
+    drops a row no grant of its reaches unless it is that version (`requested_only`).
+
+    The lookup serves no row, and its checks may mark the call `mirrored`: the marks are
+    kept as they are before it reads (`request_work.note_lookup_by_id`), and a call that
+    then answers as for a missing row returns to them (`request_work.drop_row_namespace`)."""
+    from server.core import request_work
+
+    request_work.note_lookup_by_id()
+    holders = await _holders(org, memory_id, strong=strong, own_actor=own_actor)
+    request_work.memo(_HOLDERS)[(org, memory_id)] = holders
+    reached = await _one_reached(org, holders, role)
+    if reached is not None or not via_request or role is not Role.VIEWER:
+        return reached
+    return await _requested_holder(org, memory_id, holders)
+
+
+async def read_holders(org: str, memory_id: str) -> list[str]:
+    """The live namespaces holding a head of `memory_id`, as the request's last
+    `namespace_for_id` of it read them (a shadow's head counted as its target's,
+    soft-deleted ones left out), so a read by id that looks past the holder it reached
+    (`decision_mirror.collection_of_id`) reads none again; read now when the request read
+    none."""
+    from server.core import request_work
+
+    held = request_work.memo(_HOLDERS).get((org, memory_id))
+    return list(held) if held is not None else await _holders(org, memory_id, strong=False)
+
+
+async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "") -> list[str]:
+    """The live namespaces holding a head of `memory_id`, sorted: a shadow's head counted
+    as its target's, soft-deleted ones left out. `strong` and `own_actor` as
+    `namespace_for_id` takes them."""
     import server.memory.store as memory_repo
 
     stored = await memory_repo.namespaces_of_id(org, memory_id, strong=strong, own_actor=own_actor)
-    holders = sorted({naming.target_of(n) for n in stored})
-    return await one_reached_holder(org, holders, role)
+    return await without_soft_deleted(org, sorted({naming.target_of(n) for n in stored}))
+
+
+async def _requested_holder(org: str, memory_id: str, holders: Sequence[str]) -> str | None:
+    """The one of `holders`, the live targets holding `memory_id` (a shadow's head counted
+    as its target's), whose shadow holds it under an open request naming the caller that
+    lets it read it (`requested_rows`, by shadow); None for none or several."""
+    from server.auth import namespace_labels
+    from server.core import request_work
+
+    try:
+        mid = str(UUID(memory_id))
+    except ValueError:
+        return None
+    rows = await namespace_labels.requested_rows(org)
+    targets = [
+        t for t in holders if any(r.memory_id == mid for r in rows.get(naming.shadow_of(t), ()))
+    ]
+    if len(targets) != 1:
+        return None
+    (target,) = targets
+    request_work.note_row_namespace(org, target)
+    return target
+
+
+async def requested_only(org: str, namespace: str, row: MemoryRow) -> bool:
+    """Whether `row`, read in `namespace` as `namespace_for_id` answered it with
+    `via_request`, is one the caller may not be served: no grant of the caller reaches
+    `namespace` and the row is not a version an open request naming the caller lets it
+    read. Such a read answers as for a missing row, and as the server's failure when the
+    caller's grant on `namespace` could not be read."""
+    from server.auth import namespace_labels
+    from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified
+
+    reach = await row_reach(org, namespace, Role.VIEWER)
+    if reach is True:
+        return False
+    rows = await namespace_labels.requested_rows(org)
+    version = label_scope.row_version(row)
+    if any(r.version == version for r in rows.get(str(row.namespace), ())):
+        return False
+    if reach is None:
+        note_answered_unverified()
+    return True
 
 
 async def one_reached_holder(
@@ -50,7 +140,8 @@ async def namespace_named(org: str, namespace: str, role: Role = Role.VIEWER) ->
     """`namespace`, which an in-process caller of an op by id read the row in, when the
     caller reaches it with `role`; None when it does not or its grant could not be read,
     as `one_reached_holder` answers for one holder. The call names the namespace, so a
-    soft-deleted one is reached."""
+    soft-deleted one is reached, and no lookup by the id runs: the call's `mirrored` marks
+    stay as its caller's reads set them (`request_work.note_lookup_by_id`)."""
     return await _one_reached(org, [namespace], role)
 
 

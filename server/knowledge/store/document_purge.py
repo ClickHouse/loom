@@ -201,6 +201,7 @@ PURGED_TABLES: Final = (
     "loom.document_link_targets",
     "loom.document_drafts",
     "loom.decision_proposals",
+    "loom.decision_mining",
     "loom.item_link_ends",
     "loom.link_target_checks",
     "loom.item_links",
@@ -261,11 +262,15 @@ LABEL_ITEMS_TABLE: Final = "loom.label_item_sets"
 # A run's reads of an item (docs/architecture/labels.md, "Per-item reads and
 # attribution"): `namespace` the item's mirror, `item` its address (`item_bloom`).
 RUN_READS_TABLE: Final = "loom.run_reads"
+# A document's mining state: `namespace` is the mining source's, `doc_namespace` the
+# document's.
+MINING_TABLE: Final = "loom.decision_mining"
 # Tables with no revision column (knowledge_ingestions written before revisions read 0):
 # only a whole purge deletes their rows. A purge below a live head's revision keeps the
 # live document's ingestions, marks, links and drafts, the per-item labels' references to
 # it, and every decision proposal that quotes the address, one mined from a purged
-# revision too: a proposal stores no revision. The tables of RETRACTED_BELOW also lose,
+# revision too: a proposal stores no revision. It keeps the document's mining state too,
+# which is of the newest revision. The tables of RETRACTED_BELOW also lose,
 # below a floor, the keys their owner no longer asserts, and `loom.item_derivations`,
 # which holds digests and counts and no text, is kept below a head. Each owner-keyed
 # table comes after the table holding its rows in another order, as in RETRACTED_BELOW.
@@ -278,6 +283,7 @@ WHOLE_ONLY: Final = (
     "loom.document_link_targets",
     "loom.document_drafts",
     "loom.decision_proposals",
+    MINING_TABLE,
     ENDS_TABLE,
     CHECKS_TABLE,
     LINK_TABLE,
@@ -341,7 +347,8 @@ _BEFORE_REMOVAL: Final = (
     " {removed_at:Array(DateTime64(3))}, toDateTime64(0, 3))"
 )
 # A decision proposal's `namespace` is its decision's; the quoted document's is
-# `doc_namespace`, and a proposal of a decision in any namespace may quote it.
+# `doc_namespace`, and a proposal of a decision in any namespace may quote it. A mining
+# state row names its document the same way.
 _QUOTING_SCOPE: Final = (
     "org = {org:String} AND doc_namespace = {ns:String} AND source_uri IN {full:Array(String)}"
 )
@@ -366,6 +373,11 @@ _FLOORED: Final = (
     ("loom.dataset_rows", "vers", VER),
     ("loom.datasets", "revs", REV),
 )
+# The tables a chunk version leaves by its (source, version) pair: the chunk rows, the
+# coded copies of their vectors and the retirement rows (`chunks.delete_versions`,
+# then step 3). A pass reads the pairs below each floor from all three, so it names a
+# version while any of them holds a row of it.
+_VERSIONED: Final = ("loom.chunks", "loom.chunk_ivf", "loom.chunk_supersessions")
 # Extractor audit samples of a purged address: a sample below the floor names a match in
 # text the purge removes. Its owner is (owner_namespace, owner_uri), the namespace its
 # source's. A whole address's floor is one past the highest revision step 0 saw (FULL
@@ -428,6 +440,7 @@ _MUTATED: Final = (
     "document_link_targets",
     "document_drafts",
     "decision_proposals",
+    "decision_mining",
     "item_link_ends",
     "link_target_checks",
     "item_links",
@@ -546,7 +559,7 @@ def _whole_only(
     for table in WHOLE_ONLY:
         if table in WRITTEN_FIRST:  # both carry source_uri, which _BEFORE_REMOVAL names
             yield table, "source_uri", _WHOLE_SCOPE + _BEFORE_REMOVAL, before
-        elif table == "loom.decision_proposals":
+        elif table in ("loom.decision_proposals", MINING_TABLE):
             yield table, "source_uri", _QUOTING_SCOPE, scope
         elif table == LABEL_ITEMS_TABLE:
             yield table, "source_uri", _ITEM_SCOPE, scope
@@ -797,9 +810,11 @@ async def _purge_slice(
             {
                 (str(r["source_uri"]), int(r["doc_version"]))
                 for r in await ch.query_all(
-                    f"SELECT DISTINCT source_uri, doc_version FROM loom.chunks WHERE {_SCOPE}"
-                    f" AND {VER} UNION DISTINCT SELECT DISTINCT source_uri, doc_version"
-                    f" FROM loom.chunk_supersessions WHERE {_SCOPE} AND {VER}",
+                    " UNION DISTINCT ".join(
+                        f"SELECT DISTINCT source_uri, doc_version FROM {table}"
+                        f" WHERE {_SCOPE} AND {VER}"
+                        for table in _VERSIONED
+                    ),
                     plan.bind(org, namespace, "vers"),
                 )
             }

@@ -25,8 +25,10 @@ reports), or the command that settles one: for `channel_pending_notice`
 the server CLI's `loom knowledge source update`, which prints the channel's notice and the
 command that confirms it, with the dashboard place to use without it and how to settle a
 channel without reading it, the same for `channel_proposed`, whose channel a person adds
-the app to after confirming it, and for any other kind `loom call <operation>` on its
-settling operation, to which `--help` adds the operation's fields. When no new suggestions are
+the app to after confirming it, for `label_item_gone` and `kept_person_inactive` the
+`loom call memory.delete_unreadable` that deletes one by its id, and for any other kind
+`loom call <operation>` on its settling operation, to which `--help` adds the operation's
+fields. When no new suggestions are
 being made, a fourth line under `link_suggestion` says why: they are off, or their cost
 limit is reached. Nothing is listed. One line counts the kinds with nothing waiting,
 `nothing waiting in the other N kinds`, or, when nothing waits at all,
@@ -53,8 +55,14 @@ prints after its key whether the document it cites changed (`source_changed`) or
 (`source_gone`). Anything else that waits prints its reference first, which is what the
 kind's command takes; then its label when that says more, its state or, for a kind that
 counts, `N open` (an entity kind's open suggestions, or under `decision_owner_inactive` the
-person's open decisions), what it names with the agent of a memory, for how long it has
-waited, and its steward.
+person's open decisions, under `decision_orphaned` the collection's orphaned decisions,
+under `decision_owner_unadmitted` the private decisions whose owner can no longer read them
+and under `kept_person_inactive`, on the person's first row, the memories kept for the
+person; `at least N open` when the server stopped counting at its cap), what it names with
+the agent of a memory, for how long it has waited, and its steward. Under each row of
+`label_item_gone` and `kept_person_inactive` a `settle:` line is the
+`loom call memory.delete_unreadable` that deletes that memory by its id, printed as the
+kind's command is.
 
 `--kind upstream_changed` lists the memories resting on an upstream key that changed
 after they were written or confirmed, under one header per upstream key: the key, how it
@@ -147,6 +155,14 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "review list --kind owner_inactive --namespace {ns}",
         "it lists the decisions whose owner left, every departed owner's",
     ),
+    "decision_owner_unadmitted": (
+        "review list --kind owner_unadmitted --namespace {ns}",
+        "it lists the private decisions whose owner can no longer read them",
+    ),
+    "decision_orphaned": (
+        "review purge-orphaned --namespace {ns}",
+        "it counts the collection's orphaned decisions and prints the hash a purge takes",
+    ),
     # No command reads one duplicate: the pairs list holds the ids and the canonical key
     # memory.dedup_resolve takes, which a worklist row does not carry.
     "duplicate": (
@@ -201,6 +217,15 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "call memory.get_by_id memory_id=REF",
         "; its names_replaced says what was replaced",
     ),
+    # The source's stored bindings; a row's first cell is the bot, its label the group.
+    "accountable_person_needed": (
+        "call knowledge.source.inspect name=SOURCE --namespace {ns}",
+        "SOURCE: a row's target key, listed with `--kind accountable_person_needed`; its"
+        " audience_admission lists each bot's bindings (null while sign-in is off), and a"
+        " namespace admin names a new"
+        " accountable person with `knowledge.source.update` audience_admission after its"
+        " dry run",
+    ),
     # A row's first cell is the labeler; the run is its target key, which the list reads.
     "answer_report": (
         "call assistant.feedback.list run_id=RUN include_notes:=true --namespace {ns}",
@@ -222,7 +247,7 @@ SETTLE_COMMANDS: Mapping[str, tuple[str, str]] = {
         "knowledge source update --namespace {ns} --name SOURCE --confirm-channel REF",
         "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
         " channel and the command that confirms it. It is the server CLI's command (the"
-        " server package or image); without it, confirm in the dashboard: Document sources"
+        " server package or image); without it, open Documents → Sources"
         " → the source → Channels waiting for their notice. Not to be read? Remove the app"
         " from the channel (it leaves this list after two syncs, nothing read), or add an"
         " exclude pattern; a channel waiting for the mining notice also leaves it when"
@@ -233,10 +258,18 @@ SETTLE_COMMANDS: Mapping[str, tuple[str, str]] = {
         "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
         " channel and the command that confirms it; after confirming, add the app to the"
         " channel: Loom never joins. It is the server CLI's command (the server package or"
-        " image); without it, confirm in the dashboard: Document sources → the source →"
+        " image); without it, open Documents → Sources → the source →"
         " Channels waiting for their notice. Not to be read? Add an exclude pattern to the"
         " propose item",
     ),
+}
+
+# The kinds each of whose rows `--kind` prints with the `loom call` that settles it: the
+# settling op, and the field the row's reference fills. A memory that reads for nobody is
+# deleted by its id, which only the entry carries.
+ENTRY_CALLS: Mapping[str, tuple[str, str]] = {
+    "label_item_gone": ("memory.delete_unreadable", "memory_id"),
+    "kept_person_inactive": ("memory.delete_unreadable", "memory_id"),
 }
 
 # Under `link_suggestion`, why no new suggestions are being made, by the kind's
@@ -381,6 +414,12 @@ def _kind_lines(
             f"  settle one with `{command}`"
             f" (REF: a row's first cell, listed with `--kind {name}`{settle[1]})"
         )
+    elif call := ENTRY_CALLS.get(str(kind.get("kind"))):
+        command = _call_command(call[0], {call[1]: "REF"}, program, namespace, session)
+        lines.append(
+            f"  settle one with `{command}`"
+            f" (REF: a row's first cell; `--kind {name}` prints each row's command)"
+        )
     elif settle_op:
         words = ["call", settle_op, "--namespace", "{ns}"]
         lines.append(
@@ -500,8 +539,8 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
         # A label that repeats the reference or the target's key says nothing more.
         _line(label) if label not in (None, "", entry.get("ref"), entry.get("target_key")) else "",
         # An entity kind's entry counts its open suggestions, a decision kind's its open
-        # decisions.
-        f"{_line(opened)} open"
+        # decisions; a capped count is a floor, said as the kind lines say theirs.
+        f"{'at least ' if entry.get('state') == 'capped' else ''}{_line(opened)} open"
         if (opened := entry.get("open_count")) is not None
         else _line(entry.get("state") or "-"),
         target,
@@ -511,10 +550,18 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
     return "  " + "  ".join(filter(None, cells))
 
 
-def _listed_lines(answer: Mapping[str, Any], kind: str, total: object) -> list[str]:
+def _listed_lines(
+    answer: Mapping[str, Any],
+    kind: str,
+    total: object,
+    program: Sequence[str],
+    namespace: str,
+    session: Sequence[str],
+) -> list[str]:
     """The rows of the kind `--kind` named: how many of its total they are, what the
-    answer could not count, the memory rows, the entries, then what a grade covers and
-    who acts for a steward that cannot."""
+    answer could not count, the memory rows, the entries, each of a kind of `ENTRY_CALLS`
+    with the `settle:` command that settles it, then what a grade covers and who acts for
+    a steward that cannot."""
     items = [i for i in _mappings(answer.get("items")) if i.get("kind") == kind]
     entries = [e for e in _mappings(answer.get("entries")) if e.get("kind") == kind]
     lines = [f"{_line(kind)}: {len(items) + len(entries)} of {_line(total)} listed"]
@@ -529,7 +576,12 @@ def _listed_lines(answer: Mapping[str, Any], kind: str, total: object) -> list[s
     if items and answer.get("runs_evidence") == "unavailable":
         lines.append("  the runs could not be read")
     lines += [_item_line(i, answer) for i in items]
-    lines += [_entry_line(e) for e in entries]
+    call = ENTRY_CALLS.get(kind)
+    for e in entries:
+        lines.append(_entry_line(e))
+        if call and e.get("ref"):
+            settle = _call_command(call[0], {call[1]: e["ref"]}, program, namespace, session)
+            lines.append(f"      settle: {settle}")
     # A grade alone reads as the key's fault: what it covers follows the rows that print
     # one, which are the runs cells that say how many runs are stored here.
     covers = answer.get("graded_covers")
@@ -673,7 +725,7 @@ def render(
     if kind == UPSTREAM and read is not None:
         lines += _upstream_lines(answer, read, program, namespace, session)
     elif kind and read is not None:
-        lines += _listed_lines(answer, kind, read.get("total", 0))
+        lines += _listed_lines(answer, kind, read.get("total", 0), program, namespace, session)
     return "\n".join(lines)
 
 

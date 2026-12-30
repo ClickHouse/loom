@@ -8,10 +8,12 @@ Two modes, each naming the write classes it refuses:
 
 Every write handler fetches the head row before it writes; `assert_unlocked`
 reads the lock columns off that same row, so the check costs no extra
-round trip. A lapsed lock (`lock_until` in the past) is no lock. Refusals
-are a structured 423 naming the mode, the reason, who locked it and how it
-comes off — the same shape as the policy gate's 403 — so an agent can
-report the refusal instead of retrying it.
+round trip. `memory.delete_unreadable` deletes without the check: it takes
+only a row that reads for nobody, which no caller can read to unlock
+(`handlers.delete_unread_row`). A lapsed lock (`lock_until` in the past)
+is no lock. Refusals are a structured 423 naming the mode, the reason, who
+locked it and how it comes off — the same shape as the policy gate's 403 —
+so an agent can report the refusal instead of retrying it.
 
 There is deliberately no `append_only` mode: a loom row has no append surface
 of its own (tags, links, outcomes and attestations are metadata ops that no
@@ -68,9 +70,9 @@ def refuses_retirement(row: Any) -> bool:
 
 def refuses_cross_key_retirement(row: Any) -> bool:
     """A row a retirement judged against another key may not take: one
-    `refuses_retirement` refuses, or any row judged alone (a definition, requirement,
-    hypothesis or experiment), whose key is its identity. The retiring path reads it again,
-    so a row retyped as one since its peer read is left too."""
+    `refuses_retirement` refuses, or any row judged alone (`JUDGED_ALONE_TYPES`), whose
+    key is its identity. The retiring path reads it again, so a row retyped as one since
+    its peer read is left too."""
     return refuses_retirement(row) or judged_alone(row)
 
 

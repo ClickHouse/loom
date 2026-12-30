@@ -141,13 +141,20 @@ def parse_bounds(raw: str) -> dict[ClockName, int]:
 
 
 def parse_terms(raw: str) -> Terms | None:
-    """Stored terms that are set; None for a value that cannot be read."""
+    """Stored terms that are set; None for a value that cannot be read. An
+    `outside_bodies` this build does not know reads as `deny`, so it never loosens."""
     stored = _object(raw) or {}
     storage = next((s for s in _STORAGES if s == stored.get("storage")), None)
     days, note = _bound(stored.get("bounded_days")), stored.get("note", "")
     if storage is None or type(note) is not str or (storage == "bounded" and days is None):
         return None
-    return Terms(storage, bounded_days=(days or 0) if storage == "bounded" else 0, note=note)
+    outside = stored.get("outside_bodies")
+    return Terms(
+        storage,
+        bounded_days=(days or 0) if storage == "bounded" else 0,
+        note=note,
+        outside_bodies=None if outside is None else ("allow" if outside == "allow" else "deny"),
+    )
 
 
 def parse_action(raw: str) -> DeletionAction:
@@ -183,8 +190,13 @@ def rung_json(rung: Rung) -> dict[str, Any]:
 
 
 def terms_json(terms: Terms) -> dict[str, Any]:
+    """`terms` as stored and served; `outside_bodies` only when the terms state it, so
+    terms that do not keep the form an earlier build wrote."""
     days = terms.bounded_days if terms.storage == "bounded" else None
-    return {"storage": terms.storage, "bounded_days": days, "note": terms.note}
+    out: dict[str, Any] = {"storage": terms.storage, "bounded_days": days, "note": terms.note}
+    if terms.outside_bodies is not None:
+        out["outside_bodies"] = terms.outside_bodies
+    return out
 
 
 # The card columns a contract is stored in (`columns_of`).
@@ -228,11 +240,11 @@ def effective_terms(declared: Terms, stored: CardContract) -> Terms:
 
 
 def _alternatives(
-    rung: RungName, held: frozenset[Word], *, team_namespace: bool, permissioned: bool
+    rung: RungName, held: frozenset[Word], *, team_namespace: bool, access: str
 ) -> str:
     """The unproven words of each way the rung can be proven, in WORDS order: `a`, `a and
     b`, or several ways joined by `or`."""
-    ways = modes.required(rung, team_namespace=team_namespace, permissioned=permissioned)
+    ways = modes.required(rung, team_namespace=team_namespace, access=access)
     unproven = dict.fromkeys(
         tuple(word for word in WORDS if word in way - held) for way in ways if way - held
     )
@@ -264,19 +276,21 @@ def _check_rung(
     contract: Contract,
     terms: Terms,
     team_namespace: bool,
-    permissioned: bool,
+    access: str,
     assigned: bool,
     kind: str,
     kept: bool = False,
 ) -> None:
-    """Whether the data set `name` may take `choice`: its words proven and at most what
-    the terms allow. A `kept` rung, one the card keeps through an approval of a revision
-    of the spec, is held to its words alone: the revision's terms cut it in the view
-    (`modes.mode_for`), as any spec's do."""
+    """Whether the data set `name` may take `choice`: its words proven, at most what the
+    terms allow, and no copy over an `access` this build does not know. A `kept` rung,
+    one the card keeps through an approval of a revision of the spec, is held to its
+    words alone: the revision's terms cut it in the view (`modes.mode_for`), as any
+    spec's do."""
     data_set = next(ds for ds in contract.data_sets if ds.name == name)
     caps = contract.capabilities
-    flags = {"team_namespace": team_namespace, "permissioned": permissioned}
+    flags = modes.ModeFlags(team_namespace=team_namespace, access=access)
     by_terms = modes.terms_ceiling(terms)
+    verb = "keep" if kept else "take"
     try:
         modes.check_choice(choice, None if kept else by_terms, caps, data_set, **flags)
     except modes.RungUnproven as e:
@@ -294,7 +308,6 @@ def _check_rung(
                 f"not proven for the {kind} kind in this release; its proven words allow "
                 f"at most {ceiling}"
             )
-        verb = "keep" if kept else "take"
         raise ChoiceRefused(
             "rung_unproven",
             f"data set {name!r} cannot {verb} rung {choice.name!r}: {words} {why}",
@@ -302,7 +315,18 @@ def _check_rung(
             rung=choice.name,
             missing=list(e.missing),
         ) from None
-    except modes.RungAboveCeiling:
+    except modes.RungAboveCeiling as e:
+        if kept or e.ceiling != by_terms:
+            # Bound by the capability ceiling alone: a copy rung over an `access` this
+            # build does not know, which misses no word (`modes.check_choice`).
+            raise ChoiceRefused(
+                "rung_unproven",
+                f"data set {name!r} cannot {verb} rung {choice.name!r}: this build keeps no "
+                f"copy of a source whose access is {access!r}",
+                data_set=name,
+                rung=choice.name,
+                missing=[],
+            ) from None
         raise ChoiceRefused(
             "terms_ceiling",
             f"data set {name!r} cannot take rung {choice.name!r}: the source's terms allow "
@@ -332,7 +356,7 @@ def validate_change(
     stored: CardContract,
     deletion_max_s: int,
     team_namespace: bool,
-    permissioned: bool,
+    access: str,
     assigned: bool,
     kind: str,
     always_withhold: bool,
@@ -379,9 +403,11 @@ def validate_change(
         new = replace(new, lag_bounds={**new.lag_bounds, **change.lag_bounds})
     if change.terms is not None:
         if looser_terms(contract.terms, change.terms):
+            allows = terms_text(contract.terms)
+            if change.terms.outside_bodies == "allow" and contract.terms.outside_bodies != "allow":
+                allows = "no outside senders' bodies"
             raise ChoiceRefused(
-                "terms_looser",
-                f"terms can only be tightened: the spec allows {terms_text(contract.terms)}",
+                "terms_looser", f"terms can only be tightened: the spec allows {allows}"
             )
         new = replace(new, terms=change.terms, terms_unread=False)
     if change.modes is not None:
@@ -412,7 +438,7 @@ def validate_change(
                 contract=contract,
                 terms=terms,
                 team_namespace=team_namespace,
-                permissioned=permissioned,
+                access=access,
                 assigned=assigned,
                 kind=kind,
                 kept=kept,

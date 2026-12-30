@@ -146,6 +146,10 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
       const named = [dropped.join(", "), unseen].filter(Boolean).join(" and ");
       return `Declassified ${s("count") || "0"} rows in ${s("target")} (dropped ${named || "none"})`;
     }
+    case "memory.disclosed": {
+      const count = Number(subject["item_count"]) || 0;
+      return `Disclosed ${count} ${count === 1 ? "item" : "items"} to ${s("target")}`;
+    }
     case "namespace.cancel_request": {
       const ns = s("namespace");
       const cleared = s("cleared_role");
@@ -520,8 +524,8 @@ export function Audit() {
   // Reads is an admin's, of any namespace of the org: the server answers each admin the
   // receipts of what it administers.
   const seesReads = canSeeReads(whoami, mine);
-  // The evidence pack is an org admin's or a platform admin's: a namespace admin's claim is
-  // no org authority (`compliance.export` needs ORG_ADMIN).
+  // The evidence pack is an org admin's: a namespace admin's claim is no org authority, nor
+  // is the operations role (`compliance.export` needs ORG_ADMIN).
   const seesEvidence = hasOrgAdminClaim(whoami);
   const shownTab: ActivityTab =
     (tab === "reads" && !seesReads) || (tab === "evidence" && !seesEvidence) ? "events" : tab;
@@ -1133,7 +1137,11 @@ export function Audit() {
           )}
         </Tabs.Content>
         <Tabs.Content value="exposure">
-          {exposureReason ? <p className="m-0 text-sm text-text-muted">{exposureReason}</p> : <ExposurePanel />}
+          {exposureReason ? (
+            <p className="m-0 text-sm text-text-muted">{exposureReason}</p>
+          ) : (
+            <ExposurePanel showReads={seesReads} />
+          )}
         </Tabs.Content>
         {seesReads && (
           <Tabs.Content value="reads">

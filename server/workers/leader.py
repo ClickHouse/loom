@@ -14,8 +14,9 @@ The timings, all from the TTL T (`supervisor_lease_ttl_s`, `lease_config`):
   renew   every T/6; a failed renewal is retried every T/12
   lose    T/2 after the last renewal that landed was sent: the workers stop,
           even while a renewal call is still blocked (`keep_lease`'s deadline)
-  drain   T/6: in-process workers get that long, and a workers child is
-          killed then (`child.py`), so the workers are stopped by 2T/3
+  drain   T/6: a workers child is killed then (`child.py`), so its workers are
+          stopped by 2T/3; in-process workers are cancelled again then and
+          awaited until they end, with a warning
   expiry  T after the server stamped that renewal; only then can another
           process take over, so T/3 is the margin
 
@@ -620,7 +621,9 @@ async def decide_supervisor(mode: str) -> SupervisorLease:
 
 
 def drain_timeout_s() -> float:
-    """How long a holder that lost the lease waits for its workers (T/6)."""
+    """How long a holder that lost the lease gives its workers to stop (T/6, at most 10 s):
+    a workers child is killed then, and in-process workers are cancelled again and awaited
+    until they end."""
     return min(10.0, float(settings.supervisor_lease_ttl_s) / 6)
 
 
@@ -735,9 +738,9 @@ async def _stop(on_lost: Callable[[], Awaitable[None]]) -> None:
 
 
 async def shutdown(lease: SupervisorLease, supervisor: Any) -> None:
-    """Stop the workers whatever `held` says (one that did not drain after a
-    lost lease still runs; a no-op when none do), then give the lease up, even
-    when the shutdown budget cuts the stop short (a workers child is killed then)."""
+    """Stop the workers whatever `held` says (a workers pod's sharded workers run on
+    after a lost lease; a no-op when none run), then give the lease up, even when the
+    shutdown budget cuts the stop short (a workers child is killed then)."""
     try:
         await supervisor.stop_all(drain_timeout_s=drain_timeout_s())
     finally:
@@ -773,6 +776,20 @@ def set_current(lease: WorkersLease) -> None:
 
 def current() -> WorkersLease | None:
     return _CURRENT
+
+
+def lost_workers_lease() -> bool:
+    """Whether this process no longer runs the deployment's passes under the workers'
+    lease: its lease is not fresh (a holder whose renewals lapsed, a workers child past its
+    parent's deadline), or it is a `SupervisorLease` not held, whose `fresh` has no
+    deadline outside `auto` (`on` with the cell gate shut, `off`). A gauge reader then
+    drops this process's last readings: the holder's are the ones that count. A workers
+    child never holds the lease, and runs the passes while its parent's is fresh. False
+    with no lease set. No store call."""
+    lease = current()
+    if lease is None:
+        return False
+    return not lease.fresh() or (isinstance(lease, SupervisorLease) and not lease.held)
 
 
 def leads_deployment() -> bool:
@@ -827,6 +844,7 @@ __all__ = [
     "lease_config",
     "leading_term",
     "leads_deployment",
+    "lost_workers_lease",
     "newer_build",
     "read_holder",
     "row_call_timeout_s",

@@ -13,11 +13,17 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.code.domain.symbol_body import UNMAPPABLE_SOURCE_ENDINGS
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_BUDGET_TOKENS = 0
+
+# Every character `str.splitlines` ends a line at, as `repr` writes it (`\n`, `\x0c`,
+# `\u2028`): a text the build reads stays on the line the build writes it on.
+_LINE_ENDS = {ord(c): repr(c)[1:-1] for c in ("\n", *UNMAPPABLE_SOURCE_ENDINGS)}
 
 
 # Section name -> the H2 header build_pr_pack renders. code.context_pack's
@@ -123,15 +129,27 @@ async def build_pr_pack(
     commit_sha: str,
     changed_paths: list[str],
     changed_symbols: list[dict[str, Any]],  # qualified_name/signature/path rows
+    unlisted_files: int = 0,
     token_budget: int = _DEFAULT_BUDGET_TOKENS,
 ) -> str:
     """Render the pack for one merged PR. All reads bounded; every section
-    degrades to absence rather than failing the pack."""
-    lines: list[str] = [
-        f"# PR #{pr_number}: {title}".strip(),
+    degrades to absence rather than failing the pack. `unlisted_files` counts the changed
+    files whose symbols are not among `changed_symbols`: those an earlier pass wrote, for a
+    commit too big for one, and those the walk kept that a later commit changed again
+    (`newer_content`). Each element the build joins is one line of the pack: a signature is
+    written with every run of whitespace as one space and none at its ends, and where the
+    build joins its elements a character `str.splitlines` ends a line at is written as its
+    escape (`\\n`, `\\x0c`, `\\u2028`) and every other character as it is. The head line is
+    stripped at its ends before the join, so whitespace at the end of a title is left
+    out."""
+    header = (
         f"merge commit: {commit_sha[:12]} · files changed: {len(changed_paths)}"
-        f" · symbols touched: {len(changed_symbols)}",
-    ]
+        f" · symbols touched: {len(changed_symbols)}"
+    )
+    if unlisted_files:
+        plural = "s" if unlisted_files != 1 else ""
+        header += f" · symbols of {unlisted_files} file{plural} not listed"
+    lines: list[str] = [f"# PR #{pr_number}: {title}".strip(), header]
 
     # Order = what a reviewer cannot get from the diff itself, first. Budget
     # trimming drops sections from the bottom, so the file list — which the
@@ -148,7 +166,7 @@ async def build_pr_pack(
         if env_line:
             lines.append(env_line)
         for s in changed_symbols[:30]:
-            sig = str(s.get("signature") or "")
+            sig = " ".join(str(s.get("signature") or "").split())
             if sig.startswith("(scip:"):
                 sig = ""  # overload hash, not a human signature
             q = str(s["qualified_name"])
@@ -203,7 +221,8 @@ async def build_pr_pack(
     if len(changed_paths) > 15:
         lines.append(f"- … and {len(changed_paths) - 15} more (the diff has them all)")
 
-    text = "\n".join(lines)
+    # each element is one line of the pack, whatever its texts hold
+    text = "\n".join(line.translate(_LINE_ENDS) for line in lines)
     # Budget: trim whole sections from the bottom until it fits.
     while token_budget and estimate_tokens(text) > token_budget and "\n## " in text:
         text = text[: text.rfind("\n## ")]
@@ -274,13 +293,54 @@ async def tracker_section_rows(
 async def tracker_on_loom_store(org: str, ns: str) -> bool:
     """Whether the tracker bound to code namespace `ns` is a binding on Loom's store, which
     answers each caller from its own reach, so nothing built for every reader of `ns`
-    holds its rows. Reads no tracker row."""
+    holds its rows. True as well while this process holds no read of the tracker links or
+    of the repository registry, since which tracker `ns` is bound to is then not known.
+    Reads no tracker row."""
+    from server.code.domain.index.repos import registry_unread
     from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
     from server.tracker.app.source import tracker_source
 
-    await refresh_overrides()
+    if not await refresh_overrides() or registry_unread():
+        return True
     tracker_ns = tracker_namespace_for(org, ns)
     return bool(tracker_ns) and await tracker_source(org, tracker_ns).reads_loom()
+
+
+def without_tracker_section(pack: str) -> str:
+    """`pack` as it is served where the tracker answers each caller from its own reach. The
+    tracker section is cut by position, whatever its lines hold: every line from the first
+    line that is the `qa` header up to, not including, the last line of the pack that is
+    the `files` header, which the build writes last; with no such line after the `qa`
+    header, every line to the end. Of the rest, the header lines and every section
+    `SECTION_HEADERS` names but `qa` are kept in pack order, and a section under a header
+    this build does not name is left out too."""
+    lines = pack.split("\n")
+    marks = [line.rstrip() for line in lines]  # a header line as `filter_sections` reads one
+    if SECTION_HEADERS["qa"] in marks:
+        start = marks.index(SECTION_HEADERS["qa"])
+        files = SECTION_HEADERS["files"]
+        last = len(marks) - 1 - marks[::-1].index(files) if files in marks else -1
+        pack = "\n".join(lines[:start] + (lines[last:] if last > start else []))
+    return filter_sections(pack, [name for name in SECTION_HEADERS if name != "qa"])
+
+
+async def stored_tracker_rows_unread(org: str, ns: str) -> bool:
+    """Whether a reader of code namespace `ns` reads no row stored of its tracker for every
+    reader of `ns` alike (the risk fit, a stored pack's tracker section, the backport
+    report): over a binding on Loom's store (`tracker_on_loom_store`), which the writers
+    of those rows leave out, and when that check fails, noted `tracker: store_unread`."""
+    try:
+        return await tracker_on_loom_store(org, ns)
+    except Exception as e:  # noqa: BLE001 — a store check that fails serves no stored tracker row
+        degradations.partial("tracker", "store_unread", e)
+        return True
+
+
+async def stored_pack_served(org: str, ns: str, pack: str) -> str:
+    """A stored pack of code namespace `ns` as `code.context_pack` serves it: as stored,
+    or `without_tracker_section` where a reader of `ns` reads no row stored of its
+    tracker (`stored_tracker_rows_unread`)."""
+    return without_tracker_section(pack) if await stored_tracker_rows_unread(org, ns) else pack
 
 
 async def _tracker_lines(
@@ -289,7 +349,10 @@ async def _tracker_lines(
     """The `qa` section, or [] (absence, never a failed pack). The reads and the
     restricted-namespace gate are tracker_section_rows'; a pack is stored, so only
     `served` rows enter it, and a binding on Loom's store, whose rows are `caller` ones,
-    is not read."""
+    is not read. The section holds one line per row, `- <fact line>` or
+    `- open #N [<severity>, bisect <outcome>]: <title>`: every run of whitespace in a row's
+    text, a line break of any kind included, is written as one space, with none at the
+    row's end."""
     try:
         if await tracker_on_loom_store(org, ns):
             return []
@@ -311,7 +374,8 @@ async def _tracker_lines(
             )
     if not out:
         return []
-    return ["", SECTION_HEADERS["qa"], *out]
+    # each row is one line of the pack: every run of whitespace in its text is one space
+    return ["", SECTION_HEADERS["qa"], *(" ".join(line.split()) for line in out)]
 
 
 async def _envelope_line(

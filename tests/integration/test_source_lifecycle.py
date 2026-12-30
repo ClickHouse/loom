@@ -365,7 +365,7 @@ async def test_a_collections_archive_is_set_by_its_admin_and_listed_as_its_reade
     body = {"org": org, "namespace": col, **sent}
     r = await post(served, owner, "collection.settings_set", body)
     assert r.status_code == 200, r.text[:300]
-    assert r.json() | {"archived_down_rank_factor": None} == {
+    assert r.json() == {
         "namespace": col,
         "changed": True,
         "archived_on": ARCHIVED_ON,
@@ -380,6 +380,8 @@ async def test_a_collections_archive_is_set_by_its_admin_and_listed_as_its_reade
         # The call names no per-item limit: it stores neither.
         "recall_per_item": None,
         "bulk_per_item": None,
+        # Its uploads are not mined: the setting is off until an admin turns it on.
+        "mine_uploads": False,
     }
     again = await post(served, owner, "collection.settings_set", body)
     assert again.json()["changed"] is False

@@ -47,6 +47,7 @@ SYNTHETIC_HIDDEN: Mapping[str, frozenset[str]] = {
             "block_types",
             "body_budget_tokens",
             "brute_force",
+            "citation_prior",
             "collapse_documents",
             "collapse_sections",
             "contains_whole",

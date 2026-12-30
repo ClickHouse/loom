@@ -109,8 +109,9 @@ again and leaves the deleted one; a write of one memory answers the 503. A
 `namespace.rollback` reads again too, and reinstates the version it was asked for over the
 deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
 sweep, whose patterns the rollback then checks again.
-Under Postgres the copy commits only
-over the head it read (`heads_unchanged`), and a head written since refuses it.
+Under Postgres the copy commits only over the head it read (`heads_unchanged`): a head
+written since refuses it, and one deleted since (`Admission.copies`) is a deleted row to a
+batch, as above.
 
 The ClickHouse fences use `server/core/lease_writes.py`: uncertain inserts retain their
 holders until every admitted send has finished or expired. Batches admit keys in bounded
@@ -194,18 +195,21 @@ An older writer can still reproduce the unchecked expiry race during that transi
 ## Atomic episodic appends
 
 `memory.append_batch` appends 1–1,000 episodic occurrences under one identity tuple.
-Every key must be distinct and absent, including from tombstoned heads. Equal values
-remain separate rows. The handler requires the Postgres authority before memory or
-provider mutation, then reuses bulk row preparation, blacklist checks, sensitivity,
-provenance and policy admission. It runs no embedding, identity deduplication, entity
-resolution or semantic supersession. Any refused entry aborts the entire batch.
+Every key must be distinct and absent under the target and its derived shadow,
+including from tombstoned heads. Equal values remain separate rows. A batch drawn from
+per-item reads takes one outcome and is stored whole in the derived shadow, kept or
+labelled ([outcomes](labels.md#outcomes)). The handler requires the Postgres authority
+before memory or provider mutation, then reuses bulk row preparation, blacklist checks,
+sensitivity, provenance and policy admission. It runs no embedding, identity
+deduplication, entity resolution or semantic supersession. Any refused entry aborts the
+entire batch.
 
-The commit checks absence again under the authority's head locks, and again whenever
-another commit lands in the namespace before its write. Heads, revision rows, hash-only
-audit rows, delivery obligations and the bound idempotency result commit together. A
-competing writer that creates one key refuses the complete append. Ordinary
-`memory.bulk_set` keeps its per-entry verdicts and identity deduplication; its partial
-selection is unsuitable for native history.
+The commit checks absence again, under both names, under the authority's head locks,
+and again whenever another commit lands in either namespace before its write. Heads,
+revision rows, hash-only audit rows, delivery obligations and the bound idempotency
+result commit together. A competing writer that creates one key refuses the complete
+append. Ordinary `memory.bulk_set` keeps its per-entry verdicts and identity
+deduplication; its partial selection is unsuitable for native history.
 
 Publication follows the commit. `PUBLICATION_PENDING` means the batch is committed and its
 remaining delivery belongs to the publication lanes. A replay of that request's idempotency
@@ -674,7 +678,8 @@ lose the claim only with every commit after it in the WAL, and each commit that 
 key under `g + 1` waited for the standbys, so none that returned is lost.
 
 Each page of the retirement re-wraps the rows under `g` that no other transaction holds in
-one statement, then waits for a row a delete in flight holds alone, one row a transaction
+one statement, which reads the org's wraps `g` and `g + 1` once, in a materialized CTE, not
+once a row. It then waits for a row a delete in flight holds alone, one row a transaction
 under a 1 s lock timeout, re-wrapping it if the delete rolled back, and moves its cursor
 past the page once none of it is left under `g`. An org with at least one key a heap page of
 its partition records the partition's file and size at the claim and walks the heap in pages
@@ -688,12 +693,13 @@ grow. Every key under `g` sat below that size in that file, so a walk that ends 
 file leaves none, and no key is read again. An org with fewer keys, or one whose partition
 was rewritten since its claim (`VACUUM FULL`, `CLUSTER`, a logical restore), which can move
 a row behind the walk's cursor, gets a key pass instead of the walk or after it: the org's
-keys in key order, 1,000 a page. Then wrap `g` is deleted, and the wraps table owes a
-rewrite. The retirements in progress take pages in turn, the one whose last page is oldest
-first, so a small org's retirement never waits for a large org's walk. A suspended org's
-retirement waits in place, and a deleting org's stops. A held row whose wait timed out, or a
-claim or a page that fails, leaves its org to the next pass, so one org's wait or failure
-stops no other.
+keys in key order, 1,000 a page. Then a table pass re-wraps the org's rows in the other
+tables of keys under its wrap key ([content shard keys](#content-shard-keys)), wrap `g` is
+deleted, and the wraps table owes a rewrite. The retirements in progress take pages in turn,
+the one whose last page is oldest first, so a small org's retirement never waits for a large
+org's walk. A suspended org's retirement waits in place, and a deleting org's stops. A held
+row whose wait timed out, or a claim or a page that fails, leaves its org to the next pass,
+so one org's wait or failure stops no other.
 
 The walk paces itself by what its own statements cost. Each statement on a key partition
 runs under `EXPLAIN (ANALYZE, WAL, BUFFERS)`, which returns the WAL it wrote, the pruning
@@ -891,6 +897,110 @@ carries in it is deleted or scrubbed with its job by an erasure or a redaction, 
 bytes stay in freed pages, the WAL and base backups as a plain row's do: the bound above,
 which counts from a retirement, does not cover them.
 
+### Content shard keys
+
+A deployment with [content shards](content-shards.md) seals their rows under keys of a
+second layer, since a key per document address, as above, would be one Postgres row per
+document written at ingest rate. ClickHouse-only and Loom Lite keep the keys above and run
+none of this.
+
+- **Source keys** (`loom.content_source_keys`, `server/knowledge/store/source_keys.py`):
+  one per connector source of a content namespace, and one (`source_id`
+  `00000000-0000-0000-0000-000000000000`) for its direct writes and uploads, made by
+  Postgres with `gen_random_bytes(32)` and wrapped under the org's newest wrap, as a content
+  key is. `key_no` counts the keys made at a (namespace, source) address: a new key takes
+  one past the address's last row, and the newest row seals new versions while it holds a
+  key. Deleting an address's keys clears their bytes, keeps its last row, keyless, as the
+  address's count, and deletes its rows below that one, so the table holds the live keys and
+  one row an address. The table is laid out as `loom.content_keys` is: 64 hash partitions by
+  org, fillfactor 50, no statistics on the key.
+- **Document keys**: 32 random bytes per (document, content version), drawn by the
+  namespace's writer and wrapped with AES key wrap (RFC 3394, 40 bytes, no nonce) under the
+  source key's wrap subkey. A shard head stores the wrapped key and the number of the source
+  key that wrapped it.
+- **Sealed rows**: AES-256-GCM over compressed JSON under the document key, with associated
+  data naming the table and column, the row's numeric ids, document key and content version,
+  and the rest of its row key, each part prefixed by its length
+  (`server/knowledge/domain/content_seal.py`). An upload's original is sealed under a key
+  HKDF derives from the sealing subkey of its namespace's direct-write key and the
+  original's place, its namespace and its `document_blobs` row key (the SHA-256 of its
+  bytes, its hold and its part), so no two originals share a key's random nonces.
+  HKDF-SHA-256 derives the two subkeys from a source key under distinct labels, so no key
+  bytes serve two algorithms.
+- **The speaker key** (`loom.content_speaker_keys`, one row an org): 32 random bytes
+  Postgres makes and wraps under the org's newest wrap in the transaction that makes the
+  org's directory row (`content_keys.make_speaker_key`). A shard's
+  `discussion_turns.speaker_keys` holds the HMAC-SHA-256 of each normalised speaker key
+  under it, and a speaker preview asks for the HMACs of the keys it looks for. The key has a
+  table of its own, so the directory's tables hold no key and keep one writer.
+- **Legal hold keys** (`loom.content_hold_keys`, one row a hold;
+  `server/knowledge/store/hold_keys.py`): 32 random bytes Postgres makes and wraps under the
+  org's newest wrap the first time an erasure step needs the hold's key. The transaction
+  that deletes a namespace's source keys first re-wraps under each active hold's key the
+  source keys that seal a version the hold keeps (`loom.content_hold_source_keys`), in SQL,
+  so their bytes never leave the statement; a read whose source key is gone opens it through
+  an active hold's row. The document keys a `document` target keeps are wrapped under a
+  subkey of the hold's key into `held_keys` rows on the shard. The release leg deletes a
+  released hold's rows once the erasure it delayed has run ([legal
+  holds](legal-holds.md#holds-on-content-shards)).
+
+A request or a batch reads its source keys in one statement. The read statement returns the
+keys of the numbers a request's heads name, unwrapped, and makes none; it takes no lock. A
+number it does not return was erased, so its rows answer as missing, never as an unwrap
+error under a newer key at the same address. The writer's statement, once a batch, takes the
+org's content key lock shared, makes a key for each address whose last row holds none, and
+reads the keys back in a statement of its own, only for a namespace whose directory row is
+`active` or `moving` and a source that is direct or live in the source registry: a read
+never makes a key, and no key appears that an erasure does not track. A mirrored source's
+key is in the mirror namespace that holds its copies. A key row whose wrap is gone is an
+internal error to both statements and to the speaker key's read, as for a content key: no
+write of Loom's deletes a wrap a key is still under. The org's deletion deletes its key rows
+in the batches before its wraps (`PG_ORG_BATCHES`), so none is left to open as other bytes
+under a first wrap a later statement makes.
+
+**Where this departs from the rule above, and what it keeps.** The rule above is that
+Postgres alone makes a key and no process supplies a key's bytes or keeps them past its
+transaction. Content shards depart from it in two places: the writer draws each document
+key's bytes in process, and every process that opens or seals a content row holds the source
+keys it unwrapped for one batch or one request, past the statement that read them. A key per
+document cannot follow the rule at ingest rate: its Postgres rows would grow with the
+documents. What the rule protects still holds, that no stale copy can bring back a key an
+erasure deleted: a document key is unreadable without its source key, only Postgres makes
+source keys and an erasure deletes them, and no process keeps a source key past its batch or
+request. There is no key cache, so a key deletion needs no cache fence. Only server pods run
+the key statements. A failed key read answers 503; a wrapped key that does not unwrap or a
+tag that does not match is an internal error, logged without key or content; nothing is
+served plain and nothing falls back.
+
+Deleting a source's or a namespace's keys (`delete_source_keys`, `delete_namespace_keys`)
+marks the org owed a retirement in the last statement of the same transaction, as a content
+key's delete does; a document key leaves with its heads. A source id is the org's alone, so
+a source's keys go in every namespace that holds them, its own and its mirrors', and a
+namespace's direct-write key goes with its namespace. The retirement re-wraps the org's rows
+in every table of `content_keys.RETIRED_KEY_TABLES` under `g + 1` after its pass over
+`loom.content_keys`, `KEY_PAGE_ROWS` rows a page that no other transaction holds and then
+the held ones, waited for, before it deletes wrap `g`: a key table it left out would stop
+opening once `g` is gone. Its cursor, in the org's retirement row, is the table and the
+primary key of the last row it moved past, so no page reads a row an earlier page passed. A
+page past the cursor reads a range of the primary key's index. A table's first page is
+bounded only above, and Postgres estimates a bound on a row of columns from its first column
+alone: when the org's rows share one namespace and are a large share of their partition, the
+first page's re-wrap and its count of held rows each read the whole partition. The page runs
+once a table pass and again after every wait for its held rows, and that wait reads the
+partition too. No row under `g` joins those behind the cursor after the claim, whose lock
+every statement that makes such a key takes shared. The list holds the source keys and the
+speaker key and the legal holds' keys; a table of keys under another key, such as the source
+keys under a hold's key (`content_keys.HOLD_WRAPPED_TABLES`), needs no re-wrap.
+`tests/unit/test_content_source_keys.py` fails on a `loom.content_*_keys` table, or a table
+a statement makes keys in under the org's newest wrap, that the lists leave out. A sealed
+row under a deleted source key stays readable to whoever holds the Postgres base backups and
+WAL from before the deletion until they expire, as for a content key.
+
+After a point-in-time restore of the cell's Postgres, the reconcile writes a keyless row at
+the highest number any shard head names at each address that has no row that far
+(`advance_key_numbers`), while the namespaces are `restoring` and take no key, so the next
+key at that address takes a number no lost key had.
+
 ### Rejected layouts
 
 - **A typed table of every `loom.memory` column.** Each new column would be written
@@ -1041,9 +1151,12 @@ sequenceDiagram
      admitted over the heads it locked (below) and is then told the held answer, before the
      head recheck, so a write the review rule forbids answers the rule's 403 whether or
      not its value is refused, as `checked_write` orders the two under the ClickHouse
-     authority. An erasure's Postgres step and a forget take the refusal locks
-     exclusively before they write what these reads see, so those locks order the reads
-     and need no generation row;
+     authority. A copy whose memory was deleted since its read is told that first, before
+     the review rule and the held answer (`SourceDeletedError`): the rule would judge it as
+     a new row, and the deletion may refuse the copied value too. So a batch reads its
+     heads again and leaves that row out. An erasure's Postgres step and a forget take the
+     refusal locks exclusively before they write what these reads see, so those locks
+     order the reads and need no generation row;
    - the commit judges in one statement (`pg_memory._JUDGE`): it reads the generation of
      each namespace it judges at the statement's snapshot, with no row lock, and locks the
      head of each checked key in key order: each written key, and each guard key, whose
@@ -1171,13 +1284,13 @@ an SQL function, as `loom.task_stamp()` takes one, are left to review. The drive
 session starts with `jit` off, so neither changes it.
 
 Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
-Postgres work is its statements. A request's `Server-Timing` `pg` metric, sent when the
-request reads the whole namespace, and its ledger row's `out_pg_statements` and
-`out_pg_elapsed_ms` give the statements it ran on pooled connections and their time, each
-from send to answer as the driver measures it. The ledger
-row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait when the
-pool runs out, and opening a connection when the pool replaces one that idled out or
-expired; a wait that got none counts too. A cursor's statements and those on a connection
+Postgres work is its statements. A request's `Server-Timing` `pg` metric, when [the response
+includes database details](../reference/http-api.md#headers), and
+its ledger row's `out_pg_statements` and `out_pg_elapsed_ms` give the statements it ran on
+pooled connections and their time, each from send to answer as the driver measures it. The
+ledger row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait
+when the pool runs out, and opening a connection when the pool replaces one that idled out
+or expired; a wait that got none counts too. A cursor's statements and those on a connection
 outside the pool are not counted. The figures cover the request up to its answer, while
 `app` is the handler alone; storing the answer under an `Idempotency-Key` for a replay comes
 after and is in neither. `pg` can exceed `app`: it counts the key's claim before the
@@ -1448,9 +1561,14 @@ erasure's principal rewrite (`pg_memory_principals.scrub`), which both rewrite r
 place, ends them, and a target is cleared only under the claim's token. A commit's
 delivery has no sender before the first claim, so that claim's completion deletes it at
 once; one a claim took over from another sender stays settled until the retention sweep
-has waited that sender out. A writer that writes ClickHouse rows of its own under its
-commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is its
-deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the
+has waited that sender out. A claim handed back with none of its inserts out
+(`pg_memory.hold_back`), such as one whose search document waits for its writer's vectors,
+leaves no sender behind when none before it did (`quiet_token`): the next claim's
+completion deletes the delivery at once too. One whose send was refused and is sent again
+stays settled, under any later claim too: the client may have sent the refused insert
+twice, and its first copy may still land. A writer that writes ClickHouse rows of its own
+under its commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is
+its deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the
 lanes when it is done. It sends none of their memory or audit rows: once every follow-up
 returned, none of its inserts can still land, so its lease ends the insert bound ago and
 the lane sends their audit rows at once. The lane's claim takes a token past the writer's
@@ -1885,9 +2003,11 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on
-  a tie. A served row is picked inside the reader's scope; the recall, cited-used,
-  contradicted and acted credits are picked namespace-wide. A pick reads every head of the
-  key, so its cost grows with the key's copies. A failed pick raises as any Postgres
+  a tie. A served row is picked inside the reader's scope, and the recall, cited-used and
+  contradicted credits namespace-wide; for a request with a caller, each pick takes only
+  the heads its label condition admits. The usage fold's acted credit is picked
+  namespace-wide with no label condition. A pick reads every head of the key, so its cost
+  grows with the key's copies. A failed pick raises as any Postgres
   read does, and the request's credit is not written. The pick can name a head whose
   delivery is still owed. The usage fold raises the counters in
   `loom.memory_usage_counters` at once, since they need only the live head the pick named.
@@ -2009,7 +2129,10 @@ with no outcome after its last publish failed counts that failure unparked, and 
 pass sends only the stub); any other is parked: no longer claimed, left out of the published
 watermark, and counted by `GET /v1/health?include=postgres` (`postgres.parked_deliveries`);
 `loom deliveries release` makes them due again ([Postgres
-operations](../operations/postgres.md#what-the-boot-checks)). A claim sends the journal row
+operations](../operations/postgres.md#what-the-boot-checks)). A claim whose stored
+revision does not decode counts an attempt beside the claims it was taken with, which are
+sent, and is parked at the limit whatever it owes; until it is repaired or erased, a
+`memory.search` that reads it from Postgres fails. A claim sends the journal row
 its delivery points at. A delivery an older build wrote, whose revision's payload that build
 cleared once ClickHouse's history held it, and which was no longer its key's head at the
 upgrade, points at no journal row: migration 137 hands the audit row it still owes to the
@@ -2751,17 +2874,31 @@ terminal state, or abandoned since the point, that were requested in the last 88
 last five for a session erasure (a day inside the days the recovery worker resumes), and an
 older one of either kind is printed for a new request, its ledger row left as it is and,
 unless the run also holds it back for a legal hold, its restored ClickHouse row too. The
-reconcile writes nothing to Postgres for an erasure of an org whose legal hold the
-journal's replay did not make again, which it holds back and lists `re-issue`: it writes
-the restored ClickHouse row, a session erasure's apart, as waiting for a reconcile where
-that row would still run. While the erasure waits, the policy read of a memory write
-refuses the intake it may reach, of its org for a user erasure and of its namespace for a
-namespace erasure, where it lists a row of the erasure with no terminal state: the ledger
-row, or under the ClickHouse authority the row of `loom.erasure_requests`, which a waiting
-row is. An erasure with no such row refuses none: one whose ledger row reads completed or
-abandoned, or under the ClickHouse authority one the restored ledger holds no such row of,
-as one requested after the backup. Such a refusal ends when the erasure completes, once the
-run after the hold is placed again has replayed or requeued it
+reconcile holds back and lists `re-issue` an erasure of an org whose legal hold the
+journal's replay did not make again, unless it is a session erasure, and writes nothing to
+Postgres for it: it writes the restored ClickHouse row as waiting for a reconcile where that
+row would still run, and such a row from the erasure's entry where ClickHouse holds no row
+of a user or namespace erasure requested less than 88 days before the run started. Where the
+ledger holds no row of that erasure either, the recovery pass copies the waiting row into it
+as an open row once the workers run, where it was requested less than
+`LOOM_ERASURE_LEDGER_DAYS` before the pass (`pg_ledger.backfill`), and the policy read then
+lists that row too. While the erasure waits, the policy read of a memory write refuses the
+intake it may reach, of its org for a user erasure and of its namespace for a namespace
+erasure, where it lists a row of the erasure with no terminal state: the ledger row, or
+under the ClickHouse authority the row of `loom.erasure_requests`, which a waiting row is.
+An erasure with no such row refuses none: one whose ledger row reads completed or abandoned,
+or under the ClickHouse authority one whose restored row reads completed or abandoned, one
+with no restored row that was requested 88 days or more before the run started, and a
+speaker erasure. Such a refusal ends when the erasure completes, once the run after the hold
+is placed again has replayed or requeued it, or when a later erasure of the same scope
+completes. That erasure pins the person hashes the waiting row pins beside its own, and
+before its completed row it writes the waiting row as completed and completes the erasure's
+ledger row, where the waiting row pins no hash it lacks and holds no label reach plan or the
+one it holds. A waiting row stays while the erasure's ledger row lists a shared head or a
+summary entry for its ClickHouse steps, or while it is a user erasure's and pins no person
+hash; under the ClickHouse authority neither applies. An erasure whose ledger row is open
+while the restored ClickHouse ledger holds no waiting row of it keeps refusing: no later
+erasure completes that ledger row
 ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
@@ -3464,9 +3601,10 @@ which then do not wait), and Postgres is not asked again in the call; the job se
 say so under their own name when their jobs were not compared. An owed or parked
 delivery or the outage makes `listed_complete` false; the job lines do not. An outage
 the memory sections' own wait finds first is named `projection: …`. A listed row is
-kept only while `get_many_by_uris` serves it at the version ClickHouse listed, live; a
-document rewritten or deleted in Postgres since leaves the listing, counted in
-`skipped` (`listed.heads: …`).
+kept only while `get_many_by_uris`, read in the namespace that stores the row (the
+target's derived shadow for a labelled document), serves it at the version ClickHouse
+listed, live; a document rewritten or deleted in Postgres since leaves the listing,
+counted in `skipped` (`listed.heads: …`).
 
 The removal of an assigned source and its sync turn ask which of the source's copies
 have a newest commit that still waits on its publication (`pg_documents.owed_heads`,
@@ -3690,6 +3828,14 @@ returns the older one until its retirement lands. Under the ClickHouse authority
 rule compares the versions among the hits, not the published one: chunks left by a write
 that failed before its document row, and whose cleanup also failed, are served in place
 of the published version until the address is written again.
+
+A person's kept document in the target's derived shadow beside the shared one in the
+target is a second document at the same address under either authority, and each keeps
+its own served version. `knowledge.outline` reads the chunks of the document it
+outlines, and the chunks `knowledge.synthesize` reads are those of the document
+`knowledge.get` serves there (`source_claims.served_document`), the one whose row holds
+the higher version among those the caller may read: none when that document has no chunk
+under the server's model. `knowledge.inspect` lists each as a document of its own.
 
 Two searches are outside the rule under the ClickHouse authority. A search ordered by
 date keeps one hit a document itself, the row dated latest, and a later page takes any
@@ -4105,7 +4251,10 @@ keys](#content-keys)). Every connection sets `synchronous_commit = on`. At boot 
 | `synchronous` (default) | refuses to start                  | warns (commits wait for one)        |
 | `local`                 | warns                             | warns                               |
 
-The server's own `synchronous_commit` default does not matter: Loom's sessions set it.
+The server's own `synchronous_commit` default does not matter: Loom's sessions set it. Nor
+does its `timezone`: every session starts with `TimeZone` set to `UTC`, so a bound of N days
+in a Postgres statement is the N times 24 hours a ClickHouse statement of Loom counts
+([Postgres operations](../operations/postgres.md#what-the-boot-checks)).
 
 |                               | ClickHouse Managed Postgres                   | Self-hosted Postgres                                                                                                               |
 | ----------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |

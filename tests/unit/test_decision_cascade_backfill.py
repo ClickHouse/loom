@@ -811,16 +811,26 @@ async def test_the_review_leg_resumes_round_robin_from_its_cursor(world: _World)
     assert json.loads(ctx.cursor)["review_after"] == "a"
 
 
-@pytest.mark.parametrize(("review_cost", "stop_at"), [(10.0, 30.0), (30.0, 50.0)])
-async def test_the_maker_backfill_runs_after_the_review_leg_for_a_fifth_of_the_pass(
-    world: _World, monkeypatch: pytest.MonkeyPatch, review_cost: float, stop_at: float
+@pytest.mark.parametrize(
+    ("review_cost", "ring_cost", "stop_at"),
+    [(10.0, 0.0, 30.0), (30.0, 0.0, 50.0), (30.0, 40.0, 80.0), (30.0, 55.0, None)],
+    ids=["a-fifth", "a-fifth-after-the-review-leg", "the-ring-stop", "no-time-left"],
+)
+async def test_the_maker_backfill_takes_the_time_the_ring_leaves(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    review_cost: float,
+    ring_cost: float,
+    stop_at: float | None,
 ) -> None:
-    """Fails when the pass does not run the decision maker backfill after its review leg,
-    gives it more than a fifth of its deadline or time past half of it, or loses the
-    records it rewrote from its outcome or its place from the stored cursor."""
+    """Fails when the pass runs the decision maker backfill before its namespace ring, gives
+    it more than a fifth of its deadline or time past the ring's stop share, or loses the
+    records it rewrote from its outcome, its public counts or its place from the stored
+    cursor."""
     from server.memory.app import decision_backfill, decision_gates
     from server.memory.store import records
 
+    order: list[str] = []
     turns: list[tuple[str, Any, float]] = []
 
     async def ready() -> bool:
@@ -830,19 +840,29 @@ async def test_the_maker_backfill_runs_after_the_review_leg_for_a_fifth_of_the_p
         return "o" if after < "o" else None
 
     async def turn(org: str, cursor: Any, *, stop_at: float) -> decision_backfill.Turn:
+        order.append("maker")
         turns.append((org, cursor, stop_at))
         return decision_backfill.Turn(("ns", "00000000-0000-0000-0000-000000000007"), 4, True)
+
+    async def sweep(org: str, ns: str, *args: Any, **kw: Any) -> None:
+        order.append(f"sweep {ns}")
+        world.clock.mono += ring_cost
 
     monkeypatch.setattr(decision_gates, "maker_backfill_ready", ready)
     monkeypatch.setattr(records, "next_maker_org", next_maker_org)
     monkeypatch.setattr(decision_backfill, "maker_backfill_turn", turn)
     monkeypatch.setattr(decision_backfill, "time", world.clock)
-    world.reviewed_orgs = ["o"]
+    monkeypatch.setattr(dc, "sweep_namespace", sweep)
+    world.edge_namespaces = [("o", "ns")]
     world.leg_cost = review_cost  # of a 100-second deadline
     out, ctx = await world.run()
     assert world.review_legs == ["o"]
+    if stop_at is None:  # the ring reached the stop share: nothing is left for the backfill
+        assert order == ["sweep ns"] and "makers_emptied" not in out
+        return
+    assert order == ["sweep ns", "maker"]
     assert turns == [("o", decision_backfill.START, stop_at)]
-    assert out["makers_emptied"] == 4
+    assert out["makers_emptied"] == ctx.public_counts["makers_emptied"] == 4
     assert json.loads(ctx.cursor)["maker"] == {
         "org": "o",
         "after": ["ns", "00000000-0000-0000-0000-000000000007"],
@@ -981,3 +1001,41 @@ async def test_a_page_is_cut_only_when_the_read_found_more_than_its_bound(
     monkeypatch.setattr(dc.audit, "emit_many", emit_many)
     res = await dc.cascade_namespace("o", "ns", ["docs"], Counter())
     assert res.cut is cut and decided == ["k0", "k1"]
+
+
+async def test_a_mirror_batch_is_audited_before_its_governing_items_are_handed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed handoff of a mirror's governing items skips the audit of the
+    acts its batch already landed, or the handoff judges items other than by the heads the
+    batch read."""
+    mirror = "acl-0123456789abcdef01234567"
+    rows = [decision_sources.Candidate("k0", "", (), False)]
+    audited: list[Any] = []
+    facts: dict[Any, Any] = {(mirror, "item"): None}
+
+    async def candidates(org: str, ns: str, doc_nss: Any, limit: int, **kw: Any) -> Any:
+        return rows
+
+    async def read_batch(org: str, ns: str, part: Any, pass_id: str, counts: Any) -> Any:
+        batch = SimpleNamespace(subjects=["k0"], edges={}, heads={}, live=lambda a: False)
+        return SimpleNamespace(batch=batch, records={}, authors={}, others=set(), facts=facts)
+
+    async def decide(batch: Any, part: Any, *args: Any) -> None:
+        return None
+
+    async def emit_many(*args: Any, **kw: Any) -> None:
+        audited.append(kw["subjects"])
+
+    async def reassign(*args: Any, pass_id: str) -> int:
+        assert args[-1] is facts and pass_id
+        raise RuntimeError("records read failed")
+
+    monkeypatch.setattr(decision_sources, "candidates", candidates)
+    monkeypatch.setattr(dc, "_read_batch", read_batch)
+    monkeypatch.setattr(dc, "_decide_batch", decide)
+    monkeypatch.setattr(dc.audit, "emit_many", emit_many)
+    monkeypatch.setattr(dc.decision_governing, "reassign", reassign)
+    with pytest.raises(RuntimeError):
+        await dc.cascade_namespace("o", mirror, ["docs"], Counter())
+    assert audited == [["k0"]]

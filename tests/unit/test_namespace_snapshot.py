@@ -120,9 +120,11 @@ def test_the_audit_tail_cuts_an_erasure_failure_an_older_build_wrote(monkeypatch
         async def query_all(self, sql, params=None):
             if "loom.audit_log" not in sql:
                 return []
+            # Rows as the tail's read returns them (`audit_repo.list_page`).
+            row = {"ts": now, "org": "o", "namespace": "n", "actor": "a", "request_id": "r"}
             return [
-                {"ts": now, "event_type": "erasure.failed", "actor": "a", "subject_json": failed},
-                {"ts": now, "event_type": "memory.set", "actor": "a", "subject_json": other},
+                {**row, "event_type": "erasure.failed", "subject": failed},
+                {**row, "event_type": "memory.set", "subject": other},
             ]
 
         async def query_one(self, sql, params=None):
@@ -212,11 +214,11 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
 ) -> None:
     """A row copied from `notes`, which the caller reads, keeps its lineage; one copied
     from `vault`, which it does not, carries none, and the audit tail follows the same
-    rule. A source the caller reads is recorded as one the op named, `ledger`, which a
-    lineage alone names, as `notes`, which the tail names too. Fails when the snapshot
-    names `vault` or keeps the id of a memory there, drops a source the caller reads,
-    checks a source twice, records a source under another transport, or when a row
-    without lineage does not restore as an uncopied row."""
+    rule. Each source the caller reads is recorded as one the op named: `ledger`, which
+    a lineage alone names, and `notes`, which the tail names too. Fails when the
+    snapshot names `vault` or keeps the id of a memory there, drops a source the caller
+    reads, checks a source twice, records a source under another transport, or when a
+    row without lineage does not restore as an uncopied row."""
     import asyncio
     import json
     from datetime import UTC, datetime
@@ -254,8 +256,11 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
         return {
             "ts": datetime.now(UTC),
             "event_type": "memory.cross_promote",
+            "org": "o",
+            "namespace": "n",
             "actor": "a",
-            "subject_json": json.dumps(subject),
+            "subject": json.dumps(subject),
+            "request_id": f"r-{source}",
         }
 
     class _CH:
@@ -401,17 +406,19 @@ def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], A
     return inserted, recorded, out
 
 
-def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch) -> None:
+def test_a_restore_leaves_out_a_grant_to_public_or_to_an_operator(monkeypatch) -> None:
     """Fails when a snapshot an older build took restores a grant under `public`, a row a
-    later build would read as the public principal, or when the restore does not say it
-    left one out."""
+    later build would read as the public principal, or a platform grant, which the org's
+    admins give again themselves, or when the restore does not say it left each out."""
     grants = [
         {"subject": "Public", "role": "writer", "granted_by": "op"},
         {"subject": "x@example.com", "role": "viewer", "granted_by": "op"},
+        {"subject": "platform:sa:operator", "role": "viewer", "granted_by": "op"},
     ]
     inserted, _, out = _restore(monkeypatch, grants)
     assert [(r["subject"], r["role"]) for r in inserted] == [("x@example.com", "viewer")]
-    assert out.counts["grants_public_reserved"] == 1 and out.counts["grants"] == 2
+    assert out.counts["grants_public_reserved"] == 1 and out.counts["grants"] == 3
+    assert out.counts["grants_platform_dropped"] == 1
     assert "grants_expired" not in out.counts
 
 

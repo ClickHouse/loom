@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import logging
 import os
 import threading
 import uuid
@@ -64,13 +65,33 @@ class _Taken(AbsorbRefused):
     deployment serves any of those orgs as well."""
 
     def __init__(
-        self, fact: str, advice: str, sep: str = ". ", orgs: list[str] | None = None, *, at: Any
+        self,
+        fact: str,
+        advice: str,
+        sep: str = ". ",
+        orgs: list[str] | None = None,
+        *,
+        at: Any,
+        rename: tuple[str, str] | None = None,
     ) -> None:
+        if rename:
+            old, new = rename
+            fact = f"{fact}. That pass brought {old} as {new}"
         super().__init__(f"{fact}{sep}{advice}")
         self.fact = fact
         self.advice = advice
         self.at = at
         self.orgs = orgs
+        self.rename = rename
+
+    def recovery(self, selected: Sequence[str]) -> str:
+        """A whole-source fence can name only the last of several renames."""
+        if not self.rename:
+            return str(self)
+        old, new = self.rename
+        if set(selected) == {old}:
+            return f"{self}. To bring {old} from that deployment, select `--org {new}`"
+        return f"{self}. Check the destination name of each selected org in its own absorb record"
 
 
 Say = Callable[[str], None]
@@ -89,6 +110,7 @@ class Request:
     live: bool = False
     dry_run: bool = True
     actor: str = ACTOR
+    as_org: str | None = None
 
 
 @dataclass
@@ -126,6 +148,11 @@ def add_absorb_parser(isub: Any) -> None:
         action="append",
         default=[],
         help="An org of the source to bring (repeat; default: every org it holds)",
+    )
+    p.add_argument(
+        "--as-org",
+        metavar="NAME",
+        help="Land a single --org under a new name, history included (ClickHouse only)",
     )
     p.add_argument(
         "--source-secret-file",
@@ -177,10 +204,11 @@ async def alone(ch: Any = None) -> AsyncIterator[None]:
 
 def _run_alone[T](work: Callable[[Callable[[], bool]], T], *, why: str) -> T:
     """`work(stop)` as a worker runs a pass or an abandon: in a thread, holding
-    `ABSORB_LEASE` on this deployment's stores. However the wait ends, `stop` turns true and
-    the thread is waited for, so the lease is not let go while it still copies. A lease
-    store that does not answer refuses the run, and a lease lost ends it, each to be run
-    again, as a worker runs the transfer again."""
+    `ABSORB_LEASE` on this deployment's stores, then, once it ended, done or failed, still
+    holding it, `give_rows_back`. However the wait ends, `stop` turns true and the thread is
+    waited for, so the lease is not let go while it still copies. A lease store that does
+    not answer refuses the run, and a lease lost ends it, each to be run again, as a worker
+    runs the transfer again."""
     from server.cli._ch import run_control_connected, writes
     from server.core import leases
     from server.core.shielded import in_thread, stopped_at_exit
@@ -191,7 +219,12 @@ def _run_alone[T](work: Callable[[Callable[[], bool]], T], *, why: str) -> T:
             step = asyncio.ensure_future(in_thread(work, stop.is_set))
             async with stopped_at_exit(step, stop):
                 await asyncio.wait({step})
+            # A failed pass may have deleted an org's directory row too. A lost lease
+            # cancels the wait above, so this runs only while the lease is held.
+            try:
                 return step.result()
+            finally:
+                await give_rows_back(print)
 
     try:
         return run_control_connected(go, org_free=writes(why))
@@ -221,6 +254,7 @@ def run_absorb(args: argparse.Namespace) -> int:
                 ("--from-clickhouse", args.from_clickhouse),
                 ("--from-postgres", args.from_postgres),
                 ("--org", args.orgs),
+                ("--as-org", args.as_org),
                 ("--source-secret-file", args.source_secret_file),
                 ("--live", args.live),
             )
@@ -248,6 +282,7 @@ def run_absorb(args: argparse.Namespace) -> int:
         postgres=args.from_postgres,
         postgres_password=os.environ.get(PG_PASSWORD_ENV) or None,
         orgs=tuple(args.orgs),
+        as_org=args.as_org,
         source_root=_root(args.source_secret_file),
         live=args.live,
         dry_run=args.dry_run,
@@ -493,7 +528,10 @@ def _absorb_checked(
     pg_side, held_there = checked.pg_side, checked.held_there
     whole = _orgs_of_whole(checked) if not (request.orgs or held_there) else []
     named = whole or _absorbed_orgs(request, held_there, source)
-    absorb_id = _absorb_key(checked, named)
+    absorb_id = _pass_key(checked, named, request.as_org)
+    if request.as_org:
+        say(f"  {named[0]} lands here as {request.as_org}, history included")
+        say("  Pending owner claims expire. Reissue them with org.update on the destination.")
     if cc.abandon_begun(dst, target.database, absorb_id):
         raise AbsorbRefused(
             f"an abandon of the absorb {absorb_id} began here and did not end: finish it with "
@@ -504,7 +542,7 @@ def _absorb_checked(
             raise checked.moved_away
         _refuse_absorbed_elsewhere(checked, named)
     except _Taken as e:
-        raise _taken_elsewhere(checked, absorb_id, e) from None
+        raise _taken_elsewhere(checked, absorb_id, e, selected=named) from None
     done = cc.recorded(dst, target.database, absorb_id)
     if not done:
         _refuse_unheld(request.orgs, checked, absorb_id)
@@ -517,30 +555,34 @@ def _absorb_checked(
     )
     landed = _move_row(dst, target.database, absorb_id, "target")
     if landed and landed["state"] == "moved":
-        # The cutover ran: copying again would bring the source's fence along with it. An
-        # org named that the source let go before the absorb landed is none it took on.
-        brought = cc.recorded_orgs(done)
-        held_now = [o for o in named if o in held_there]
-        _refuse_taken_on(brought, held_now, postgres=pg_side is not None)
-        absorbed = [o for o in named if o in brought]
-        say(f"✓ {', '.join(absorbed)} were absorbed here already")
-        if request.dry_run:
-            return Outcome(absorbed)
-        fence.write(landed, absorbed)
-        return Outcome(absorbed, landed=True)
+        return _already_landed(request, named, cc.recorded_orgs(done), landed, fence, say)
     # An org named that the source let go since an earlier pass keeps the record's key and
     # leaves the pass, which deletes what was copied of it here (`_Landing._track_orgs`).
     orgs = [o for o in named if o in held_there]
+    if request.as_org and not orgs:
+        _refuse_unheld(named, checked, absorb_id)
     if not orgs:
         return _drop_left(request, checked, named, absorb_id, done, fence, say)
     if not done:
-        if set(orgs) != set(held_there):
+        if request.as_org or set(orgs) != set(held_there):
             _refuse_beside_whole(checked)
-        _refuse_beside_named(checked, orgs, own=absorb_id)
+        if request.as_org:
+            # Mapped records have already been checked on their source names.
+            # Their target may itself be another org on this source.
+            _refuse_beside_named(checked, orgs, own=absorb_id, originals_only=True)
+        else:
+            _refuse_beside_named(checked, orgs, own=absorb_id)
     copied = _committed(checked, absorb_id)
     _check_pass(request, copied)
     owed = _preflight(request, checked, orgs, done, copied, say, own=absorb_id)
-    copy = _Landing(checked, orgs, absorb_id, landed, fence)
+    copy = _Landing(
+        checked,
+        [request.as_org] if request.as_org else orgs,
+        absorb_id,
+        landed,
+        fence,
+        source_org=orgs[0] if request.as_org else "",
+    )
     left = copy.orgs_left(done, copied)
     if request.dry_run:
         if left:
@@ -548,12 +590,32 @@ def _absorb_checked(
                 f"  {', '.join(left)} left the source since an earlier pass: the run deletes "
                 "what was copied of them here"
             )
-        return Outcome(orgs, owed=owed)
+        return Outcome(copy.orgs, owed=owed)
     if owed and not request.live:
         from server.cli.consolidate_pg import owed_text
 
         raise AbsorbRefused(owed_text(owed))
     return copy.run(request, done, owed, say, stop, committed=copied)
+
+
+def _already_landed(
+    request: Request,
+    named: list[str],
+    brought: list[str],
+    landed: dict[str, Any],
+    fence: _Fence,
+    say: Say,
+) -> Outcome:
+    """Finish an interrupted fence without copying back the source's suspension."""
+    destinations = [request.as_org] if request.as_org else named
+    held = [request.as_org] if request.as_org else [o for o in named if o in fence.held_there]
+    _refuse_taken_on(brought, held, postgres=not fence.directory)
+    absorbed = [o for o in destinations if o in brought]
+    say(f"✓ {', '.join(absorbed)} were absorbed here already")
+    if request.dry_run:
+        return Outcome(absorbed)
+    fence.write(landed, named if request.as_org else absorbed)
+    return Outcome(absorbed, landed=True)
 
 
 def _orgs_of_whole(checked: _Checked) -> list[str]:
@@ -604,7 +666,8 @@ def abandon(absorb_id: str, *, dry_run: bool = True, say: Say = print) -> Outcom
     each): mark it abandoned, which every pass of it then refuses, delete its units, then
     what its passes copied here, as a pass deletes what it copied of an org the source let
     go (`_Landing._track_orgs`), then its record and mark and, last, its claim, which frees
-    its orgs' names here. Only the orgs its record names were copied: an org its claim
+    its orgs' names here; its callers then give the configured ones their directory row
+    back (`give_rows_back`). Only the orgs its record names were copied: an org its claim
     alone names was refused, or not yet checked, and rows of it here are another's.
     It reads this deployment's stores alone, so a source that is gone keeps no claim here.
     Refused once the absorb landed, and once its Postgres copy committed, from when its
@@ -700,6 +763,61 @@ def _key_prefix(deployment_id: str) -> str:
     return f"{absorbs_here.ABSORB_PREFIX}{deployment_id}:"
 
 
+def _pass_key(checked: _Checked, named: list[str], target: str | None) -> str:
+    """Bind the two names to one record. A pass that omits or changes the mapping
+    must never treat the earlier copy as its own and replace or delete it."""
+    from server.cli import consolidate_ch as cc
+    from server.core import org_names
+
+    if any(o.startswith("*=") for o in named):
+        raise AbsorbRefused("an org starting with '*=' conflicts with an absorb record")
+    if target is None:
+        return _absorb_key(checked, named)
+    if checked.pg_side is not None or len(named) != 1:
+        raise AbsorbRefused("--as-org needs a single --org and ClickHouse authority")
+    if reason := org_names.label_refusal(named[0]) or org_names.chosen_refusal(target, frozenset()):
+        raise AbsorbRefused(f"--as-org needs two DNS labels: {reason}")
+    if named[0] == target:
+        raise AbsorbRefused("--as-org must name a different org")
+    dst, here = checked.here
+    prefix = _key_prefix(checked.deployment_id)
+    key = f"{prefix}*={named[0]}={target}"
+    _check_mapping(cc.begun_absorbs(dst, here.database, prefix), named, key)
+    return key
+
+
+def _rename(key: str) -> tuple[str, str] | None:
+    """The source and target DNS labels in a renamed absorb's record."""
+    suffix = key.removeprefix(_key_prefix(absorbs_here.deployment_of(key)))
+    if not suffix.startswith("*="):
+        return None
+    old, sep, new = suffix[2:].partition("=")
+    if not old or not sep or not new or "=" in new:
+        raise AbsorbRefused(f"unrecognized absorb record {key!r}")
+    return old, new
+
+
+def _check_mapping(begun: Mapping[str, list[str]], named: list[str], own: str = "") -> None:
+    # A name can be both a destination and a source. Prefer the command to resume it.
+    conflict = None
+    for previous, claimed in begun.items():
+        if previous == own or not (pair := _rename(previous)):
+            continue
+        old, new = pair
+        if old in named:
+            raise AbsorbRefused(
+                f"{old} already has an absorb here as {new}: run it with --org {old} --as-org {new}"
+            )
+        if not own and set(named).intersection(claimed):
+            conflict = pair
+    if conflict:
+        old, new = conflict
+        raise AbsorbRefused(
+            f"{new} here is the destination of {old}. To bring the source's own {new}, "
+            f"choose a free name with --org {new} --as-org <free-name>"
+        )
+
+
 def _absorb_key(checked: _Checked, orgs: list[str]) -> str:
     """`record_key`, but a pass of every org the source holds takes the record of exactly
     these orgs when no absorb of the whole source applies to them: none was begun here and
@@ -723,9 +841,11 @@ def _absorb_key(checked: _Checked, orgs: list[str]) -> str:
         return key
     prefix = _key_prefix(checked.deployment_id)
     named, held = set(orgs), set(checked.held_there)
+    begun = cc.begun_absorbs(dst, target.database, prefix)
+    _check_mapping(begun, orgs)
     found = [
         k
-        for k, claimed in cc.begun_absorbs(dst, target.database, prefix).items()
+        for k, claimed in begun.items()
         if named <= set(claimed)
         and set(claimed) & held <= named
         and (k != f"{prefix}*" or held <= named)
@@ -804,7 +924,9 @@ def _refuse_beside_whole(checked: _Checked) -> None:
         )
 
 
-def _refuse_beside_named(checked: _Checked, orgs: list[str], *, own: str) -> None:
+def _refuse_beside_named(
+    checked: _Checked, orgs: list[str], *, own: str, originals_only: bool = False
+) -> None:
     """Refuse orgs new to the absorb, each on a first pass and then any the source took on
     since, once an absorb of some of them from the same source was begun here under another
     record, landed or not: the pass would copy them again, and `_target_checks` refuses the
@@ -819,7 +941,7 @@ def _refuse_beside_named(checked: _Checked, orgs: list[str], *, own: str) -> Non
     begun = {
         k: o
         for k, o in cc.begun_absorbs(dst, database, prefix).items()
-        if k != own and set(o) & set(orgs)
+        if k != own and not (originals_only and k.startswith(prefix + "*=")) and set(o) & set(orgs)
     }
     if not begun:
         return
@@ -1009,6 +1131,8 @@ def _absorbed_orgs(request: Request, held_there: list[str], source: Any) -> list
     for org in request.orgs:
         if reason := org_refusal(org):
             raise AbsorbRefused(f"--org {org!r}: {reason}")
+    if request.as_org is not None and len(request.orgs) != 1:
+        raise AbsorbRefused("--as-org needs a single --org")
     orgs = sorted(set(request.orgs)) or sorted(held_there)
     if not orgs:
         raise AbsorbRefused(f"{source.describe} holds no org")
@@ -1082,7 +1206,9 @@ def _abandon_line(absorb_id: str) -> str:
     )
 
 
-def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> AbsorbRefused:
+def _taken_elsewhere(
+    checked: _Checked, absorb_id: str, refused: _Taken, *, selected: Sequence[str] = ()
+) -> AbsorbRefused:
     """`refused`, a refusal of a source or orgs another deployment took, with what to do
     here. Where this deployment serves any of those orgs from the source as well
     (`_served_from`), the deletion of each on one of the two deployments, in place of the
@@ -1095,7 +1221,15 @@ def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> Abso
         o for o in _served_from(checked, absorb_id, refused, landed) if taken is None or o in taken
     ]
     if not both:
-        return AbsorbRefused(f"{refused}{_abandon_hint(checked, absorb_id)}")
+        advice = refused.recovery(selected or checked.held_there)
+        return AbsorbRefused(f"{advice}{_abandon_hint(checked, absorb_id)}")
+    mapped = dict(pair for row, _ in landed if (pair := _rename(row["move_id"])))
+    if refused.rename or any(o in mapped for o in both):
+        names = ", ".join(f"{o} as {mapped[o]}" if o in mapped else o for o in both)
+        return AbsorbRefused(
+            f"{refused.fact}. An absorb brought {names} here as well. "
+            "Check both deployments' org mappings and keep each copy on one deployment"
+        )
     here = {*both, *(o for _, orgs in landed for o in orgs)}
     rest = [o for o in checked.held_there if o not in here] if taken is None else []
     listed = ", ".join(rest[:20]) + (" …" if len(rest) > 20 else "")
@@ -1146,14 +1280,17 @@ def _served_from(
 
 
 def _landed_records(checked: _Checked) -> list[tuple[dict[str, Any], list[str]]]:
-    """Each absorb of the source that landed here, whole, with the orgs it recorded."""
+    """The source names of each landed absorb, for comparison with source fences."""
     from server.cli import consolidate_ch as cc
 
     dst, target = checked.here
-    return [
-        (row, cc.recorded_orgs(cc.recorded(dst, target.database, str(row["move_id"]))))
-        for row in _landed_rows(dst, target.database, _key_prefix(checked.deployment_id))
-    ]
+    landed = []
+    for row in _landed_rows(dst, target.database, _key_prefix(checked.deployment_id)):
+        key = str(row["move_id"])
+        pair = _rename(key)
+        orgs = [pair[0]] if pair else cc.recorded_orgs(cc.recorded(dst, target.database, key))
+        landed.append((row, orgs))
+    return landed
 
 
 def _active_there(checked: _Checked) -> set[str]:
@@ -1187,7 +1324,8 @@ def _preflight(
     # The orgs new to the absorb: each on a first pass, then any the source took on since,
     # which joins the record unchecked otherwise, and whose rows here each pass's copy
     # would then delete as its own.
-    fresh = sorted(set(orgs) - set(cc.recorded_orgs(done))) if resuming else orgs
+    here = [request.as_org] if request.as_org else orgs
+    fresh = sorted(set(here) - set(cc.recorded_orgs(done))) if resuming else here
     if copied and fresh:
         # Before the checks of those orgs, whose advice is an abandon, which refuses now.
         raise _changed_since_copy(cc.recorded_orgs(done), orgs)
@@ -1198,7 +1336,15 @@ def _preflight(
     stuck = _postgres_stuck(own) if side is not None and resuming else ""
     _target_checks(dst, target.database, checked.telemetry.here, fresh, stuck=stuck)
     _refuse_custom_retention(src, source.database, orgs, side)
-    _refuse_unrevoked(checked, orgs)
+    if request.as_org:
+        _check_rename(src, source.database, orgs[0])
+        from server.cli import move_ch
+
+        try:
+            cc.check_renamed_ids(src, source, orgs[0], request.as_org)
+        except move_ch.MoveRefused as e:
+            raise AbsorbRefused(f"--as-org: {e}") from e
+    _refuse_unrevoked(checked, orgs, new_org=request.as_org or "")
     found = {"ClickHouse": _bucket_objects(src, source.database, orgs, catalog=side is None)}
     if side is not None:
         found["Postgres"] = side.check(orgs, fresh)
@@ -1214,7 +1360,68 @@ def _preflight(
     return side.plan(orgs, request.live, copied) if side is not None else {}
 
 
-def _refuse_unrevoked(checked: _Checked, orgs: list[str]) -> None:
+def _check_rename(src: Any, database: str, org: str) -> None:
+    """An org-salted digest cannot be moved by changing its row's org. Fail before
+    claiming the name, including on the final pass after a live copy."""
+    from server.cli import consolidate_ch as cc
+    from server.cli import move_ch
+    from server.core.principals import PERSONAL_PREFIX
+    from server.memory.domain import assistant_rules
+    from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG
+    from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
+    from server.memory.domain.fact_scope import PERSON_PREFIX
+
+    checks = {
+        "speaker_suppressions": "1",
+        "speaker_erasure_items": "1",
+        "speaker_outside_rows": "1",
+        "discussion_turns": "notEmpty(person_keys)",
+        "person_address_history": "1",
+        "org_identity_people": "1",
+        # Completed scope receipts name a user, namespace or session directly.
+        # Speaker scopes and pending work still need the original identities.
+        "erasure_requests": (
+            "status != 'completed' OR scope_type NOT IN "
+            "('user_id', 'session', 'namespace', 'namespace_list')"
+        ),
+        # A rejection outlives the suggestion whose org, keys and kind produced
+        # its fingerprint. The suggestion's public id uses that fingerprint too.
+        "memory_suggestion_rejections": "1",
+        "memory_suggestions": "1",
+        "learnings_queue": "source_kind IN {draft_kinds:Array(String)}",
+        "corrections": "1",
+        # Replayed turns use the org to find the user's original decision.
+        "memory_user_corrections": "1",
+        "namespaces": (
+            "attribution_opt_out NOT IN ('', '[]') OR startsWith(namespace, {personal:String})"
+        ),
+        "memory_versions": (
+            "arrayExists(tag -> startsWith(tag, {person:String}) OR "
+            "startsWith(tag, {maker:String}) OR startsWith(tag, {owner:String}), tags)"
+        ),
+    }
+    for table, predicate in checks.items():
+        final = " FINAL" if table in {"namespaces", "erasure_requests"} else ""
+        if src.query(
+            f"SELECT 1 FROM {move_ch.quoted(database)}.{move_ch.quoted(table)}{final} "
+            f"WHERE org = {{org:String}} AND ({predicate}) LIMIT 1",
+            parameters={
+                "org": org,
+                "personal": PERSONAL_PREFIX,
+                "person": PERSON_PREFIX,
+                "maker": MAKER_TAG,
+                "owner": OWNER_TAG,
+                "draft_kinds": [*PRIVATE_CANDIDATE_KINDS, assistant_rules.SOURCE_KIND],
+            },
+            settings=dict(cc.FRESH_READS),
+        ).result_rows:
+            raise AbsorbRefused(
+                f"--as-org: {org} holds records tied to its original name in {table}. "
+                "Absorb under the original name or use a selective merge and keep the source"
+            )
+
+
+def _refuse_unrevoked(checked: _Checked, orgs: list[str], *, new_org: str = "") -> None:
     """Refuse while the source revokes outright a subject that names no org and this
     deployment does not (`absorb_revocations.refusal`), each side read from its authority."""
     from server.cli import absorb_revocations as ar
@@ -1223,7 +1430,7 @@ def _refuse_unrevoked(checked: _Checked, orgs: list[str]) -> None:
     if side is not None:
         why = side.revocation_refusal(orgs)
     else:
-        why = ar.ch_refusal(src, source.database, dst, target.database, orgs)
+        why = ar.ch_refusal(src, source.database, dst, target.database, orgs, new_org=new_org)
     if why:
         raise AbsorbRefused(why)
 
@@ -1238,6 +1445,11 @@ class _Landing:
     absorb_id: str
     landed: dict[str, Any] | None  # the record an earlier run left here
     fence: _Fence
+    source_org: str = ""
+
+    @property
+    def source_orgs(self) -> list[str]:
+        return [self.source_org] if self.source_org else self.orgs
 
     @property
     def there(self) -> tuple[Any, Any]:
@@ -1278,6 +1490,7 @@ class _Landing:
             source=source,
             target=target,
             orgs=list(orgs),
+            source_org=self.source_org,
             run_id=uuid.uuid4().hex[:12],
             absorb_id=self.absorb_id,
             reseal=reseal,
@@ -1288,6 +1501,8 @@ class _Landing:
             catalog=self.side is None,
             committed=committed,
         )
+        if self.source_org and a.relocation is not None:
+            a.relocation.new_org = orgs[0]
         side = self.side
         if side is not None:
             a.after_copy = frozenset(absorb_objects.CH_TABLES)
@@ -1329,7 +1544,7 @@ class _Landing:
         self.refuse_taken_meanwhile()
         landed = {**row, "state": "moved", "updated_at": datetime.now(UTC)}
         _record_move(dst, target.database, landed, say)
-        self.fence.write(landed, orgs)
+        self.fence.write(landed, self.source_orgs)
         return Outcome(orgs, rows=report.rows, landed=True)
 
     def refuse_taken_meanwhile(self) -> None:
@@ -1344,9 +1559,11 @@ class _Landing:
         (src, source), (dst, target) = self.there, self.here
         try:
             _refuse_moved_away(src, source.database, dst, target.database)
-            _refuse_absorbed_elsewhere(self.checked, self.orgs)
+            _refuse_absorbed_elsewhere(self.checked, self.source_orgs)
         except _Taken as e:
-            raise _taken_elsewhere(self.checked, self.absorb_id, e) from None
+            raise _taken_elsewhere(
+                self.checked, self.absorb_id, e, selected=self.source_orgs
+            ) from None
 
     def _revocations(self, say: Say, held: list[str]) -> None:
         """With ClickHouse alone, copy the orgs' token revocations before the identity
@@ -1355,7 +1572,15 @@ class _Landing:
         from server.cli import absorb_revocations as ar
 
         (src, source), (dst, target) = self.there, self.here
-        n = ar.carry_ch(src, source.database, dst, target.database, self.orgs, held)
+        n = ar.carry_ch(
+            src,
+            source.database,
+            dst,
+            target.database,
+            self.source_orgs,
+            held,
+            new_org=self.orgs[0] if self.source_org else "",
+        )
         say(f"  ✓ revoked_tokens: {n:,} revocation(s) of the orgs and their bots")
 
     def _settle(self, say: Say, stop: Callable[[], bool]) -> None:
@@ -1391,14 +1616,16 @@ class _Landing:
 
     def _track_orgs(self, done: Mapping[Any, Any], committed: bool, say: Say) -> None:
         """Claim the absorb's orgs (`ORGS_CLAIM`), check those new to its record again,
-        record them once checked (`ORGS_RECORD`), and delete what earlier passes copied of an
-        org the source no longer holds, which a pass of every org it holds left behind
-        otherwise: the org never landed here, so those rows, the objects they name in this
-        deployment's bucket and the state this deployment's workers derived from them are
-        the absorb's alone. The claim holds every org the record names, so it is written
-        before the record grows and after it shrinks. Once the Postgres copy committed, the
-        orgs are served here and any change of them refuses, an org taken on included,
-        before a unit copies a row of it."""
+        delete the directory row a start gave each here under the ClickHouse authority
+        (`consolidate_ch.drop_started`), record them (`ORGS_RECORD`), and delete what
+        earlier passes copied of an org the source no longer holds, which a pass of every
+        org it holds left behind otherwise: the org never landed here, so those rows, the
+        objects they name in this deployment's bucket and the state this deployment's
+        workers derived from them are the absorb's alone, and a configured one gets its
+        directory row back once the pass ends, done or failed (`give_rows_back`). The claim
+        holds every org the record names, so it is written before the record grows and after
+        it shrinks. Once the Postgres copy committed, the orgs are served here and any
+        change of them refuses, an org taken on included, before a unit copies its rows."""
         from server.cli import consolidate_ch as cc
         from server.core import object_store as objects
 
@@ -1421,6 +1648,13 @@ class _Landing:
                 else:
                     cc.forget_claim(dst, database, self.absorb_id)
                 raise
+            # A start writes the row under ClickHouse alone.
+            if self.side is None and (cleared := cc.drop_started(dst, database, new)):
+                say(
+                    f"  deleted the directory row a start gave {', '.join(cleared)} here: "
+                    "org.update and org.admin.add refuse them until the absorb lands them or "
+                    "lets them go"
+                )
             cc.record_orgs(dst, database, self.absorb_id, [*before, *orgs])
         if not left:
             return
@@ -1735,17 +1969,56 @@ class _PgSide:
 
 
 async def announce(orgs: list[str]) -> None:
-    """Tell this deployment's processes the orgs' accounts, grants and namespaces changed,
-    as a write of them would: their caches read again at once rather than at their TTL."""
+    """Tell this deployment's processes the orgs' accounts, grants, namespaces, label state,
+    code audiences, public-grant switches, field class declarations and open publication
+    requests changed, as a write of them would: their caches read again at once rather than
+    at their TTL."""
+    from server.auth import namespace_labels
     from server.core import grant_cache, pg, pg_generations
 
     for org in orgs:
-        for kind in (grant_cache.GRANTS, grant_cache.GROUPS, grant_cache.COLLECTIONS):
+        for kind in (
+            grant_cache.GRANTS,
+            grant_cache.GROUPS,
+            grant_cache.COLLECTIONS,
+            grant_cache.CODE_AUDIENCE,
+            grant_cache.PUBLIC_GRANTS,
+            grant_cache.FIELD_CLASSES,
+            grant_cache.PUBLICATION_REQUESTS,
+            namespace_labels.KIND,
+            namespace_labels.REMOVALS,
+            namespace_labels.SETS,
+            namespace_labels.REVIEW,
+        ):
             await grant_cache.changed(org, kind=kind)
         if pg.enabled():
             async with pg.transaction() as conn:
                 notices = await pg_generations.bump(conn, org, ANNOUNCED)
             await pg_generations.notify(notices)
+
+
+async def give_rows_back(say: Say) -> None:
+    """Give each org this deployment's configuration names the directory row a start gives
+    it, where it has none and no absorb begun here brings it, by the server's start step
+    (`boot.configure_org_directory`), and say which. A pass or an abandon that applies runs
+    this under `ABSORB_LEASE` once it ended, done or failed, so no pass claims an org beside
+    it: a pass deletes that row of each org it claims (`consolidate_ch.drop_started`), and
+    the org is left with none once the absorb is abandoned, lets it go, or lands it from a
+    source that held no directory row of it."""
+    from server import boot
+    from server.core.errors import caller_text
+
+    try:
+        written = await boot.configure_org_directory()
+    except Exception as e:  # noqa: BLE001 — the pass or abandon is done; a start writes them
+        logging.getLogger(__name__).warning("configured orgs' directory rows not written: %s", e)
+        say(
+            "  the directory rows of configured orgs that have none were not written "
+            f"({caller_text(e)}): a server's next start or `loom org admin add` writes them"
+        )
+        return
+    if written:
+        say(f"  gave {', '.join(written)} the directory row a start gives a configured org")
 
 
 def _announce(orgs: list[str]) -> None:
@@ -1853,6 +2126,7 @@ def _refuse_moved_away(src: Any, database: str, dst: Any, here: str) -> None:
             "its stores hold their copy of that time, and that deployment serves them",
             "Absorb from that deployment's stores",
             at=moved_at,
+            rename=_rename(str(move_id)),
         )
 
 
@@ -1876,6 +2150,9 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
         if _own_absorb(dst, target.database, key, where, started_at):
             continue
         brought = key.removeprefix(_key_prefix(absorbs_here.deployment_of(key)))
+        pair = _rename(key)
+        if pair:
+            brought = pair[0]
         if brought != "*":
             if refused := sorted(set(orgs) & set(brought.split(","))):
                 raise _Taken(
@@ -1885,6 +2162,7 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
                     ": ",
                     refused,
                     at=at,
+                    rename=pair,
                 )
             continue
         if suspended is None:
@@ -1963,29 +2241,31 @@ def _target_checks(
     dst: Any, database: str, sli: str | None, orgs: list[str], *, stuck: str = ""
 ) -> None:
     """Refuse orgs new to the absorb that this deployment's ClickHouse holds rows of, in
-    its database or in the SLI roll-up's beside it (`sli`): every pass, the first included,
-    deletes the orgs' rows in each unit it copies as its own copies. The refusal advises a
-    merge, or says `stuck`: a resumed pass under the Postgres authority, whose absorb still
-    brings the orgs, which a merge leaves held here (`_postgres_stuck`)."""
+    its database or in the SLI roll-up's beside it (`sli`), but the directory row a start
+    writes (`consolidate_ch.STARTED`), which the pass deletes once its claim names the org:
+    every pass, the first included, deletes the orgs' rows in each unit it copies as its own
+    copies. The refusal advises a merge, or says `stuck`: a resumed pass under the Postgres
+    authority, whose absorb still brings the orgs, which a merge leaves held here
+    (`_postgres_stuck`)."""
     from server.cli import consolidate_ch as cc
 
     if not orgs:
         return
+    advice = stuck or (
+        "To add current data, use `loom instance merge`. The org's memory history, "
+        "conversations and tasks stay on the source. On ClickHouse alone, use "
+        "`loom instance absorb --org <source> --as-org <new-name>` to include history."
+    )
     if held := cc.held_orgs(dst, database, orgs):
         raise AbsorbRefused(
             "this deployment already holds "
             + ", ".join(sorted(held))
-            + ": an absorb lands orgs that are new here"
-            + (
-                f". {stuck}"
-                if stuck
-                else "; merge into an org that exists with `loom instance merge`"
-            )
+            + f": an absorb lands orgs that are new here. {advice}"
         )
     rows = {
         (name if db == database else f"{db}.{name}"): by_org
         for db in filter(None, (database, sli))
-        for name, by_org in cc.held_rows(dst, db, orgs).items()
+        for name, by_org in cc.held_rows(dst, db, orgs, but_started=True).items()
     }
     if rows:
         named = sorted({org for by_org in rows.values() for org in by_org})
@@ -1995,12 +2275,7 @@ def _target_checks(
             f"this deployment's ClickHouse holds rows of {', '.join(named)} ("
             + ", ".join(shown)
             + f"{more}), though no account, namespace or memory: an absorb replaces the orgs' "
-            "rows in each table it copies, so it lands orgs that hold none here"
-            + (
-                f". {stuck}"
-                if stuck
-                else "; bring them with `loom instance merge`, which adds to them"
-            )
+            f"rows in each table it copies, so it lands orgs that hold none here. {advice}"
         )
 
 
@@ -2202,11 +2477,12 @@ class _Fence:
         with auth on.
         An org left counts unless it is suspended there and held here, given by an earlier
         absorb: one suspended for another reason keeps its rows where they are served from,
-        and an active one in its directory with no namespace yet counts too; under the
-        Postgres authority the source has no directory, and every org it holds is absorbed.
-        A rerun after a crash between the target's record and this finishes it. A rerun
-        after the source was recorded `copied` judges the absorbed orgs as well, so one
-        reactivated there (once deleted here, one deployment serving each org) keeps it
+        and an active one in its directory with no namespace yet counts too, unless its row
+        is the one a start writes (`consolidate_ch.is_start_row`), which shows no use of it;
+        under the Postgres authority the source has no directory, and every org it holds is
+        absorbed. A rerun after a crash between the target's record and this finishes it. A
+        rerun after the source was recorded `copied` judges the absorbed orgs as well, so
+        one reactivated there (once deleted here, one deployment serving each org) keeps it
         serving, and fences it whole once no org is left, unless it was released since; a
         source this absorb fenced whole, or released since, stays as it is. Every deployment
         keys an absorb of a source alike. Another deployment's row under the key that reads
@@ -2224,6 +2500,11 @@ class _Fence:
         if written is not None and not _same_absorb(written, landed):
             where, at = written["target"], written["updated_at"]
             if written["state"] == "moved":
+                if pair := _rename(landed["move_id"]):
+                    raise AbsorbRefused(
+                        f"both this deployment and {where} absorbed {pair[0]} as {pair[1]}. "
+                        f"Check both copies of {pair[1]} and keep it on one deployment"
+                    )
                 raise AbsorbRefused(
                     f"an absorb into {where} fenced the source at {iso_utc_ms(at)}, and this "
                     f"one landed here at {iso_utc_ms(landed['updated_at'])}: both deployments "
@@ -2246,13 +2527,17 @@ class _Fence:
         ):
             return
         states = _directory_states(src, database) if self.directory else {}
-        active = [o for o, row in states.items() if row["state"] == "active"]
+        active = [
+            o for o, row in states.items() if row["state"] == "active" and not cc.is_start_row(row)
+        ]
         judged = [
             o
             for o in dict.fromkeys([*self.held_there, *active])
             if written is not None or o not in orgs
         ]
-        given = cc.held_orgs(dst, here_db, judged) if judged else {}
+        # After a previous rename, the suspended org's copy lives under its new
+        # name. Its old name here can belong to a different team.
+        given = _given_orgs(dst, here_db, landed["move_id"], judged)
         left = [
             o
             for o in judged
@@ -2284,6 +2569,29 @@ class _Fence:
                 "last org is absorbed"
             )
         say("  Each person signs in here again, and agents and bots take new tokens from here.")
+
+
+def _given_orgs(dst: Any, database: str, move_id: str, judged: list[str]) -> set[str]:
+    """Source names whose copies are held here. After A lands as B, a suspended
+    B still on that source has no copy here unless it too landed under a new name."""
+    from server.cli import consolidate_ch as cc
+
+    if not judged:
+        return set()
+    prefix = _key_prefix(absorbs_here.deployment_of(move_id))
+    claims = cc.begun_absorbs(dst, database, prefix)
+    names: dict[str, str] = {}
+    for move in _landed_rows(dst, database, prefix):
+        key = move["move_id"]
+        if pair := _rename(key):
+            if pair[0] in judged:
+                names[pair[0]] = pair[1]
+        else:
+            # A matching name alone could be a different team's org, or a live
+            # copy whose cutover has yet to run. Only a landed claim counts.
+            names.update({o: o for o in claims.get(key, []) if o in judged})
+    held = cc.held_orgs(dst, database, list(names.values())) if names else {}
+    return {o for o, name in names.items() if name in held}
 
 
 def _same_absorb(source_row: dict[str, Any], landed: dict[str, Any]) -> bool:
@@ -2355,6 +2663,7 @@ def _suspend(src: Any, database: str, orgs: list[str], rows: dict[str, dict[str,
                 "request_hash": "",
                 "owner_claim_sha256": "",
                 "owner_claim_version": 0,
+                "owner_email": "",
                 "created_at": now,
                 "version": 0,
             }

@@ -107,6 +107,8 @@ _NOT_ON_A_PLAIN_READ = {
     "protected",  # only on a memory the namespace's protection covers
     "searched",  # only on `found: false`, where the read looked
     "namespace",  # only on a private note that answers for a key the namespace lacks
+    "applied",  # only on a request whose per-item scope counts what it leaves out
+    "access",  # only on a per-item decision read on its collection
     *PrivateNoteOptional.model_fields,  # only on a person's private note
 }
 # What an entry of a list with no time field never carries: the item fields and the
@@ -115,9 +117,10 @@ _NOT_ON_A_PLAIN_READ = {
 # linked to no code; the decision trust fields on a row that is no decision; `kind_state`
 # on a row of no kind; `protected` on a memory the namespace's protection does not cover;
 # `expired` on a memory not past its expiry; `restore_refused` on a row a restore would not
-# refuse or that was not checked; `label` on a row with no label, and the private note's
-# fields on any other row.
+# refuse or that was not checked; `label` on a row with no label; `access` on a row that is
+# no per-item decision, and the private note's fields on any other row.
 _NOT_ON_TODAYS_LIST = {
+    "access",
     "canonical_key",
     "actor",
     "source_class",
@@ -133,6 +136,19 @@ _NOT_ON_TODAYS_LIST = {
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *PrivateNoteOptional.model_fields,
+}
+
+
+# A label as a read serves it for the namespace `hr`, on a row its reader can neither
+# disclose nor share, nor ask to have published.
+_HR_LABEL = {
+    "namespaces": ["hr"],
+    "person_only": False,
+    "lapsed": [],
+    "can_disclose": False,
+    "disclosure_target": None,
+    "can_share": False,
+    "can_request_publication": False,
 }
 
 
@@ -168,10 +184,9 @@ def test_get_events_ride_only_when_the_memory_names_one() -> None:
 def test_a_label_rides_only_on_a_labelled_row() -> None:
     """A row with no label answers with no `label` key, so none reads as labelled; a
     labelled row's get and list entry name the namespaces a reader must read."""
-    served = {"namespaces": ["hr"], "person_only": False, "lapsed": []}
     assert "label" not in _get_out().model_dump(mode="json")
     labelled = _get_out(label=LabelView(namespaces=["hr"]))
-    assert labelled.model_dump(mode="json")["label"] == served
+    assert labelled.model_dump(mode="json")["label"] == _HR_LABEL
     entry = _MemoryListEntry(
         memory_key="lesson_1",
         memory_type="semantic",
@@ -180,7 +195,7 @@ def test_a_label_rides_only_on_a_labelled_row() -> None:
         created_at=datetime(2026, 9, 1),
         label=LabelView(namespaces=["hr"]),
     )
-    assert entry.model_dump(mode="json")["label"] == served
+    assert entry.model_dump(mode="json")["label"] == _HR_LABEL
 
 
 def test_get_files_ride_only_when_the_memory_names_one() -> None:
@@ -245,6 +260,7 @@ def test_a_projection_of_an_answer_for_another_time_keeps_what_says_how_to_read_
     refused = MemoryGetOutput(found=True, verdict="value", withheld="refused", since="changed")
     refused._projection = keep
     # a bulk entry carries no coverage of its own: the serializer drops the unset block
+    assert keep is not None and "coverage" in keep
     assert refused.model_dump(mode="json") == {
         "found": True,
         "unchanged": False,
@@ -415,10 +431,16 @@ def test_a_projection_keeps_the_label_of_a_labelled_row(
         return out.model_dump(mode="json")
 
     labelled = served(LabelView(namespaces=["hr"]))
-    # `fields` names `value` alone: the label stays, or the text reads as hidden from no reader.
-    assert labelled["label"] == {"namespaces": ["hr"], "person_only": False, "lapsed": []}
+    assert labelled["label"] == _HR_LABEL
     assert "value" in labelled and "tags" not in labelled
-    assert lean_results.lean(labelled)["label"] == {"namespaces": ["hr"], "person_only": False}
+    # The lean shape drops the empty list and the null, never a false.
+    assert lean_results.lean(labelled)["label"] == {
+        "namespaces": ["hr"],
+        "person_only": False,
+        "can_disclose": False,
+        "can_share": False,
+        "can_request_publication": False,
+    }
     assert "label" not in served(None)
 
 
@@ -766,10 +788,14 @@ async def test_a_projected_get_and_bulk_get_serve_the_label_of_a_row_read_labell
     from server.memory.app import handlers as H
     from server.memory.app import query as Q
 
-    label = {"namespaces": ["hr"], "person_only": False, "lapsed": []}
+    # Each row has an id of its own: a bulk read looks a row's label up by it.
+    ids = {
+        "labelled": "00000000-0000-0000-0000-00000000000a",
+        "plain": "00000000-0000-0000-0000-00000000000b",
+    }
 
     def stored(key: str) -> MemoryRow:
-        return _row(key, input_namespaces=["hr#1"] if key == "labelled" else [])
+        return _row(key, memory_id=ids[key], input_namespaces=["hr#1"] if key == "labelled" else [])
 
     async def get_by_key(identity, key, **kw):
         return stored(key)
@@ -779,7 +805,7 @@ async def test_a_projected_get_and_bulk_get_serve_the_label_of_a_row_read_labell
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", get_many)
-    for key, kept in (("labelled", {"label": label}), ("plain", {})):
+    for key, kept in (("labelled", {"label": _HR_LABEL}), ("plain", {})):
         got = await H.handle_memory_get(
             MemoryGetInput(org="o", namespace="n", agent="a", memory_key=key, fields=["value"])
         )
@@ -796,7 +822,7 @@ async def test_a_projected_get_and_bulk_get_serve_the_label_of_a_row_read_labell
         )
     )
     results = bulk.model_dump(mode="json")["results"]
-    assert results["labelled"]["label"] == label and "label" not in results["plain"]
+    assert results["labelled"]["label"] == _HR_LABEL and "label" not in results["plain"]
 
 
 # ------------------------------------------------------------- search defaults

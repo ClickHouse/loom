@@ -200,6 +200,102 @@ async def test_writing_versions_of_ten_rows_reads_them_in_two_statements(
     assert len(ch.statements) == 2
 
 
+@pytest.mark.parametrize(
+    ("which", "change"),
+    [
+        *[
+            (which, change)
+            for which in ("earlier", "later")
+            for change in ("superseded", "redated", "high")
+        ],
+        ("before", "external"),
+        ("before", "definition"),
+        ("before", "scoped"),
+        ("before", "different_type"),
+        ("before", "undecided"),
+    ],
+)
+async def test_an_import_rechecks_both_versions_when_it_gets_the_review_locks(
+    monkeypatch: pytest.MonkeyPatch, which: str, change: str
+) -> None:
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import conflict_resolver, value_updates
+    from server.memory.domain.decision_schema import PROPOSED_TAG
+    from server.memory.store import conflicts as store
+
+    old, new = _ids(2)
+    earlier = _row(
+        old,
+        "earlier",
+        10,
+        value='"The retry limit is 1."',
+        valid_at=datetime(2026, 1, 2),
+        content_sha256="first",
+        source_class="asserted",
+    )
+    later = _row(
+        new,
+        "later",
+        10,
+        value='"The retry limit is 2."',
+        valid_at=datetime(2026, 1, 3),
+        content_sha256="second",
+        source_class="asserted",
+    )
+    ch = _Memory([earlier, later])
+    if which == "before":
+        revision = {**later, "version": 11}
+        revision.update(
+            {
+                "external": {"source_class": "external"},
+                "definition": {"memory_type": "definition"},
+                "different_type": {"memory_type": "episodic"},
+                "scoped": {"tags": ["scope:session"]},
+                "undecided": {"tags": [PROPOSED_TAG]},
+            }[change]
+        )
+        ch.rows.append(revision)
+    held = []
+
+    @asynccontextmanager
+    async def hold(org, namespace, a, b):
+        if which == "before":
+            yield
+            return
+        assert (a.version, b.version) == (10, 10)
+        changed = {**(earlier if which == "earlier" else later), "version": 11}
+        if change == "superseded":
+            changed["status"] = "superseded"
+        elif change == "redated":
+            changed["valid_at"] = datetime(2026, 1, 1 if which == "later" else 4)
+        else:
+            changed["sensitivity"] = "high"
+        ch.rows.append(changed)
+        held.append(1)
+        yield
+
+    insert = AsyncMock()
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(conflict_resolver, "_pair_locks", hold)
+    monkeypatch.setattr(store, "allowed_pair", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        value_updates, "_peers_codes_first", AsyncMock(return_value=[{**earlier, "cos": 0.92}])
+    )
+    refused = AsyncMock()
+    monkeypatch.setattr(value_updates, "refuse_outranked", refused)
+    result = await value_updates.link_value_updates(
+        org="o", namespace="n", agent="a", rows=[later], embeddings_by_key={"later": [1.0]}, ch=ch
+    )
+    if which != "before":
+        assert held == [1]
+    if change == "external":
+        assert refused.await_args.kwargs["kept"]
+    insert.assert_not_awaited()
+    assert result.errors == 0 and not result.links and not result.follow_links
+
+
 @pytest.mark.parametrize("guard_index", [0, 1], ids=["winner", "loser"])
 @pytest.mark.parametrize("failure", ["missing", "mismatched"])
 async def test_reviewed_heads_that_are_stale_or_missing_write_nothing(
@@ -286,6 +382,93 @@ async def test_a_protected_head_prevents_the_whole_settlement_write(
         )
         == 0
     )
+
+
+@pytest.mark.parametrize("edited", [False, True])
+async def test_a_resolver_retirement_guards_the_winner_through_commit(
+    monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    from unittest.mock import AsyncMock
+
+    import server.memory.store as memory_repo
+    from server.memory.domain import standing
+    from server.memory.domain.conflicts import conflict_peer
+    from server.memory.store import protection_gate
+
+    winner, loser = _ids(2)
+    latest = _row(winner, "later", 10, valid_at=datetime(2026, 1, 3), content_sha256="new")
+    ch = _Memory(
+        [latest, _row(loser, "earlier", 10, valid_at=datetime(2026, 1, 2), content_sha256="old")]
+    )
+    heads = await reads.heads_by_ids("o", "n", [winner, loser], ch=ch, strong=True)
+    seen = []
+
+    async def standing_read(*args: Any) -> dict[str, float]:
+        seen.append(winner)
+        if edited:
+            ch.rows.append(
+                latest | dict(version=11, valid_at=datetime(2026, 1, 1), tags=["scope:session"])
+            )
+        return {loser: standing.DECIDED}
+
+    commit = AsyncMock(side_effect=pg_memory.AdmissionContendedError("stop at the commit"))
+    monkeypatch.setattr(memory_repo, "get_by_id", AsyncMock(return_value=heads[winner]))
+    monkeypatch.setattr(conflicts, "_victims_behind", standing_read)
+    monkeypatch.setattr(protection_gate, "skipper", AsyncMock(return_value=lambda row: False))
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", commit)
+    written = await conflicts.apply_refines(
+        org="o",
+        namespace="n",
+        new_memory_id=winner,
+        new_memory_key="later",
+        refined_peers=[conflict_peer(heads[loser])],
+        ch=ch,
+        record_into={},
+        expected_sha256="new",
+        expected_version=10,
+    )
+    assert not written and seen == [winner]
+    if edited:
+        commit.assert_not_awaited()
+    else:
+        commit.assert_awaited_once()
+        guards = commit.await_args.kwargs["guard_heads"]
+        assert [(str(h.memory_id), h.version) for h in guards.values()] == [(winner, 10)]
+
+
+@pytest.mark.parametrize("edited", [0, 1], ids=["target", "peer"])
+@pytest.mark.parametrize("linked", [True, False], ids=["clear", "flag"])
+async def test_a_resolver_link_write_requires_both_compared_versions(
+    monkeypatch: pytest.MonkeyPatch, edited: int, linked: bool
+) -> None:
+    from server.memory.app import conflict_resolver as resolver
+
+    ids = _ids(2)
+    original = [
+        _row(
+            mid,
+            f"k{i}",
+            1,
+            content_sha256="same text",
+            status="conflicted" if linked else "active",
+            conflict_with=[ids[1 - i]] if linked else [],
+        )
+        for i, mid in enumerate(ids)
+    ]
+    ch = _Memory(original)
+    pair = await reads.heads_by_ids("o", "n", ids, ch=ch, strong=True)
+    left, right = (pair[mid] for mid in ids)
+    # The scope changed after the row locks were checked. The text stayed the same.
+    ch.rows.append(original[edited] | {"version": 2, "tags": ["scope:session"]})
+
+    async def unexpected_write(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a stale verdict must change neither side")
+
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(lifecycle, "_default_client", lambda: ch)
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", unexpected_write)
+    change = resolver._clear if linked else resolver._flag
+    assert not await change("o", left, right)
 
 
 async def test_marking_ten_peers_conflicted_reads_heads_in_six_statements(

@@ -1256,6 +1256,13 @@ export interface KnowledgeCoverage {
   extracted?: number;
   failed?: unknown[];
   lost?: string[];
+  /** A mail job's: the threads written, those none of the uploader's addresses took part
+   *  in, those whose every message is automated mail or from a sender the rules leave
+   *  out, and the messages sent only as HTML that were kept with no body. */
+  threads?: number;
+  not_own?: number;
+  skipped_automated?: number;
+  html_unread?: number;
 }
 
 /** The document at `sourceUri`: as it is now, as recorded at `knownAsOf`, or one
@@ -1469,8 +1476,9 @@ export interface SyncedFrom {
 export type Authority = "primary" | "authoritative" | "corroborating" | "unrated";
 
 /** How a hit matched: the literal string, the query's words, its meaning, an identifier the
- *  query names, the item's title, or only the filters of a listing with no query word. */
-export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title" | "filter";
+ *  query names, the item's title, or only the filters of a listing with no query word;
+ *  `citation_prior` when the request's citation prior weighed its document's citers. */
+export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title" | "filter" | "citation_prior";
 
 /** What a read of now covers (`coverage` of a read with no time field, and of the reads
  *  behind an assistant's answer): `complete` is false when a source read is not current or
@@ -1885,6 +1893,11 @@ export interface VectorScopeStatus {
   /** The sentence each method is refused with now; an admin's only. */
   refused?: Partial<Record<VectorSearchMethod, string>>;
   warnings?: VectorScopeWarning[];
+  /** What the threshold watch last found of the scope, for an admin of the namespace. Null
+   *  for a viewer, and while the watch has nothing to report of the scope: it has not
+   *  evaluated it lately, or found it clear, its graph helping and its searches not mostly
+   *  filtered. */
+  threshold?: VectorScopeThreshold | null;
 }
 
 /** One vector class of the namespace: its default, the vector its search embeds, its
@@ -1962,6 +1975,116 @@ export interface VectorSearchSetAnswer extends VectorSearchStatus {
   ignored_args?: string[];
 }
 
+/** `report` past the report share of the method's threshold, `over` past the check share. */
+export type VectorThresholdState = "clear" | "report" | "over";
+/** What a report's `share` is a share of. */
+export type VectorBinding =
+  | "vector_rows"
+  | "ivf_clusters"
+  | "conflict_scan"
+  | "graph_memory"
+  | "graph_parts"
+  | "graph_rebuild"
+  | "filtered_share"
+  | "below_minimum";
+export type VectorReportFlag = "method_threshold_passed" | "method_not_helping";
+/** The phase of a scope's configured method while it serves nothing yet and a set of it
+ *  would queue no build: a graph or clusters queued, building or held, or a move to a scan
+ *  or to clusters whose recall check has not passed (`moving`). A set changes nothing then,
+ *  so no method is recommended. A failed build or move is none: a set starts it again. */
+export type VectorPendingBuild = "queued" | "building" | "held" | "moving";
+/** Why a graph that would help a scope is withheld, as `knowledge.vector_search_set`
+ *  refuses `hnsw`: every vector index turned off, a server below this release, a ClickHouse
+ *  replica below the floor or unread, every index table a new placement could take at its
+ *  part budget or unread, or the memory budget. */
+export type VectorGraphRefusal =
+  | "indexes_off"
+  | "fleet_upgrading"
+  | "clickhouse_release"
+  | "part_budget"
+  | "memory_budget";
+
+/** What the threshold watch last found of a scope. */
+export interface VectorScopeThreshold {
+  threshold_state: VectorThresholdState;
+  evaluated_method: VectorSearchMethod;
+  /** The phase of the scope's configured method while it serves nothing yet. */
+  pending_build?: VectorPendingBuild | null;
+  /** Why a graph that would bring the scope under the report share is refused now. */
+  graph_refused?: VectorGraphRefusal | null;
+  share: number;
+  binding?: VectorBinding | null;
+  recommended: VectorSearchMethod[];
+  scope_vectors: number;
+  projected_p95_ms: number;
+  cpu_ms_per_search: number;
+  filtered_share?: number | null;
+  scan_cpu_share: number;
+  rate_source: "ledger" | "default";
+  flags: VectorReportFlag[];
+  evaluated_at: string;
+}
+
+/** One scope `knowledge.vector_search_report` lists. */
+export interface VectorSearchReportEntry {
+  org: string;
+  /** The namespace whose control sets the scope: a mirror's owner, a shadow's target. */
+  namespace: string;
+  /** `repository@branch` for a code branch's namespace; "" elsewhere. */
+  label: string;
+  vector_class: VectorClass;
+  /** "" for the whole namespace, `private`, `shared` or `chunks`, `mirror` or `derived`. */
+  scope: string;
+  scope_kind: "namespace" | "memory" | "derived" | "mirror";
+  configured: VectorSearchMethod;
+  serving: VectorSearchMethod;
+  /** The phase of the scope's configured method while it serves nothing yet. */
+  pending_build?: VectorPendingBuild | null;
+  /** Why a graph that would bring the scope under the report share is refused now. */
+  graph_refused?: VectorGraphRefusal | null;
+  threshold_state: VectorThresholdState;
+  not_helping: boolean;
+  share: number;
+  binding: VectorBinding;
+  scan_cpu_share: number;
+  scope_vectors: number;
+  projected_p95_ms: number;
+  cpu_ms_per_search: number;
+  filtered_share: number | null;
+  rate_source: "ledger" | "default";
+  /** Every served method that would bring the scope under the report share, cheapest
+   *  first; empty for a mirror and for a scope none brings under it. */
+  recommended: VectorSearchMethod[];
+  /** What a change to the first recommended method takes, a graph or `ivf` clusters;
+   *  null for a scan and with none. */
+  cost: { storage_bytes: number; memory_bytes: number; build_seconds: number } | null;
+  flags: VectorReportFlag[];
+  evaluated_at: string;
+}
+
+/** What `knowledge.vector_search_report` answers: a page of scopes, ranked by their share
+ *  of the scan CPU. */
+export interface VectorSearchReport {
+  entries: VectorSearchReportEntry[];
+  next_cursor: string | null;
+  /** When the threshold watch last completed a pass; null before its first, or unread. */
+  last_pass_at: string | null;
+  /** The share past which a scope is listed. */
+  report_share: number;
+  degraded?: string[];
+}
+
+/** The vector scopes past their method's report share, or whose graph is not helping
+ *  (`knowledge.vector_search_report`). `org: null` reads every org's: a platform admin's
+ *  read, on a route of its own. */
+export async function vectorSearchReport(
+  body: { org: string | null; page_size: number; cursor?: string | null },
+  opts: RequestOpts = {},
+): Promise<VectorSearchReport> {
+  const route = body.org === null ? "/v1/admin/vector_search.report" : "/v1/knowledge.vector_search_report";
+  return post<VectorSearchReport>(route, body, opts.signal);
+}
+
 /** A namespace's coded copy of its document vectors, which its searches read. */
 export interface VectorCopyStatus {
   /** `ready`: every chunk write stores its vector in the copy first. `waiting`, `queued`
@@ -1998,12 +2121,21 @@ export async function vectorSearchStatus(
   return { ...out, classes: out.classes ?? [] };
 }
 
+/** The body fields `vectorSearchSet` sends besides the method, the fallback and `dry_run`,
+ *  which every server takes: the class and the scope, each only away from the documents
+ *  whole namespace, so a plain documents call reads the same to every server. */
+export function vectorSetTarget(
+  vectorClass: VectorClass,
+  scope: string,
+): { vector_class?: VectorClass; scope?: string } {
+  return { ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }), ...(scope ? { scope } : {}) };
+}
+
 /** Set the method of one class and scope (`knowledge.vector_search_set`), what a documents
  *  scope reads while its graph cannot serve (`fallback`), or both: a null method leaves
  *  it as it is. The documents whole namespace unless `vectorClass` or `scope` say
- *  otherwise, which the body names only away from those defaults. A dry run changes
- *  nothing and states what the change would cost; the answer is the status after the
- *  call. */
+ *  otherwise (`vectorSetTarget`). A dry run changes nothing and states what the change
+ *  would cost; the answer is the status after the call. */
 export async function vectorSearchSet(
   id: Pick<Identity, "org" | "namespace">,
   method: VectorSearchRequest | null,
@@ -2012,17 +2144,27 @@ export async function vectorSearchSet(
     vectorClass = "documents",
     scope = "",
     fallback = null,
-  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string; fallback?: VectorGraphFallback | null } = {},
+    signal,
+  }: {
+    dryRun?: boolean;
+    vectorClass?: VectorClass;
+    scope?: string;
+    fallback?: VectorGraphFallback | null;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<VectorSearchSetAnswer> {
-  const out = await post<VectorSearchSetAnswer>("/v1/knowledge.vector_search_set", {
-    org: id.org,
-    namespace: id.namespace,
-    ...(method === null ? {} : { method }),
-    ...(fallback === null ? {} : { fallback }),
-    ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }),
-    ...(scope ? { scope } : {}),
-    dry_run: dryRun,
-  });
+  const out = await post<VectorSearchSetAnswer>(
+    "/v1/knowledge.vector_search_set",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      ...(method === null ? {} : { method }),
+      ...(fallback === null ? {} : { fallback }),
+      ...vectorSetTarget(vectorClass, scope),
+      dry_run: dryRun,
+    },
+    signal,
+  );
   return { ...out, classes: out.classes ?? [] };
 }
 
@@ -2102,6 +2244,13 @@ export interface KnowledgeIngestFields extends RevisionGuard {
   source_modified_at?: string;
   /** An audio or video file's speech-to-text options; no effect on any other format. */
   transcription?: KnowledgeIngestTranscription;
+  /** A `.eml` or `.mbox` file's mailbox and the mail source that names it, sent together:
+   *  its threads become that source's. Or `own_mail`: each thread of the uploader's is
+   *  their own, which only they read. A mail file takes one of the two; no effect on any
+   *  other format. */
+  mailbox?: string;
+  mail_source?: string;
+  own_mail?: boolean;
 }
 
 /** `knowledge.ingest`'s `transcription`: how an audio or video file is transcribed. */
@@ -2137,6 +2286,8 @@ export async function ingestKnowledge(
     ...(opts.source_link ? { source_link: opts.source_link } : {}),
     ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
     ...(opts.transcription ? { transcription: opts.transcription } : {}),
+    ...(opts.mailbox && opts.mail_source ? { mailbox: opts.mailbox, mail_source: opts.mail_source } : {}),
+    ...(opts.own_mail ? { own_mail: true } : {}),
     ...guardOf(opts),
   });
 }

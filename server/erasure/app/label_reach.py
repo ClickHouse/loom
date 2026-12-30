@@ -54,7 +54,6 @@ from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store.mutations import current_saga, namespaces_of, recorded
 from server.erasure.store.rows import RequestRow
 from server.knowledge.app import legal_holds, vector_ivf_maintenance
-from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import labels
 from server.memory.domain.vector_index import MEMORY_SPECS
@@ -323,8 +322,8 @@ async def _erase_copies(
     `n` moves to the mean of its rows left under the namespace's clusters lease, and the
     rows go (`vector_ivf_maintenance.recentre_and_delete`). Every cluster moves: the copy's
     retention may have taken a row of a taken version that a centroid was computed from.
-    A derived shadow has no copy (`vector_copy.holds`), so only a row found there moves
-    one."""
+    A derived shadow's clusters, trained within its label sets, are dropped before its
+    rows go (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     from server.erasure.app import saga_steps  # it imports this module
 
     await saga_steps.wait_out_copy_fill(org, [n], sleep)
@@ -334,7 +333,7 @@ async def _erase_copies(
         org,
         copies,
         lambda ns, model: steps_memory.delete_chunk_ivf(org, ns, model, copies),
-        whole=[n] if vector_copy.holds(n) else (),
+        whole=[n],
         namespaces=[n],
         erasure=erasure_id,
     )

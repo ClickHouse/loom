@@ -6,8 +6,10 @@ the documents are in memory."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
+import time
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from types import SimpleNamespace
@@ -33,6 +35,9 @@ from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 
 MIRROR = "acl-0123456789abcdef01234567"
+# The real fleet gates, kept before the world fixture replaces them with its fakes.
+_REAL_FLEET_STATE = instances.fleet_state
+_REAL_FLEET_STATE_CACHED = instances.fleet_state_cached
 
 
 class _Mirrors:
@@ -115,6 +120,7 @@ def test_the_claim_names_the_access_its_bound_and_a_full_listing(
         "put_batch",
         "push_contract",
         "api_version_hold",
+        "partitions",
         "access_lists",
     ]
 
@@ -309,8 +315,6 @@ def test_a_lists_class_is_stored_once_every_process_reads_it(
     older build reads the copy's list as unread, or is not stored after: the next upload
     of the same document rewrites the list alone. The claim names `discoverability` only
     then."""
-    from server.core import ttl_cache
-
     src = _mirrored(world)
     first = ops._claim()
     claim = first.claim
@@ -321,7 +325,6 @@ def test_a_lists_class_is_stored_once_every_process_reads_it(
     assert access_list.from_json(library.docs[uri]["access_json"]).discoverability == ""
     writes = library.writes
     world.fleet.add(access_list.DISCOVERABILITY_MIGRATION)
-    ttl_cache.clear_all()  # the fleet answer a process keeps
     # The claim tells a worker the class is read: an older build refuses the key.
     assert ops._claim().server_features == [
         "budget_reservations",
@@ -332,6 +335,7 @@ def test_a_lists_class_is_stored_once_every_process_reads_it(
         "put_batch",
         "push_contract",
         "api_version_hold",
+        "partitions",
         "access_lists",
         "discoverability",
     ]
@@ -454,20 +458,26 @@ def test_the_fleet_is_read_once_for_the_claims_and_capabilities_of_a_period(
     from server.insights.api.models_ops import OpsCapabilitiesInput
     from server.insights.app.ops import handle_ops_capabilities
 
-    reads: list[int] = []
+    reads: list[Any] = []
 
-    async def fleet_state(_ch: Any, migration: int) -> bool:
-        reads.append(migration)
-        return True
+    async def fleet_schema_version(ch: Any) -> int:
+        reads.append(ch)
+        return instances.schema_version()
 
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", _REAL_FLEET_STATE)
+    monkeypatch.setattr(instances, "fleet_state_cached", _REAL_FLEET_STATE_CACHED)
+    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     _mirrored(world)
     assert ops._claim().status == "claimed"
+    caps = asyncio.run(handle_ops_capabilities(OpsCapabilitiesInput()))
+    assert (caps.access_lists, caps.mirrored_sources) == ("enforced", True)
+    read = len(reads)
+    assert read
     assert ops._claim().status == "none"
     caps = asyncio.run(handle_ops_capabilities(OpsCapabilitiesInput()))
     assert (caps.access_lists, caps.mirrored_sources) == ("enforced", True)
-    assert reads.count(ACCESS_LISTS_MIGRATION) == 1
+    assert len(reads) == read
     # With mirrored sources off a new mirrored assignment is refused, whatever the fleet.
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
     caps = asyncio.run(handle_ops_capabilities(OpsCapabilitiesInput()))
@@ -545,3 +555,113 @@ def test_a_mirrored_assignments_retirement_outlives_a_sync_turn(
     turn = settings.knowledge_source_sync_max_pass_seconds + retirements.CLEAR_MARGIN_SECONDS
     now[0] = ops.START + timedelta(seconds=turn + 1)
     assert asyncio.run(retirements._settled(item, src))
+
+
+class _Upkeep:
+    """The mirror upkeeps a turn ran, each with whether the turn lease was held and the
+    seconds left until the lease lapses, and the work each last commit left beside it."""
+
+    def __init__(self, world: ops._World, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.kept: list[tuple[str, str, str, bool]] = []
+        self.left_s: list[float] = []
+        self.beside: list[Any] = []
+
+        async def upkeep(org: str, home: str, source_id: str, *, lapses_at: float) -> None:
+            self.kept.append((org, home, source_id, bool(world.leases)))
+            self.left_s.append(lapses_at - time.monotonic())
+
+        monkeypatch.setattr(turns.mirror_access_sets, "upkeep", upkeep)
+        monkeypatch.setattr(
+            turns, "create_deferred_task", lambda work, **_: self.beside.append(work)
+        )
+
+
+def test_a_turns_last_commit_keeps_its_mirrors_sets_under_its_lease(
+    world: ops._World, mirror: _Mirrors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the last commit of a mirrored turn leaves its mirror's access sets
+    unkept, so copies its uploads left in set 0 or in an old set stay there; when it
+    gives the turn's lease up before their upkeep ends, so a new turn's moves could run
+    beside the audit's, or keeps it after; when the upkeep is not told when that lease,
+    never renewed, lapses; when a commit before the last, or a source whose namespace
+    has no mirror, runs it; or when the commit waits for it."""
+    ran = _Upkeep(world, monkeypatch)
+    src = _mirrored(world)
+    claim = ops._claim().claim
+    ops._done(claim)  # no mirror yet: the source holds no copy
+    assert ran.beside == [] and world.leases == {}
+
+    mirror.live = MIRROR
+    world.tick(ops.INTERVAL)
+    claim = ops._claim().claim
+    ops._commit(claim, 1)
+    assert ran.beside == []
+    world.tick(100)
+    ops._done(claim, 2)
+    # The commit answers first; the lease stays with the turn for the upkeep beside it.
+    [work] = ran.beside
+    assert ran.kept == [] and world.leases
+    asyncio.run(work)
+    assert ran.kept == [(ops.ORG, MIRROR, src.source_id, True)] and world.leases == {}
+    [left_s] = ran.left_s
+    assert left_s == pytest.approx(settings.knowledge_source_sync_max_pass_seconds - 100, abs=5)
+
+
+def test_a_retried_last_commit_leaves_the_lease_to_the_upkeep(
+    world: ops._World, mirror: _Mirrors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a retry of a mirrored turn's last commit, whose answer was lost, gives
+    the turn's lease up while the upkeep the first one started still runs under it, so
+    a new turn's moves could run beside the audit's, or starts an upkeep of its own."""
+    ran = _Upkeep(world, monkeypatch)
+    _mirrored(world)
+    mirror.live = MIRROR
+    claim = ops._claim().claim
+    ops._done(claim)
+    [work] = ran.beside
+    assert ops._done(claim).status == "ok"
+    assert world.leases and len(ran.beside) == 1
+    asyncio.run(work)
+    assert len(ran.kept) == 1 and world.leases == {}
+    # A retry after the upkeep gave the lease up is still answered.
+    assert ops._done(claim).status == "ok" and world.leases == {}
+
+
+@pytest.mark.parametrize("cut", ["leaving the sources lease", "recording the pass"])
+def test_a_cancelled_last_commit_leaves_no_lease_without_its_upkeep(
+    world: ops._World, mirror: _Mirrors, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    """Fails when a mirrored turn's last commit, cancelled after it kept the turn's lease
+    for the upkeep, leaves that lease held with no upkeep to give it up, so the source's
+    next turn waits out its TTL: one cut before the upkeep starts gives it up itself, and
+    one cut after leaves it to the upkeep, which gives it up when it ends."""
+    ran = _Upkeep(world, monkeypatch)
+    _mirrored(world)
+    mirror.live = MIRROR
+    claim = ops._claim().claim
+    if cut == "leaving the sources lease":
+        held = ops.source_ops.sources_lease
+
+        @contextlib.asynccontextmanager
+        async def cancelled_on_exit(org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
+            async with held(org, namespace, **kw):
+                yield
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(ops.source_ops, "sources_lease", cancelled_on_exit)
+    else:
+
+        async def cancelled(*_a: Any, **_k: Any) -> None:
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(turns.source_passes, "record", cancelled)
+
+    with pytest.raises(asyncio.CancelledError):
+        ops._done(claim)
+    if cut == "leaving the sources lease":
+        assert ran.beside == [] and world.leases == {}
+    else:
+        [work] = ran.beside
+        assert world.leases
+        asyncio.run(work)
+        assert len(ran.kept) == 1 and world.leases == {}

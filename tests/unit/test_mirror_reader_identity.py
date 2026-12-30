@@ -209,7 +209,7 @@ async def test_a_live_accounts_that_is_no_boolean_is_a_422_and_mints_nothing(
 @pytest.mark.parametrize(
     "claims",
     [
-        {},  # a password sign-in to the dashboard: no sign-in session
+        {},  # a minted token, opened in the dashboard: no sign-in session
         {"session_id": "sid", "first_party": False},
         {"session_id": "sid", "first_party": True, "is_service_account": True},
         {"session_id": "sid", "first_party": True, "creator": "alice"},
@@ -227,9 +227,9 @@ async def test_personal_mint_refuses_nonprimary_sessions_before_writing(
     # The refusal names the step that makes one, not a role the caller lacks, and says so
     # in `reason`, which the dashboard words as the session's refusal.
     assert failure.value.detail["message"].startswith(
-        "sign in to the dashboard with single sign-on, or with `loom login`, to connect your"
-        " own agent"
+        "sign in to the dashboard, or with `loom login`, to connect your own agent"
     )
+    assert "single sign-on" not in failure.value.detail["message"]
     assert failure.value.detail["reason"] == "sign_in_required"
     assert saved == []
 
@@ -291,7 +291,11 @@ async def test_answer_token_explicitly_reads_as_the_callers_person_and_its_child
     from server.auth.reader_identity import reader_subject
 
     token = tokens.verify_token(
-        (await runtime.answer_token(_caller(namespaces=("a",), **claims), "o", ("a",), ["a"]))[0]
+        (
+            await runtime.answer_token(
+                _caller(namespaces=("a",), **claims), "o", ("a",), ["a"], jti=runtime.answer_jti()
+            )
+        )[0]
     )
     assert token.reads_as_creator is bool(reader)
     assert reader_subject(token) == reader
@@ -358,7 +362,11 @@ async def test_an_answer_token_reads_live_accounts_only_where_its_caller_does(
     from server.auth.reader_identity import live_accounts_subject
 
     token = tokens.verify_token(
-        (await runtime.answer_token(_caller(namespaces=("a",), **claims), "o", ("a",), ["a"]))[0]
+        (
+            await runtime.answer_token(
+                _caller(namespaces=("a",), **claims), "o", ("a",), ["a"], jti=runtime.answer_jti()
+            )
+        )[0]
     )
     assert token.live_accounts is live
     assert live_accounts_subject(token) == ("alice" if live else "")

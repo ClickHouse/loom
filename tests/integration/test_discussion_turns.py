@@ -138,7 +138,8 @@ async def test_a_recording_keeps_its_turn_map_and_knowledge_get_pages_it(
         body = {**at, "include_turns": True, **({"turns_cursor": cursor} if cursor else {})}
         page = _post(control_plane_url, admin, "knowledge.get", body)["discussion"]
         assert len(page["turns"]) == size
-        assert page["participants"] == [{"name": "Ana Ruiz", "email": "ana@acme.com"}]
+        [ana] = page["participants"]
+        assert ana == {"name": "Ana Ruiz", "email": "ana@acme.com", "person": None}
         seen += page["turns"]
         cursor = page["next_turns_cursor"]
     assert cursor is None

@@ -13,10 +13,12 @@ the ordering and what it cannot take back in docs/architecture/failure-and-recov
 "Knowledge restore".
 
 A restore removes the delete's retirement rows, so its audit row is what says the document
-was deleted in between: it holds the delete's time and the version the restore wrote, and
-a read at a record time between the two finds no document
-(`server.knowledge.app.past_time`). The row is written and waited for before the first
-write, so no point at which the process stops leaves a restored document without it.
+was deleted in between: it holds the delete's time and the version the restore wrote. The
+row is filed under the name the document is stored under, as those retirement rows were,
+and a read at a record time between the two reads none of the passages stored under that
+name at the address (`server.knowledge.app.past_time`). The row is written and waited for
+before the first write, so no point at which the process stops leaves a restored document
+without it.
 """
 
 from __future__ import annotations
@@ -62,7 +64,7 @@ from server.knowledge.domain.assigned_source import copy_source_id
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.removals import privacy_removal, record_doc_id, restorable_removal
 from server.knowledge.domain.sources import (
-    MIRRORED_ACCESS,
+    MIRROR_ACCESS,
     SYNC_WORKER_ACTOR,
     require_live_card_writer,
 )
@@ -480,7 +482,7 @@ async def _moved_to_mirror(doc: DocumentRow) -> bool:
             continue  # the id another namespace's source holds: none of this copy's
         src = await sources_repo.latest_source(doc.org, namespace, name)
         if src is not None and src.source_id == source_id:
-            return src.access == MIRRORED_ACCESS
+            return src.access in MIRROR_ACCESS
     from server.knowledge.app.source_retirements import RECORDED  # it imports this module
 
     records = await document_removals.removed_records_of(doc.org, doc.namespace, [doc.source_uri])

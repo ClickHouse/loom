@@ -62,6 +62,7 @@ def test_the_roster_is_reads_only_and_every_op_exists() -> None:
 
 def test_the_listing_is_exactly_the_roster(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "mcp_code_tools", False)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     expected = {OPERATIONS_BY_NAME[n].mcp_tool_name for n in MCP_ASSISTANT_OPS}
     assert _listed("assistant") == expected
     assert "loom_op" not in expected and "loom_search" in expected
@@ -464,11 +465,16 @@ def test_the_assistant_primer_for_a_token_with_no_default_namespace(
     assert all(f"`{ns}`" in primer for ns in defaults["readable"])
 
 
-def test_the_catalogue_reports_the_assistant_roster() -> None:
+@pytest.mark.parametrize("enabled", [False, True])
+def test_the_catalogue_reports_the_assistant_roster(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
     from server.operations.toolsets import op_toolsets
 
+    monkeypatch.setattr(settings, "ch_analysis_enabled", enabled)
     for name in MCP_ASSISTANT_OPS:
-        assert "assistant" in op_toolsets(name), name
+        expected = enabled or name != "insights.query"
+        assert ("assistant" in op_toolsets(name)) is expected, name
     # A hidden op on the roster is listed there only.
     assert op_toolsets("memory.search") == ["assistant"]
     assert "assistant" not in op_toolsets("memory.set")
@@ -1005,12 +1011,23 @@ _HELD_ORG_CALLS: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
 
 
 def _admin_of_unheld_org(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A platform admin of org `o` on cell `eu-1`, which does not hold `o` and holds `acme`
-    (the code plane's org too)."""
+    """A platform admin's sign-in of org `o` (its member role beside the operations role,
+    with a grant on `alice`) on cell `eu-1`, which does not hold `o` and holds `acme` (the
+    code plane's org too), where a platform grant admits it to `team` and `code-repo`."""
     from server.auth import tenancy
-    from server.operations.base import Role
+    from server.core import grant_cache
+    from server.operations.base import Role, grant_rank
     from tests.unit.ch_fake import RecordingCH
     from tests.unit.principals import principal
+
+    async def _grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        if org == "acme" and subject.startswith("platform:"):
+            granted: tuple[str, ...] = ("team", "code-repo")
+        else:
+            granted = ("alice",) if org == "o" else ()
+        return grant_cache.GrantMap(dict.fromkeys(granted, grant_rank("writer")))
+
+    monkeypatch.setattr(grant_cache, "grant_map", _grant_map)
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(settings, "code_org", "acme")
@@ -1020,7 +1037,9 @@ def _admin_of_unheld_org(monkeypatch: pytest.MonkeyPatch) -> Any:
     tenancy._not_held.clear()
     tenancy._elsewhere.clear()
     RecordingCH(strict=False).install(monkeypatch)
-    return principal(Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False)
+    return principal(
+        Role.WRITER, Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False
+    )
 
 
 @pytest.fixture
@@ -1153,21 +1172,13 @@ def _recording_cell(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     return recorded
 
 
-@pytest.mark.parametrize("org_wide", [False, True])
 def test_on_a_recording_cell_a_cross_org_callers_own_org_is_recorded_with_its_default(
-    monkeypatch: pytest.MonkeyPatch, org_wide: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A platform admin, or an org-wide token whose sign-up org is `o`: its defaults read
-    # records `o`, as its first call there would, so `initialize` names its default and a
-    # call naming no org runs in it.
-    import dataclasses
-
-    from server.operations.base import Role
-
+    # A platform admin whose own org is `o`: its defaults read records `o`, as its first
+    # call there would, so `initialize` names its default and a call naming no org runs in
+    # it.
     admin = _admin_of_unheld_org(monkeypatch)
-    if org_wide:
-        monkeypatch.setattr(settings, "self_signup_org", "o")
-        admin = dataclasses.replace(admin, org="*", roles=(Role.WRITER,))
     recorded = _recording_cell(monkeypatch)
     text = asyncio.run(mcp_primer._initialize_instructions(admin, toolset="assistant"))
     assert "reads `alice`, the person's default" in text, text
@@ -1176,6 +1187,24 @@ def test_on_a_recording_cell_a_cross_org_callers_own_org_is_recorded_with_its_de
     result = _call_as(admin, "memory.search", {"query": "q"}, "assistant")
     assert result["isError"] is False, result
     assert ran == [("o", "alice")]
+
+
+def test_on_a_recording_cell_a_token_of_every_org_runs_nowhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A token of `*` claims no org's namespaces, its sign-up org's included, so a call
+    # naming no org reaches no handler.
+    import dataclasses
+
+    from server.operations.base import Role
+
+    monkeypatch.setattr(settings, "self_signup_org", "o")
+    admin = _admin_of_unheld_org(monkeypatch)
+    star = dataclasses.replace(admin, org="*", roles=(Role.WRITER,))
+    _recording_cell(monkeypatch)
+    ran = _fake_handler(monkeypatch, "memory.search")
+    result = _call_as(star, "memory.search", {"query": "q"}, "assistant")
+    assert result["isError"] is True and ran == [], result
 
 
 @pytest.mark.parametrize("answer", ["unknown", "serving"])
@@ -1409,6 +1438,7 @@ def test_the_agent_is_told_to_cite_only_what_the_citation_check_can_verify(
     assert "Copy identifiers" in instructions and "during this answer" in instructions
     assert "not evidence for this answer" in instructions
     monkeypatch.setattr(settings, "mcp_code_tools", False)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     by_name = {d["name"]: d for d in asyncio.run(mcp._tools_descriptor(toolset="assistant"))}
     query = by_name[OPERATIONS_BY_NAME["insights.query"].mcp_tool_name]["description"]
     assert "sql_digest" not in query and "fenced sql block" in query

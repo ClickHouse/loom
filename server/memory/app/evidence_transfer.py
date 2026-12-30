@@ -6,17 +6,20 @@ link layout: per chunk, or compact per session), `loom.session_summaries` or
 the namespace is refused. A chunk, a digest or a typed link follows the rows it names: one
 of a row the caller does not read is left out, and so is a chunk's link to such a row
 (`hidden_keys`, `withheld_writer_keys`) and a typed link to a session digest the export
-leaves out (`link_ends.unserved_ends`). A page reads on past the items it leaves out until
+leaves out (`link_ends.judged_ends`). A page reads on past the items it leaves out until
 it holds `limit` items or the listing ends, and its cursor names the last item it serves
-(`filled_pages.filled`), so nothing in a page tells of an item left out.
+(`filled_pages.filled`), so nothing in a page tells of an item left out. The run's record
+takes what a page serves: each chunk with its row's label columns, a digest as a row of
+the namespace, and a typed link as a row of the namespace beside the rows read at its
+ends (`judged_ends`), whose writer may have drawn its explanation from them.
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
 own writers (`write_memory_chunks`, `_insert_session_summary`).
 Each exported item names the class of its text (`okf_evidence.evidence_class`), and the
 bundle carries no fence marker. An import ignores the class an item names: it stores every
-chunk under a source that reads as imported (`okf_evidence.imported_trace`), and writes a
-digest only where it repeats its source rows exactly (`summary_sources`)."""
+chunk as `imported`, under a source that reads as imported (`okf_evidence.imported_trace`),
+and writes a digest only where it repeats its source rows exactly (`summary_sources`)."""
 
 from __future__ import annotations
 
@@ -27,18 +30,19 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import server.memory.store as memory_repo
-from server.core import label_scope
+from server.core import label_scope, per_item_scope, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, CursorInvalidError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
     EvidenceDigest,
@@ -48,9 +52,11 @@ from server.memory.api.models_evidence_transfer import (
     MemoryImportEvidenceInput,
     MemoryImportEvidenceOutput,
 )
+from server.memory.app.chunk_links import ChunkAddress
 from server.memory.app.filled_pages import filled
-from server.memory.app.link_ends import unserved_ends
+from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_receipts import note_served_rows
 from server.memory.app.sensitive_passages import embed_plain
 from server.memory.domain.okf_evidence import (
     COPIED_EVIDENCE,
@@ -68,22 +74,28 @@ log = logging.getLogger(__name__)
 
 
 def _encode_cursor(*parts: str | int) -> str:
-    """A page's cursor: a chunk's `(session_id, chunk_index)`, or a link's `(from_key,
+    """A page's cursor: a chunk's address, or a link's `(from_key,
     to_key, relation)`."""
     raw = json.dumps(list(parts)).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def _decode_cursor(cursor: str) -> tuple[str, int] | None:
+def _decode_cursor(cursor: str) -> ChunkAddress | None:
     if not cursor:
         return None
     try:
         pad = "=" * (-len(cursor) % 4)
-        sid, idx = json.loads(base64.urlsafe_b64decode(cursor + pad).decode())
-        return str(sid), int(idx)
-    except Exception as exc:  # noqa: BLE001 — a bad cursor restarts the page, not the request
-        degradations.partial("memory.export_evidence", "cursor_reset", exc)
-        return None
+        parts = json.loads(base64.urlsafe_b64decode(cursor + pad).decode())
+        if not isinstance(parts, list):
+            raise ValueError
+        sid, idx, owner, sha = parts
+        return str(sid), int(idx), str(owner), str(sha)
+    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+        # Returning page one can keep a client paging forever across different builds.
+        raise CursorInvalidError(
+            "The chunk cursor is invalid on this server. Please restart the export.",
+            field="cursor",
+        ) from exc
 
 
 def _text(v: Any) -> str:
@@ -120,6 +132,10 @@ def _decode_edge_cursor(cursor: str) -> tuple[str, str, str] | None:
         return None
 
 
+# The columns of a link that name the keys at its ends.
+_ENDS: Final = ("from_key", "to_key")
+
+
 def _edge_at(row: dict[str, Any]) -> tuple[str, str, str]:
     return str(row["from_key"]), str(row["to_key"]), str(row["relation"])
 
@@ -128,10 +144,14 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     """`kind: edges`: the namespace's live typed links, one per edge whatever its authors,
     paged by edge `(from_key, to_key, relation)`. With `own`, the links the caller's own
     author row holds live, which the answer says it lists."""
-    from server.memory.app.ops import edge_author
+    from server.auth.context import caller_in
     from server.memory.store import operator_edges as operator_edges_repo
 
-    author = edge_author() if input.own else None
+    author = caller_in(input.org) if input.own else None
+    # The label scope the ends are judged under (`judged_ends`), taken before any link is
+    # read: what it counts as left out is then the same whether or not a page holds a link.
+    await label_scope.scope(input.org, [input.namespace])
+    ends_read: dict[str, list[dict[str, Any]]] = {}
 
     async def read(after: tuple[str, str, str] | None, size: int) -> list[dict[str, Any]]:
         return await operator_edges_repo.list_live(
@@ -141,11 +161,14 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     async def serve(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # A link follows the items at its ends: one that names a row the caller does not
         # read, or a session digest the export leaves out, is left out.
-        ends = {str(r[end]) for r in rows for end in ("from_key", "to_key")}
-        hidden = await unserved_ends(input.org, input.namespace, ends)
-        return [
-            r for r in rows if str(r["from_key"]) not in hidden and str(r["to_key"]) not in hidden
-        ]
+        ends = await judged_ends(
+            input.org,
+            input.namespace,
+            {str(r[end]) for r in rows for end in _ENDS},
+            scope=WHOLE_NAMESPACE,
+        )
+        ends_read.update(ends.read)
+        return [r for r in rows if not any(str(r[end]) in ends.unserved for end in _ENDS)]
 
     rows, last = await filled(
         read,
@@ -155,6 +178,12 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
         input.limit,
         op="memory.export_evidence",
     )
+    # The run's record takes a served link as a row of the namespace, beside the rows read
+    # at its ends, from which its writer may have drawn its explanation.
+    if rows:
+        request_work.note_served(input.namespace)
+    served_ends = {str(r[end]) for r in rows for end in _ENDS}
+    note_served_rows(row for end in served_ends for row in ends_read.get(end, ()))
     edges = [
         EvidenceEdge(
             from_key=str(r["from_key"]),
@@ -179,6 +208,13 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
 async def handle_memory_export_evidence(
     input: MemoryExportEvidenceInput,
 ) -> MemoryExportEvidenceOutput:
+    """The memory.export_evidence op: `_export_evidence`, whose answer counts the per-item
+    rows its label scopes leave out (`per_item_scope.counting_rows`)."""
+    with per_item_scope.counting_rows():
+        return await _export_evidence(input)
+
+
+async def _export_evidence(input: MemoryExportEvidenceInput) -> MemoryExportEvidenceOutput:
     if request_narrowed():
         # The transports refuse it first (`read_scope.honours_read_scope`): none of its reads
         # keeps its answer inside a scope bound below the namespace.
@@ -189,19 +225,18 @@ async def handle_memory_export_evidence(
     if input.kind == "edges":
         return await _export_edges(input)
     params: dict[str, Any] = {"org": input.org}
-    # The chunks an export serves take the request's label condition (after FINAL); the
-    # digests, which hold no label column, the namespace's names alone, and they follow the
-    # rows they repeat (`verified_summary_page`).
-    names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
     where = ["org = {org:String}", "tombstoned_at IS NULL"]
     if named(input.session_id):
         where.append("session_id = {sid:String}")
         params["sid"] = input.session_id
     if input.kind == "chunks":
-        return await _export_chunks(input, [names, *where], params)
+        return await _export_chunks(input, [await _chunk_names(input, params), *where], params)
 
     from server.memory.store.summary_pages import verified_summary_page
 
+    # The digests hold no label column: they take the namespace's names alone, and follow
+    # the rows they repeat (`verified_summary_page`).
+    key = label_scope.key_sql(await label_scope.scope(input.org, [input.namespace]), params)
     rows = await verified_summary_page(
         get_client(),
         org=input.org,
@@ -225,38 +260,68 @@ async def handle_memory_export_evidence(
         for r in rows[: input.limit]
     ]
     kept = await _exported(input, digests)
+    if kept:
+        # A digest stands on rows of the namespace alone and holds no label column.
+        request_work.note_served(input.namespace)
     return MemoryExportEvidenceOutput(
         digests=kept, has_more=len(rows) > input.limit, held_high=len(digests) - len(kept)
     )
 
 
-def _chunk_at(row: dict[str, Any]) -> tuple[str, int]:
-    return str(row["session_id"]), int(row["chunk_index"])
+def _chunk_at(row: dict[str, Any]) -> ChunkAddress:
+    return (
+        str(row["session_id"]),
+        int(row["chunk_index"]),
+        str(row["import_user_id"]),
+        _text(row.get("content_sha256")),
+    )
+
+
+def _link_at(row: dict[str, Any]) -> ChunkAddress:
+    # Captures and older links identify a position, even across edits.
+    session, index, owner, sha = _chunk_at(row)
+    return session, index, owner, sha if owner else ""
+
+
+async def _chunk_names(input: MemoryExportEvidenceInput, params: dict[str, Any]) -> str:
+    """The label condition of an export's chunk page under the rows the request serves,
+    taken before any page is read, so the count of what they leave out does not depend on
+    whether a page holds a chunk. It is rendered for the chunk table, whose own-row term
+    finds a chunk's writer on the memory row it is cut from (`label_scope.OWN_ACTOR_KEYS`):
+    under `own`, of a set that carries items, it reads only the chunks of the caller's own
+    live rows, so no other writer's chunk of one is read to be left out."""
+    label = await label_scope.scope(input.org, [input.namespace])
+    return label_scope.namespaces_sql(label, params, table="loom.memory_chunks")
 
 
 async def _export_chunks(
     input: MemoryExportEvidenceInput, where: list[str], params: dict[str, Any]
 ) -> MemoryExportEvidenceOutput:
-    """`kind: chunks`: the live chunks `where` admits, paged by `(session_id, chunk_index)`,
+    """`kind: chunks`: the live chunks `where` admits, paged by session, index, importer and hash,
     each with its links to the keys the caller reads a row of."""
     from server.memory.app.chunk_links import chunk_memory_keys
 
     ch = get_client()
-    links: dict[tuple[str, int], list[str]] = {}
+    links: dict[ChunkAddress, list[str]] = {}
     hidden: set[str] = set()
 
-    async def read_chunks(after: tuple[str, int] | None, size: int) -> list[dict[str, Any]]:
+    async def read_chunks(after: ChunkAddress | None, size: int) -> list[dict[str, Any]]:
         clauses, bound = list(where), {**params, "lim": size}
         if after is not None:
-            clauses.append("(session_id, chunk_index) > ({c_sid:String}, {c_idx:UInt32})")
-            bound["c_sid"], bound["c_idx"] = after
+            clauses.append(
+                "(session_id, chunk_index, import_user_id, toString(content_sha256)) > "
+                "({c_sid:String}, {c_idx:UInt32}, {c_owner:String}, {c_sha:String})"
+            )
+            bound.update(c_sid=after[0], c_idx=after[1], c_owner=after[2], c_sha=after[3])
         return await ch.query_all(
             f"""
-            SELECT session_id, chunk_index, content_sha256, content, agent, user_id,
-                   parent_memory_key, line_start, line_end, created_at, source_url, embedding_dim
+            SELECT session_id, chunk_index, import_user_id, content_sha256, content, agent, user_id,
+                   parent_memory_key, line_start, line_end, created_at, source_url, embedding_dim,
+                   namespace, label_set_id, reach_removed
             FROM loom.memory_chunks FINAL
             WHERE {" AND ".join(clauses)}
-            ORDER BY session_id ASC, chunk_index ASC
+            ORDER BY session_id ASC, chunk_index ASC, import_user_id ASC,
+                     toString(content_sha256) ASC
             LIMIT {{lim:UInt32}}
             """,
             params=bound,
@@ -267,7 +332,7 @@ async def _export_chunks(
         # out when the caller reads no row of that key or does not read one of its writer's
         # rows of it, and its link to a key the caller reads no row of is dropped.
         found = await chunk_memory_keys(
-            ch, org=input.org, namespace=input.namespace, chunks=[_chunk_at(r) for r in rows]
+            ch, org=input.org, namespace=input.namespace, chunks=[_link_at(r) for r in rows]
         )
         links.update(found)
         parents = [_parent(r) for r in rows]
@@ -306,7 +371,7 @@ async def _export_chunks(
             agent=str(r.get("agent") or ""),
             user_id=str(r.get("user_id") or "-"),
             parent_memory_key=str(r.get("parent_memory_key") or ""),
-            memory_keys=links.get(_chunk_at(r), []),
+            memory_keys=links.get(_link_at(r), []),
             line_start=int(r.get("line_start") or 0),
             line_end=int(r.get("line_end") or 0),
             created_at=_iso(r.get("created_at")),
@@ -319,6 +384,9 @@ async def _export_chunks(
     kept = await _exported(
         input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in shown], hidden
     )
+    # The run's record takes each chunk served with the label columns of its own row.
+    served = {id(c) for c in kept}
+    note_served_rows(r for r, c in zip(shown, chunks, strict=True) if id(c) in served)
     return MemoryExportEvidenceOutput(
         chunks=kept,
         has_more=last is not None,
@@ -470,12 +538,16 @@ async def _without_forgotten[T](
 def _chunk_row(
     input: MemoryImportEvidenceInput, c: EvidenceChunk, user: str | None, model: str, now: datetime
 ) -> dict[str, Any]:
-    """The `loom.memory_chunks` row of an imported chunk, before its vector."""
+    """The `loom.memory_chunks` row of an imported chunk, before its vector. It stores the
+    class of copied evidence, so memory.ask judges it by its parent's read alone
+    (`probation.chunk_held_by_row`)."""
+    owner = user or c.user_id or "-"
     return {
         "org": input.org,
         "namespace": input.namespace,
         "agent": input.agent,
-        "user_id": user or c.user_id or "-",
+        "user_id": owner,
+        "import_user_id": named(owner) or "",
         "session_id": c.session_id,
         "chunk_index": int(c.chunk_index),
         "content_sha256": hashlib.sha256(c.content.encode("utf-8")).hexdigest(),
@@ -487,6 +559,7 @@ def _chunk_row(
         "line_start": int(c.line_start or 0),
         "line_end": int(c.line_end or 0),
         "source_url": imported_trace(c.source_url or input.source_trace),
+        "source_class": COPIED_EVIDENCE,
         "created_at": now,
         "tombstoned_at": None,
     }
@@ -498,9 +571,19 @@ async def _read_hold(chunks: list[EvidenceChunk]) -> list[bool]:
     (`joined_overlaps_high`)."""
     if not chunks:
         return []
-    return await asyncio.to_thread(
-        joined_overlaps_high, [(c.session_id, c.chunk_index, c.content) for c in chunks]
-    )
+
+    def scan() -> list[bool]:
+        # Keep the session check when a pin joins several file users. Also check
+        # each user's stream, where a different user's edit cannot break a join.
+        held = joined_overlaps_high([(c.session_id, c.chunk_index, c.content) for c in chunks])
+        if len({c.user_id for c in chunks}) < 2:
+            return held
+        separate = joined_overlaps_high(
+            [((c.user_id, c.session_id), c.chunk_index, c.content) for c in chunks]
+        )
+        return [a or b for a, b in zip(held, separate, strict=True)]
+
+    return await asyncio.to_thread(scan)
 
 
 async def _held_by_either(
@@ -579,7 +662,7 @@ async def _write_chunks(
             input.namespace,
         )
     written: list[dict[str, Any]] = []
-    link_specs: list[tuple[str, int, str, int, int, list[str]]] = []
+    link_specs: list[tuple[dict[str, Any], list[str]]] = []
     for (c, row, _), e in zip(kept, embedded, strict=True):
         if not e.written:
             out.skipped += 1
@@ -590,22 +673,11 @@ async def _write_chunks(
             out.embedding_dim = len(e.vector)
         row.update(embedding=e.vector, embedding_dim=len(e.vector))
         written.append(row)
-        link_specs.append(
-            (
-                c.session_id,
-                int(c.chunk_index),
-                row["content_sha256"],
-                int(c.line_start or 0),
-                int(c.line_end or 0),
-                [k for k in c.memory_keys if k],
-            )
-        )
+        link_specs.append((row, c.memory_keys))
     if written:
         await refusals.insert_content_rows(ch, "loom.memory_chunks", written)
         out.chunks_written = len(written)
-    link_rows = import_link_rows(
-        org=input.org, namespace=input.namespace, agent=input.agent, chunks=link_specs, now=now
-    )
+    link_rows = import_link_rows(link_specs)
     if link_rows:
         await ch.insert(
             SOURCES_TABLE,

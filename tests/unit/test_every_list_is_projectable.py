@@ -92,9 +92,10 @@ UNPROJECTED: dict[str, str] = {
         " key of any length"
     ),
     "ContentScreenTermsListInput": (
-        "an org admin's list kept off MCP, five short fields per term (an id, the term of at"
-        " most 256 characters, its action, its author and a time), which the Guardrails page"
-        " and `loom guardrails screen-terms list` read whole"
+        "an org admin's list kept off MCP of at most 100000 terms a page, 1000 unless the call"
+        " asks for more, five short fields per term (an id, the term of at most 256"
+        " characters, its action, its author and a time), which the Guardrails page and"
+        " `loom guardrails screen-terms list` read whole"
     ),
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "CredentialsListInput": (
@@ -158,6 +159,7 @@ UNPROJECTED: dict[str, str] = {
 # too, over tasks it serves as plain objects.
 PROJECTED: dict[str, type[BaseModel]] = {
     "AuditListInput": models_audit.AuditListRow,
+    "AuditMirrorPurgesInput": models_audit.AuditListRow,
     "RunListInput": run.RunRow,
     "ConversationThreadsInput": conversations.ConversationThreadSummary,
     "ConversationListSavedMessagesInput": conversations._SavedMessageHit,

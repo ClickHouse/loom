@@ -5,7 +5,7 @@ from an argument template, and says how a result is read. Version 2 adds HTTP ca
 follow-up calls, listing levels, pagination styles, JSON paths, dates and authors, error
 states, a link pattern, live operations, pacing, the `conformance` block, a field
 profile (`fields`), the upstream API version the mapping was reviewed against
-(`api_version`) and an issue thread's paths (`fetch.thread`): the keys `V2_DEFAULTS`
+(`api_version`) and an issue or email thread's paths (`fetch.thread`): the keys `V2_DEFAULTS`
 names. A version 1 mapping is a version 2 mapping without them. `load` checks the
 complexity budget (`mapping_budget`) before the model, and admits nothing the format
 does not name.
@@ -33,6 +33,7 @@ from pydantic import (
 from . import jsonpath, link_pattern, mapping_budget
 from ._syntax import canonical, https_origin
 from .conformance.spec import Conformance
+from .email_thread import Shape as MailShape
 from .field_profile import ELEMENT, FieldsSpec, Step
 from .issue_thread import DEFAULT_EVENT_FIELDS, EVENT_FIELDS_MAX, EventField, Shape
 from .sync_types import ToolDefinition
@@ -71,13 +72,18 @@ _LinkPattern = Annotated[
 ]
 # A version 2 path: `$` and its segments (`jsonpath`).
 _JsonPath = Annotated[str, StringConstraints(min_length=1, max_length=256), AfterValidator(_parsed)]
+# A mailbox's address.
+_Address = Annotated[
+    str, StringConstraints(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
+]
 # A path into a result: a list of object keys, or a JSON path.
 PathSpec = _Path | _JsonPath
 # The list of items in a result: empty, or `$`, when the result is itself the list.
 _ItemsPath = Annotated[tuple[_Name, ...], Field(max_length=8)] | _JsonPath
-_CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+# The credential headers, lowercased, which the worker alone sets.
+CREDENTIAL_HEADERS: Final = frozenset({"authorization", "proxy-authorization", "cookie"})
 # An HTTP header's name.
-_Header = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,64}$")]
+HeaderName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,64}$")]
 
 
 class _Model(BaseModel):
@@ -146,7 +152,7 @@ class HttpCall(_Model):
 
     @model_validator(mode="after")
     def _coherent(self) -> HttpCall:
-        if any(name.lower() in _CREDENTIAL_HEADERS for name in self.headers):
+        if any(name.lower() in CREDENTIAL_HEADERS for name in self.headers):
             raise ValueError("a call names no credential header: the worker adds it")
         if self.body is not None and self.method != "POST":
             raise ValueError("only a POST carries a body")
@@ -360,8 +366,8 @@ class ApiVersion(_Model):
     # The alphabet a qualification report writes an API version in, so the version
     # a report names is the mapping's own.
     value: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,64}$")]
-    request_header: _Header | None = None
-    header: _Header | None = None
+    request_header: HeaderName | None = None
+    header: HeaderName | None = None
     path: _JsonPath | None = None
     binding: Literal["list", "fetch"] | None = None
     server_info: bool = False
@@ -373,7 +379,7 @@ class ApiVersion(_Model):
         if (self.header is not None) + (self.path is not None) + self.server_info != 1:
             raise ValueError("api_version: one of header, path and server_info reports it")
         named = self.request_header
-        if named is not None and named.lower() in _CREDENTIAL_HEADERS:
+        if named is not None and named.lower() in CREDENTIAL_HEADERS:
             raise ValueError("api_version: a request header names no credential")
         if self.server_info and named is not None:
             raise ValueError("api_version: a protocol server's session sends no version header")
@@ -563,6 +569,76 @@ class Thread(_Model):
     event_fields: tuple[EventField, ...] = Field(DEFAULT_EVENT_FIELDS, max_length=EVENT_FIELDS_MAX)
 
 
+class MailPerson(_Model):
+    """A sender's or a recipient's paths: a display name and an address, each read where
+    its owner is read."""
+
+    name_path: _JsonPath | None = None
+    email_path: _JsonPath | None = None
+
+
+class MailRecipients(MailPerson):
+    """A message's visible recipients of one header: the list `items_path` reaches
+    through its `[*]` from the message, and each one's name and address read from it."""
+
+    items_path: _JsonPath
+
+
+class MailAttachments(_Model):
+    """A message's attachments: the list `items_path` reaches from the message, and
+    each one's name and size in bytes (a whole number) read from it. No content is."""
+
+    items_path: _JsonPath
+    name_path: _JsonPath | None = None
+    bytes_path: _JsonPath | None = None
+
+
+class MailMessages(_Model):
+    """An email thread's messages: the list `items_path` reaches through its `[*]` in
+    the fetched record, a follow-up's result included (`$.follow_ups.<name>`), and the
+    paths each message is read through, from the message. `references_path` reads a
+    list of message ids, and `headers_path` an object of header names to values, of
+    which the server keeps only those that mark automated mail."""
+
+    items_path: _JsonPath
+    message_id_path: _JsonPath
+    in_reply_to_path: _JsonPath | None = None
+    references_path: _JsonPath | None = None
+    subject_path: _JsonPath | None = None
+    sender: MailPerson = Field(default_factory=MailPerson)
+    to: MailRecipients | None = None
+    cc: MailRecipients | None = None
+    sent_path: _JsonPath
+    url_path: _JsonPath | None = None
+    body_path: _JsonPath | None = None
+    headers_path: _JsonPath | None = None
+    content_type_path: _JsonPath | None = None
+    encrypted_path: _JsonPath | None = None
+    attachments: MailAttachments | None = None
+
+
+class EmailThread(_Model):
+    """A fetch's `thread` block for an email thread (`shape: email_thread`), sent as one
+    record the server composes (`email_thread`): the mailbox it is read from, named
+    (`mailbox`) or read from the record (`mailbox_path`), the upstream's conversation id
+    and the messages. Only `references_path` and a list's `items_path` read through
+    `[*]`."""
+
+    shape: MailShape
+    mailbox: _Address | None = None
+    mailbox_path: _JsonPath | None = None
+    conversation_id_path: _JsonPath | None = None
+    messages: MailMessages
+
+    @model_validator(mode="after")
+    def _named(self) -> EmailThread:
+        if (self.mailbox is None) == (self.mailbox_path is None):
+            raise ValueError("an email thread names its mailbox or its mailbox path, not both")
+        if self.mailbox is not None and self.mailbox != self.mailbox.lower():
+            raise ValueError("an email thread's mailbox is written lower-cased")
+        return self
+
+
 class Fetch(_Bound):
     result: Literal["structured", "json_text", "text"]
     id_path: PathSpec | None = None
@@ -591,13 +667,14 @@ class Fetch(_Bound):
     media_type: MediaType = "text/plain"
     follow_ups: tuple[FollowUp, ...] = Field((), max_length=mapping_budget.MAX_FOLLOW_UPS)
     tombstone: Tombstone | None = None
-    # The document is an issue thread, read through its paths and sent as one record.
-    thread: Thread | None = None
+    # The document is an issue or an email thread, by its `shape`, read through its
+    # paths and sent as one record.
+    thread: Annotated[Thread | EmailThread, Field(discriminator="shape")] | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Fetch:
         if self.thread is not None and self.text_path is not None:
-            raise ValueError("a fetch of an issue thread reads its body through its thread block")
+            raise ValueError("a fetch of a thread reads its text through its thread block")
         if self._call_placeholders() - {"scope"} != {"document_id"}:
             raise ValueError("a fetch names its document, and may name the scope")
         paths = (
@@ -724,9 +801,6 @@ class Removed(_Model):
 
 MailboxType = Literal["shared", "group", "list", "resource", "user"]
 CredentialScope = Literal["mailboxes", "wider", "unscoped"]
-_Address = Annotated[
-    str, StringConstraints(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
-]
 
 
 class Mailboxes(_Model):
@@ -737,7 +811,12 @@ class Mailboxes(_Model):
     names, or whose path the mapping leaves out, reads as unreported: the server then reads
     the mailbox only with a person admin's attestation (type) or acknowledgement (scope).
     Without `converted_path`, or at a value `converted_from_user` does not name, the
-    mailbox reads as not converted."""
+    mailbox reads as not converted. `members_path` names where the same result lists the
+    mailbox's delegates (a shared mailbox) or members (a group or a list), and
+    `member_address_path` where each entry holds its address, the entry itself when left
+    out: each thread of a mirrored source is read by that list, and a listing with an
+    entry that is no address, or no `members_path`, is incomplete, so none of the
+    mailbox's threads is written."""
 
     addresses: tuple[_Address, ...] = Field(..., min_length=1, max_length=500)
     call: ToolCall
@@ -749,6 +828,8 @@ class Mailboxes(_Model):
     converted_from_user: tuple[_Word, ...] = Field((), max_length=16)
     scope_path: PathSpec | None = None
     scopes: dict[_Word, CredentialScope] = Field(default_factory=dict, max_length=16)
+    members_path: PathSpec | None = None
+    member_address_path: PathSpec | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Mailboxes:
@@ -764,6 +845,8 @@ class Mailboxes(_Model):
                 raise ValueError(f"mailboxes: {path} goes with its table of values")
         if (self.converted_path is None) != (not self.converted_from_user):
             raise ValueError("mailboxes: converted_path goes with converted_from_user")
+        if self.member_address_path is not None and self.members_path is None:
+            raise ValueError("mailboxes: member_address_path goes with members_path")
         return self
 
 
@@ -813,7 +896,7 @@ class Mapping(_Model):
         if self.fetch.thread is not None:
             if self.fields is not None:
                 # The record is the server's to compose, read whole through its paths.
-                raise ValueError("fields: a fetch of an issue thread reads no field profile")
+                raise ValueError("fields: a fetch of a thread reads no field profile")
         elif self.fields is None:
             if self.fetch.result != "text" and self.fetch.text_path is None:
                 raise ValueError("a JSON result without a field profile names its text path")

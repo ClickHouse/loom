@@ -18,9 +18,10 @@ const EVENTS = Array.from({ length: 6 }, (_, i) => ({
 
 /** `audit.list` answered as the server answers it: the rows of the actors and the event
  *  type asked for. `behind` is a server that does not know `actor`: it serves every actor
- *  and names the input in `ignored_args`. The bodies taken, in order. */
-async function auditApi(page: Page, behind = false): Promise<Body[]> {
-  await installApi(page);
+ *  and names the input in `ignored_args`. `platformAdmin` signs in as the deployment's
+ *  platform admin too. The bodies taken, in order. */
+async function auditApi(page: Page, { behind = false, platformAdmin = false } = {}): Promise<Body[]> {
+  await installApi(page, { platformAdmin });
   const bodies: Body[] = [];
   // Registered after installApi, so this answers first.
   await page.route("**/v1/audit.list", (r) => {
@@ -43,6 +44,37 @@ async function sideways(page: Page): Promise<number> {
     const main = document.getElementById("main");
     const doc = document.documentElement.scrollWidth - window.innerWidth;
     return Math.max(doc, main ? main.scrollWidth - main.clientWidth : 0);
+  });
+}
+
+for (const width of [320, 390, 1400]) {
+  test(`Exposure keeps its count clear of the time buttons at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/memory.exposure_summary", (r) => {
+      const hours = r.request().postDataJSON().since_hours;
+      const rows = Array.from({ length: hours === 720 ? 4 : 3 }, (_, i) => ({
+        actor: "reader@example.com",
+        agent: `agent-${i}`,
+        calls: 1,
+        distinct_keys: 1,
+        fraction: 0.001,
+        first_hour: "2026-09-19 03:00:00",
+        last_hour: "2026-09-19 03:00:00",
+      }));
+      return r.fulfill({ json: { namespace_rows: 1000, rows } });
+    });
+    await page.goto("/admin/activity?tab=exposure");
+    const count = page.getByText("3 rows · 1,000 memories in this namespace", { exact: true });
+    await expect(count).toBeVisible();
+    const last = page.getByRole("button", { name: "30 days", exact: true });
+    const button = await last.boundingBox();
+    const label = await count.boundingBox();
+    expect(button && label && (button.y + button.height <= label.y || button.x + button.width <= label.x)).toBe(true);
+    await last.click();
+    await expect(page.getByText("4 rows · 1,000 memories in this namespace", { exact: true })).toBeVisible();
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
   });
 }
 
@@ -99,7 +131,8 @@ test("the address keeps the period, the actor and the event across a reload", as
 });
 
 test("the log says when events may not have been written", async ({ page }) => {
-  await auditApi(page);
+  // The problems banner is drawn for whoever runs the deployment.
+  await auditApi(page, { platformAdmin: true });
   await page.route("**/v1/health", (r) =>
     r.fulfill({
       json: {
@@ -138,7 +171,7 @@ test("the log says when events may not have been written", async ({ page }) => {
 });
 
 test("a server a release behind is named", async ({ page }) => {
-  const bodies = await auditApi(page, true);
+  const bodies = await auditApi(page, { behind: true });
   await page.goto("/admin/activity?actor=alert-bot");
   await expect(page.getByRole("status").filter({ hasText: "This server is a release behind" })).toHaveText(
     "This server is a release behind and ignored the actor filter. The list shows every actor.",

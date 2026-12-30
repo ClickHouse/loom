@@ -106,6 +106,15 @@ def test_code_callers_reports_the_truncation_cause(monkeypatch) -> None:
         async def symbols_by_ids(self, *a, **k):
             return [seed]
 
+        async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return set()
+
+        async def scip_stale_sample(self, org: str, ns: str) -> set[str]:
+            return set()
+
+        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+            return {}
+
         async def all_state(self, *a, **k):
             return {}
 
@@ -117,22 +126,15 @@ def test_code_callers_reports_the_truncation_cause(monkeypatch) -> None:
     async def zero(*_a, **_k):
         return (0, 0)
 
-    async def covered(*_a, **_k):
-        return {"src/a.cpp"}
-
-    async def fresh(*_a, **_k):
-        return set()
-
     from server.code.api.models_symbol import CodeCallersInput
 
     async def go():
         with (
             patch.object(h, "CodeRepo", return_value=repo),
             patch.object(h, "_dispatch_seeds", new=no_dispatch),
+            patch.object(h, "_dispatch_missing", return_value=False),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
             patch.object(h, "_declined_safe", new=zero),
-            patch.object(h, "_scip_coverage", new=covered),
-            patch.object(h, "_scip_stale", new=fresh),
         ):
             return await h.handle_code_callers(
                 CodeCallersInput(name="ns::s", include_ambiguous=False, max_nodes=2)
@@ -140,4 +142,4 @@ def test_code_callers_reports_the_truncation_cause(monkeypatch) -> None:
 
     out = asyncio.run(go())
     assert out.truncated is True
-    assert out.epistemic == "lower_bound" and "truncated" in out.causes
+    assert out.epistemic == "lower_bound" and out.causes == ["truncated"]

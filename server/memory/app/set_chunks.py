@@ -1,4 +1,4 @@
-"""Verbatim chunks for a long `memory.set` value.
+"""Verbatim chunks for a long `memory.set` value, and a long `memory.import` item.
 
 `memory.set` embeds the first `EXCERPT_LIMIT` characters of a value's JSON, so the rest of
 a long value (an investigation note, an evidence dump, a report stored as one memory) would
@@ -13,8 +13,8 @@ content_sha256)`; a key's chunks share the deterministic session id
 unchanged chunks collapse under ReplacingMergeTree, chunks that no longer
 exist are tombstoned (a replacing row with `tombstoned_at` set), new ones are
 inserted. A re-set too short to chunk, or filed `duplicate`, writes none and
-leaves the earlier chunks; search under private scope serves a chunk only for a
-row whose current value cuts it, and shared scope folds a chunk by its key.
+leaves the earlier chunks. Search serves a chunk only when the current value
+contains it. A shared search checks the promoted copy under that key.
 `memory.delete` tombstones the key's whole set.
 
 Imports only the chunker and leaf services; `server.memory.app.handlers` imports
@@ -36,7 +36,11 @@ from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
 from server.memory.app.chunk_projection import chunk_text_with_ranges, chunk_text_with_truncation
 from server.memory.app.sensitive_passages import embed_chunks_of
-from server.memory.domain.set_chunk_session import SESSION_PREFIX, set_chunk_session_id
+from server.memory.domain.set_chunk_session import (
+    SESSION_PREFIX,
+    SetChunks,
+    set_chunk_session_id,
+)
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +53,7 @@ _MAX_CHUNKS_FALLBACK = 48
 _CHUNK_COLUMNS = (
     "agent",
     "user_id",
+    "import_user_id",
     "session_id",
     "run_id",
     "chunk_index",
@@ -64,6 +69,8 @@ _CHUNK_COLUMNS = (
     "caption",
     "source_url",
     "source_local_path",
+    # The class the row's write stored (`write_set_chunks`).
+    "source_class",
     # The memory row's label set and removals (`label_scope.DEPENDENT_COLUMNS`).
     *label_scope.DEPENDENT_COLUMNS,
 )
@@ -211,6 +218,8 @@ def _chunk_state_row(
             "line_end": int(r.get("line_end") or 0),
             "run_id": str(r.get("run_id") or "-"),
             "user_id": str(r.get("user_id") or "-"),
+            "import_user_id": str(r.get("import_user_id") or ""),
+            "source_class": str(r.get("source_class") or ""),
             "created_at": r.get("created_at") or stamp,
             "tombstoned_at": None if live else stamp,
             **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
@@ -325,7 +334,7 @@ def set_chunk_identities(
 def passage_identities(value: Any, memory_type: str) -> frozenset[tuple[int, str]]:
     """The identities of every chunk row `value`'s passages can hold, whether or not the
     excerpt rule chunks it now: a delete of the value retires the chunks a build with
-    another rule wrote for it, which shared-scope search would otherwise still serve."""
+    another rule wrote for it, even if that rule no longer applies."""
     from server.memory.domain.memory_types import is_searchable_type
 
     if not is_searchable_type(memory_type):
@@ -395,6 +404,22 @@ def cuts_into_chunks(value: Any, memory_type: str, memory_key: str) -> bool:
     return bool(_chunked_text(value, memory_type, memory_key, None))
 
 
+def planned(row: Mapping[str, Any], value: Any) -> SetChunks:
+    """What `write_set_chunks` does with `value`, the value of the memory row `row` a write
+    stores or would store: cut into chunks unless the row is not embedded (`high`, or a
+    type search leaves out), stores a duplicate (its canonical answers for it) or the
+    excerpt holds the value whole; clipped when the chunk cap leaves out its tail."""
+    from server.memory.domain.memory_types import is_embedded
+
+    memory_type = str(row.get("memory_type") or "")
+    if row.get("status") == "duplicate" or not is_embedded(
+        memory_type, str(row.get("sensitivity") or "")
+    ):
+        return SetChunks()
+    chunks, truncated = plan_set_chunks(value, memory_type, str(row.get("memory_key") or ""))
+    return SetChunks(chunked=bool(chunks), clipped=truncated > 0)
+
+
 def plan_set_chunks(
     value: Any,
     memory_type: str,
@@ -453,9 +478,9 @@ async def write_set_chunks(
 ) -> int:
     """Write the verbatim chunks of a long memory.set value; the number of
     chunk rows written (0 when the value is short, the type is not
-    searchable, or the setting is off). Each chunk carries the label set and
-    removals of `head`, the memory row the write committed (the defaults for a row
-    without them).
+    searchable, or the setting is off). Each chunk carries the label set,
+    removals and source class of `head`, the memory row the write committed (the
+    defaults for a row without them).
 
     Called AFTER the fact row and its embedding are committed (on ClickHouse, inserted;
     under Postgres a write answering at its commit may not be published yet): the chunks
@@ -530,6 +555,7 @@ async def write_set_chunks(
                 "line_start": int(line_start),
                 "line_end": int(line_end),
                 "source_url": session_id,
+                "source_class": str(head.get("source_class") or ""),
                 "created_at": now,
                 "tombstoned_at": None,
                 **label,

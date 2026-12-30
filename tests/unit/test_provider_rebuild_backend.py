@@ -15,6 +15,7 @@ from server.insights.app import provider_rebuild_runner as runner
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import chunks as chunks_repo
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 
 
@@ -76,6 +77,10 @@ def setup(monkeypatch):
     )
     effects["recount"] = AsyncMock(return_value={})
     monkeypatch.setattr(storage.vector_copy_state, "recount", effects["recount"])
+    effects["unmark"] = AsyncMock()
+    monkeypatch.setattr(storage.shadow_copy, "unmark", effects["unmark"])
+    effects["carry_retirements"] = AsyncMock()
+    monkeypatch.setattr(chunks_repo, "carry_retirements", effects["carry_retirements"])
     writes = []
     monkeypatch.setattr(
         runner, "write_configuration", AsyncMock(side_effect=lambda row: writes.append(row))
@@ -100,6 +105,7 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     async def publish(names, original, prepared, **kwargs):
         # every copy is whole on both sides of the swap: no row is cleared before it
         assert effects["clear_slots"].await_args_list == []
+        assert effects["unmark"].await_args_list == []
         checkpoint = json.loads(writes[-1]["progress"])
         assert checkpoint["phase"] == "publish"
         saved = RebuildManifest.from_dict(checkpoint["manifest"])
@@ -149,6 +155,8 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
         ((DOCUMENT_INDEX, ("generation", "copy/documents", "maintenance", "recentre")), actor),
         ((MEMORY_INDEX, ("generation", "generation/memory/chunks")), actor),
     ]
+    # the copy holds no derived shadow's rows, which are scanned until filled again
+    effects["unmark"].assert_awaited_once_with(**actor)
     # and every memory scope that takes `ivf` builds its copies again from the empty ones
     assert [
         (c.args, c.kwargs) for c in effects["request_reset_every_clustered"].await_args_list
@@ -197,6 +205,7 @@ async def test_unacknowledged_barrier_prevents_snapshot_effects(setup):
     current.update(state="rebuilding", progress=json.dumps({"phase": "snapshot"}))
     barrier.return_value = False
     assert await runner.run_rebuild_step(current, backend) == current
+    effects["carry_retirements"].assert_not_awaited()
     effects["snapshot_rebuild_manifest"].assert_not_awaited()
     assert writes == []
 
@@ -218,6 +227,7 @@ async def test_backend_cannot_operate_on_another_job(setup):
     with pytest.raises(ValueError, match="does not own"):
         await backend.cleanup(uuid4(), manifest)
     barrier.assert_not_awaited()
+    effects["carry_retirements"].assert_not_awaited()
     effects["snapshot_rebuild_manifest"].assert_not_awaited()
     effects["cleanup_rebuild_copies"].assert_not_awaited()
 
@@ -496,8 +506,8 @@ async def test_publish_goes_ahead_when_the_live_views_match_the_frozen_plan(setu
 @pytest.mark.parametrize("drift", ["ddl", "identity", "added", "removed", "unsupported"])
 async def test_views_changed_since_the_plan_stop_publish_before_any_rename(setup, drift):
     """A migration run while the change sat failed: rebinding the frozen plan would undo
-    it or strand the change after every table was renamed. Nothing is renamed, so the
-    change can still be discarded."""
+    it or strand the change after every table was renamed. Nothing is renamed and no
+    retirement is carried, so the change can still be discarded."""
     backend, manifest, effects, *_ = setup
     frozen = _view()
     backend.views = (frozen,)
@@ -514,6 +524,7 @@ async def test_views_changed_since_the_plan_stop_publish_before_any_rename(setup
     message = "explicit-TO" if drift == "unsupported" else "views changed since"
     with pytest.raises(ValueError, match=message):
         await backend.publish(manifest.job_id, _prepared(manifest))
+    effects["carry_retirements"].assert_not_awaited()
     effects["publish_prepared_table"].assert_not_awaited()
     effects["reset_derived_index"].assert_not_awaited()
 
@@ -550,4 +561,43 @@ async def test_a_table_altered_after_verification_stops_publish_before_any_renam
     with pytest.raises(ValueError, match="Live schema changed"):
         await backend.publish(manifest.job_id, _prepared(manifest))
     effects["capture_rebuild_views"].assert_not_awaited()
+    effects["carry_retirements"].assert_not_awaited()
     effects["publish_prepared_table"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_snapshot_carries_the_retirements_to_the_target_label(setup):
+    """No version is retired between a rebuild's snapshot and its publication, and a
+    process of a build whose publication carries no retirement may run the steps after
+    the snapshot. Fails when the snapshot carries none, or carries them to another label
+    or on another client."""
+    backend, manifest, effects, *_ = setup
+    assert await backend.snapshot(manifest.job_id) == manifest
+    effects["carry_retirements"].assert_awaited_once_with("new", ch=None)
+
+
+@pytest.mark.asyncio
+async def test_publish_carries_the_retirements_to_the_target_label_before_the_first_rename(setup):
+    """A reader matches a retirement by the label of the chunk rows it reads, and the
+    renames put every chunk row under the target's label. Fails when publish carries no
+    retirement, carries them to another label or on another client, carries them before
+    the live check passed, or after a rename, which would leave a retired version live
+    until the statement landed."""
+    backend, manifest, effects, *_ = setup
+    order: list[str] = []
+    effects["capture_rebuild_views"].side_effect = lambda **kwargs: order.append("checked") or ()
+    effects["carry_retirements"].side_effect = lambda *args, **kwargs: order.append("carried")
+    effects["publish_prepared_table"].side_effect = lambda *args, **kwargs: order.append("renamed")
+    await backend.publish(manifest.job_id, _prepared(manifest))
+    assert order == ["checked", "carried"] + ["renamed"] * len(REBUILD_TABLES)
+    effects["carry_retirements"].assert_awaited_once_with("new", ch=None)
+
+
+@pytest.mark.asyncio
+async def test_a_publish_already_under_way_carries_the_retirements_again(setup):
+    """A publish that stopped after a rename runs again from its start. Fails when the
+    resumed run carries no retirement: the statement is safe to send twice."""
+    backend, manifest, effects, *_ = setup
+    effects["publication_started"].return_value = True
+    await backend.publish(manifest.job_id, _prepared(manifest))
+    effects["carry_retirements"].assert_awaited_once_with("new", ch=None)

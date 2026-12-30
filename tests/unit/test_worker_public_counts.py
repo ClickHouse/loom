@@ -14,7 +14,13 @@ from server.knowledge.app import source_retirements as cleanup
 from server.workers import pass_context, status, status_store, supervisor
 
 WORKER = cleanup.WORKER
-COUNTS = {"expired_silent": 2, "expired_waiting": 1, "silent_over_day": 4}
+COUNTS = {
+    "expired_silent": 2,
+    "expired_waiting": 1,
+    "silent_over_day": 4,
+    "narrowed_for_a_person": 3,
+    "narrowed_unasked": 5,
+}
 
 
 def _row(monkeypatch: pytest.MonkeyPatch, ctx: pass_context.PassContext) -> dict[str, Any]:
@@ -52,6 +58,7 @@ def test_the_counted_worker_is_the_retirement_pass() -> None:
         "governance_journal_drainer",
         "knowledge_item_derive",
         "link_target_check",
+        "knowledge_vector_method_watch",
     }
     assert status.PUBLIC_COUNTS[WORKER] == frozenset(COUNTS)
 

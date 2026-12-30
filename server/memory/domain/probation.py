@@ -17,12 +17,23 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from server.memory.domain.provenance import SOURCE_CLASSES, fenced_class
+from server.memory.domain.provenance import SOURCE_CLASSES, fenced_class, strictest_of
 from server.memory.domain.trust import attests
 
 # Set while memory.ask fills a pool that holds such rows out, so a figure a search computes
-# from many rows for it (the derived aggregate) leaves them out too.
+# from many rows for it (the derived aggregate) leaves them out too, and a chunk is read
+# by the class its row stores, or by the turns it copies when its row stores none
+# (`store.lookups.held_by_copied_turns`).
 _HELD: ContextVar[bool] = ContextVar("probation_held", default=False)
+# A chunk whose row stores no class, as the read of the turns it copies names it: its
+# namespace, its session and its index, by which its links name it.
+CopiedChunk = tuple[str, str, int]
+# What the reads of one such fill have found of the chunks whose rows store no class: by
+# `CopiedChunk`, whether a turn the chunk copies is held (`copied_turn_holds`). None
+# outside a fill.
+_COPIED_TURN_HOLDS: ContextVar[dict[CopiedChunk, bool] | None] = ContextVar(
+    "probation_copied_turn_holds", default=None
+)
 
 
 def is_probationary(hit: Any) -> bool:
@@ -63,22 +74,61 @@ def read_row_is_probationary(row: Mapping[str, Any]) -> bool:
     )
 
 
+# The class of the turns `turn_is_probationary` holds among those that stand behind no
+# memory: what a statement on evidence rows, or on batches still waiting for extraction,
+# leaves out when it is handed the hold.
+HELD_TURN_CLASS = "external"
+# The turns it keeps, as a predicate over the `source_class` column of a statement on
+# evidence rows.
+UNHELD_TURN_SQL = f"source_class != '{HELD_TURN_CLASS}'"
+
+
 def turn_is_probationary(stored: str, *, behind_external: bool = False) -> bool:
     """`is_probationary` for text read from an evidence row, by the class that row stores:
     a raw turn memory.ask reads beside its memories, and the source passage a hit is served
     in place of its text. No attestation covers an evidence row, so a turn that stores
     `external` is held, and so is one that stores no class Loom knows (`SOURCE_CLASSES`)
-    when the memory it stands behind names `external` (`behind_external`): that memory's
-    attestation binds its own text, not the turn's. A turn of a batch still waiting for
-    extraction is read by the class its batch declared. The dated-turn recall passes the
-    class `memory.recall` names, where '' is a turn of Loom's own text and a turn that
-    stores no class Loom knows is `imported`, so it never passes `behind_external=True`."""
-    return stored == "external" or (behind_external and stored not in SOURCE_CLASSES)
+    when the memory it stands behind is `external` (`behind_external`): the hit it is shown
+    under names that class, whose attestation binds the memory's own text and not the
+    turn's, or the row it is linked to stores it with no attestation. The reads of turns
+    that stand behind no memory (the turns that hold a value a count question names, the
+    dated turns and the batches still waiting for extraction, read by the class the batch
+    declared) hold `HELD_TURN_CLASS` inside their statements."""
+    return stored == HELD_TURN_CLASS or (behind_external and stored not in SOURCE_CLASSES)
 
 
-# The turns `turn_is_probationary` keeps among those that stand behind no memory, as a
-# predicate over the `source_class` column of a statement on evidence rows.
-UNHELD_TURN_SQL = "source_class != 'external'"
+def class_of_turns(first: str, *others: str) -> str:
+    """The class verbatim chunks cut from turns whose evidence rows store these classes
+    are written with: `HELD_TURN_CLASS` when one of the turns stores it, so a chunk that
+    copies a held turn is held by its own row whatever the other turns store, else the
+    strictest of them (`strictest_of`, which names `imported` over `external` and so
+    cannot name a mix of the two)."""
+    if HELD_TURN_CLASS in (first, *others):
+        return HELD_TURN_CLASS
+    return strictest_of(first, *others)
+
+
+def chunk_held_by_row(stored: str, *, long_value: bool, parent_found: bool) -> bool | None:
+    """How memory.ask's probation reads a verbatim chunk by the class its own row stores
+    (`stored`, the class of the request that wrote it), before any other read: True when
+    that class holds it, False when its parent's read alone judges it, and None when the
+    turns it copies are read as well.
+
+    A chunk of a conversation is the text of its turns, which no attestation covers. One
+    whose row stores `HELD_TURN_CLASS` is held, also when its parent key has a live row
+    and that row is attested. One that stores another class Loom knows is judged by its
+    parent's read. One that stores none (a build without the column wrote it), or a class
+    this build does not know, is read by the turns its links name.
+
+    A chunk of a long value (`long_value`) is the text of its memory row and copies no
+    turn: its parent's read judges it, since an attestation of the row covers its text,
+    and it is held by its own row only when that read found no live row of its parent
+    (`parent_found`)."""
+    if long_value:
+        return stored == HELD_TURN_CLASS and not parent_found
+    if stored == HELD_TURN_CLASS:
+        return True
+    return False if stored in SOURCE_CLASSES else None
 
 
 def exclude_unverified_external[H](hits: list[H]) -> tuple[list[H], int]:
@@ -89,17 +139,33 @@ def exclude_unverified_external[H](hits: list[H]) -> tuple[list[H], int]:
 
 @contextmanager
 def holding_out(on: bool) -> Iterator[None]:
-    """Run the block as the reads of a pool that holds probationary rows out when `on`."""
+    """Run the block as the reads of a pool that holds probationary rows out when `on`.
+    Its reads share what they find of the turns chunks copy (`copied_turn_holds`)."""
     token = _HELD.set(on)
+    found = _COPIED_TURN_HOLDS.set({} if on else None)
     try:
         yield
     finally:
+        _COPIED_TURN_HOLDS.reset(found)
         _HELD.reset(token)
 
 
 def held_out() -> bool:
     """Whether the reads running now fill a pool that holds probationary rows out."""
     return _HELD.get()
+
+
+def copied_turn_holds() -> dict[CopiedChunk, bool]:
+    """What the reads of the pool being filled found so far of the chunks whose rows
+    store no class: by `CopiedChunk`, whether a turn the chunk copies is held. One
+    memory.ask meets the same chunk in several reads (its search's candidates, the rows
+    its question names and each hop of their chase, the sessions its dates mention) and
+    reads the chunk's turns once: `store.lookups.held_by_copied_turns` keeps each answer
+    here. An answer stands for the rest of the fill, so a link that becomes readable
+    during one ask is read by the next. Empty, and kept by nothing, outside such a
+    fill."""
+    found = _COPIED_TURN_HOLDS.get()
+    return found if found is not None else {}
 
 
 # Ranking term: how much a row's provenance moves its score

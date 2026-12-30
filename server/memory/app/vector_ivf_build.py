@@ -1,17 +1,20 @@
-"""The `ivf` build of each namespace whose memory `method` row says `ivf`: its coded
-copies (`loom.memory_ivf` for its memories, both legs and both scopes, and
-`loom.memory_chunk_ivf` for its chunks) filled, clustered once large, and checked before
-any read routes by their clusters; then kept: rows moved out of the fresh tier, the rows
-of versions a revision replaced deleted, and copies of namespaces that left `ivf`
-deleted. The documents' build (`server/knowledge/app/vector_ivf_build.py`) is the model;
-memory's differs where its copy differs: the copy holds the rows of `ivf` scopes alone,
-so the build fills it, and reads route by it only once its row is `ready`
+"""The `ivf` build of each namespace one of whose memory scopes reads `ivf`, by its own
+`method` row or the namespace's: its coded copies (`loom.memory_ivf` for its memories,
+both legs and both scopes, and `loom.memory_chunk_ivf` for its chunks, while the chunk
+method is `ivf`) filled, clustered once large, and checked before any read routes by
+their clusters; then kept: rows moved out of the fresh tier, the rows of versions a
+revision replaced deleted, and copies of namespaces that left `ivf` deleted. The
+documents' build (`server/knowledge/app/vector_ivf_build.py`) is the model; memory's
+differs where its copy differs: the copy holds the rows of the namespaces with an `ivf`
+scope alone, so the build fills it, and reads route by it only once its row is `ready`
 (`methods.method_from`).
 
 One turn per namespace and copy each pass, after the `hnsw` turns of the copy's plane
-over the same state read (`build.Plane.after_pass`): the memory plane's for
-`loom.memory_ivf`, whose build row is the namespace's `build` row, and the chunk plane's
-for `loom.memory_chunk_ivf`, whose build row is `build/memory/chunks`. Each row
+(`build.Plane.after_pass`): the memory plane's for `loom.memory_ivf`, whose build row
+is the namespace's `build` row, over a read of each namespace's copy state, whose
+method is `ivf` while a scope's is (`index_state.copy_states`: the plane's own states
+are its scopes' graph units), and the chunk plane's for `loom.memory_chunk_ivf`,
+whose build row is `build/memory/chunks`, over that plane's state read. Each row
 (`detail.method = "ivf"`) holds its build:
 
 - A build begins from any build row, once every writer has read the `method` row
@@ -65,16 +68,19 @@ none writes back a row it deleted.
 The fill, the moves and every write file a row under the band the namespace's `band`
 row names, which a pass reads once for every namespace of the copy (`Pass.bands`).
 
-An hourly sweep deletes the copy rows, centroids and `generation` rows of every
-namespace whose `method` row no longer says `ivf`, once no write and no read still takes
-the row it replaced, and empties its `band` row, inside the pass's budget: the next
-pass goes on with a sweep the budget cut from the namespace it stopped at, and one with
-no budget left reads nothing. A namespace whose delete failed waits for the next sweep.
-The sweep walks the namespaces that hold a band too, so it frees a band whose rows went
-another way. A band no row names is free once its partitions hold no active part
-(`budget.allocate_band`). Nothing runs while a process below the copies' migration is
-live (`vector_copy.MEMORY_COPY_MIGRATION`), or with every index turned off for the
-deployment.
+An hourly sweep deletes the copy rows and centroids, and empties the `generation` and
+`band` rows, of every namespace whose copy no longer reads `ivf` (for `loom.memory_ivf`
+none of its memory scopes reads `ivf`, for `loom.memory_chunk_ivf` a scope reads `hnsw`
+or none reads `ivf`), once no write and no read still takes the row it replaced, inside
+the pass's budget: the next pass goes on with a sweep the budget cut from the namespace
+it stopped at, and one with no budget left reads nothing. The sweep finds a namespace by
+its copy rows and by a band it holds, so it also frees a band whose rows went another
+way. It deletes the copy rows after it deletes the centroids and empties the
+`generation` row, and empties the `band` row last, so a namespace whose clear failed
+still holds its copy rows or its band and the next sweep clears it again. A band no row
+names is free once its partitions hold no active part (`budget.allocate_band`). Nothing
+runs while a process below the copies' migration (`vector_copy.MEMORY_COPY_MIGRATION`)
+is live, or with every index turned off for the deployment.
 """
 
 from __future__ import annotations
@@ -85,13 +91,13 @@ import logging
 import secrets
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 import numpy as np
 
-from server.core import governance_journal, instances, org_registry
+from server.core import governance_journal, instances, naming, org_registry
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
@@ -99,9 +105,10 @@ from server.core.logging_config import log_value
 from server.core.vectors.index import budget, build, ivf, methods, thresholds, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CHUNKS_SCOPE, DERIVED_SCOPE
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.embedding import get_embedder
-from server.memory.domain.vector_copy import CHUNK_SCOPE, MEMORY_COPY_MIGRATION, band_of
+from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION, band_of
 from server.memory.domain.vector_index import (
     DEAD_ROWS_SHARE,
     FILL_BATCH_ROWS,
@@ -180,7 +187,7 @@ class Kind:
 
 
 FACTS: Final = Kind(MEMORY_INDEX, copy_repo.FACTS, "", ("value", "key"))
-CHUNKS: Final = Kind(MEMORY_CHUNK_INDEX, copy_repo.CHUNKS, CHUNK_SCOPE, ("value",))
+CHUNKS: Final = Kind(MEMORY_CHUNK_INDEX, copy_repo.CHUNKS, CHUNKS_SCOPE, ("value",))
 
 # When this process last swept each copy through (`time.monotonic()`), and where a
 # sweep the pass's budget cut goes on from: the last (org, namespace) it went past.
@@ -249,7 +256,7 @@ class _Turn:
         erasure's drop to come asks for no more of this build."""
         await self.write(value, vi.FILL_STARTED_AT)
         with own_write_reads():
-            now = await index_state.build_state(self.kind.spec, self.org, self.namespace)
+            now = await index_state.copy_state(self.kind.spec, self.org, self.namespace)
         return (
             now.method == vi.IVF and now.reset == self.detail.get("reset") and not now.reset_pending
         )
@@ -285,6 +292,28 @@ class _Turn:
             what,
             " ".join(f"{k}={log_value(v)}" for k, v in facts.items()),
         )
+
+
+class CopyTurn(Protocol):
+    """What the copy's back-fill, dead-row delete and row moves take of a turn: a
+    namespace's, or a derived shadow's, whose state is its target's
+    (`server/memory/app/shadow_clusters.py`)."""
+
+    env: Pass
+    kind: Kind
+    org: str
+    # The namespace whose copy rows the turn fills and moves.
+    namespace: str
+    detail: dict[str, Any]
+
+    @property
+    def band(self) -> int:
+        """The band the namespace's copy rows take."""
+        ...
+
+    async def stamp_start(self, value: str = vi.CLUSTERING) -> bool: ...
+
+    def log(self, what: str, **facts: Any) -> None: ...
 
 
 def batch_rows(dim: int) -> int:
@@ -365,11 +394,19 @@ async def _phases(t: _Turn) -> str:
             return done
 
 
-async def back_fill(t: _Turn, after: str, *, value: str) -> tuple[str, bool]:
+async def back_fill(
+    t: CopyTurn,
+    after: str,
+    *,
+    value: str,
+    reached: Callable[[str], Awaitable[object]] | None = None,
+) -> tuple[str, bool]:
     """Copy the heads the copy lacks into its fresh tier, a range of the base table at a
     time from the cursor `after`, each batch that copies one stamped first with the build
     row left as `value`, until the pass's budget is spent: the cursor reached, and
-    whether the walk ended. A reset since the build began stops it (`_Stopped`)."""
+    whether the walk ended. `reached` takes the cursor such a batch starts from once its
+    stamp read that the state still asks for the build, before the batch copies. A reset
+    since the build began stops it (`Stopped`)."""
     env, kind = t.env, t.kind
     while not env.spent():
         upto, last = await copy_repo.batch_end(
@@ -381,7 +418,9 @@ async def back_fill(t: _Turn, after: str, *, value: str) -> tuple[str, bool]:
             kind.copy, t.org, t.namespace, model=env.model, after=after, upto=upto
         ):
             if not await t.stamp_start(value):
-                raise _Stopped
+                raise Stopped
+            if reached is not None:
+                await reached(after)
             await copy_repo.fill(
                 kind.copy,
                 t.org,
@@ -398,11 +437,11 @@ async def back_fill(t: _Turn, after: str, *, value: str) -> tuple[str, bool]:
     return after, False
 
 
-class _Stopped(Exception):
+class Stopped(Exception):
     """A newer reset or another method asks for no more of the build."""
 
 
-async def delete_dead(t: _Turn, *, fill: bool) -> int:
+async def delete_dead(t: CopyTurn, *, fill: bool) -> int:
     """Delete the copy's dead rows by key, in batches of at most `DEAD_BATCH_KEYS` keys a
     scope, each read in key order after the batch before's, so no delete names a key
     twice, until none is left or the pass's budget is spent: for a fill every one, each
@@ -450,7 +489,7 @@ async def _fill(t: _Turn) -> str | None:
     d = t.detail
     try:
         cursor, ended = await back_fill(t, str(d.get(_CURSOR) or ""), value=vi.CLUSTERING)
-    except _Stopped:
+    except Stopped:
         return "waiting"
     d[_CURSOR] = cursor
     if not ended:
@@ -592,7 +631,12 @@ async def take_band(t: _Turn) -> None:
 
 
 async def move_rows(
-    t: _Turn, cents: ivf.Centroids, ids: tuple[int, int], *, value: str
+    t: CopyTurn,
+    cents: ivf.Centroids,
+    ids: tuple[int, int],
+    *,
+    value: str,
+    read: Callable[[int], Awaitable[list[dict[str, Any]]]] | None = None,
 ) -> bool | None:
     """Move every copy row outside the id range `ids` in the namespace's band into its
     cluster of `cents` and the band, a batch at a time, each batch stamped first with
@@ -601,23 +645,27 @@ async def move_rows(
     under their cluster, but those a stopped turn inserted already, then their former
     rows deleted by key, former cluster and former band, applied before the next batch
     reads: a row of another band in a cluster of the range is moved into the band under
-    the same cluster, and its delete leaves the row in the band."""
+    the same cluster, and its delete leaves the row in the band. `read` gives the next
+    batch of a number of rows, the copy's rows outside `ids` in key order by default."""
     env, kind, band = t.env, t.kind, t.band
     size = batch_rows(env.dim)
     while not env.spent():
         if not await t.stamp_start(value):
             return None
         began = time.monotonic()
-        rows = await copy_repo.rewrite_rows(
-            kind.copy,
-            t.org,
-            t.namespace,
-            model=env.model,
-            dim=env.dim,
-            ids=ids,
-            band=band,
-            rows=size,
-        )
+        if read is not None:
+            rows = await read(size)
+        else:
+            rows = await copy_repo.rewrite_rows(
+                kind.copy,
+                t.org,
+                t.namespace,
+                model=env.model,
+                dim=env.dim,
+                ids=ids,
+                band=band,
+                rows=size,
+            )
         if not rows:
             return True
         keys = [kind.copy.key_of(r) for r in rows]
@@ -696,7 +744,7 @@ async def check_recall(t: _Turn, cents: ivf.Centroids, *, spent: Callable[[], bo
             return Recall(probes, multiplier, recall, PASSED)
         if multiplier < MAX_CODES_MULTIPLIER:
             multiplier = min(MAX_CODES_MULTIPLIER, multiplier * 2)
-        elif _widens(cents, probes):
+        elif ivf.widens(cents, probes, thresholds.scan_rows(_CLASS)):
             probes = min(len(cents.ids), probes * 2)
         else:
             return Recall(probes, multiplier, recall, vi.FAILED)
@@ -810,17 +858,6 @@ async def _recall(
         hits[leg] += len(top & set(exact))
         wanted[leg] += len(exact)
     return {leg: vi.recall(hits[leg], wanted[leg]) for leg in wanted}
-
-
-def _widens(cents: ivf.Centroids, probes: int) -> bool:
-    """Whether twice the probes are more clusters the clamp would not cut."""
-    empty = set(cents.empty)
-    routed = [int(c) for c in cents.ids if int(c) not in empty]
-    wider = min(len(routed), probes * 2)
-    if wider == min(len(routed), probes):
-        return False
-    largest = sorted((cents.sizes.get(c, 0) for c in routed), reverse=True)[:wider]
-    return cents.sizes.get(0, 0) + sum(largest) <= thresholds.scan_rows(_CLASS)
 
 
 async def _verify(t: _Turn) -> str:
@@ -974,7 +1011,7 @@ async def _upkeep(t: _Turn) -> str:
         return vi.READY
     try:
         cursor, ended = await back_fill(t, str(t.detail.get(_CURSOR) or ""), value=vi.READY)
-    except _Stopped:
+    except Stopped:
         return "waiting"
     if not ended or env.spent():
         # The next pass still finds the audit due, and walks on from here.
@@ -990,7 +1027,7 @@ async def _upkeep(t: _Turn) -> str:
     return await t.write(vi.READY, vi.AUDITED_AT)
 
 
-def _turn_order(state: IndexState) -> tuple[int, int]:
+def turn_order(state: IndexState) -> tuple[int, int]:
     """Builds under way first, then the settled ones, then the queued oldest first."""
     if state.build in (vi.CLUSTERING, vi.VERIFYING):
         return (0, 0)
@@ -1009,11 +1046,16 @@ async def sweep(
     deadline: float,
     after: tuple[str, str] = copy_repo.FIRST_NAMESPACE,
 ) -> tuple[Counter[str], tuple[str, str] | None]:
-    """Delete the copy rows, the centroids and the `generation` row, and empty the `band`
-    row, of every namespace after `after` holding copy rows or a band (`bands`, each
-    namespace's band as `read_bands` read it) whose `method` row no longer says `ivf`,
-    once every write and every read that took the row it replaced has ended, until
-    `deadline` (`time.monotonic()`), the pass's budget. A namespace cleared leaves
+    """Delete the copy rows and the centroids, and empty the `generation` and `band` rows,
+    of every namespace after `after` holding copy rows or a band (`bands`, each
+    namespace's band as `read_bands` read it) whose copy no longer reads `ivf` (for
+    `loom.memory_ivf` none of its memory scopes reads `ivf`, for `loom.memory_chunk_ivf`
+    a scope reads `hnsw` or none reads `ivf`), once every write and every read that took
+    the row it replaced has ended, until `deadline` (`time.monotonic()`), the pass's
+    budget. A derived shadow's copy is its build's to retire while its target holds a
+    `build/memory/derived` row (`shadow_clusters`); one that holds none, of a target
+    whose derived `method` row no longer says `ivf`, is swept so, with its target's
+    centroids of the scope `derived` (`_clear_shadow`). A namespace cleared leaves
     `bands`. The namespaces cleared (`swept`) and those whose delete failed (`errors`),
     each left for the next sweep, and where a sweep the deadline cut goes on from: the
     last namespace it went past, None once it went through every one. Past the deadline
@@ -1025,9 +1067,16 @@ async def sweep(
     by_ns = {(s.org, s.namespace): s for s in states}
     with_rows = await copy_repo.namespaces(kind.copy, after=after)
     banded = [n for n, band in bands.items() if band and n > after]
-    for org, namespace in sorted({*with_rows, *banded}):
+    held = sorted({*with_rows, *banded})
+    shadows = await _shadow_rows(kind) if any(naming.is_shadow(ns) for _o, ns in held) else {}
+    for org, namespace in held:
+        shadow = naming.is_shadow(namespace)
         state = by_ns.get((org, namespace))
-        if state is not None and (state.method == vi.IVF or state.method_age_ms < hold_ms):
+        if shadow:
+            kept = _shadow_kept(org, namespace, shadows, hold_ms)
+        else:
+            kept = state is not None and (state.method == vi.IVF or state.method_age_ms < hold_ms)
+        if kept:
             after = (org, namespace)
             continue
         pass_context.check_stop()
@@ -1035,7 +1084,10 @@ async def sweep(
             return outcome, after
         after = (org, namespace)
         try:
-            await _clear(kind, org, namespace, stated=state is not None)
+            if shadow:
+                await _clear_shadow(kind, org, namespace)
+            else:
+                await _clear(kind, org, namespace, stated=state is not None)
         except Exception as e:  # noqa: BLE001 — one namespace's sweep must not stop the pass
             pass_context.note_failure(e, "memory ivf sweep")
             log.warning(
@@ -1053,19 +1105,27 @@ async def sweep(
 
 
 async def _clear(kind: Kind, org: str, namespace: str, *, stated: bool) -> None:
-    """Delete the namespace's copy rows and centroids, then empty its `generation` and
-    `band` rows when it has state rows (`stated`): the band is free once its partitions
-    hold no active part."""
-    with governance_journal.not_journalled("vector_index.ivf_build"):
-        await copy_repo.delete_namespace(kind.copy, org, namespace)
-        await vector_centroids.delete_other_generations(
-            org, namespace, _CLASS, kind.scope, generation=0
-        )
-    if stated:
-        for slot in (kind.generation_slot, kind.band_slot):
+    """Delete the namespace's centroids, empty its `generation` row when it has state rows
+    (`stated`), delete its copy rows, then empty its `band` row when it has them. The copy
+    rows and the band go last because the sweep finds a namespace by them
+    (`copy_repo.namespaces`, `read_bands`): a step that fails leaves them, and the next
+    sweep clears the namespace again. The band is free once its partitions hold no
+    active part."""
+
+    async def empty(slot: str) -> None:
+        if stated:
             await index_state.write_slot(
                 kind.spec, org, namespace, slot, "", detail="{}", actor=kind.spec.actor
             )
+
+    with governance_journal.not_journalled("vector_index.ivf_build"):
+        await vector_centroids.delete_other_generations(
+            org, namespace, _CLASS, kind.scope, generation=0
+        )
+    await empty(kind.generation_slot)
+    with governance_journal.not_journalled("vector_index.ivf_build"):
+        await copy_repo.delete_namespace(kind.copy, org, namespace)
+    await empty(kind.band_slot)
 
 
 async def read_bands(kind: Kind) -> dict[tuple[str, str], int]:
@@ -1076,11 +1136,45 @@ async def read_bands(kind: Kind) -> dict[tuple[str, str], int]:
     return {(str(r["org"]), str(r["namespace"])): band_of(str(r["value"] or "")) for r in rows}
 
 
+async def _shadow_rows(kind: Kind) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """The derived `method` and `build` rows of every target, by (org, target, slot)."""
+    rows = await index_state.read_slots(
+        kind.spec, [methods.MEMORY_SHADOW_METHOD_SLOT, methods.MEMORY_SHADOW_BUILD_SLOT]
+    )
+    return {(str(r["org"]), str(r["namespace"]), str(r["slot"])): r for r in rows}
+
+
+def _shadow_kept(
+    org: str, shadow: str, rows: Mapping[tuple[str, str, str], Mapping[str, Any]], hold_ms: int
+) -> bool:
+    """Whether the sweep leaves a derived shadow's copy (`sweep`): its target's derived
+    `method` row says `ivf` or was written within `hold_ms`, or its target holds a
+    `build/memory/derived` row, whose build retires the copy."""
+    target = naming.target_of(shadow)
+    method = rows.get((org, target, methods.MEMORY_SHADOW_METHOD_SLOT)) or {}
+    built = rows.get((org, target, methods.MEMORY_SHADOW_BUILD_SLOT)) or {}
+    young = bool(method) and int(method.get("age_ms") or 0) < hold_ms
+    return method.get("value") == vi.IVF or young or bool(built.get("value"))
+
+
+async def _clear_shadow(kind: Kind, org: str, shadow: str) -> None:
+    """Delete a derived shadow's target's centroids of the scope `derived`, then the
+    shadow's copy rows, last as `_clear` deletes a namespace's: the sweep finds the
+    shadow by them. No state row is written under a shadow's name."""
+    with governance_journal.not_journalled("vector_index.ivf_build"):
+        await vector_centroids.delete_other_generations(
+            org, naming.target_of(shadow), _CLASS, DERIVED_SCOPE, generation=0
+        )
+        await copy_repo.delete_namespace(kind.copy, org, shadow)
+
+
 async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
-    """One pass over every namespace whose memory method is `ivf`, whatever its `build`
+    """One pass over every namespace whose copy's method is `ivf`, whatever its `build`
     row (a graph's is replaced, and the hourly sweep drops the graph once it is,
     `build.sweep`), over the state, the orgs that take work and the builds in flight its
-    plane's pass read (`build.AfterPass`), inside that pass's budget, and hourly the
+    plane's pass read (`build.AfterPass`), or of a plane whose scopes build apart over
+    the copy states read once one of its scopes reads `ivf` or the sweep is due
+    (`index_state.copy_states`), inside that pass's budget, and hourly the
     sweep: none with every index turned off for the deployment, and none while a process
     below the copies' migration is live. Its outcomes are named `ivf.<outcome>`."""
     build.seed_reasons(kind.table_name, _FAIL_REASONS)
@@ -1095,12 +1189,18 @@ async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
     _age_ms, below_live = await instances.read_below(get_client(), MEMORY_COPY_MIGRATION)
     if below_live:
         return {f"{_OUTCOME}waiting": len(asked)} if asked else {}
+    states = after.states
+    if kind.spec.scopes:
+        # The plane's states are its scopes' units; the copy's build is the namespace's.
+        with own_write_reads():
+            states = await index_state.copy_states(kind.spec)
+        asked = [s for s in states if s.method == vi.IVF]
     bands = await read_bands(kind)
     if due:
         table = kind.copy.table
         swept, cut = await sweep(
             kind,
-            after.states,
+            states,
             bands=bands,
             deadline=after.started + build.PASS_BUDGET_SECONDS,
             after=_sweep_after.get(table, copy_repo.FIRST_NAMESPACE),
@@ -1123,7 +1223,7 @@ async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
         started=after.started,
         bands=bands,
     )
-    for state in sorted(scopes, key=_turn_order):
+    for state in sorted(scopes, key=turn_order):
         try:
             outcome[f"{_OUTCOME}{await turn(state, env)}"] += 1
         except Exception as e:  # noqa: BLE001 — one namespace's failure must not cost the others their turn

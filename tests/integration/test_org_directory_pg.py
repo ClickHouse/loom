@@ -2,9 +2,10 @@
 and 007, Postgres migrations 028 and 029): the feed in commit order, whatever build writes
 a placement; the seed; the name lock; create, its replay and its refusals; backfill of case
 variants an attach placed; the per-cell credentials; a cell's sync worker writing
-loom.orgs, which the gate reads, under the version guard; and owner claims, spent once at
-the router and copied to the cell, with the org admins a redeem makes. The first cell's org ops reach the router's
-routes in-process. Needs LOOM_ROUTER_PG_DSN (the router's) and LOOM_PG_DSN (a cell's); the
+loom.orgs, which the gate reads, under the version guard; owner claims, spent once at
+the router and copied to the cell, with the org admins a redeem makes; and the owner address,
+changed only from the org's cell. The first cell's org ops reach the router's routes
+in-process. Needs LOOM_ROUTER_PG_DSN (the router's) and LOOM_PG_DSN (a cell's); the
 org_delete job's run needs LOOM_CH_HOST too."""
 
 from __future__ import annotations
@@ -130,6 +131,10 @@ async def test_the_seed_feeds_every_placement_made_before_the_directory(router_d
             "009_org_deletion.sql",
             "010_identity_orgs.sql",
             "011_org_domains.sql",
+            "012_cell_retired.sql",
+            "013_org_moves.sql",
+            "014_org_move_removal.sql",
+            "015_org_owner_email.sql",
         ]
         assert sorted(await _feed(conn)) == ["Acme", "zeta"]
         answer = await orgs.changes(FIRST, hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(), 0)
@@ -976,6 +981,69 @@ async def test_an_owner_claim_is_spent_once_and_copied_to_the_cell(first_cell: A
     assert not found.admits(made.owner_claim)
 
 
+async def test_an_owner_address_is_stored_at_create_and_changed_only_from_the_orgs_cell(
+    first_cell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.identity.api.models_org_owner import OrgOwnerGetInput, OrgOwnerSetInput
+    from server.identity.app import mail, org_owner
+
+    sent: list[dict[str, Any]] = []
+
+    async def send(to: str, **letter: Any) -> bool:
+        sent.append({"to": to, **letter})
+        return True
+
+    monkeypatch.setattr(mail, "can_send", lambda: True)
+    monkeypatch.setattr(mail, "send_owner_claim", send)
+    await org_directory_sync.sync(FIRST)
+    with acting_as(principal(Role.PLATFORM_ADMIN)):
+        made = await handlers.handle_create(
+            OrgCreateInput(name="acme", owner_email="Ann@Example.test")
+        )
+    assert made.owner_claim == "" and [m["to"] for m in sent] == ["ann@example.test"]
+    held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory WHERE org = 'acme'")
+    assert held["owner_email"] == "ann@example.test"
+    claim = sent[0]["claim"]
+    assert bytes(held["owner_claim_sha256"]) == org_admins.stored_hash(
+        claim, "acme", "ann@example.test"
+    )
+    ann = principal(
+        Role.ORG_ADMIN, org="acme", namespaces=("ann",), subject="ann", service_account=False
+    )
+    with acting_as(ann):
+        assert (await org_owner.handle_get(OrgOwnerGetInput(org="acme"))).owner_email == (
+            "ann@example.test"
+        )
+        changed = await org_owner.handle_set(
+            OrgOwnerSetInput(org="acme", owner_email="bo@example.test")
+        )
+        again = await org_owner.handle_set(
+            OrgOwnerSetInput(org="acme", owner_email="BO@example.test")
+        )
+    assert changed.changed and not again.changed
+    row = await first_cell.fetchrow(
+        "SELECT owner_email, version FROM loom_router.org_directory WHERE org = 'acme'"
+    )
+    assert tuple(row) == ("bo@example.test", held["version"] + 1)
+    audited = await first_cell.fetch("SELECT action, detail::text AS detail FROM loom_router.audit")
+    assert [a["action"] for a in audited].count("org_owner_set") == 1
+    assert not [a for a in audited if "example.test" in a["detail"]]
+    # The router takes the change only from the cell the org is placed on.
+    await _cell_row(first_cell, LATER)
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await orgs.set_owner(
+            LATER,
+            hashlib.sha256(TOKENS[LATER].encode()).hexdigest(),
+            name="acme",
+            owner_email="cy@example.test",
+            actor="cy",
+        )
+    assert refused.value.status == 404
+    assert await first_cell.fetchval(
+        "SELECT owner_email FROM loom_router.org_directory WHERE org = 'acme'"
+    ) == ("bo@example.test")
+
+
 async def test_unclaimed_before_lists_only_created_orgs_whose_claim_expired(
     first_cell: Any,
 ) -> None:
@@ -1194,6 +1262,8 @@ async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_r
 
     await org_directory_sync.sync(FIRST)
     await _create("acme")
+    # The restored address may be one the org's admins replaced since: the carry drops it.
+    await first_cell.execute("UPDATE loom_router.org_directory SET owner_email = 'old@x.test'")
     credential = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
     expires = (await first_cell.fetchval("SELECT now() + interval '1 hour'")).isoformat()
     claim = {"owner_claim_sha256": "ab" * 32, "owner_claim_expires_at": expires}
@@ -1206,7 +1276,7 @@ async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_r
     held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
     assert (held["version"], held["owner_claim_version"]) == (6, 2)
     assert bytes(held["owner_claim_sha256"]) == bytes.fromhex("ab" * 32)
-    assert held["claimed_at"] is None
+    assert held["claimed_at"] is None and held["owner_email"] == ""
     # A redeem the directory recorded stays, whatever the copy says.
     await first_cell.execute("UPDATE loom_router.org_directory SET claimed_at = now()")
     row = org_routes._carried(
@@ -1277,8 +1347,21 @@ async def test_only_an_active_or_suspended_org_changes(first_cell: Any) -> None:
         pytest.raises(PreconditionFailedError),
     ):
         await handlers.handle_update(OrgUpdateInput(name="acme", version=1, display_name="X"))
-    row = await first_cell.fetchrow("SELECT state, version FROM loom_router.org_directory")
-    assert tuple(row) == ("deleting", 1)
+    # Nor does an owner address change, even from the org's own cell.
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await orgs.set_owner(
+            FIRST,
+            hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(),
+            name="acme",
+            owner_email="ann@example.test",
+            actor="ann",
+        )
+    assert (refused.value.status, refused.value.code) == (409, "PRECONDITION_FAILED")
+    assert refused.value.extra == {"reason": "state"}
+    row = await first_cell.fetchrow(
+        "SELECT state, version, owner_email FROM loom_router.org_directory"
+    )
+    assert tuple(row) == ("deleting", 1, "")
 
 
 async def test_a_restore_that_rewound_a_suspension_carries_it_back(first_cell: Any) -> None:
@@ -1399,7 +1482,7 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     assert record.step == org_deletions.WAIT
     record.step = org_deletions.PG_BATCHES
     await org_delete._pg_batches(org_delete._Pass([record], 60, await org_deletions.clock()))
-    assert (record.step, record.cursor) == (org_deletions.ERASE, None)
+    assert (record.step, record.cursor) == (org_deletions.CONTENT_SHARDS, None)
     assert record.quiet_at is not None
     assert await org_scope.pg_counts("acme") == {"pg:loom.audit_outbox": 1}
     # A parked row no longer holds the erase step; the count still names it.
@@ -1411,7 +1494,7 @@ async def test_a_deletion_retires_the_name_erases_the_cells_rows_and_frees_the_s
     assert other["pg:loom.memory_usage_counters"] == 3 and "pg:loom.audit_outbox" not in other
     assert other["pg:loom.org_usage_counts"] == 16
     saved = await pg.fetchrow("SELECT step, cursor FROM loom.org_deletions WHERE org = 'acme'")
-    assert (saved["step"], saved["cursor"]) == (org_deletions.ERASE, None)
+    assert (saved["step"], saved["cursor"]) == (org_deletions.CONTENT_SHARDS, None)
 
     # The close: the router moves acme to deleted, frees its slot and keeps its name.
     emitted: list[str] = []
@@ -1531,7 +1614,9 @@ async def test_the_job_publishes_the_orgs_outbox_and_erases_it_from_both_stores(
 
 async def test_the_deletion_of_an_org_made_active_again_is_cancelled(first_cell: Any) -> None:
     """A deleting org a build before this one made active again after a rollback: its open
-    record is listed to cancel, and a later deletion starts a new record."""
+    record is listed to cancel, and a later deletion starts a new record. `loom org erase`
+    reopens neither the cancelled record nor one still in its stop wait, and a stuck one
+    from the step after the wait."""
     from server.erasure.store import org_deletions
     from server.identity.api.models_org import OrgDeleteInput
 
@@ -1548,12 +1633,24 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled(first_cell:
     assert (new, open_, [r.org for r in reactivated]) == ([], [], ["acme"])
     first.step, first.completed_at = org_deletions.CANCELLED, await org_deletions.clock()
     await org_deletions.save(first)
-    assert not await org_deletions.reopen("acme", org_deletions.ERASE)
+    assert await org_deletions.reopen("acme", org_deletions.ERASE) is None
     await pg.execute("UPDATE loom.orgs SET state = 'deleting' WHERE org = 'acme'")
     assert await org_deletions.open_deletions() == (["acme"], [], [])
     second = await org_deletions.start("acme", 7.0)
     assert (second.step, second.d_s, second.completed_at) == (org_deletions.WAIT, 7.0, None)
     assert second.stop_from > first.stop_from
+    # `loom org erase` leaves a deletion still in its stop wait to it.
+    assert await org_deletions.reopen("acme", org_deletions.CONTENT_KEYS) == org_deletions.WAIT
+    step = await pg.fetchval("SELECT step FROM loom.org_deletions WHERE org = 'acme'")
+    assert step == org_deletions.WAIT
+    # A stuck one runs again from the step after the wait.
+    second.step, second.rounds, second.cursor = org_deletions.STUCK, 3, {"left": {"t": 1}}
+    await org_deletions.save(second)
+    assert await org_deletions.reopen("acme", org_deletions.CONTENT_KEYS) == "content_keys"
+    row = await pg.fetchrow(
+        "SELECT step, rounds, cursor FROM loom.org_deletions WHERE org = 'acme'"
+    )
+    assert (row["step"], row["rounds"], row["cursor"]) == ("content_keys", 0, None)
     # Any other record is kept as it is.
     assert (await org_deletions.start("acme", 9.0)).d_s == 7.0
 

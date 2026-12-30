@@ -32,19 +32,20 @@ NS = "ns-a"
 ROLES = ("WRITER", "ADMIN", "ORG_ADMIN", "PLATFORM_ADMIN")
 SCOPES = ("namespace", "org", "global")
 
-# Who may ADD a pattern of each scope. The namespace column is the op's own
-# WRITER gate (the transport applies it); every listed role passes it.
+# Who may ADD a pattern of each scope, as the handler decides it. A namespace pattern is
+# decided by the op's own WRITER gate (the transport applies it), which refuses a platform
+# admin first: it holds no tenant role.
 ADD_ALLOWED = {
     "namespace": {"WRITER", "ADMIN", "ORG_ADMIN", "PLATFORM_ADMIN"},
-    "org": {"ORG_ADMIN", "PLATFORM_ADMIN"},
+    "org": {"ORG_ADMIN"},
     "global": {"PLATFORM_ADMIN"},
 }
 # Who may REMOVE a pattern of each scope. The op's gate is ADMIN, so WRITER
 # never reaches the handler; a namespace pattern additionally needs ADMIN on
 # that namespace (hidden, not refused, from anyone else).
 REMOVE_ALLOWED = {
-    "namespace": {"ADMIN", "ORG_ADMIN", "PLATFORM_ADMIN"},
-    "org": {"ORG_ADMIN", "PLATFORM_ADMIN"},
+    "namespace": {"ADMIN", "ORG_ADMIN"},
+    "org": {"ORG_ADMIN"},
     "global": {"PLATFORM_ADMIN"},
 }
 
@@ -155,12 +156,16 @@ def test_add_matrix(repo: _Repo, scope: str, role: str) -> None:
 
 
 def test_add_org_scope_is_bound_to_the_callers_org(repo: _Repo) -> None:
-    """An ORG_ADMIN of another org, or of `*`, is nothing here; a PLATFORM_ADMIN is."""
+    """An ORG_ADMIN of another org, or of `*`, is nothing here, and a PLATFORM_ADMIN is the
+    org admin of no org."""
     for org in ("other", "*"):
         set_current_auth(_auth("ORG_ADMIN", org=org, namespaces=("*",)))
         with pytest.raises(AuthInsufficientError):
             asyncio.run(h.handle_blacklist_add(_add("org")))
     set_current_auth(_auth("PLATFORM_ADMIN", org="other", namespaces=("*",)))
+    with pytest.raises(AuthInsufficientError):
+        asyncio.run(h.handle_blacklist_add(_add("org")))
+    set_current_auth(_auth("ORG_ADMIN"))
     asyncio.run(h.handle_blacklist_add(_add("org")))
     assert len(repo.inserted) == 1
 
@@ -184,8 +189,8 @@ def test_remove_matrix(repo: _Repo, scope: str, role: str) -> None:
         out = asyncio.run(h.handle_blacklist_remove(inp))
         assert out.removed is True and repo.tombstoned == ["p1"]
     elif scope == "namespace":
-        # WRITER is stopped by the op's ADMIN gate before the handler; from
-        # the handler's side the row is simply not theirs to see.
+        # WRITER is stopped by the op's ADMIN gate before the handler, a platform admin
+        # holds no tenant role; from the handler's side the row is not theirs to see.
         out = asyncio.run(h.handle_blacklist_remove(inp))
         assert out.removed is False and repo.tombstoned == []
     else:
@@ -263,7 +268,7 @@ def test_remove_notes_the_namespace_of_a_namespace_pattern_for_its_row(
     namespace for the call's ledger row, or when removing a pattern of org or global
     scope, or a namespace pattern hidden from the caller, notes one."""
     repo.rows["p1"] = _row("p1", scope)
-    set_current_auth(_auth("PLATFORM_ADMIN"))
+    set_current_auth(_auth("PLATFORM_ADMIN" if scope == "global" else "ORG_ADMIN"))
     assert _noted_by_remove("p1") == (True, (ORG, NS) if scope == "namespace" else None)
     set_current_auth(_auth("ADMIN", namespaces=("ns-b",)))
     if scope == "namespace":
@@ -396,14 +401,15 @@ def _record_sweeps(monkeypatch) -> list[dict]:  # type: ignore[no-untyped-def]
     return calls
 
 
-# Who may SWEEP with a pattern of each scope. The op's gate is WRITER on the
-# body's namespace; the handler then asks for the sweep's own reach: WRITER on
-# a namespace pattern's namespace, ORG_ADMIN of this org for an org pattern and
-# for a global one (a global pattern sweeps this org only).
+# Who may SWEEP with a pattern of each scope. The op's gate is WRITER on the body's
+# namespace; the handler then asks for the sweep's own reach: WRITER on a namespace
+# pattern's namespace, ORG_ADMIN of this org for an org pattern and for a global one (a
+# global pattern sweeps this org only). A platform admin holds neither: a namespace pattern
+# is hidden from it, as from anyone without the reach.
 SWEEP_ALLOWED = {
-    "namespace": {"WRITER", "ADMIN", "ORG_ADMIN", "PLATFORM_ADMIN"},
-    "org": {"ORG_ADMIN", "PLATFORM_ADMIN"},
-    "global": {"ORG_ADMIN", "PLATFORM_ADMIN"},
+    "namespace": {"WRITER", "ADMIN", "ORG_ADMIN"},
+    "org": {"ORG_ADMIN"},
+    "global": {"ORG_ADMIN"},
 }
 
 
@@ -416,6 +422,10 @@ def test_sweep_matrix(repo: _Repo, monkeypatch, scope: str, role: str) -> None:
     if role in SWEEP_ALLOWED[scope]:
         out = asyncio.run(h.handle_blacklist_sweep(_sweep("p")))
         assert out.tombstoned == 1 and len(swept) == 1
+    elif scope == "namespace":
+        with pytest.raises(HTTPException) as hidden:
+            asyncio.run(h.handle_blacklist_sweep(_sweep("p")))
+        assert hidden.value.status_code == 404 and swept == []
     else:
         with pytest.raises(AuthInsufficientError):
             asyncio.run(h.handle_blacklist_sweep(_sweep("p")))
@@ -442,15 +452,14 @@ def test_sweep_hides_a_namespace_pattern_outside_the_callers_namespaces(
     assert swept == []
 
 
-@pytest.mark.parametrize("role", ["ORG_ADMIN", "PLATFORM_ADMIN"])
-def test_an_org_or_platform_admin_sweeps_a_namespace_pattern_its_claim_does_not_name(
-    repo: _Repo, monkeypatch, role: str
+def test_an_org_admin_sweeps_a_namespace_pattern_its_claim_does_not_name(
+    repo: _Repo, monkeypatch
 ) -> None:
-    """An org admin's authority reaches every standard namespace of its org, and a platform
-    admin's every org's, whatever the claim names."""
+    """An org admin's authority reaches every standard namespace of its org, whatever the
+    claim names."""
     repo.rows["pb"] = _row("pb", "namespace", namespace="ns-b")
     swept = _record_sweeps(monkeypatch)
-    set_current_auth(_auth(role, namespaces=("ns-a",)))
+    set_current_auth(_auth("ORG_ADMIN", namespaces=("ns-a",)))
     asyncio.run(h.handle_blacklist_sweep(_sweep("pb", namespace="ns-a")))
     assert [(c["org"], c["namespace"], c["scope"]) for c in swept] == [(ORG, "ns-b", "namespace")]
 
@@ -764,6 +773,23 @@ def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
         # What a restore's rows call (`enforce_rows`): it lets the value through.
         asyncio.run(bl.enforce_on_insert(org=ORG, namespace=NS, value="x" * (budget + 1)))
     assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1)))
+
+
+def test_a_value_checked_whole_spends_none_of_the_requests_budget(monkeypatch) -> None:
+    """A capture's landing checks its rows whole inside a request: the values the request
+    checks itself keep the whole budget."""
+    import server.memory.app.blacklist_guard as bl
+
+    monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
+    monkeypatch.setattr(bl, "_cache", bl._by_org([_pattern("r", "namespace", r"\bssn\b", "regex")]))
+
+    async def _spent() -> int:
+        bl.begin_request_budget()
+        with bl.whole_checks():
+            assert await bl.find_match(org=ORG, namespace=NS, value="x" * 100) is None
+        return bl.regex_work_spent()
+
+    assert asyncio.run(_spent()) == 0
 
 
 def test_regexes_match_across_newlines_on_the_matcher_threads(monkeypatch) -> None:

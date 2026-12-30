@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import logging
 import signal
 import sys
@@ -76,6 +77,12 @@ def writes(reason: str) -> OrgFree:
 
 def revokes(reason: str) -> OrgFree:
     return OrgFree("revocation", reason)
+
+
+def operator_actor() -> str:
+    """The actor of a write a person makes on the host with the deployment's credentials,
+    as its audit rows name it."""
+    return f"operator:{getpass.getuser()}"
 
 
 def _declared(orgs: Iterable[str | None] | None, org_free: OrgFree | None) -> tuple[str, ...]:
@@ -711,6 +718,11 @@ def _print_sql_surface(verdict: Verdict) -> None:
     unprobed is reported, not a failure."""
     if verdict.closed:
         print(f"  ✗ Postgres: the SQL surface admits no row: {verdict.closed}", file=sys.stderr)
+        print(
+            "    If ClickHouse needs a different address to reach Postgres, set "
+            "LOOM_SQL_SURFACE_PG_HOST to that host:port and run `loom migrate` again.",
+            file=sys.stderr,
+        )
     elif verdict.unpointed:
         print(f"  · Postgres: {verdict.unpointed}")
     elif verdict.unprobed:

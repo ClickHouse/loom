@@ -15,8 +15,9 @@ from typing import Any, NamedTuple, TypeGuard
 
 from server.core.errors import AuthInsufficientError, OverloadedError
 from server.core.naming import is_shadow
-from server.memory.domain import trust
+from server.core.principals import HUMAN_PREFIX
 from server.memory.domain.proposal_review import (
+    is_automatic,
     other_name,
     permitted,
     row_field,
@@ -76,6 +77,19 @@ HELD_APART = (
     "it cannot be held as a proposal for them: send it without proposed, into a namespace "
     "whose review rule does not hold it."
 )
+# The refusal of a capture held for its writer's review (`proposed`) that per-item reads
+# attribute: each of its facts would be stored apart, which nothing held for review is.
+CAPTURE_HELD_APART = (
+    "This capture draws on restricted items read for it, so none of its facts can be held "
+    "for review: send it without proposed, and each fact is stored as per_item_outcome asks."
+)
+# The refusal of a capture into the namespace-wide scope that per-item reads attribute,
+# where the namespace's review rule would hold each fact it stores apart.
+CAPTURE_UNDER_RULE = (
+    "This capture draws on restricted items read for it, so none of its facts can be held "
+    "for this namespace's review: send it under a user or a session, or into a namespace "
+    "whose review rule does not hold it."
+)
 # The refusal of a guide save by a writer who is not a person.
 GUIDE_ADMIN_REQUIRED = "Only an admin signed in directly can edit or restore this guide."
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
@@ -118,7 +132,7 @@ def rule_on(raw: Any) -> bool:
 def is_person(actor: str) -> bool:
     """Whether a writer (`server.memory.app.provenance.writer_actor`) is a person. A
     service account, a pipeline, a command and a write with no identity are not."""
-    return actor.startswith(trust.HUMAN_PREFIX)
+    return actor.startswith(HUMAN_PREFIX)
 
 
 def is_served(row: Any) -> bool:
@@ -278,7 +292,7 @@ def enforce_policy(
         scope = rule_scope(row)
         if scope not in rules:
             raise OverloadedError(RULE_UNREAD, retry_after_s=1)
-        if is_person(writer) and rules[scope] != WRITER_PROPOSALS:
+        if not is_automatic() and is_person(writer) and rules[scope] != WRITER_PROPOSALS:
             continue
         if not rule_on(rules[scope]):
             continue
@@ -286,7 +300,7 @@ def enforce_policy(
         target = heads.get(other_name(row_identity(row))) if compared(row, rules) else None
         if any(is_served(h) and served_sha256(h) == served_sha256(row) for h in (head, target)):
             continue
-        if permitted(head, row):
+        if not is_automatic() and permitted(head, row):
             continue
         message = MEMBER_REQUIRED if rules[scope] == WRITER_PROPOSALS else REVIEW_REQUIRED
         raise AuthInsufficientError(message, reason="review_required")
@@ -395,6 +409,12 @@ ROUTES: tuple[Route, ...] = (
         "the shared scope with 403 review_required",
     ),
     Route(
+        COMMIT_CHECK,
+        ("run.grade",),
+        "records the grade. A team promotion rule may publish a matching copy only "
+        "when neither review rule holds it at commit.",
+    ),
+    Route(
         OP_REFUSAL,
         ("learnings.review", "memory.promote"),
         "adds a row to the shared tier, or promotes a candidate: refused before the first "
@@ -429,6 +449,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.clear",
             "memory.dedup_collapse",
             "memory.delete",
+            "memory.delete_unreadable",
             "memory.demote",
             "memory.link",
             "memory.lock",
@@ -445,7 +466,6 @@ ROUTES: tuple[Route, ...] = (
             "memory.unpin",
             "memory.verify",
             "observe.crystallize",
-            "run.grade",
             "run.retract_credit",
             "stewardship.review",
         ),
@@ -545,6 +565,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.suites.get",
             "knowledge.suites.list",
             "knowledge.suites.results",
+            "knowledge.vector_search_report",
             "memory.dedup_list",
             "memory.definitions.list",
             "memory.exposure_summary",
@@ -553,11 +574,17 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.list",
             "org.domain.add",
             "org.domain.list",
+            "org.export_ontology",
             "org.get",
             "org.identity_source",
             "org.issuers.get",
             "org.list",
+            "org.list_ontology",
             "org.model_calls",
+            "org.owner.get",
+            "org.plan_ontology",
+            "org.platform_grants",
+            "org.public_grants",
             "org.retention",
             "org.sso.get",
             "usage.month",
@@ -702,9 +729,11 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.schema_checks.set",
             "knowledge.source.add",
             "knowledge.source.check",
+            "knowledge.source.consolidate",
             "knowledge.source.exclude",
             "knowledge.source.held",
             "knowledge.source.import_archive",
+            "knowledge.source.presenter_set",
             "knowledge.source.push_configure",
             "knowledge.source.push_confirm",
             "knowledge.source.remove",
@@ -746,6 +775,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory.copy_rule.delete",
             "memory.copy_rule.set",
             "memory.import_evidence",
+            "memory.publish_decline",
+            "memory.publish_request",
             "memory.record.write",
             "memory.user_corrections.decline",
             "memory.user_corrections.dismiss",
@@ -767,16 +798,21 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.retry",
             "org.admin.add",
             "org.admin.remove",
+            "org.apply_ontology",
             "org.create",
             "org.delete",
             "org.domain.remove",
             "org.domain.verify",
             "org.issuers.delete",
             "org.issuers.set",
+            "org.owner.set",
+            "org.register_ontology",
             "org.scim.issue",
             "org.scim.revoke",
             "org.set_identity_source",
+            "org.set_inherited_ontology",
             "org.set_model_calls",
+            "org.set_public_grants",
             "org.set_retention",
             "org.sso.delete",
             "org.sso.set",
@@ -823,6 +859,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "webhook.register",
             "webhook.remove",
             "working_memory.append",
+            "working_memory.compact",
             "working_memory.delete",
             "working_memory.replace",
             "working_memory.set",

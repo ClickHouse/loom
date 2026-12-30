@@ -35,6 +35,7 @@ from server.memory.domain.webhook_events import (
     ERASURE_NOTICE,
     EVENT_TYPES,
     MEMORY_EVENT_TYPES,
+    STATE_CHANGED,
     backoff_seconds,
     event_body,
     memory_change,
@@ -246,12 +247,12 @@ def test_an_event_type_outside_the_fixed_set_is_refused() -> None:
         "memory.redacted",
         "memory.erased",
     }
-    assert set(EVENT_TYPES) == {*MEMORY_EVENT_TYPES, ERASURE_NOTICE}
+    assert set(EVENT_TYPES) == {*MEMORY_EVENT_TYPES, ERASURE_NOTICE, STATE_CHANGED}
     with pytest.raises(PydanticValidationError):
         WebhookRegisterInput(
             org="acme", namespace="chat", url="https://x", secret_ref=REF, events=["memory.read"]
         )
-    # The notice goes only to a webhook that names it.
+    # A source event goes only to a webhook that names it.
     assert WebhookRegisterInput(
         org="acme", namespace="chat", url="https://x", secret_ref=REF
     ).events == list(MEMORY_EVENT_TYPES)
@@ -1054,8 +1055,8 @@ async def test_dedup_resolve_announces_the_side_it_tombstones(
         dup_id: _memory_row("dup/key", memory_id=dup_id, status="duplicate", duplicate_of=canon_id),
     }
 
-    async def get(memory_id: str, **k: Any) -> MemoryRow:
-        return rows[memory_id]
+    async def served(org: str, namespace: str, ids: list[str], *a: Any, **k: Any) -> Any:
+        return {memory_id: rows[memory_id] for memory_id in ids}
 
     async def tombstone(org: str, memory_id: str, **k: Any) -> list[dict[str, Any]]:
         return [memory_change(rows[memory_id], 42)]
@@ -1063,7 +1064,7 @@ async def test_dedup_resolve_announces_the_side_it_tombstones(
     async def clear(*a: Any, **k: Any) -> bool:
         return True
 
-    monkeypatch.setattr(memory_repo, "get_by_id", get)
+    monkeypatch.setattr(memory_repo, "served_heads_by_ids", served)
     monkeypatch.setattr(memory_repo, "tombstone_by_id", tombstone)
     monkeypatch.setattr(memory_repo, "clear_duplicate_tag", clear)
     await dedup.handle_memory_dedup_resolve(
@@ -1195,6 +1196,9 @@ async def _run_saga(monkeypatch: pytest.MonkeyPatch, *, scope_type: str, value: 
     async def noop(*a: Any, **k: Any) -> None:
         return None
 
+    async def none_waiting(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return []
+
     async def erased(org: str, namespaces: Any, erasure_id: str) -> None:
         calls.append((org, namespaces))
 
@@ -1209,6 +1213,8 @@ async def _run_saga(monkeypatch: pytest.MonkeyPatch, *, scope_type: str, value: 
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga, "_census_tail", noop)
     monkeypatch.setattr(saga.audit, "emit", noop)
+    # No erasure of the scope waits for a reconcile.
+    monkeypatch.setattr(saga.erasure_ledger, "waiting", none_waiting)
     monkeypatch.setattr(app, "announce_erasure", erased)
     await saga.run_saga(
         input=ErasureRequestInput(

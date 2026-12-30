@@ -902,16 +902,26 @@ async def _carried_removals(steps: list[StepTime]) -> None:
     print(f"  removal entries ClickHouse rows carry, held by the summary: {step.rows}")
 
 
-async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
+async def _records(
+    after: datetime, store: Restored, *, apply: bool, ch: Any, steps: list[StepTime]
+) -> None:
     """After the erasures, the record projection's active keyed records made the heads
-    over the keys written since `after`; the dry run counts them."""
+    over the keys written since `after`, and after a ClickHouse restore the record
+    relabel's record deleted unless its walk passed before `after`; the dry run counts
+    them."""
     from server.memory.app import records_boot
 
     with timed(steps, "records") as step:
         sent, closed = await records_boot.reconcile_after_restore(after, apply=apply, ch=ch)
         step.rows = sent + closed
+        again = store == "clickhouse" and await records_boot.relabel_after_restore(
+            after, apply=apply
+        )
     verbs = ("sent again", "closed") if apply else ("to send again", "to close")
     print(f"  record heads {verbs[0]}: {sent}; projection records {verbs[1]}: {closed}")
+    if again:
+        verb = "deleted" if apply else "to delete"
+        print(f"  record relabel: its record {verb}, so its worker walks every head again")
 
 
 async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
@@ -1038,10 +1048,10 @@ async def _reconcile(
     if journal is not None:
         # Before the ledger's erasures, so the holds and revocations it makes again are in
         # force first, and one of an org whose hold it could not make again is held back,
-        # a completed one and an open one alike. Its own records of the ledger's erasures
-        # and redactions are skipped: those run from the ledger's richer entries. So is
-        # its record of an erasure named for a new request, which nothing runs. Before
-        # anything is published again.
+        # a completed one and an open one alike, but a session erasure. Its own records
+        # of the ledger's erasures and redactions are skipped: those run from the ledger's
+        # richer entries. So is its record of an erasure named for a new request, which
+        # nothing runs. Before anything is published again.
         unfinished = await _journal_replay(
             journal,
             store,
@@ -1062,6 +1072,7 @@ async def _reconcile(
     unfinished += await _erasures(ch, store, point, erasures, still_open, steps, tally)
     tally.failed += await _index_reset(steps, journal, indexes)
     if store == "clickhouse":
+        tally.failed += await _org_lists_reset(steps)
         # After the erasures: a row republished before one ran would be deleted with it.
         await _republish(
             after,
@@ -1073,7 +1084,7 @@ async def _reconcile(
         )
     else:
         await _carried_removals(steps)
-    await _records(after, apply=True, ch=ch, steps=steps)
+    await _records(after, store, apply=True, ch=ch, steps=steps)
     with timed(steps, "redactions") as step:
         step.rows = len(redactions)
         for entry in redactions:
@@ -1334,7 +1345,7 @@ async def _dry_run(
     holds = await _legal_holds(ch, store, apply=False, steps=steps)
     if holds is None:
         return 1
-    await _records(after, apply=False, ch=ch, steps=steps)
+    await _records(after, store, apply=False, ch=ch, steps=steps)
     if journal is not None:
         failed += await _journal_replay(
             journal,
@@ -1575,9 +1586,9 @@ async def _erasures(
     how many did not complete, each added to `tally` as it ends. An entry whose run raises
     is counted and the rest run: the republication of memory rows runs whatever an
     erasure did, and the knowledge documents held for publication are published only when
-    every entry completed and none that completed was held back, a session erasure apart
-    (`_republish`). After a Postgres restore the registry's mirror then takes the
-    deliveries the replays owe it (`_land_namespaces_mirror`)."""
+    every entry completed and none that completed was held back (`_republish`). After a
+    Postgres restore the registry's mirror then takes the deliveries the replays owe it
+    (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
@@ -1604,19 +1615,33 @@ async def _erasures(
 
 async def _leave_held_back(journal: JournalRun) -> int:
     """The restored ledger row of each erasure the run held back that would still run
-    written as waiting for a reconcile, by its org and id (`ledger.leave_to_reconcile`). A
-    session erasure's rows are left as they are in both stores. Nothing is written to
-    Postgres: the erasure is still owed. While it waits, the policy read of the memory
-    write path refuses the intake it may reach where it lists a ledger row of the erasure
-    with no terminal state, its ClickHouse row with no Postgres authority, which a waiting
-    row is, and its Postgres row under it, until the run after the hold is placed again
-    replays or requeues the erasure and it completes. An erasure with no such row refuses
-    none: one the Postgres ledger records as completed or abandoned, or with no Postgres
-    authority one the restored ledger holds no such row of. 1 when the write failed, and
-    the run is run again."""
+    written as waiting for a reconcile, by its org and id (`ledger.leave_to_reconcile`),
+    then a row that waits written from the entry of each user or namespace erasure held
+    back that the ledger holds no row of (`erasure_replay.leave_waiting`), one entry a
+    call, so an entry that raises is printed with its erasure id and the others get their
+    rows.
+    Nothing is written to Postgres: the erasure is still owed. While it waits, the policy
+    read of the memory write path refuses the intake it may reach where it lists a ledger
+    row of the erasure with no terminal state, its ClickHouse row with no Postgres
+    authority, which a waiting row is, and its Postgres row under it, until the run after
+    the hold is placed again replays or requeues the erasure and it completes, or a later
+    erasure of the same scope completes and ends its wait (`saga._end_waits`). An erasure
+    with no such row refuses none: one the Postgres ledger records as completed or
+    abandoned, or with no Postgres authority one whose restored row reads completed or
+    abandoned, one with no restored row requested before the hours a reconcile leaves an
+    erasure to the recovery worker, and a speaker erasure.
+    1 when a write failed, and the run is run again: it writes no second row for an
+    erasure the ledger holds one of."""
+    from server.erasure.app import replay as erasure_replay
     from server.erasure.store import ledger as erasure_ledger
 
-    if await _run_entry(erasure_ledger.leave_to_reconcile(list(journal.held))) != "failed":
+    failed = await _run_entry(erasure_ledger.leave_to_reconcile(list(journal.held))) == "failed"
+    for (_, erasure_id), entry in journal.held.items():
+        waiting = erasure_replay.leave_waiting([entry], started_at=journal.report.started_at)
+        if await _run_entry(waiting) == "failed":
+            failed = True
+            print(f"  erasure {erasure_id}: no waiting row written", file=sys.stderr)
+    if not failed:
         return 0
     print(
         "loom reconcile: the ledger rows of the erasures held back for a legal hold were "
@@ -1641,6 +1666,24 @@ async def _index_reset(
         print("  document vector indexes: reset")
     if journal is not None:
         journal.report.index_resets[DOCUMENT_INDEX.index_table] = indexes
+    return 0
+
+
+async def _org_lists_reset(steps: list[StepTime]) -> int:
+    """Under the Postgres authority, every org's content IVF lists dropped from the restored
+    ClickHouse: their sums may predate subtractions whose rows the restore lost. Whole-org
+    searches read the namespaces' own lists until each org trains again. 1 when that did
+    not complete."""
+    from server.core import pg
+    from server.knowledge.app import org_lists
+
+    if not pg.enabled():
+        return 0
+    with timed(steps, "org_lists_reset"):
+        if await _run_entry(org_lists.after_restore()) == "failed":
+            print("  content org lists: failed")
+            return 1
+        print("  content org lists: dropped, each org trains again")
     return 0
 
 

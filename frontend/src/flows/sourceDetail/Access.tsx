@@ -2,11 +2,13 @@ import type { ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
+import type { SourceDisclosure } from "../../api/knowledgeSources";
 import type { LegalHold } from "../../api/legalHolds";
 import { CredentialRows } from "../../components/CredentialRows";
 import { LegalHoldBadge } from "../../components/LegalHoldBadge";
 import {
   BLOCKED_LINE,
+  declaresRights,
   DELETED_FOR_GOOD_CHIP,
   deletedForGoodCount,
   effectiveRetentionLine,
@@ -17,6 +19,7 @@ import {
   NO_IDENTITY_SOURCE_LINE,
   noIdentitySource,
   NONE_EXCLUDED,
+  observedLines,
   OPEN_THE_RULE,
   OPEN_THE_SETTING,
   optoutRow,
@@ -40,10 +43,18 @@ import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../../
 import { useStore } from "../../lib/state";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CutList } from "./CutList";
+import { DisclosureSetting } from "./DisclosureSetting";
 import { ExplainAccess } from "./ExplainAccess";
+import { Acknowledgement } from "./Acknowledgement";
+import { AudienceAdmission } from "./AudienceAdmission";
 import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
 import { TierSetting } from "./TierSetting";
+
+// The note an inspect answers when it could not read a mirrored source's controls, or
+// they store a disclosure value this build does not write: its `disclosure` is then
+// `off`, whatever the source stores.
+const DISCLOSURE_UNREAD = "knowledge.source: disclosure_unread";
 
 /** A served source's retention, read-only: what keeps or deletes its copies, an assigned
  *  source's first-run window, the deletions that wait, what removals did to the decisions
@@ -78,19 +89,24 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * may change its exclusion list: the legal holds that name it, who reads its copies, the
  * principals its bot mapping reads them as, its retention with the way to change it, and
  * the one list of what it excludes, with each exclusion rule and the opt-out reaction a
- * Slack source has, then how its documents were retired when the server answers it. Where
- * the source keeps an exclusion list, an excluded document is let back in through
- * `letInButton`. The place's administrator, and a platform administrator, ask there why a
- * person can or cannot read an item (`ExplainAccess`). The place's administrator sets there
- * the age past which a per-item source's copies are rechecked with the source before they
- * are shown (`RecheckAge`), and the source's environment tier with the override a namespace
- * admin recorded, whose reason the server shows them alone (`TierSetting`).
+ * Slack source has, then how its documents were retired when the server answers it. A
+ * namespace admin sets who may publish rows drawn from a mirrored source's items
+ * (`DisclosureSetting`), shown with no choice when the server answers the one stored as
+ * unread. Where the source keeps an exclusion list, an excluded document is let back in
+ * through `letInButton`. The place's administrator asks there why a person can or cannot
+ * read an item (`ExplainAccess`). The place's administrator sets there the age past which a
+ * per-item source's copies are rechecked with the source before they are shown
+ * (`RecheckAge`), the bots enrolled on a per-item source with the team each answers
+ * (`AudienceAdmission`, whose list the server answers them alone), and the source's
+ * environment tier with the override a namespace admin recorded, whose reason the server
+ * shows them alone (`TierSetting`).
  */
 export function Access({
   org,
   namespace,
   caller,
   detail,
+  readNumber,
   exclusions,
   rule,
   holdFacts,
@@ -102,11 +118,17 @@ export function Access({
   onOpenOptout,
   onRecheckSaved,
   onTierSaved,
+  onDisclosureSaved,
+  onRenewed,
+  onAudienceSaved,
 }: {
   org: string;
   namespace: string;
   caller: SourceCaller;
   detail: KnowledgeSourceDetail;
+  /** The number of the read of the details that answered `detail`: the disclosure setting
+   *  gives a choice saved there up to a later one. */
+  readNumber: number;
   /** The source's exclusion list; undefined where it keeps none (a mirrored source, a
    *  source worker's registration) or the server answers none. */
   exclusions: KnowledgeSourceExclusion[] | undefined;
@@ -125,6 +147,12 @@ export function Access({
   onRecheckSaved: (seconds: number) => void;
   /** The server stored a new tier. */
   onTierSaved: () => void;
+  /** The server stored a disclosure choice: the choice. */
+  onDisclosureSaved: (choice: SourceDisclosure) => void;
+  /** The server stored a renewed acknowledgement. */
+  onRenewed: () => void;
+  /** The server stored the source's audience admission. */
+  onAudienceSaved: () => void;
 }) {
   const navigate = useStore((s) => s.navigate);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
@@ -190,6 +218,24 @@ export function Access({
             <div key={line}>{line}</div>
           ))}
         </MetaRow>
+        {/* Answered to a namespace admin alone, for an observed source: counts, never a
+            person. */}
+        {detail.observed && (
+          <MetaRow label="Presenters">
+            {observedLines(detail.observed).map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+          </MetaRow>
+        )}
+        <Acknowledgement
+          org={org}
+          namespace={namespace}
+          name={detail.name}
+          rule={detail.access_rule}
+          admin={caller.admin}
+          declares={detail.credential_mode === "worker" && declaresRights(detail.reader ?? "")}
+          onRenewed={onRenewed}
+        />
         {/* Answered to a namespace admin alone: a person target, or one that could not be
             checked, admits no bot. */}
         {mapped.length > 0 && (
@@ -224,6 +270,15 @@ export function Access({
       {caller.admin && recheck != null && (
         <RecheckAge org={org} namespace={namespace} name={detail.name} seconds={recheck} onSaved={onRecheckSaved} />
       )}
+      {caller.admin && detail.audience_admission && (
+        <AudienceAdmission
+          org={org}
+          namespace={namespace}
+          name={detail.name}
+          enrolments={detail.audience_admission}
+          onSaved={onAudienceSaved}
+        />
+      )}
       {caller.admin && (
         <TierSetting
           org={org}
@@ -239,6 +294,18 @@ export function Access({
         <PrivacySummary detail={detail} onEdit={onEditPrivacy} />
       ) : (
         cascade && <p className="text-sm text-text-muted">{cascade}</p>
+      )}
+      {/* A namespace admin's: who may publish rows drawn from a mirrored source's items. */}
+      {caller.admin && detail.access === "mirrored" && detail.disclosure !== undefined && (
+        <DisclosureSetting
+          org={org}
+          namespace={namespace}
+          name={detail.name}
+          value={detail.disclosure}
+          unread={(detail.degraded ?? []).some((note) => note.startsWith(DISCLOSURE_UNREAD))}
+          readNumber={readNumber}
+          onSaved={onDisclosureSaved}
+        />
       )}
       {exclusions && (
         <section>
@@ -334,7 +401,7 @@ export function Access({
           )}
         </section>
       )}
-      {/* Answered to a namespace admin alone (a platform admin for a mirrored source). */}
+      {/* Answered to a namespace admin alone, never for a mirrored source. */}
       {detail.retirements && <Retirements retirements={detail.retirements} kind={detail.kind} />}
       {/* The source's stored credential, or the sync-worker profile it is read through, as
           Users → Credentials lists it: for the namespace's admins. */}

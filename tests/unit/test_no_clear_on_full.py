@@ -84,12 +84,20 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/machines.py::_discovered": "code-keyed: the issuers of the trusts an operator registered",
     "server/auth/namespace_labels.py::_unread_at": "per-org: an org whose label removals were unread, dropped at its next good read",
     "server/auth/namespace_labels.py::_sets_unread_at": "per-org: an org whose label sets were unread, dropped at its next good read",
+    "server/auth/namespace_labels.py::_kept_drops": "per-org: a drop count in `_kept_sets`' key, never dropped (a lower one could equal the key of a copy read before a drop)",
     "server/auth/oauth.py::_exchanging": _IN_FLIGHT,
     "server/auth/oauth.py::_refused_logged_at": _CODE_KEYED,
     "server/auth/tenancy.py::_held": _PER_ORG,
     "server/auth/tenancy.py::_placement_reads": _IN_FLIGHT,
     "server/auth/tenancy.py::_placing": _IN_FLIGHT,
     "server/core/org_registry.py::_legacy": "per-org: the cell's live orgs marked legacy_name",
+    "server/core/org_registry.py::_listed": "per-org: the cell's tenancy rows that are not held",
+    "server/core/org_registry.py::_fenced_at": (
+        "per-org: the listed orgs in a state that refuses a mutation"
+    ),
+    "server/core/org_move.py::_in_flight": (
+        "in-flight: an entry leaves when its mutation returns, or its linger after a raise ends"
+    ),
     "server/boot.py::_BOOT_TASKS": _IN_FLIGHT,
     "server/boot.py::_WARM": _CODE_KEYED,
     "server/clients/_http.py::_ca_clients": _CODE_KEYED,
@@ -125,11 +133,19 @@ UNBOUNDED: dict[str, str] = {
     "server/core/ch.py::_COLUMN_TYPES": _CODE_KEYED,
     "server/core/ch.py::_INACTIVE_WARNED": _CODE_KEYED,
     "server/core/ch.py::_PROJECTION_WARNED": _CODE_KEYED,
+    "server/core/ch.py::_UNCOUNTED_WARNED": _CODE_KEYED,
     "server/core/ch.py::_content_shards": (
-        "code-keyed: one client per (warehouse member, shard database) this process reached; "
-        "the registry's members and shards bound it"
+        "code-keyed: one client per (warehouse service endpoint, shard database) this process "
+        "reached; the registry's services and shards bound it"
     ),
     "server/core/ch_schema_guard.py::_SCHEMA_GUARD_WARNED": _CODE_KEYED,
+    "server/core/embed_controls.py::_controls": (
+        "per-org: an org's own controls, rebuilt from each override snapshot"
+    ),
+    "server/core/embed_controls.py::_unusable": (
+        "code-keyed: one per stored override row that does not parse, which the op that sets "
+        "an org's controls never writes"
+    ),
     "server/core/errors.py::_LOOM_CODES": _CODE_KEYED,
     "server/core/errors.py::_logged_at": _CODE_KEYED,
     "server/core/fail_open.py::_FAIL_OPEN_LAST_LOG": _CODE_KEYED,
@@ -157,7 +173,13 @@ UNBOUNDED: dict[str, str] = {
     "server/core/pg_mirrors.py::_left_out": "code-keyed: one entry per call site of behind",
     "server/core/pg_mirrors.py::_mirrors": "code-keyed: one entry per registered mirror table",
     "server/core/pg_mirrors.py::_senders": "code-keyed: one entry per mirror table this process sends",
+    "server/core/public_grants.py::_unread_logged": (
+        "per-org: an org whose public-grant switch was unread, dropped at its next good read"
+    ),
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
+    "server/core/rmt_carry.py::_LOCKS": (
+        "code-keyed: one lock per kind of work the module names (a renewal, a clock reading)"
+    ),
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
     "server/core/rmt_carry.py::_prints": "in-flight: an entry leaves when its generation's writes end",
@@ -176,6 +198,8 @@ UNBOUNDED: dict[str, str] = {
     "server/core/tenant_slots.py::_unusable": _CODE_KEYED,
     "server/core/vectors/patch_parts.py::_cache": "code-keyed: one reading per table",
     "server/core/vectors/index/budget.py::_LEVELS": "code-keyed: one entry per index spec",
+    "server/core/vectors/index/budget.py::_MAX_PARTS": "code-keyed: one entry per graph or coded copy table of `CLASS_TABLES`",
+    "server/core/vectors/index/budget.py::_NEAR": "code-keyed: one entry per graph table an index spec names",
     "server/core/vectors/index/state.py::_cache": _PER_ORG,
     "server/core/vectors/index/state.py::_fleet": "code-keyed: one beat per index spec",
     "server/core/vectors/index/state.py::_forgets": _PER_ORG,
@@ -212,6 +236,10 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,
     "server/knowledge/app/catalog_section.py::_AGAIN": "in-flight: a namespace leaves when its running refresh after a change takes it again",
     "server/knowledge/app/catalog_section.py::_NOTED": _IN_FLIGHT,
+    "server/knowledge/app/content_metering.py::_stored_failed": "code-keyed: one hour per content shard of the registry whose stored bytes read failed, dropped once one lands",
+    "server/knowledge/app/content_metering.py::_stored_read": "code-keyed: one per content shard of the registry a pass ran out of time on, the tables it read in one hour, popped at the shard's next try",
+    "server/knowledge/app/content_search.py::_stage_times": "code-keyed: one per scope class and stage of the search",
+    "server/knowledge/app/content_search.py::_times": "code-keyed: one per content shard of the deployment and statement kind",
     "server/knowledge/app/conversations.py::_joinable": _IN_FLIGHT,
     "server/knowledge/app/conversations.py::_live": _IN_FLIGHT,
     "server/knowledge/app/decision_link_pass.py::_FAILED_NOW": "in-flight: the targets counted failing this pass, emptied at each pass's start",
@@ -221,6 +249,13 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/dependency_holds.py::_LAST": "code-keyed: one hold per shared dependency of `failures.SHARED`",
     "server/knowledge/app/dependency_holds.py::_RECOVERED_AT": "code-keyed: one time per dependency of `failures.Dependency`",
     "server/knowledge/app/dependency_holds.py::_SERVICES": "code-keyed: one hold per extractor service the deployment routes to",
+    "server/knowledge/app/embed_drain.py::_cannot": (
+        "code-keyed: one per content model the deployment's settings gave a namespace that "
+        "this process cannot embed with"
+    ),
+    "server/knowledge/app/embed_drain.py::_fair": (
+        "code-keyed: one per content shard of the deployment that this process drains"
+    ),
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
     "server/knowledge/app/field_masking.py::_warned": "per-org: one per org and class a declaration names that the deployment's configuration no longer defines",
@@ -229,6 +264,8 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",
     "server/knowledge/app/ingest_jobs.py::_last_org": "code-keyed: one org per queue lane of `ingestions.Lane`",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
+    "server/knowledge/app/mirror_readiness.py::_registered": "code-keyed: one entry per prerequisite a module of this build registers",
+    "server/knowledge/app/observed_listing.py::_recorded": "replaced: the last listing turn per observed source, pruned to the active ones with a recent turn at each publication",
     "server/knowledge/app/outbound_screen.py::_reading": _IN_FLIGHT,
     "server/knowledge/app/read_item.py::READERS": "code-keyed: one fresh-read reader per source kind, registered at import",
     "server/knowledge/app/vector_index_discovery.py::_retry_at": "per-org: an org whose discovery turn failed, dropped at its next good turn or at the first pass that does not find it due",
@@ -263,6 +300,7 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/scope_ended.py::_reading": _IN_FLIGHT,
     "server/memory/app/search/user_contradicted.py::_LOADING": _IN_FLIGHT,
     "server/memory/app/vector_ivf_build.py::_swept": _CODE_KEYED,
+    "server/memory/app/vector_ivf_build.py::_sweep_after": "code-keyed: one cut per copy table, as `_swept`",
     "server/memory/app/worklist.py::_next": _IN_FLIGHT,
     "server/memory/app/worklist.py::_running": _IN_FLIGHT,
     "server/memory/app/worklist.py::_waiting": _IN_FLIGHT,
@@ -296,6 +334,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/metrics_gauges.py::_code_mirror_bytes": "code-keyed: one per other workers pod, replaced whole each host round",
     "server/observability/metrics_gauges.py::_lineage_lags": "code-keyed: one per decision cascade gauge",
     "server/observability/metrics_gauges.py::_erasure_sagas": "code-keyed: one per erasure scope type and state, replaced whole at each recovery pass",
+    "server/observability/metrics_gauges.py::_derived_shares": "code-keyed: one per derived table, a closed list",
     "server/observability/pg_pipeline.py::_content_keys": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_database": _CODE_KEYED,
     "server/observability/pg_pipeline.py::_journal": _CODE_KEYED,

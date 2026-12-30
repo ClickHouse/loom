@@ -5,6 +5,7 @@ without the notes, whatever the read of the notes does."""
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -146,6 +147,22 @@ async def test_three_notes_of_any_agent_by_their_tag_alone(world: Any) -> None:
     assert degradations.current() == []
 
 
+@pytest.mark.parametrize("chars", [400, 1000])
+async def test_private_snippets_keep_the_match_inside_the_excerpt_limit(
+    world: Any, monkeypatch: pytest.MonkeyPatch, chars: int
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_excerpt_chars", 200)
+    text = "Routine configuration. " * 34 + "Use the rule in src/net.py."
+    for ns in (TEAM, HOME):
+        world.hits_by_ns[ns][0] = replace(world.hits_by_ns[ns][0], content_excerpt=text)
+
+    out = await _search(bodies="excerpt", snippet_chars=chars)
+    excerpt = out.private_results[0].content_excerpt
+    assert excerpt == out.results[0].content_excerpt
+    assert "Use the rule in src/net.py." in excerpt
+    assert len(excerpt) <= 200
+
+
 async def test_a_taken_up_namespace_is_read_without_its_private_notes(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -194,6 +211,7 @@ def all_mine(world: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", mine)
     monkeypatch.setattr(namespace_visibility, "visibility_map", visibility)
     monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
+    monkeypatch.setattr(guidance, "judged_heads", taken_up.guidance_heads)
     return {"private": False, "namespace_scope": "all_mine"}
 
 

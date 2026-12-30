@@ -7,6 +7,8 @@ import asyncio
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from server.settings import settings
 
 SEED = {
@@ -108,7 +110,6 @@ def test_min_confidence_drops_the_name_table_grade(monkeypatch):
 
 
 def test_min_confidence_is_bounded():
-    import pytest
     from pydantic import ValidationError
 
     from server.code.api.models_symbol import CodeCallersInput
@@ -117,47 +118,67 @@ def test_min_confidence_is_bounded():
         CodeCallersInput(name="x", min_confidence=1.5)
 
 
-def test_a_cancelled_call_cancels_its_staleness_read(monkeypatch):
-    """The staleness read runs inside the handler's gather, so a caller that gives up (a
-    deadline, a closed connection) takes it down too instead of leaving it running."""
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["scip", "treesitter"])
+async def test_a_cancelled_call_cancels_its_staleness_read(
+    monkeypatch: pytest.MonkeyPatch, tier: str
+) -> None:
+    """A compiler symbol can prove coverage immediately or after a path lookup."""
     from server.code.api.models_symbol import CodeCallersInput
     from server.code.app.symbol import graph as h
 
     _settings(monkeypatch)
-    fake = _FakeRepo()
+    started = asyncio.Event()
     stale_cancelled = asyncio.Event()
+    coverage_reads = []
+    stale_reads = []
 
-    async def no_dispatch(repo, org, ns, seeds):
+    class Repo(_FakeRepo):
+        async def symbols_by_name(
+            self, org: str, ns: str, name: str, limit: int = 10
+        ) -> list[dict[str, Any]]:
+            return [{**SEED, "tier": tier}]
+
+        async def symbols_by_ids(self, org: str, ns: str, ids: list[str]) -> list[dict[str, Any]]:
+            return [{**SEED, "tier": tier}]
+
+        async def edges_for_symbols(
+            self, org: str, ns: str, ids: list[str], **kw: Any
+        ) -> list[dict[str, Any]]:
+            return [{**EDGES[0], "tier": tier}]
+
+        async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            coverage_reads.append(paths)
+            return set(paths)
+
+        async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            stale_reads.append(set(paths))
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stale_cancelled.set()
+                raise
+            raise AssertionError("unexpected read completion")
+
+    async def no_dispatch(*args: Any, **kwargs: Any) -> list[Any]:
         return []
 
-    async def forever(*_a, **_k):
-        await asyncio.sleep(3600)
-
-    async def stale(*_a, **_k):
+    with (
+        patch.object(h, "CodeRepo", return_value=Repo()),
+        patch.object(h, "_dispatch_missing", return_value=False),
+        patch.object(h, "_dispatch_seeds", new=no_dispatch),
+        patch.object(h, "schedule_code_trace", new=lambda **k: None),
+    ):
+        call = asyncio.create_task(
+            h.handle_code_callers(CodeCallersInput(name="DB::Foo::bar", include_ambiguous=False))
+        )
         try:
-            await asyncio.sleep(3600)
-        except asyncio.CancelledError:
-            stale_cancelled.set()
-            raise
-
-    async def go():
-        with (
-            patch.object(h, "CodeRepo", return_value=fake),
-            patch.object(h, "_dispatch_seeds", new=no_dispatch),
-            patch.object(h, "schedule_code_trace", new=lambda **k: None),
-            patch.object(h, "_declined_safe", new=forever),
-            patch.object(h, "_scip_stale", new=stale),
-        ):
-            try:
-                await asyncio.wait_for(
-                    h.handle_code_callers(
-                        CodeCallersInput(name="DB::Foo::bar", include_ambiguous=False)
-                    ),
-                    timeout=0.2,
-                )
-            except TimeoutError:
-                pass
-            await asyncio.sleep(0)
-            return stale_cancelled.is_set()
-
-    assert asyncio.run(go()) is True
+            await asyncio.wait_for(started.wait(), timeout=3)
+        finally:
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        assert stale_cancelled.is_set()
+        assert coverage_reads == ([["src/Foo.cpp"]] if tier == "treesitter" else [])
+        assert stale_reads == [{"src/Foo.cpp", "src/A.cpp"} if tier == "scip" else {"src/Foo.cpp"}]

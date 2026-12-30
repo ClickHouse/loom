@@ -49,6 +49,24 @@ const api = vi.hoisted(() => ({
       attribution_opt_out: [],
     }),
   ),
+  // A collection's documents on the scan, their class's default.
+  vectorSearchStatus: vi.fn(
+    async (): Promise<unknown> => ({
+      classes: [
+        {
+          vector_class: "documents",
+          default: "codes_first",
+          exact_tables: [],
+          embedding_model: "m",
+          embedding_dim: 3,
+          vector_copy: null,
+          scopes: [{ scope: "", configured: "codes_first", serving: "codes_first", phase: "ready", source: "default" }],
+        },
+      ],
+      can_change_defaults: false,
+      org_budget: null,
+    }),
+  ),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 const confirm = vi.hoisted(() => ({ next: false }));
@@ -153,6 +171,15 @@ describe("LibraryCollections", () => {
     expect(screen.getByRole("button", { name: "Actions for col-q3" })).toBeInTheDocument();
   });
 
+  it("keeps New collection in the collection menu on a phone", async () => {
+    matchOnly(PHONE_QUERY);
+    render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[1]} onPick={() => undefined} />);
+    expect(screen.queryByRole("button", { name: "New collection" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-q3" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "New collection" }));
+    expect(await screen.findByRole("dialog", { name: /New collection/ })).toBeVisible();
+  });
+
   it("gives a viewer the unavailable Budget action without Move or Delete", async () => {
     render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[0]} onPick={() => undefined} />);
     await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
@@ -180,7 +207,7 @@ describe("LibraryCollections", () => {
   });
 
   // Fails when a collection's settings are offered to a member who cannot change them,
-  // withheld from its admin or a platform admin, or open on anything but the four tabs.
+  // withheld from its admin, or open on anything but the four tabs.
   describe("the Settings… item", () => {
     afterEach(() => useStore.setState({ whoami: null }));
     const settings = async (current: CollectionEntry) => {
@@ -200,11 +227,11 @@ describe("LibraryCollections", () => {
       expect(names.indexOf("Budget…")).toBe(names.indexOf("Settings…") + 1);
     });
 
-    it("is enabled for a platform admin who only reads the collection", async () => {
+    it("is held from a platform admin who only reads the collection", async () => {
       useStore.setState({
-        whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["platform_admin"] },
+        whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["writer", "platform_admin"] },
       });
-      expect(await settings(ROWS[0]!)).not.toHaveAttribute("aria-disabled");
+      expect(await settings(ROWS[0]!)).toHaveAttribute("aria-disabled", "true");
     });
 
     it("opens the collection's settings on four tabs for its admin, reading its settings, and what Answers lists once shown", async () => {
@@ -220,9 +247,13 @@ describe("LibraryCollections", () => {
       expect(await within(dialog).findByLabelText("Archived since")).toBeEnabled();
       expect(api.getNamespace).toHaveBeenCalledWith({ org: "acme", namespace: "col-q3" }, expect.anything());
       fireEvent.mouseDown(within(dialog).getByRole("tab", { name: "Vector search" }));
-      expect(within(dialog).getByRole("tabpanel", { name: "Vector search" })).toHaveTextContent(
-        "Nothing to set here yet.",
-      );
+      // The collection's methods, read on its own address, with the change for its admin.
+      const vectors = within(dialog).getByRole("tabpanel", { name: "Vector search" });
+      expect(await within(vectors).findByRole("table", { name: "Documents" })).toBeInTheDocument();
+      expect(
+        within(vectors).getByRole("button", { name: "Change method: Documents, Whole namespace" }),
+      ).toBeInTheDocument();
+      expect(api.vectorSearchStatus).toHaveBeenCalledWith({ org: "acme", namespace: "col-q3" }, expect.anything());
       expect(api.listCollections.mock.calls.length).toBe(reads);
       // Answers lists the collections the admin reads: one read, without the Library's counts.
       fireEvent.mouseDown(within(dialog).getByRole("tab", { name: "Answers" }));
@@ -235,6 +266,54 @@ describe("LibraryCollections", () => {
       // The footer's Close, after the title bar's.
       await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
       expect(screen.queryByRole("dialog", { name: "Settings · col-q3" })).toBeNull();
+    });
+  });
+
+  describe("a link to a collection's settings", () => {
+    const before = useStore.getState();
+    const open = (current: CollectionEntry) => {
+      window.history.replaceState(null, "", `/documents?collection=${current.namespace}&settings_tab=vector_search`);
+      useStore.setState({ identity: { org: "acme", namespace: "team", agent: "loom-ui" }, view: "knowledge" });
+      render(
+        <Picker org="acme" namespace="team" collections={read(ROWS)} current={current} onPick={() => undefined} />,
+      );
+    };
+    afterEach(() => {
+      useStore.setState({ identity: before.identity, view: before.view, whoami: null });
+      window.history.replaceState(null, "", "/");
+    });
+
+    // Fails when the link opens nothing, opens on General, or reopens after a close.
+    it("opens the shown collection's settings on the tab it names for its admin", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "a@example.com", org: "acme", roles: ["writer"] } });
+      open(ROWS[1]!);
+      const dialog = await screen.findByRole("dialog", { name: "Settings · col-q3" });
+      expect(within(dialog).getByRole("tab", { name: "Vector search", selected: true })).toBeInTheDocument();
+      await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
+      expect(screen.queryByRole("dialog", { name: "Settings · col-q3" })).toBeNull();
+      expect(new URLSearchParams(window.location.search).get("settings_tab")).toBeNull();
+      expect(new URLSearchParams(window.location.search).get("collection")).toBe("col-q3");
+    });
+
+    // Fails when a caller the settings stay shut for gets them, or no word of why.
+    it("says why the settings stay shut for a member below admin, and drops the key", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "v@example.com", org: "acme", roles: ["viewer"] } });
+      open(ROWS[0]!);
+      await settle();
+      expect(screen.queryByRole("dialog", { name: /^Settings/ })).toBeNull();
+      expect(toast).toHaveBeenCalledWith("Needs admin on col-plans. An admin of it can grant that.", "info");
+      expect(new URLSearchParams(window.location.search).get("settings_tab")).toBeNull();
+    });
+
+    // Fails when the key outlives a link to My files, so a later move opens settings unasked.
+    it("drops the key on My files, which has no settings", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "a@example.com", org: "acme", roles: ["writer"] } });
+      open(entry("col-me-1a2b", { personal: true }));
+      await settle();
+      expect(screen.queryByRole("dialog", { name: /^Settings/ })).toBeNull();
+      expect(toast).not.toHaveBeenCalled();
+      expect(new URLSearchParams(window.location.search).get("settings_tab")).toBeNull();
+      expect(new URLSearchParams(window.location.search).get("collection")).toBe("col-me-1a2b");
     });
   });
 
@@ -992,7 +1071,7 @@ describe("the Library on a collection", () => {
     history.replaceState(null, "", "/documents?collection=col-q3");
     render(<Documents />);
     expect(await screen.findByText("This collection is empty")).toBeInTheDocument();
-    expect(screen.getByText(/file, or a folder of them: the server extracts each/)).toBeInTheDocument();
+    expect(screen.getByText(/file or a folder. You and your agents can search the text/)).toBeInTheDocument();
   });
 
   it("says folders wait for the list when the Library's collections failed to load", async () => {

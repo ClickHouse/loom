@@ -116,6 +116,7 @@ def _bounded(f: FieldInfo, value: float) -> bool:
 # value of that form.
 _VALID = {
     "embedding_max_input_tokens": 8192,  # 0 or at least 64
+    "content_embedding_max_input_tokens": 8192,  # 0 or at least 64
     "admission_share_background": 0.9,  # at least admission_share_batch's sweep value, 0.75
     "cell_router_token": "lcr_" + "0" * 128,
     "router_operator_sha256": "0" * 64,
@@ -134,6 +135,13 @@ _VALID = {
     "ch_profile_live": "live_work",
     # s3:<named collection> or disk:<backup disk>.
     "backup_destination": "s3:loom_backups",
+    # An http(s) URL of a bucket prefix, a key `<id>:<secret>` and an http(s) URL.
+    "content_backup_destination": "https://bkt.s3.us-east-1.amazonaws.com/content",
+    "content_cloud_api_key": "key-id:key-secret",
+    "content_cloud_api_url": "https://api.example",
+    # A window, a backup interval and three hours within the batch logs' 9 days.
+    "content_backup_window_days": 6,
+    "content_backup_hours": 25,
     # Exactly two distinct ordinary namespace names.
     "security_canary_namespaces": '["probe-canary-a", "probe-canary-b"]',
     # Absolute directories or ones under ~/.
@@ -142,8 +150,19 @@ _VALID = {
     "field_classes_custom": "probe_class",
     # A time zone name.
     "deployment_time_zone": "Europe/Berlin",
+    # Decision mining accepts a comma-separated list of known origins.
+    "knowledge_mine_decisions_default_origins": "meeting,chat",
+    # The three thresholds must satisfy clear < report <= check.
+    "vector_method_clear_share": 0.25,
+    "vector_method_report_share": 0.75,
+    "vector_method_check_share": 1.25,
     # Revisions this build speaks, comma-separated, each once.
     "mcp_protocol_versions": ",".join(BUILT_PROTOCOL_VERSIONS[:2]),
+    # A probe table: exactly its five keys, each list of points in order.
+    "content_probe_table": (
+        '{"lists": [[64, 21]], "slope": 0.75, "shares": [[1, 1.0]], "slices": [[1, 1.0]], '
+        '"coarse": 8}'
+    ),
 }
 
 

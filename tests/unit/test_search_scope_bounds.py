@@ -405,7 +405,7 @@ def test_a_failing_scan_releases_its_slot() -> None:
 
 
 def test_a_scan_outside_a_request_is_not_capped() -> None:
-    """A worker's search (source sync's decision mining, the curator) runs outside any
+    """A worker's search (the decision mining worker, the curator) runs outside any
     request, so a busy org never makes a worker give up its pass."""
     with tenant_slots.vector_scan("acme"), tenant_slots.vector_scan("acme"):
         with tenant_slots.vector_scan("acme"):
@@ -905,7 +905,14 @@ async def test_the_derived_probes_scan_on_the_requests_slot() -> None:
             held.append(dict(tenant_slots._VECTOR_SCANS))
             return []
 
-    common = {"org": "o", "namespace": "n", "agent": "a", "user_id": None}
+    common: dict[str, Any] = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": None,
+        "session_id": None,
+        "session_ids": [],
+    }
     with tenant_slots.hold("o"):
         await derived.fetch_current_state_observation(
             _Ch(), **common, query_vec=[0.1], embedding_model="m", entity_filter=["x"]
@@ -1602,12 +1609,14 @@ async def test_bulk_set_flags_its_namespace_when_it_stores_a_row(
         conflict_check_cap=3,
         reinforce=False,
         strict_append=True,
+        chunk_long_values=True,
     )
     assert passed[-1] == {
         "dry_run": True,
         "conflict_check_cap": 3,
         "reinforce": False,
         "strict_append": True,
+        "chunk_long_values": True,
     }
 
 

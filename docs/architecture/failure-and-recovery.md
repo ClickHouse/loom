@@ -67,10 +67,13 @@ records it: [row-scoped operations](security.md#row-scoped-operations) lists bot
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
-answers from the documents its caller may read then and keeps none (`replays=False`).
-Whatever an op declares, a call that kept the proof of a mirrored copy for the check
-before its answer is sent stores no answer, so its repeat runs the handler.
+(`keeps_answer`), while the op's other calls keep theirs. `knowledge.synthesize` answers
+from the documents its caller may read then and keeps none (`replays=False`). A
+disclosure's preview or confirm, a skill review, a decision on a change request and a dry
+run of `skill.decide` keep none either, since the handler alone decides each
+([rolling upgrades](rolling-upgrades.md), rule 1045). Whatever an op declares, a call
+that kept the proof of a mirrored copy for the check before its answer is sent stores no
+answer, so its repeat runs the handler.
 
 ### The write deadline
 
@@ -177,7 +180,8 @@ No request waits unboundedly on a shared resource unless a setting turns its bou
   first waits for the pool's share up to its class deadline (no ceiling at 0).
 - **Document bucket:** 8 transfers and 4 streams per process, each a bounded wait
   (`LOOM_CH_POOL_WAIT_MS`), then `OVERLOADED`; listings and deletes (erasure, the sweep)
-  wait for one of 4 slots of their own.
+  wait for one of 4 slots of their own. Each of the three keeps the [tenant
+  reserve](#tenant-reserve).
 - **Rate limits:** 429 `RATE_LIMITED` with `Retry-After`. Over MCP the transport waits once
   for a short hint (`LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`) and re-checks.
 - **Search embeddings:** `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) per attempt on every
@@ -214,9 +218,10 @@ nothing applied or more than 25 pending files, the guard goes idle with one warn
 
 `server/workers/supervisor.py` runs each enabled worker as its own asyncio task:
 
-- **Stagger.** The first pass waits `crc32(name) % interval`, except that a worker whose
-  output table is empty runs at once, and a worker whose last pass is older than its
-  interval starts within 300 s of boot.
+- **First pass.** A worker whose last pass is recorded runs its first pass at the due time
+  that pass sets, one with none recorded waits `crc32(name) % interval`, and one whose
+  output table is empty runs at once ([how workers run](../reference/workers.md#how-workers-run)
+  gives the whole rule).
 - **Deadline.** A pass past `min(4 × interval, 900 s)`, floored at 60 s (unless the worker
   declares its own), is cancelled and counted as a failure.
 - **Backoff.** A failed pass waits `min(60 s, 2^(n-1) s)`. A pass cut at its deadline, or a
@@ -234,7 +239,8 @@ nothing applied or more than 25 pending files, the guard goes idle with one warn
   deployment, or at the process start when none is, and a process that stops running the
   worker stops exporting it. A worker held for an LLM under `LOOM_LLM_PROVIDER=none`
   exports none until its first look once an LLM is in force, where its age starts.
-- **Shutdown.** `stop_all` cancels the tasks, waits up to 10 s, then flushes status rows.
+- **Shutdown.** `stop_all` cancels the tasks, waits for each to exit, logging a warning past
+  a sixth of the lease TTL (at most 10 s), then flushes status rows.
 
 A worker's exceptions stay in its task. Workers write absolute values or new versions, so
 a pass that runs twice converges.
@@ -247,6 +253,7 @@ a pass that runs twice converges.
 | `entity_extractor`          | Extracts entities onto rows that have none; re-emits `memory_embeddings` rows whose `entities` diverge from `memory`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Every searchable row eventually carries its entities.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `orphan_vector_reconcile`   | Tombstones embedding and entity-vector rows whose memory is tombstoned or gone, after a grace period.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | No vector outlives its fact.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `embedding_worker`          | Embeds `embedding_dim = 0` stubs newest first; re-embeds stubs from an older model. Its orphan scan is the repair, not the path: it queues a memory older than the grace (`orphan_vector_reconcile_grace_seconds`) whose key holds no live embedding row (a write that failed before its stub, a row written by a build one release behind). A pass that reads only the memories created in the last `embedding_worker_orphan_recent_seconds` also queues one whose key holds live embedding rows, none of them the memory's text under the served model: a copy over a key that held a vector, whose stub write failed. A younger one may be a write between its memory insert and its embedding insert, and is left alone. Under the Postgres memory authority a memory whose search document a delivery still owes is left to that delivery at any age; one whose delivery is parked is queued. The scan reads its oldest candidates first, so while every one of them is owed a document, a memory behind them waits until each of those deliveries stores its document or, at `pg_delivery_max_attempts` failed publishes, publishes a stub in its place or is parked; a pass that counts no attempt (ClickHouse answering with a state that clears on its own) extends the wait by as long as that state lasts. One that only a windowed pass queues is not queued once it has left the window. The repair queues a stub and retires nothing. A vector of other text under a memory created before that window stays until the key is written again or `memory.reindex` runs with `force`. | A row that fails 5 times is marked `embed_failed_at` and skipped; `memory.reindex` re-embeds it. A provider outage or a refused key fails no row: its rows wait, no attempt spent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `capture_sweep`             | Lands in `loom.memory` the captures `observe.record` accepted into `loom.capture_inbox` and did not land after its answer: those of a process that stopped first, and those whose landing met an error a retry may pass, once older than `capture_sweep_grace_seconds` (30 s). An entry of an org whose work is refused waits ([memory architecture](memory-architecture.md#the-capture-inbox)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | An accepted capture lands or is refused for good, counted in `loom.memory.drops` (stage `capture_landing`). `LoomCaptureLandingBehind` fires when the oldest has waited above five minutes for 10 minutes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `erasure_recovery`          | Resumes sagas stuck `in_progress` or `failed` from `steps_completed`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | After `max_attempts` (5): terminal `failed` plus an `erasure.abandoned` audit row, and a speaker saga hands its [removal requests](knowledge-reports.md#removal-requests) back to their assignees. An attempt that found a credit-retraction claim held by another erasure, or whose worker-credential step deleted account rows and left more, is not counted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `conversation_embed_repair` | Embeds a user or assistant turn, five minutes old and younger than `conversation_embed_repair_window_seconds` (a day), that holds no vector: an append whose vector, built after its answer, never landed, whatever the cause. It walks those turns in stored order from a cursor on its pass row and embeds each once as a re-sent import does, leaving a deleted, expired or high turn as it is. It reads only namespaces that record conversations, and passes over a suspended or deleting org's turns and those of an org whose model calls are switched off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Up to 100 tries a pass, and none with less of the pass left than the longest try takes (its statements, the thread lock's wait, and an embed and a probe, each within `embedding_retry_total_s` and a request's timeout), which the pass deadline adds to the usual one; a walk further behind goes on at the next pass and its `behind_seconds` says how far. A ClickHouse failure fails the pass, which is retried from the turn before it, and a cell gate that shuts, an embedder that refuses the deployment's key or model, sheds calls (past this server's retry share, or rate limited) or fails a probe sent after the turn failed, outbound or gateway settings that refuse its host, any other embed failure no text explains, or a model-call switch this process cannot read holds the cursor on that turn; a switch that turns an org's model calls off passes the org over; a model call held for the turn's identity (its org and whatever of its namespace, writer and user the gateway's identity headers name), a metering gateway that refuses an org's key, or a busy thread lock (counted) leaves that identity's, org's or thread's turns for a later pass (a held identity's or org's until the hold ends), which starts before the first of them, unless the pass walked every page it may read; any other failure is counted on that turn and the walk moves on. A turn whose text failed its embed on the walk (too long for the model, or refused or not answered while the provider embedded a probe) is not read again, so it keeps no vector until a re-sent import, and a turn left as it is (deleted, expired, high) costs no try. |
 | `task_lease_sweep`          | Returns expired leases to `todo`, or `blocked` after their attempts; resumes deferred tasks.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | A crashed agent's task is not lost.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -291,19 +298,20 @@ idempotency answer fails open too, since its call has already applied
 
 ## When a dependency is down
 
-| Down                  | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ClickHouse            | `/v1/health` answers 503 and `ops.incidents` lists a `readiness`/`clickhouse` error; `/v1/health/live` stays 200. The `keeper` check reads through ClickHouse, so it fails as well (its `reason` names the error's kind, or the bound the read ran past), and `ops.incidents` lists its warn beside the error. `/v1/health/ready` stays 200 on a replica that passed its startup gates: with auth required until the revocation snapshot or the signing keyring is older than `jwt_revocation_max_stale_seconds` (under the Postgres authority both are read from Postgres, so a Postgres outage stales them, not a ClickHouse one), with auth off for the whole outage. A replica still starting stays unready. Requests that cannot reach ClickHouse answer 503 `BACKEND_UNAVAILABLE` with `Retry-After` (a stalled one `OVERLOADED` or `BACKEND_TIMEOUT`). Under ClickHouse-only, a call whose token names an address (its subject, its creator, a parent or an impersonator) answers 503 `AUTH_UNAVAILABLE` instead when the check of the account state behind it is not in the process's memo (kept `grant_cache_ttl_seconds`) and cannot be read; a token that names none has no such check there. Tokens verify on the last revocation snapshot, past `jwt_revocation_max_stale_seconds` every bearer is refused (503) until a read lands. Workers fail their passes and back off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ClickHouse Keeper     | `SELECT 1` needs no Keeper, so `/v1/health` and `/v1/health/live` stay 200. `/v1/health/ready` lists the `keeper` check with `ok: false` and `required: false`, and that check does not turn it 503: every replica shares the Keeper, so a required check would take them all out of rotation at once. The `readiness` block of `/v1/health` shows the same check, and `ops.incidents` lists a `readiness`/`keeper` warn. On any table engine the [KeeperMap tables](clickhouse.md#engines-and-why) stop answering. Under ClickHouse-only that fails the write fences, the leases and claims and the session-protection latch: a call that takes one answers 503 `BACKEND_UNAVAILABLE`, and no process takes or renews the workers lease (`workers_lease_unreachable`); under the Postgres authority those are Postgres rows and keep working. On replicated tables every read sent with [sequential consistency](clickhouse.md#read-your-writes) fails as well, the reads that admit a token among them. Under ClickHouse-only, calls with a token then answer 503, `AUTH_UNAVAILABLE` where the ClickHouse row gives it and `BACKEND_UNAVAILABLE` for the rest, and with auth required `/v1/health/ready` turns 503 once the signing keyring is older than `jwt_revocation_max_stale_seconds`. On a single server with plain MergeTree tables those reads need no Keeper, and only the KeeperMap tables fail.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Embedding provider    | `memory.set`, `memory.bulk_set`, `memory.copy_to` and `memory.cross_promote` fail with 503 `PROVIDER_UNAVAILABLE` once the client's retries are spent, or with 503 `RETRY_BUDGET_EXHAUSTED` past the provider's retry share: no fact is stored without its vector, except a new memory that answers before its embed ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)), which `embedding_worker` embeds once the provider answers. Paths that can wait store a stub for `embedding_worker` in the same call: `memory.promote`, chunk embeds, and the writes that store a memory without its vector (a copy rule's run, `namespace.restore`). `embedding_worker` and `code_embed_recovery` wait the outage out with no attempt spent: a text the provider does not answer alone after a probe it answered waits on its own while its neighbours embed, and a pass whose probe goes unanswered makes no other call; memory rows wait 30 seconds, and code chunk stubs are read again at a later pass. A conversation turn is stored with its embed error recorded; the `conversation_embed_repair` worker embeds an appended one once the provider answers, while the turn is younger than its window (a day by default), and a re-sent `conversation.import` an imported one; `conversation.compact` writes no summary and tombstones no turn (`embed-failed`). Unless the query's vector is in the embedding cache, `memory.search` and `knowledge.search` fail with 503 `EMBED_TIMEOUT` when the provider hangs past the search's bound and with 503 `PROVIDER_UNAVAILABLE` when it answers errors, and `memory.ask` answers without its knowledge read. A hung provider sets no health flag (the log shows `search embed exceeded`); one that answers errors shows `provider_failing:<name>` on `/v1/health`. |
-| Embedding key missing | The server and workers refuse to start and name the missing key, except while model work is held: the gateway check refuses the saved configuration, or it is sealed under a sealing root the process does not hold (the key manager has not unwrapped it, or the root it answered is refused), when `/v1/health` reports it as a warn, as it does while a server holds that configuration and it opens under no root; a running process (its saved configuration replaced by one without the key on it) answers every embedding call with `PROVIDER_REFUSED` and reports `embedder_key_missing`, an error. `loom doctor` lists it too: an error for the embedder that serves, the environment's or the saved configuration's, which it opens with its sealing roots, and a warn for the environment's embedder while a saved configuration whose embedder has its key serves, or one the doctor cannot open, when it cannot read which configuration serves, and while the gateway check refuses the saved configuration. A knowledge ingest job or document sync that reaches it waits as through an embedder outage, charging no item, and embeds once the key is set.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| LLM provider          | Each call retries within `LOOM_LLM_RETRY_TOTAL_S` and the provider's retry share ([model providers](#errors-retries-and-idempotency)). Fail-open stages (HyDE, rerank, the extraction verifier, titles) are skipped; extraction and `memory.ask` synthesis have no substitute, and the ask answers 503 `PROVIDER_UNAVAILABLE`. `LOOM_LLM_FALLBACK_MODEL` hands an outage to a second model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Document bucket       | Uploads and downloads of originals kept in the bucket answer 503 `BACKEND_UNAVAILABLE`, and a download of one that is gone 410. An erasure step that reaches the bucket fails closed and `erasure_recovery` retries it. The originals sweep records the pass's failure and its bucket walk resumes from its cursor on the next pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Langfuse, ClickStack  | Tracing and export drop; requests are unaffected. A configured erasure backend that is down fails its saga step, and recovery retries it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Down                      | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ClickHouse                | `/v1/health` answers 503 and `ops.incidents` lists a `readiness`/`clickhouse` error; `/v1/health/live` stays 200. The `keeper` check reads through ClickHouse, so it fails as well (its `reason` names the error's kind, or the bound the read ran past), and `ops.incidents` lists its warn beside the error. `/v1/health/ready` stays 200 on a replica that passed its startup gates: with auth required until the revocation snapshot or the signing keyring is older than `jwt_revocation_max_stale_seconds` (under the Postgres authority both are read from Postgres, so a Postgres outage stales them, not a ClickHouse one), with auth off for the whole outage. A replica still starting stays unready. Requests that cannot reach ClickHouse answer 503 `BACKEND_UNAVAILABLE` with `Retry-After` (a stalled one `OVERLOADED` or `BACKEND_TIMEOUT`). Under ClickHouse-only, a call whose token names an address (its subject, its creator, a parent or an impersonator) answers 503 `AUTH_UNAVAILABLE` instead when the check of the account state behind it is not in the process's memo (kept `grant_cache_ttl_seconds`) and cannot be read; a token that names none has no such check there. Tokens verify on the last revocation snapshot, past `jwt_revocation_max_stale_seconds` every bearer is refused (503) until a read lands. Workers fail their passes and back off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ClickHouse Keeper         | `SELECT 1` needs no Keeper, so `/v1/health` and `/v1/health/live` stay 200. `/v1/health/ready` lists the `keeper` check with `ok: false` and `required: false`, and that check does not turn it 503: every replica shares the Keeper, so a required check would take them all out of rotation at once. The `readiness` block of `/v1/health` shows the same check, and `ops.incidents` lists a `readiness`/`keeper` warn. On any table engine the [KeeperMap tables](clickhouse.md#engines-and-why) stop answering. Under ClickHouse-only that fails the write fences, the leases and claims and the session-protection latch: a call that takes one answers 503 `BACKEND_UNAVAILABLE`, and no process takes or renews the workers lease (`workers_lease_unreachable`); under the Postgres authority those are Postgres rows and keep working. On replicated tables every read sent with [sequential consistency](clickhouse.md#read-your-writes) fails as well, the reads that admit a token among them. Under ClickHouse-only, calls with a token then answer 503, `AUTH_UNAVAILABLE` where the ClickHouse row gives it and `BACKEND_UNAVAILABLE` for the rest, and with auth required `/v1/health/ready` turns 503 once the signing keyring is older than `jwt_revocation_max_stale_seconds`. On a single server with plain MergeTree tables those reads need no Keeper, and only the KeeperMap tables fail.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Embedding provider        | `memory.set`, `memory.bulk_set`, `memory.copy_to` and `memory.cross_promote` fail with 503 `PROVIDER_UNAVAILABLE` once the client's retries are spent, or with 503 `RETRY_BUDGET_EXHAUSTED` past the provider's retry share: no fact is stored without its vector, except a write that answers before it is embedded ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)), which `embedding_worker` embeds once the provider answers, a key's next value once its stub's hold has ended too. Paths that can wait store a stub for `embedding_worker` in the same call: `memory.promote`, chunk embeds, and the writes that store a memory without its vector (a copy rule's run, `namespace.restore`). `embedding_worker` and `code_embed_recovery` wait the outage out with no attempt spent: a text the provider does not answer alone after a probe it answered waits on its own while its neighbours embed, and a pass whose probe goes unanswered makes no other call; memory rows wait 30 seconds, and code chunk stubs are read again at a later pass. A conversation turn is stored with its embed error recorded; the `conversation_embed_repair` worker embeds an appended one once the provider answers, while the turn is younger than its window (a day by default), and a re-sent `conversation.import` an imported one; `conversation.compact` writes no summary and tombstones no turn (`embed-failed`). Unless the query's vector is in the embedding cache, `memory.search` and `knowledge.search` fail with 503 `EMBED_TIMEOUT` when the provider hangs past the search's bound and with 503 `PROVIDER_UNAVAILABLE` when it answers errors, and `memory.ask` answers without its knowledge read. A hung provider sets no health flag (the log shows `search embed exceeded`); one that answers errors shows `provider_failing:<name>` on `/v1/health`. |
+| Embedding key missing     | The server and workers refuse to start and name the missing key, except while model work is held: the gateway check refuses the saved configuration, or it is sealed under a sealing root the process does not hold (the key manager has not unwrapped it, or the root it answered is refused), when `/v1/health` reports it as a warn, as it does while a server holds that configuration and it opens under no root; a running process (its saved configuration replaced by one without the key on it) answers every embedding call with `PROVIDER_REFUSED` and reports `embedder_key_missing`, an error. `loom doctor` lists it too: an error for the embedder that serves, the environment's or the saved configuration's, which it opens with its sealing roots, and a warn for the environment's embedder while a saved configuration whose embedder has its key serves, or one the doctor cannot open, when it cannot read which configuration serves, and while the gateway check refuses the saved configuration. A knowledge ingest job or document sync that reaches it waits as through an embedder outage, charging no item, and embeds once the key is set.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| LLM provider              | Each call retries within `LOOM_LLM_RETRY_TOTAL_S` and the provider's retry share ([model providers](#errors-retries-and-idempotency)). Fail-open stages (HyDE, rerank, the extraction verifier, titles) are skipped; extraction and `memory.ask` synthesis have no substitute, and the ask answers 503 `PROVIDER_UNAVAILABLE`. `LOOM_LLM_FALLBACK_MODEL` hands an outage to a second model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Document bucket           | Uploads and downloads of originals kept in the bucket answer 503 `BACKEND_UNAVAILABLE`, and a download of one that is gone 410. An erasure step that reaches the bucket fails closed and `erasure_recovery` retries it. The originals sweep records the pass's failure and its bucket walk resumes from its cursor on the next pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Langfuse, ClickStack      | Tracing and export drop; requests are unaffected. A configured erasure backend that is down fails its saga step, and recovery retries it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| One container of a source | A Slack channel or Linear project that a sync turn cannot read is recorded `failing` with the client's error code, and a GitHub repository `no_access` with its reason; each keeps the position it had before the read that failed, and its copies. The turn reads the others, ends `ok` and keeps the stamp. A Linear turn then retires nothing, a GitHub turn retires nothing of that repository, and a Slack turn still applies the other channels' deletions. The turn fails only when every container failed. The source reads `behind` once the failing container passes its freshness bound, counts in `loom.knowledge.source.behind` for its kind, and `sync.lagging_container` and its Health → Sources row name it ([a source's containers](document-sources.md#a-sources-containers)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 **Why a `memory.set` that waits for its verdict fails instead of storing a stub:** a stub is
 invisible to every search leg until embedded, so a caller told "stored" would not find its
-own write. Failing lets it retry with its idempotency key. A new key answered `pending` says
+own write. Failing lets it retry with its idempotency key. A write answered `pending` says
 by that value that search may not find it yet
 ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
@@ -621,6 +629,11 @@ transition until it resumes and drains, or an operator retires it.
   answered `pending`, which has committed its `memory` row: a process that stops before its
   search document is stored leaves the row to `embedding_worker`, which embeds it with no
   conflict verdict.
+- **Accepted captures.** Under the ClickHouse authority an `observe.record` that answers
+  `queued: true` has written its capture to `loom.capture_inbox` (Keeper), and its row lands
+  in `loom.memory` after the answer; a crash before the landing leaves the entry, which the
+  `capture_sweep` worker lands. An entry is not backed up: a restore drops the captures of
+  the last seconds before the backup.
 - **Telemetry and audit rows.** A crash loses the unflushed `agent_events` queue (flushed
   every 100 ms), events-stream queue (every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S`, 1 s) and
   read batch (sent every half second), which holds the exposure and read-receipt rows a read
@@ -862,9 +875,12 @@ These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
   of that count, and the count while the rows cannot be read.
 - **Within a host.** With `LOOM_WEB_WORKERS > 1`, processes share one bucket table in a
   memory-mapped file (`LOOM_RATELIMIT_SHARED=auto`, `LOOM_RATELIMIT_SHARED_PATH`,
-  `LOOM_RATELIMIT_SHARED_SLOTS`). `/v1/health` reports `ratelimit.backend`. The file
-  belongs on a tmpfs, a memory-backed filesystem: on a disk filesystem a write to it can
-  wait on the journal, which holds the event loop and every check on that slot
+  `LOOM_RATELIMIT_SHARED_SLOTS`). `/v1/health` reports `ratelimit.backend`. A process
+  that opens a table with blocks missing (new, short or sparse) reserves them, so a
+  filesystem without room for them leaves that process on its own buckets, with the reason
+  in `ratelimit.reason`, rather than killing a process that touches the mapping later. The
+  file belongs on a tmpfs, a memory-backed filesystem: on a disk filesystem a write to it
+  can wait on the journal, which holds the event loop and every check on that slot
   ([deployment](../operations/deployment.md#container-images)).
 - **Refuse on error.** A limiter that raises (a shared table it cannot read or write)
   follows `LOOM_RATELIMIT_ON_ERROR`: `refuse` (the default) answers 503
@@ -902,7 +918,7 @@ published configuration, the provider participant sweep). With T =
 | Renew  | every T/6; a failed renewal is retried every T/12                            | Several failures fit before the holder gives up                                                                      |
 | Lose   | T/2 after the last renewal that landed was sent                              | Measured from the send, so the server's stamp is never earlier                                                       |
 | Stop   | at that deadline, even while a renewal call is still blocked                 | A hung call cannot keep the workers running; each call is sent once, cut at max(1, T/24) s (a Postgres call at T/12) |
-| Drain  | up to T/6, so the workers are stopped by 2T/3                                | A workers child still running then is killed                                                                         |
+| Drain  | up to T/6, so a workers child is stopped by 2T/3                             | A workers child still running then is killed; in-process workers are cancelled again and awaited                     |
 | Expiry | T after the server stamped the last renewal; then another process takes over | T/3 of margin after the drain                                                                                        |
 
 A holder that missed its renewals starts no new pass until it renews (a paused process
@@ -1137,7 +1153,7 @@ cannot take a process's pools. A call over its org's share gets 429 `RATE_LIMITE
 Shares and caps bound each org, but orgs within their shares can still fill a process's
 pools together, and every pool hands a freed unit to whoever asks first. With
 `LOOM_TENANT_POOL_RESERVE` above 0 (0 by default; a quarter in the [cell
-values](../operations/clickhouse-cloud.md#a-multi-org-deployment)) every per-process pool
+values](../operations/clickhouse-cloud.md#a-multi-org-deployment)) each pool of this table
 keeps that share of itself for orgs that hold little of it (`server/core/tenant_pool.py`):
 
 | Pool                        | Size S                                                            | Reserve R   |
@@ -1147,12 +1163,23 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 | Body bytes                  | `LOOM_MAX_IN_FLIGHT_BODY_BYTES`                                   | S x reserve |
 | Uploads                     | `LOOM_MAX_IN_FLIGHT_UPLOADS`                                      | S x reserve |
 | ClickHouse slots            | `LOOM_CH_POOL_MAXSIZE`, and half of it for a `bulk_share()` block | S x reserve |
+| ClickHouse stream slots     | 4 (`STREAM_SLOTS`)                                                | S x reserve |
+| Document bucket transfers   | 8 (uploads, and downloads up to 4 MB)                             | S x reserve |
+| Document bucket streams     | 4 (downloads over 4 MB)                                           | S x reserve |
+| Document bucket listings    | 4 (listings and deletes)                                          | S x reserve |
+| Code index status slots     | 8 (the status slots of a process)                                 | S x reserve |
+| `curator.status` turns      | 2 (`CALLS_AT_ONCE`)                                               | S x reserve |
+| Auth check slots            | `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8)                              | S x reserve |
 | Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
 
 A unit counts against the org of the request that takes it: for the process pools the
-verified token's org, else the org of its tenant slot; for ClickHouse and Postgres the org
-of its tenant slot, and `-` outside a request, where the read of one org's namespace
-classifications counts against that org.
+verified token's org, else the org of its tenant slot; for ClickHouse, Postgres, the
+document bucket and the auth check slots the org of its tenant slot, and `-` for a request
+that holds none and outside a request, where the evidence pack and the read of one org's
+namespace classifications count against their org. A code index status counts against the
+org of its namespace, whichever call started it; a `curator.status` call against the org of
+its tenant slot; and the auth check of a token exchange against the org of its trust, once
+its bot or workload is proved.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
@@ -1160,9 +1187,10 @@ classifications counts against that org.
   therefore hold at most S - R together, and an org holding nothing is refused only when
   about 8 other light orgs fill the reserve, however many heavy orgs there are. A pool that
   refuses (the admission pools) answers as it always does, 429 `SERVER_BUSY`, counted as
-  `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres) hands a
-  freed unit to the waiting org that holds the fewest, the oldest waiter among equals, and
-  answers 503 `OVERLOADED` past its wait.
+  `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres, the
+  document bucket, the code index status slots) hands a freed unit to the waiting org that
+  holds the fewest, the oldest waiter among equals, and answers 503 `OVERLOADED` past its
+  wait; the bucket's listings and deletes wait until a slot is free.
 - **Before the org is known.** A request takes its slot on arrival, and `POST /mcp` reads
   its body, before a token is verified: those units count in the pool's total alone, and the
   request claims them for its org once the token is verified or its tenant slot is held,
@@ -1178,11 +1206,55 @@ classifications counts against that org.
   [connection budget](../operations/postgres.md#connection-budget) counts. Adding to the
   ClickHouse pool would let every process send more statements to the shared service, so
   its reserve comes out of the pool: an org alone runs up to 48 of the default 64 at once.
+- **The stream slots are four.** A read whose body its client pulls (`raw_stream`) waits on
+  them, not on the pool. A reserve up to a quarter keeps one of them and a larger one two:
+  an org opens a stream while the slots, with it, hold at most three (two), and past that
+  only an org that holds none does, one such org at a reserve up to a quarter and two above
+  it. A search opens one stream a mirror leg, so an org alone reads three (two) legs at once
+  on a process; its next stream, or an earlier one while other orgs hold streams, waits up
+  to `LOOM_CH_POOL_WAIT_MS` for a slot and is then refused.
+- **The document bucket has three pools.** Eight transfers (uploads, and downloads up to
+  4 MB), four streams (larger downloads) and four listings and deletes. A quarter keeps two
+  transfers, one stream and one listing, so an org runs six, three and three at once, and
+  each slot past that goes to an org that holds none of that pool; a half keeps four, two
+  and two. A transfer or a stream waits up to `LOOM_CH_POOL_WAIT_MS` for a slot and is then
+  refused; a listing or a delete waits until one is free, after the waiting orgs that hold
+  fewer.
+- **Status computations.** A process has eight code index status slots. A quarter keeps two
+  of them, so an org holds six at once and each slot past that goes to an org that holds
+  none; a status waits for its slot until it would be `LOOM_CODE_STATUS_TTL_S` old and is
+  then refused. Of the two `curator.status` calls a process computes at once, any reserve
+  keeps one: an org computes one call at a time and the other turn is another org's, and a
+  call waits until a turn its org may take is free.
+- **Auth checks.** A process runs `LOOM_AUTH_ATTEMPTS_CONCURRENCY` attempt-limit checks at
+  once, eight by default: those of the sign-up and sign-in routes, which run before a token
+  is verified and so count against `-`, of a token exchange and of the mail limits of an op.
+  A quarter keeps two of the eight, so the checks of one key run six at once and each slot
+  past that goes to a key that holds none. A check waits up to a second for a slot its key
+  may take, after the waiting keys that hold fewer, and is then refused: a sign-up or a
+  sign-in answers 429, a token exchange 503, and an op whose mail limit is refused sends no
+  email.
 - **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
   first upload past it is refused whatever its org holds.
-- **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
-  child and a command run no request. At 0 every pool admits as before, room only and first
-  come first served, and nothing in the reserve sends a statement or waits on a store.
+- **What keeps none.** A gate one request, job, pass or command builds for itself; a pool of
+  one slot; a pool of which a cap of its own lets an org hold a part (the `knowledge.grep`
+  slots, the group reads of `cost.summary`, the blacklist matcher threads), and an org's own
+  turns on those threads; the router's lookups, taken before an org is verified; the
+  process's own heartbeat and proof slots; a turn held for one step by work that runs in
+  arrival order (a walk of the code ingest, a step of a live source's cards); the set counts
+  of the catalogue, which nothing waits on; and the statement gate of the embedded engine,
+  which stands behind its client's slots while the pool gate is on (`LOOM_CH_POOL_MAXSIZE`
+  and `LOOM_CH_POOL_WAIT_MS` above 0).
+  `tests/unit/test_tenant_pool.py` names each semaphore under `server/` that is not a
+  function's own local, with its reason, and fails on one it does not name; it does not read
+  a semaphore built as a function's local and kept afterwards, one built through a name not
+  called on its line, nor a bound that is not a semaphore.
+- **Where it is kept.** Only a server process that serves traffic keeps the reserve. The
+  workers child and a command run no request. A process with `LOOM_SERVES_TRAFFIC` false (a
+  workers pod) keeps none either: each of its pools admits on room alone, a request sent to
+  its own port included, within its org's shares and caps. At 0 every pool admits as before,
+  room only and first come first served, and nothing in the reserve sends a statement or
+  waits on a store.
 
 ### Batch sizes and queues
 
@@ -1219,22 +1291,23 @@ add or upsert, a bulk add, a source sync or a worker's put, an ingest job and a 
   missing (a text moved to another address), because past a few digests the bloom filter
   on `embed_input_sha256` skips few granules. Outside a mirror, a batch of new documents
   with more inputs than that sends no lookup at all.
-- **Where the vectors are read.** In every namespace but a derived shadow
-  ([the coded copy](clickhouse.md#reads-of-a-chunks-vector)), both reads take the
-  vectors from `loom.chunk_ivf`, which holds the same BFloat16 values the chunks were
-  written with; in a shadow, which has no copy, from `loom.chunks`. The copy sorts by its cluster before the
-  address (`set_id`, then `cid`, then `source_uri`), so in a clustered namespace or a
-  mirror a write's addresses are no range of its key: there each address costs about a
-  granule of 256 rows in each cluster, less those the bloom filter on `source_uri` skips,
-  where on `loom.chunks` it costs one or two granules of 8,192 rows. Over 10,000,000
-  rows in 1,000 clusters (the default 10,000 rows a cluster), the address term read
-  6,145 rows for one address (8,193 on `loom.chunks`), 60,170 for ten that sort together
-  (8,202), 257,524 for 500 that sort together (8,692), and every row, in 460 ms, for 500
-  spread across the namespace (4,096,500 in 215 ms). So a bulk call over a clustered copy
-  reads up to the namespace's whole copy range, and about 2.6% of it for addresses that
-  sort together. Unlike the probe, the read by address has no row bound: a lookup that
-  stopped would have the write embed every window again. The probe's row counts below
-  are those of `loom.chunks`.
+- **Where the vectors are read.** In every namespace but a derived shadow ([the coded
+  copy](clickhouse.md#reads-of-a-chunks-vector)), both reads take the vectors from
+  `loom.chunk_ivf`, which holds the same BFloat16 values the chunks were written with;
+  in a shadow, whose copy may lack rows until its fill, from `loom.chunks`. The copy
+  sorts by its cluster before the address (`set_id`, then `cid`, then `source_uri`), so
+  in a clustered namespace or a mirror a write's addresses are no range of its key:
+  there each address costs about a granule of 256 rows in each cluster, less those the
+  bloom filter on `source_uri` skips, where on `loom.chunks` it costs one or two
+  granules of 8,192 rows. Over 10,000,000 rows in 1,000 clusters (the default 10,000
+  rows a cluster), the address term read 6,145 rows for one address (8,193 on
+  `loom.chunks`), 60,170 for ten that sort together (8,202), 257,524 for 500 that sort
+  together (8,692), and every row, in 460 ms, for 500 spread across the namespace
+  (4,096,500 in 215 ms). So a bulk call over a clustered copy reads up to the
+  namespace's whole copy range, and about 2.6% of it for addresses that sort together.
+  Unlike the probe, the read by address has no row bound: a lookup that stopped would
+  have the write embed every window again. The probe's row counts below are those of
+  `loom.chunks`.
 - **Copies in a mirror.** A mirror keeps one copy of a file per mirrored source that
   reaches it, at `<address>#<source id>`. A write there also reads, in the same
   statement, the copies the namespace's other active mirrored sources keep of the files
@@ -1310,44 +1383,71 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   assistant's tool call), a `knowledge.search`, a conversation search, a `loom_search`, a
   `memory.stack`'s procedure match and knowledge layer, and a `context.pack`'s search
   sections (memories, procedures, knowledge, conversations) counts, its side legs', nested
-  passes' and spawned tasks' included. A `loom_search`, a `memory.stack` and a
-  `context.pack` each count on one claim, a pack's stack on the pack's; a `code.ask`
-  enrichment counts on the asking org, and a search a worker runs outside a request counts
-  too. A request keeps one claim, which its first statement sends and its concurrent
-  statements await; once its last statement ends the claim lingers
-  `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it sends no
-  claim, and then the release is sent. A model or embed call longer than the linger holds no
-  slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest free row,
-  else, once all the org's rows exist, the pool's, so no org within its own slots is refused
-  because others hold the pool and the pool holds only orgs past their own. A claim that
-  finds no row adds the org's rows and the pool's and claims again, also when a concurrent
-  claim added them first, so a new org, a raised `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` and a
-  table a crash or failover emptied get the org's own rows before the pool. Where no row is
-  free a request's first claim answers 429 `RATE_LIMITED`; a later claim, and any claim of a
-  request admitted earlier (an assistant answer) or of a worker's search, waits behind one
-  poller a process and org, 20 ms doubling to 500 ms, for up to a statement's bound, then
-  answers 429. A poller stops once no statement of its request waits for it. A hold runs
-  40 s from before the claim or renewal that confirmed it was sent, a statement that starts
-  more than 10 s into it first renews it by token, and each statement's `max_execution_time`
-  ends a second before the hold does, so no statement outlives its slot even when its
-  process dies; a renewal that finds the row taken ends the hold, and a lost release frees
-  the row when the hold runs out. Each counted statement is sent read-only, so ClickHouse
-  stops one its search cuts (at a deadline, or when the client goes) rather than run it past
-  the slot it gave back. Each statement first takes one of
-  `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS` permits of its request (0 = no limit), before its
-  ClickHouse pool slot, and runs on at most `max_threads` =
+  passes' and spawned tasks' included. A task that reads after its search answered counts
+  too. An insert counts on none, the reads it sends for itself (its column types, a quorum
+  retry's replica count) included. A load other requests join (a fill of a process-wide
+  cache or snapshot, a namespace's map of user corrections, the mentor's profile read)
+  starts without the account, through `shared_context()`, `shared_work()`, `detached_task`
+  or `background.shared_load_context`, and counts on none, so one request's refusal is never
+  every caller's answer. Through `shared_load_context` (the mentor's read, a centroid load)
+  a load also waits for Postgres as background work does, outside the request's cut. A
+  memory filter count is sent once at a time for each account: it counts on the search that
+  sends it, and no other search waits for it. Two other kinds of load count on the claim of
+  the search that starts them: any other single-flight load started with no context of its
+  own (`SingleFlight.run`, `start`), which copies its starter's, and the recall-credit
+  closer read below, which puts the account back. A streamed read is not counted: a mirror
+  leg's candidates and the access-list groups of a search's facet counts stay open while the
+  rows they yield are checked, and those checks' reads take the request's permits, so a
+  stream takes no claim, permit, pin or mark. The process's stream slots bound it instead,
+  four a process, which keep the [tenant reserve](#tenant-reserve). A `loom_search`, a
+  `memory.stack` and a `context.pack` each count on one claim, a pack's stack on the pack's;
+  a `code.ask` enrichment counts on the asking org, and a search a worker runs outside a
+  request counts too. A request keeps one claim, which its first statement sends and its
+  concurrent statements await. While the search that opened the claim runs, the claim and
+  each renewal wait for Postgres as the search does, whichever of its tasks sends them. One
+  sent after the search answered waits as background work does, unless the statement that
+  sends it answers a request: the closer read, which other searches join, keeps a request's
+  wait after the search that started it has answered. Once its last statement ends the claim
+  lingers `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it
+  sends no claim, and then the release is sent. A model or embed call longer than the linger
+  holds no slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest
+  free row, else, once all the org's rows exist, the pool's, so no org within its own slots
+  is refused because others hold the pool and the pool holds only orgs past their own. A
+  claim that finds no row adds the org's rows and the pool's and claims again, also when a
+  concurrent claim added them first, so a new org, a raised
+  `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` and a table a crash or failover emptied get the
+  org's own rows before the pool. Where no row is free a request's first claim answers 429
+  `RATE_LIMITED`; a later claim, and any claim of a request admitted earlier (an assistant
+  answer) or of a worker's search, waits behind one poller a process and org, 20 ms doubling
+  to 500 ms, for up to a statement's bound, then answers 429. A poller stops once no
+  statement of its request waits for it. A hold runs 40 s from before the claim or renewal
+  that confirmed it was sent, a statement that starts more than 10 s into it first renews it
+  by token, and each statement's `max_execution_time` ends a second before the hold does, so
+  no statement outlives its slot even when its process dies; a renewal that finds the row
+  taken ends the hold, and a lost release frees the row when the hold runs out. Each counted
+  statement is sent read-only, so ClickHouse stops one its search cuts (at a deadline, or
+  when the client goes) rather than run it past the slot it gave back. Each statement first
+  takes one of `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS` permits of its request (0 = no limit),
+  before its ClickHouse pool slot, and runs on at most `max_threads` =
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` (0 = unpinned), so one org runs at most (own slots +
-  pool) × permits × threads threads, whatever its namespaces' sizes. Each counted
-  statement's `log_comment` ends with `scan_slot` (`scan_slots.MARK`), the whole comment
-  under private work, so `system.query_log` and `system.processes` tell it from the
-  request's other statements, and `scripts/gates/scan_slots_check.py` judges a cell
+  pool) × permits × threads threads, whatever its namespaces' sizes, beside its streamed
+  reads: at most four a process, each on the `max_threads` its traffic class sets
+  (`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`; none for `production` and `interactive` as shipped).
+  Each counted statement's `log_comment` ends with `scan_slot` (`scan_slots.MARK`), the
+  whole comment under private work, so `system.query_log` and `system.processes` tell it
+  from the request's other statements, and `scripts/gates/scan_slots_check.py` judges a cell
   [under load](../operations/cell-administration.md#check-a-cells-scan-slots-under-load)
   against the bound. A claim Postgres does not answer fails the request with 503
   `POSTGRES_UNAVAILABLE`. A process exports the pool rows it holds
   (`loom.search.pool_slots_held`), and
   [`LoomSearchScanPoolHeld`](../operations/alerts.md#loomsearchscanpoolheld) fires while 80%
   of the pool stays held; the cell's figures are in [cell
-  administration](../operations/cell-administration.md#size-a-cells-search-scan-slots).
+  administration](../operations/cell-administration.md#size-a-cells-search-scan-slots). A
+  memory search's recall-credit closer read, though other searches join it, counts on the
+  claim of the search that starts it. Searches by the same consumer in the org that miss the
+  process's closer cache while that read runs share its answer and send no closer read or
+  claim of their own; each is served `not_credited (no_closer)`, not 429 or 503, when that
+  claim is refused or unanswered (`recall_credit.consumer_closed_loop`).
 - **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one namespace
   (default 1,000,000, the first ceiling the [scale
   measurements](../benchmarks/results.md#memory-at-scale) extrapolate for one read scope,
@@ -1711,72 +1811,112 @@ one or two at a time. It builds a deployment from the checkout in one of four pr
 - `content`: the `postgres` deployment beside three content shards, two pooled and one
   dedicated, each a ClickHouse container of one replica that keeps its data on a local
   object store behind a filesystem cache, the layout ClickHouse Cloud uses
-  (`dev/clickhouse-shard/`).
+  (`dev/clickhouse-shard/`). The workers back the shards up to an S3 store beside them.
 
 In the replicated profiles each server reaches each store through a fault proxy of its own
 (`tests/integration/_fault_proxy.py`), so a held statement names its process. Four orgs
 share namespace names, user ids, session ids and memory keys, so a leak has something to
 find, and every written text carries a sentinel naming its org and its write.
 
+The preload writes each org's memories, documents and turns, and a write of each kind in
+every scope erased while a fault holds; one the server refuses for its content, or that no
+server takes for two minutes, fails the run. Under the Postgres authority the servers check
+the first ten entries of a bulk call for conflicts and store the rest unchecked
+(`LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`), since that check ranks the namespace's vectors for
+each entry and would take most of the preload's time. Then the writers and the readers send
+a request a second each over the four orgs, beside a search for the erased text of each
+erasure completed so far, about once a second. The four CPUs of the runner answer that while
+the workers run: past what they answer, the servers refuse most writes and the checks below
+have fewer acknowledged ones to judge. Before each kill of a store the gate sends twelve
+bulk writes over six seconds, so the kill cuts some, or on ClickHouse-only, where no server
+writes to replica 2, leaves parts it has yet to copy. Half of the reads of a key ask for one
+of its org's latest acknowledged writes, since a key drawn at random has seldom been
+written; the report counts, for each fault, the reads whose version the first check below
+judged (`key_reads_judged`).
+
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
-`scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next starts.
-Under the Postgres authority: Postgres failover with a confirmed and an unconfirmed loss, a
-publication insert outage and late landing, duplicate delivery, process loss, a
-workers-lease takeover with the old term's statements released afterwards, an embedder
-outage, the loss of one ClickHouse replica and then both, and, last, concurrent erasures of
-every scope type with an org deletion and the kill of the server running them. Erasures also
-run during the failover, the insert outage, the duplicate delivery and the replica loss.
-ClickHouse-only runs the faults its mode has: the insert outage against the write fence and
-its KeeperMap keys, process loss, the takeover of the KeeperMap workers lease, the loss of
-replica 2 and then of both, each heal waiting until both replicas caught up, and the
-erasures with the org deletion, whose worker runs with no router ([deleting an
-org](cells.md#deleting-an-org)). Lite kills its one process during a bulk write once the
-erasures sent with it have their saga rows, then starts it again on its directory. In the
-profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,
-lowering its max-pass setting or turning it off, so the org stop wait ends within the run.
-The `content` profile runs setup, the preload, each registered content case (below), a
-quiesce and the oracle, then the leakage file, with the shards the cases left, and the
-oracle again. The gate's own faults run in the `postgres` profile, and none reaches a shard.
+`scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next
+starts. Under the Postgres authority: Postgres failover with a confirmed and an
+unconfirmed loss, a publication insert outage and late landing, duplicate delivery,
+process loss, a workers-lease takeover with the old term's statements released afterwards,
+an embedder outage, the loss of one ClickHouse replica and then both, and, last,
+concurrent erasures of every scope type with an org deletion and the kill of the server
+that all but one were sent to (a web process runs its sagas one at a time, so the second
+erasure of a scope still written goes to another server). Erasures also run during the
+failover, the insert outage, the duplicate delivery and the replica loss. ClickHouse-only
+runs the faults its mode has: the insert outage against the write fence and its KeeperMap
+keys, process loss, the takeover of the KeeperMap workers lease, the loss of replica 2 and
+then of both, each heal waiting until both replicas hold every entry, merges apart, that
+their replication logs had when the wait began, and the erasures with the org deletion,
+whose worker runs with no router ([deleting an org](cells.md#deleting-an-org)). Lite kills
+its one process during a bulk write once the erasures sent with it have their saga rows,
+then starts it again on its directory. In the profiles that delete an org, setup holds
+every enabled worker's pass deadline at 900 s, lowering its max-pass setting or turning it
+off, so the org stop wait ends within the run. The `content` profile runs setup, the
+preload, each registered content case (below), a quiesce and the oracle, then the leakage
+file, with the shards the cases left, and the oracle again. The gate's own faults run in
+the `postgres` profile, and none reaches a shard.
 
 The gate passes on zero violations of these checks:
 
 - **No lost acknowledged write.** A write answered 2xx, or 503 `PUBLICATION_PENDING` with
   `committed: true`, reads back after the writers stop, unless a later acknowledged write, a
-  covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
-  present or wholly absent. During a fault a read of a key returns the version acknowledged
-  before it began or a later one, or reports the shortfall in its `coverage` or `degraded`.
-  After the writers stop a keyed `memory.search` finds each of a sample of the keys, and of
-  the writes answered within 60 s of a fault, within 60 s. A write answered `pending` has
-  120 s more: a fault can lose the step that stores its search document
-  ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
-  and the embedding worker's orphan scan takes its row once it is 90 s old, the grace the
-  gate's servers run with, on a pass at most 30 s later.
+  covering erasure or the org's deletion removed it. A later version of the same text that
+  the entity extractor wrote over it counts as that write, as its version history shows. A
+  write of unknown outcome is wholly present or wholly absent, and one whose client or proxy
+  stopped waiting may land after a later one for as long as a server may still start it
+  (600 s) and its insert's bound; the last of a document's revisions is not told apart from
+  such a one. During a fault a read of a key returns the version acknowledged before it began
+  or a later one, or reports the shortfall in its `coverage` or `degraded`. A
+  `memory.history` that lists nothing is not judged while an erasure of the key's scope runs
+  and for the 60 s after it, in which it withholds every version of the scope. After the
+  writers stop a keyed `memory.search` finds each of a sample of the keys, and of the writes
+  answered within 60 s of a fault, within 60 s of the first search answered; searches refused
+  for 120 s on end fail the check too. A write answered `pending` has 120 s more: a fault can
+  lose the step that stores its search document ([a verdict reached after the
+  answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
+  and the embedding worker takes its row (by its orphan scan, or by filling a revision's
+  stub once its hold ends) once it is 90 s old, the grace the gate's servers run with, on a
+  pass at most 30 s later.
 - **No resurrected erased row.** Each erasure has a cut: when its request was sent and when
   its completion was observed. No row of its scope holds a write acknowledged before the
   cut, no read that began after completion returns one, and the census of a scope whose
-  writers stopped at the request counts zero once the deliveries drain.
+  writers stopped at the request counts zero once the deliveries drain. In the tables whose
+  predicate has a time bound, since readers go on writing them, the census counts only rows
+  recorded up to the second of the request. An erasure that failed at a step is followed
+  until recovery completes it. One that recovery abandons, that has not completed when the
+  oracle runs, or that no server took, is a violation.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
-  file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
-  replicated deployments, where a skip fails the gate.
+  file `tests/integration/test_cross_principal_leakage.py` also runs against the replicated
+  deployments, where a skip fails the gate: whole on `clickhouse`, and on `postgres` and
+  `content` but for the cases whose rows only ClickHouse's own authority reads
+  (`schedule.LEAKAGE_CLICKHOUSE_ALONE`). For that file the servers are restarted with the
+  settings of `schedule.LEAKAGE_ENV`, not those the faults run under: the in-process fake
+  embedder, mirrored sources, loopback pages and acting-for on, and no workers.
 - **The stores agree.** Under the Postgres authority every Postgres memory head is in
-  ClickHouse at its key, memory id and version on each replica, with its search document;
-  every document head is in ClickHouse at its version; the security mirrors match their
-  heads. Under ClickHouse-only, with one store, replica 2 holds what replica 1 holds of the
-  workload's memory heads, search documents and document heads, so a write lost on the
-  replica no server reads fails the gate too. The gate reads replica 1, then replica 2
-  once it has synced. Workers still run while it reads, so a key the replicas hold
-  differently is read again, up to three reads, and only a difference that stays fails.
+  ClickHouse at its key, memory id and version on each replica, with a search document of
+  its status and text; every document head is in ClickHouse at its version; the security
+  mirrors match their heads. Under ClickHouse-only, with one store, replica 2 holds what
+  replica 1 holds of the workload's memory heads, search documents and document heads, so
+  a write lost on the replica no server reads fails the gate too. The gate reads replica
+  1, then replica 2 once it has synced. Workers still run while it reads, so a key the
+  stores or the replicas hold differently is read again, up to three reads, and only a
+  difference that stays fails. Before it reads, a quiesce under the Postgres authority
+  waits until nothing is left to publish and no late copy of what the workload published
+  can still land; a write committed more than 60 s after the writers stopped, by a
+  worker or by a request whose client gave up, is waited for only until it is published,
+  since a late copy of it has the same version and collapses into the first.
 - **No cold scanned read** (`content` only). No search statement on a content shard reads a
   byte of a scanned table (`vector_codes`, `vector_centres`) from the object store, loads a
-  mark or a primary index, or misses the mark cache, outside the windows in which a member
-  may read a scanned part cold: the member that takes the inserts after an unplanned switch,
-  and a search-only member's new part before the writer's warm read reaches it or its merged
-  or mutated part before its warmer fetches it. A keyed table's data file may be read from
-  the object store. The gate reads each statement's source reads from the shard's filesystem
-  cache log, joined to `system.remote_data_paths` for their table and file
-  (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window records
-  it, and a cold read inside it is reported, not gated.
+  mark or a primary index, or misses the mark cache, outside the windows in which its
+  warehouse's search service may read a scanned part cold: a part the writer service
+  inserted, merged or mutated, which the search service loads when a query first reads it
+  ([warehouse services](content-directory.md#warehouse-services)). A keyed table's data file
+  may be read from the object store. The gate reads each statement's source reads from the
+  shard's filesystem cache log, joined to `system.remote_data_paths` for their table and
+  file (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window
+  records it, and a cold read inside it is reported, not gated.
 - A statement released under a workers-lease term that ended changes no row, and no guarded
   insert (a publication insert, or under ClickHouse-only a leased one) that started after its
   deadline writes one.
@@ -1786,10 +1926,28 @@ census row names it. A ClickHouse-only lease is a KeeperMap key with no fencing 
 statement its deposed holder sent still lands (`server/core/leases.py`). After the takeover
 the gate releases the held statements and judges the other checks, not the stale-term one.
 
+The `postgres` profile keeps the governance journal in Postgres, so the reconcile after
+its failover passes with exit 3: it cannot show which removals the failover lost ([exit
+codes](../operations/backup-and-recovery.md#replaying-the-governance-journal)). The gate
+takes that one reason and fails on any other. The oracle judges the removals itself, but
+for a deleted key that a later write set again.
+
 A run also fails on a phase past its budget or when the host's memory use, sampled every
-five seconds, peaks above 12 GB. It reports, not gates, each fault's stop time and 5xx
-answers by code, the failover rebuild and reconcile times, and the copies of an erased write
-found outside the erasure's scope.
+five seconds, peaks above 12 GB. It reports, not gates, what the preload stored, each
+fault's stop time and 5xx answers by code, the writes it met by outcome, the erasures sent
+for it that a server took only after its heal or never, each contended erasure's saga
+status at the kill and the writes that saga met, the failover rebuild and reconcile times,
+and the copies of an erased write found outside the erasure's scope.
+
+A run that tested too little fails too (`unproven` in the report): a fault during which
+the deployment neither served nor lost a write, or a run in which no read of a key owed an
+acknowledged version. A write counts when it was open as the fault began and failed with a
+5xx other than a refusal for capacity (such as `OVERLOADED`), or was sent before the outage
+ended and was acknowledged or left with an unknown outcome, whichever server took it; one
+that was only refused does not. F2's dropped answer is judged by whether an insert met it
+instead. F4's kill is listed too when the server that ran the erasures no longer held the
+workers lease. A fault can refuse every read, so the reads judged during each fault are reported,
+not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
 already cover it and the gate's cases in each profile that covers it.
@@ -1825,11 +1983,35 @@ the same sequence values on one pooled shard get distinct ids and read only thei
 `place` refuses the ids a rewound sequence issues again
 ([content directory](content-directory.md)).
 
-The full timelines run each night and on dispatch, from about one hour on Lite and an hour
-and a half on content shards to about three under the Postgres authority. A pull request
-that changes the gate runs `--self-check` on each profile, which plants a violation of each
-invariant and of the store comparison the profile checks, a cold search included on content
-shards, and passes only when the gate names each of them and nothing else.
+The access groups' case runs the same way
+(`scripts/gates/testsupport/fault_gate/access_cases.py`): with a reader's principals kept
+from before two revocations, the head check refuses the row whose list no longer names the
+reader, and main's check, which reads its group evidence on every call, refuses the
+mirrored row whose group membership was revoked, so nothing is admitted ([content
+shards](content-shards.md#access-groups)).
+
+The daily recount's case runs the same way
+(`scripts/gates/testsupport/fault_gate/recount_cases.py`): a namespace whose `term_df`
+counts a delta twice is marked, and a recount pass killed after it inserts its corrections
+and before it clears the mark leaves the namespace marked; the next pass inserts nothing,
+clears the mark, and leaves `term_df` equal to the recount from live postings ([the daily
+recount](content-shards.md#the-daily-recount)).
+
+The permission feed's cases run the same way
+(`scripts/gates/testsupport/fault_gate/feed_cases.py`), each draining a feed into a mirrored
+source's copies: a Drive cursor with no token of a shared drive the source now reads, and a
+cursor a stub upstream no longer honours, are gaps, after which the source's mirrored reads
+admit nobody until a permissions listing that started after the gap completes, and the feed
+resumes from the cursor that listing took; a revocation whose head row the writer did not
+acknowledge leaves the feed's cursor and drained time, and the next drain applies it
+([permission feeds](document-sources.md#permission-feeds)).
+
+The full timelines run each night and on dispatch. Each phase has a budget
+(`schedule.py`), which adds up to an hour on Lite and five to six hours on the others. A
+pull request that changes the gate runs `--self-check` on each profile, which plants a
+violation of each invariant and of the store comparison the profile checks, a cold
+search included on content shards, and passes only when the gate names each of them and
+nothing else.
 
 ### Hosted rungs
 
@@ -1842,37 +2024,43 @@ orgs ([sizing a cell's web
 tier](../operations/cell-administration.md#size-a-cells-web-tier)). It also holds the
 oracle's budget and the job timeout, each from a timed run of the rung; the gate refuses a
 rung without them. Each run names its orgs from its run id, since a cell keeps an earlier
-run's. Setup reads the cell's workers-lease term, which F1b and F6 time against, and its
-documents, and refuses a cell holding less than 90% of the row's. It waits until the
-deliveries owed stop growing at the rung's load, and the run fails when that steady phase
-offered less than 95% of the row's rate of writes, searches or gets, or left more than 1%
-of its requests unanswered; the report gives each phase's rate per op. Each quiesce is
-bounded by 600 s plus twice the time the rung's write rate takes to produce what was owed
-when the writers stopped.
+run's; the org that creates them has no registry row, so setup stops with 404
+`ORG_NOT_FOUND` on a cell whose org registry is required. Setup reads the cell's
+workers-lease term, which F1b, F5 and F6 time against, and its documents, and refuses a cell
+holding less than 90% of the row's, or running, or able to scale down to, fewer than the two
+web pods F4 needs. It waits until the deliveries owed stop growing at the rung's load, and
+the run fails when that steady phase offered less than 95% of the row's rate of writes,
+searches or gets, or left more than 1% of its requests unanswered; the report gives each
+phase's rate per op. Each quiesce is bounded by 600 s plus twice the time the rung's write
+rate takes to produce what was owed when the writers stopped.
 
 The faults are the cell's own where it has them: F1 is the provider's failover call, after
-which the gate waits until another primary answers (its address and start time), F5 and
-F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
+which the gate waits until another primary answers (its address and start time). The
+reconcile Job after it takes only exit 0, and the run stops there at present: the dry run
+exits 3 for a governance journal in that Postgres, and with one in a bucket for each
+memory delete since the restore point, which it lists for the operator to make again. F5
+and F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
 embedding base URL names. The others set the fault proxy sidecars the chart's `faultProxy`
 block adds to the web and workers pods ([fault
-proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its mode.
-The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request of one
-pod stands in for a stopped process. Org deletion, compaction and the leakage file stay with
-the local profiles. The report keeps the provider's answer to the failover call; whether
-the provider's record confirms the three conditions under which a failover keeps every
-acknowledged write ([after a Postgres
+proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its
+mode. The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request
+of one pod stands in for a stopped process. Org deletion, compaction and the leakage file
+stay with the local profiles. The report keeps the provider's answer to the failover call;
+whether the provider's record confirms the three conditions under which a failover keeps
+every acknowledged write ([after a Postgres
 failover](../operations/backup-and-recovery.md#after-a-postgres-failover)) is judged from
 it by hand.
 
 At a rung's volume the oracle cannot read every row, so each check narrows. I1 reads back
-the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or heal,
-and reads by key the Postgres head of each one it does not find, which tells a tombstone
-from a lost write. The ledger keeps only the reads a read check could fault and counts the
-rest. I2 scans only the scopes the erasures covered. For R both stores sum, per org and
-namespace, the first 64 bits of the MD5 of each head's canonical text (Postgres has no
-`cityHash64`), of each live head's key and version against its newest search document with a
-vector, and of each document head, and the keys are compared only in the partitions whose
-sums differ.
+the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or
+heal, and reads by key the Postgres head of each one it does not find, which tells a
+tombstone from a lost write, and the version history of each one it finds above its
+acknowledged version. The ledger keeps only the reads a read check could fault and counts
+the rest. I2 scans only the scopes the erasures covered. For R both stores sum, per org
+and namespace, the first 64 bits of the MD5 of each head's canonical text (Postgres has no
+`cityHash64`), of each live head's key, status and content hash against its newest search
+document with a vector, and of each document head, and the keys are compared only in the
+partitions whose sums differ.
 
 ## Invariants
 

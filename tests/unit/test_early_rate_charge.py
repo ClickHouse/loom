@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import ExitStack
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -61,7 +62,8 @@ def _no_slots_left() -> None:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, Any]:
     """One probe op on both transports (HTTP and POST /mcp); the role gate refuses
-    "intruder" and "gateway" (a trusted caller); "wild" is a wildcard-org token; a real
+    "intruder" and "gateway" (a trusted caller); "wild" is a wildcard-org token acting
+    for a subject, the one `*` token that acts in an org; a real
     limiter whose org bucket holds two tokens; spies on every gate a refused call must
     not reach."""
     import server.code.app.member_writes as member_writes
@@ -135,7 +137,7 @@ def world(monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> dict[str, 
     limiter.set_org_limit(ORG, "default", Limit(capacity=2, rate=1e-9))
     monkeypatch.setattr(ratelimit, "_limiter", limiter)
     tokens = {name: _principal(name) for name in ("alice", "bob", "intruder", "gateway")}
-    tokens["wild"] = _principal("wild", org="*")
+    tokens["wild"] = replace(_principal("wild", org="*"), impersonated_by="sa:relay")
 
     def _verify(token: str) -> AuthInfo:
         if token not in tokens:
@@ -290,6 +292,39 @@ def test_a_failing_early_charge_answers_a_503_classified_on_mcp_too(
         ("http", "BACKEND_UNAVAILABLE", {}),
         ("mcp", "BACKEND_UNAVAILABLE", {}),
     ]
+    _no_slots_left()
+
+
+@pytest.mark.parametrize("arguments", [{}, {"op": "help"}, {"op": "no.such_op", "arguments": {}}])
+def test_a_failing_early_charge_of_a_loom_op_call_that_names_no_op_names_the_tool(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]
+) -> None:
+    """A `loom_op` call that names no operation (none, its help, a name no op has) is
+    answered and ledgered under the tool's name. Fails when the error names `tools/call`,
+    which no caller called, or carries the caller's text."""
+    from server.core import limiter_errors
+    from server.transport import mcp as mcp_mod
+
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise OSError("bucket table unreadable")
+
+    rows: list[tuple[str, str]] = []
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+    monkeypatch.setattr(world["limiter"], "check_caller", _boom)
+    monkeypatch.setattr(
+        mcp_mod,
+        "emit_token_refusal",
+        lambda name, auth, *, error_code, **_k: rows.append((name, error_code)),
+    )
+    out = _mcp(world, "bob", {"name": "loom_op", "arguments": arguments})
+    assert "result" not in out, out
+    error = out["error"]
+    assert error["message"].startswith("loom_op did not run. ")
+    assert (error["data"]["op"], error["data"]["reason"]) == ("loom_op", "rate_limiter_unavailable")
+    assert "no.such_op" not in json.dumps(out)
+    assert rows == [("loom_op", "BACKEND_UNAVAILABLE")]
+    assert world["seen"]["gate"] == [] and world["seen"]["ran"] == []
     _no_slots_left()
 
 

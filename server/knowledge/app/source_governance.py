@@ -49,7 +49,7 @@ from typing import Any
 from server.code.app.anchor_reads import Cursor
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, leases
-from server.core.ch import sequential_reads, statement_timeout
+from server.core.ch import decision_reads, sequential_reads, statement_timeout
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError
 from server.erasure.app import ledger_reads
@@ -121,7 +121,7 @@ from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_rules as store_rules
 from server.knowledge.store import sources as store
-from server.knowledge.store.revocation_queue import REMOVAL_CAUSE
+from server.knowledge.store.revocation_queue import REVOKED_CAUSE
 from server.knowledge.store.source_governance import StoredItem
 from server.llm import customer
 from server.memory.domain import lineage
@@ -172,9 +172,10 @@ SourceKey = tuple[str, str, str, str]  # (org, namespace, name, source id)
 
 
 class PassReads:
-    """The deployment-wide reads a governance pass shares between its sources leg and its
-    catalogue leg (`catalog_leg`), each made once: the active sources, and whether each
-    namespace a leg asks about is inactive. A failed read is not kept."""
+    """The deployment-wide reads a governance pass shares between its legs (the sources,
+    rolling, catalogue and advice legs), each made once: the active sources, and whether
+    each namespace a leg asks about is inactive. A failed read is not kept, so the next
+    leg reads it again."""
 
     __slots__ = ("_inactive", "_sources")
 
@@ -183,8 +184,12 @@ class PassReads:
         self._inactive: dict[tuple[str, str], bool] = {}
 
     async def active_sources(self) -> list[KnowledgeSource]:
+        """Every active source, read once a pass: a sequential decision read, since a
+        source it misses is neither governed nor swept in the pass, and the rolling leg
+        does not count it overdue."""
         if self._sources is None:
-            self._sources = await store.all_active_sources()
+            with sequential_reads(), decision_reads():
+                self._sources = await store.all_active_sources()
         return self._sources
 
     async def inactive_namespaces(self, pairs: Collection[tuple[str, str]]) -> set[tuple[str, str]]:
@@ -1897,7 +1902,7 @@ async def _revocations_held(
     owner_of = await mirrors_store.mirrors_of(org, namespaces)  # mirror -> namespace
     counts = await holds_store.deferred_counts(org, [*namespaces, *owner_of])
     at = {(ns, v) for (ns, _), ts in targets.items() for k, v in ts if k == "document"}
-    on_docs = await holds_store.deferred_at(org, at, cause=REMOVAL_CAUSE)
+    on_docs = await holds_store.deferred_at(org, at, cause=REVOKED_CAUSE)
     out: dict[tuple[str, str], int] = {}
     for (ns, label), ts in targets.items():
         sources = {v for k, v in ts if k == "source"}
@@ -1905,7 +1910,7 @@ async def _revocations_held(
         n = sum(
             c
             for (where, name, why), c in counts.items()
-            if why == REMOVAL_CAUSE and name in sources and owner_of.get(where, where) == ns
+            if why == REVOKED_CAUSE and name in sources and owner_of.get(where, where) == ns
         )
         n += sum(
             1 for where, uri, name in on_docs if where == ns and uri in docs and name not in sources

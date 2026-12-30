@@ -12,8 +12,8 @@ closes that hole per commit, bounded:
                      what this commit changed —
                      (a) live declined sites naming a symbol added or removed,
                      (b) live edges into a symbol tombstoned this commit,
-                     (c) imports of Python, TypeScript/JavaScript or Java files whose
-                         re-exports or method modifiers can change without a symbol change,
+                     (c) imports whose re-exports, module declarations or method
+                         modifiers can change without a symbol change,
                      (d) live repo-wide (0.6) edges into a name that now has
                          several definitions — they must fall back to a miss.
                      The commit's own paths qualify too:
@@ -54,6 +54,8 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from server.code.app.index.dependent_pages import PAGE_PATHS, PYTHON_EXTS, Page, Scan, first_pages
+from server.code.app.index.newer_content import newer_paths
+from server.code.domain.extract import rust_calls
 from server.code.domain.extract.edges_treesitter import (
     REPO_WIDE_CONFIDENCE,
     candidates_for_call,
@@ -76,6 +78,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping
 
     from server.code.app.index.denylist import Denylist
+    from server.code.app.unit_risk import CallerMove
 
 logger = logging.getLogger("loom.code_index.dependents")
 
@@ -144,6 +147,7 @@ class CommitDelta:
     def binding_paths(self) -> list[str]:
         paths = {p for p in self.touched_paths if p.endswith(_BINDING_EXTS)}
         paths.update(owner for p in self.touched_paths if (owner := java_binding_path(p)))
+        paths.update(owner for p in self.touched_paths for owner in rust_calls.binding_paths(p))
         return sorted(paths)
 
 
@@ -172,11 +176,15 @@ class DependentsResult:
     misses_new: int = 0
     misses_tombstoned: int = 0
     misses_refreshed: int = 0  # verdict rewritten under the same site key
+    kept_newer: int = 0  # paths a newer commit wrote, queued for the drain (`newer_content`)
     errors: int = 0
     deferred_paths: list[str] = field(default_factory=list)
     failed_paths: list[str] = field(default_factory=list)
     by_source: dict[str, int] = field(default_factory=dict)  # a/b/c/d -> paths
     ms: int = 0
+    # the re-extracted files' edge moves, for the commit's risk refresh
+    caller_moves: list[CallerMove] = field(default_factory=list)
+    call_sources: list[str] = field(default_factory=list)
 
     @property
     def retry_paths(self) -> list[str]:
@@ -579,9 +587,10 @@ async def reextract_paths(
     stop_after: float | None = None,
     denylist: Denylist | None = None,
 ) -> DependentsResult:
-    """ingest_file(edges_only=True) for each path at `commit_sha`. A path
-    absent at that commit (deleted later in the same window) is skipped;
-    one failure never stops the batch."""
+    """ingest_file(edges_only=True) for each path at `commit_sha`. A path absent at that
+    commit (deleted later in the same window) is skipped; one path's failure never stops the
+    batch, and a write a round lost raises once that round's paths have run, before the next
+    round starts (`RoundReads.check_landed`)."""
     out = DependentsResult()
     from server.settings import settings
 
@@ -600,7 +609,7 @@ async def reextract_paths(
         reads = RoundReads(repo, org, ns) if size > 0 else repo
         sources = await _batch_sources(batch, git_dir, commit_sha, show_file, out)
         if size > 0:
-            await reads.prefetch(sources, denylist)
+            await reads.prefetch(sources, denylist, edges_only=True)
         try:
             await asyncio.gather(
                 *(
@@ -625,6 +634,9 @@ async def reextract_paths(
         finally:
             if size > 0:
                 await reads.flush()
+        if size > 0:
+            # a dropped write fails the batch rather than count its paths re-derived
+            reads.check_landed()
     return out
 
 
@@ -707,6 +719,9 @@ async def _reextract_one(
             out.failed_paths.append(path)
             logger.warning("dependents: %s failed: %s", path, e)
             return
+        # refused tombstones and a failed extraction's retired edges move risk rows too
+        out.caller_moves += getattr(stats, "caller_moves", [])
+        out.call_sources += getattr(stats, "call_sources", [])
         if getattr(stats, "skipped", False):
             out.skipped += 1
             return
@@ -736,6 +751,7 @@ async def run_for_commit(
     commit_sha: str,
     git_dir: str,
     show_file: Any,
+    is_ancestor: Any | None,
     ingest_file: Any,
     embedding_model: str,
     dependents_enabled: bool,
@@ -747,10 +763,10 @@ async def run_for_commit(
     stop_after: float | None = None,
     denylist: Denylist | None = None,
 ) -> tuple[ClosureRepairResult | None, DependentsResult | None]:
-    """Closure repair first (it retires miss rows the dependents set would
-    otherwise re-extract), then the bounded dependents re-extraction. Every
-    read is a key read: misses by callee_name, edges by to_symbol_id,
-    definitions by name."""
+    """Closure repair first (it retires miss rows the dependents set would otherwise
+    re-extract), then the bounded dependents re-extraction. Every read is a key read: misses
+    by callee_name, edges by to_symbol_id, definitions by name. `is_ancestor` is None at the
+    branch head, past which no row was written."""
     modules = delta.binding_paths if dependents_enabled else []
     if (delta.empty and not modules) or not (dependents_enabled or closure_enabled):
         return None, None
@@ -792,9 +808,10 @@ async def run_for_commit(
         edge_rows = []
         miss_tombstones = []
         for m, t in zip(resolvable, targets, strict=True):
-            # Leave Java sites for the bounded re-extraction below. Only the parser
-            # can check the imported class and choose the overload.
-            if dependents_enabled and str(m["path"]).endswith(".java"):
+            # The parser needs the imported class or module to verify these calls.
+            if dependents_enabled and (
+                str(m["path"]).endswith(".java") or rust_calls.caller_path(str(m["path"]))
+            ):
                 continue
             edge_rows.append(
                 build_row(
@@ -863,6 +880,15 @@ async def run_for_commit(
         ambiguous_edge_paths=source("ambiguous"),
     )
     now, overflow = split_by_cap(paths, max_files)
+    # A path a newer commit wrote is re-resolved at the head by the drain: its rows are past
+    # `commit_sha`, so this commit's bytes are not the ones they were built from.
+    newer = (
+        await newer_paths(repo, org, ns, git_dir, commit_sha, now, is_ancestor=is_ancestor)
+        if is_ancestor is not None
+        else set()
+    )
+    now = [p for p in now if p not in newer]
+    overflow.extend(sorted(newer))
     deps = await reextract_paths(
         repo,
         org,
@@ -878,6 +904,7 @@ async def run_for_commit(
     )
     deps.candidates = len(paths)
     deps.by_source = by_source
+    deps.kept_newer = len(newer)
     overflow.extend(deps.retry_paths)
     if overflow or any(page.more for page in pages):
         deps.enqueued = True

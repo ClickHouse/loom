@@ -24,7 +24,12 @@ from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.operations.reply_shape import ReplyShape
 from server.transport import mcp_tools, reply_budget, result_labels
-from server.transport._common import http_exception_note, ledger_identity
+from server.transport._common import (
+    http_exception_note,
+    ledger_identity,
+    log_server_refusal,
+    op_audit_actor,
+)
 from server.transport.arg_check import _note, attach, ignored_block, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
@@ -424,20 +429,19 @@ def reply_adds(call: _AdmittedCall) -> Callable[[dict[str, Any]], dict[str, Any]
     """What an MCP reply to `call` adds to an answer from the request before it sends it,
     for a handler that fits its own answer (`ReplyBudget.sent_adds`), as `gates.handled`
     and `_success_response` add it: the `include_per_item` entry of a read the request
-    counted by then (`gates._with_per_item_entry`), the audience echoed (`gates.echoed`),
-    the keys the op does not read (`ignored_block`), the request's `degraded` notes taken
-    by then, each continuation as the connection's listing names it (`render_nexts`) and
-    the notes on the request (`_with_request_notes`). Not the mentor's hint, which follows
-    from the answer: the room such a handler leaves holds it. The unknown keys are worked
-    out once, on the first answer measured."""
+    counted by then, for an op whose answer carries it (`gates._with_per_item_entry`), the
+    audience echoed (`gates.echoed`), the keys the op does not read (`ignored_block`), the
+    request's `degraded` notes taken by then, each continuation as the connection's
+    listing names it (`render_nexts`) and the notes on the request (`_with_request_notes`).
+    Not the mentor's hint, which follows from the answer: the room such a handler leaves
+    holds it. The unknown keys are worked out once, on the first answer measured."""
     from server.transport import gates
 
     unknown = cache(lambda: ignored_block(call.op, call.arguments))
     places = continuation_places(call.op.name)
-    applies = "applied" in call.op.output_model.model_fields
 
     def added(answer: dict[str, Any]) -> dict[str, Any]:
-        out = gates._with_per_item_entry(answer) if applies else answer
+        out = gates._with_per_item_entry(answer)
         out = degradations.on_response(attach(gates.echoed(call.op, out), unknown()))
         noted = _with_request_notes(render_nexts(out, places, call.listing), call)
         return cast("dict[str, Any]", noted)  # each step keeps a dict a dict
@@ -483,7 +487,6 @@ async def _success_response(
     # Budget violation, audit and idempotency rows in one concurrent round,
     # not three awaited writes in a row.
     from server.transport import post_rows
-    from server.transport._common import op_audit_actor
 
     await post_rows.post_handler_rows(
         op,
@@ -499,7 +502,7 @@ async def _success_response(
         # the connection's agent, whatever the op; on a connection with no defaults it
         # writes "-".
         agent=ledger_identity(op.name, arguments)["agent"] or "-",
-        actor=op_audit_actor(auth),
+        actor=op_audit_actor(auth, rl_org or "-"),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
         response_body=result_dict,
@@ -533,17 +536,17 @@ async def _success_response(
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
     lean_dict = _with_request_notes(lean_dict, call)
-    lean_dict = fit_for_assistant(op.name, lean_dict)
-    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
-    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
-    shortened = request_work.reply_carried(op.name)
-
     # The text is the structured content as sent.
     sent = _SentText(
         lambda _, structured: tool_text(op.output_model, structured),
         lambda payload: shaped(payload, op.name, input_obj),
         fenced=call.fenced_structured,
     )
+    lean_dict = fit_for_assistant(op.name, lean_dict, sent.measure)
+    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
+    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
+    shortened = request_work.reply_carried(op.name)
+
     # Activation has no continuation. A prefix of the rendered pack would
     # leave out pins just before their read receipts commit.
     whole_pack = op.name == "context.pack" and served_reads.embedding_pack()
@@ -614,9 +617,10 @@ def _handler_failed(
     (`person_field_instead`), unless it names its own. A 401 or a 5xx the server named (a
     LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an HTTPException whose
     detail has a code) stays a JSON-RPC error that carries HTTP's body and is recorded
-    under its code. An unexpected exception is
-    logged with its traceback and returns guidance tied to the request id."""
-    from server.core.errors import classified, handler_failure_detail
+    under its code; a 5xx LoomServerError also writes its `op.refused` line, as over HTTP
+    (`log_server_refusal`). An unexpected exception is logged with its traceback and returns
+    guidance tied to the request id."""
+    from server.core.errors import LoomServerError, classified, handler_failure_detail
     from server.core.request_work import flag_response
     from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
@@ -639,7 +643,9 @@ def _handler_failed(
             refused = render_nexts(refused, _REFUSAL_NEXT, listing)
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))
-    elif failure is not None:  # the raiser logged its cause; no traceback for a named failure
+    elif isinstance(e, LoomServerError) and e.status_code >= 500:
+        log_server_refusal(log, op.name, rl_ns, request_id, e, elapsed_ms)
+    elif failure is not None:  # a 401, or a handler's HTTPException that names a code
         log.warning("mcp.failed %s request_id=%s: %s", op.name, request_id, failure["code"])
     else:
         # The exception can include SQL or credentials. Keep it in the server log.
@@ -800,19 +806,18 @@ def _span_identity(
     names no session, and for the bound token (`current_auth()`, one object with
     `auth` in a call) pinned to a user that user, whatever they name. A session the
     ledger row does not name either is the MCP connection's id.
-    A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as
-    in transport/http.py — that fallback exists so federated tokens still tag
-    traces with the real user; without it every MCP request from a federated-JWT
-    agent would carry no `enduser.id`, and per-user trace filtering would cover
-    HTTP traffic only.
+    A user the ledger row leaves empty or "-" too is the token's subject as it is in
+    the org (`op_audit_actor`), as in transport/http.py: a federated token's traces
+    carry the real user, and the request's read receipts and model calls read it.
     """
     # Only the ledger identity's agent, user and session are read: the tenant is the gate's.
     filed = ledger_identity(getattr(op, "name", "") or "", arguments)
+    org = str(org or getattr(input_obj, "org", "") or "-")
     uid = str(getattr(input_obj, "user_id", None) or "")
     if not uid or uid == "-":
         uid = filed["user_id"]
     if (not uid or uid == "-") and auth is not None:
-        uid = str(getattr(auth, "subject", "") or "")
+        uid = op_audit_actor(auth, org)
     # The conversation is what an operator means by a session: the input's `session_id`,
     # which scopes memory, else the ledger row's, which is the conversation the client
     # declared when the call names none. `Mcp-Session-Id`, the transport connection, comes
@@ -824,7 +829,7 @@ def _span_identity(
     )
     return {
         "op_name": getattr(op, "name", "") or "",
-        "org": str(org or getattr(input_obj, "org", "") or "-"),
+        "org": org,
         "namespace": str(namespace or getattr(input_obj, "namespace", "") or "-"),
         "agent": str(getattr(input_obj, "agent", filed["agent"]) or "-"),
         "user_id": uid or None,

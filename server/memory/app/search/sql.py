@@ -10,6 +10,7 @@ from server.core.label_scope import LabelScope
 from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
 from server.memory.app.served_superseded import served_flags as _served
 from server.memory.domain.search_sql import (
+    EMBEDDINGS,
     _build_where,
     agent_filter,
     agent_or_shared_predicate,
@@ -23,6 +24,7 @@ from server.memory.domain.search_sql import (
 )
 from server.memory.domain.search_types import SearchQuery, TypeNames
 from server.memory.domain.temporal_sql import served_status_sql
+from server.memory.store.lexical_pool import POOL_SETTINGS
 
 # A memory key's parts as the key-match arm stems them: split at `_` and at the six ASCII
 # whitespace characters `stem()` refuses in a word; `translate` maps bytes, so this costs
@@ -100,7 +102,7 @@ def _anchor_pool_where(
     or a cosine against another model's vectors."""
     parts = [
         "e.org = {org:String}",
-        label_scope.namespaces_sql(label, params, alias="e"),
+        label_scope.namespaces_sql(label, params, alias="e", table=EMBEDDINGS),
         "e.embedding_model = {model:String}",
         "e.tombstoned_at IS NULL",
         "e.embedding_dim > 0",
@@ -445,6 +447,33 @@ def replaced_facts_sql(where_sql: str, names: str) -> str:
     """
 
 
+def superseded_naming_sql(where_sql: str, names: str, uses: str) -> str:
+    """The replaced rows whose excerpt uses a name of the query, nearest first. `where_sql` is
+    the fact leg's own (`_build_where`); `names` holds the namespace's names alone and `uses`
+    the names' test (`names_replaced.naming_sql`), both over bare columns.
+
+    The inner read takes no `FINAL`: it only picks keys, through the text index. The outer
+    one judges the newest version of each, which must still be replaced and use the name."""
+    return f"""
+        SELECT {_HIT_COLUMNS}
+        FROM loom.memory_embeddings AS e FINAL
+        WHERE {where_sql}
+          AND e.status = 'superseded'
+          AND {uses}
+          AND (e.namespace, e.agent, e.user_id, e.session_id, e.memory_key) IN (
+              SELECT namespace, agent, user_id, session_id, memory_key
+              FROM loom.memory_embeddings
+              PREWHERE org = {{org:String}} AND {names}
+              WHERE status = 'superseded' AND {uses}
+          )
+        ORDER BY cosineDistance(e.embedding, {{qv:Array(Float32)}}) ASC,
+                 e.agent, e.user_id, e.session_id, e.memory_key
+        LIMIT {{top_k:UInt32}}
+        SETTINGS {POOL_SETTINGS}, enable_shared_storage_snapshot_in_query = 1,
+            use_query_condition_cache = 0
+    """
+
+
 def _key_match_where(
     input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
 ) -> list[str]:
@@ -454,7 +483,7 @@ def _key_match_where(
     origin and the entity names `etype` (`_anchor_pool_where`)."""
     where = [
         "e.org = {org:String}",
-        label_scope.namespaces_sql(label, params, alias="e"),
+        label_scope.namespaces_sql(label, params, alias="e", table=EMBEDDINGS),
         "e.embedding_model = {model:String}",
         "e.embedding_dim > 0",
         "e.tombstoned_at IS NULL",
@@ -490,7 +519,7 @@ def _digest_descent_where(
     adds."""
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params),
+        label_scope.namespaces_sql(label, params, table=EMBEDDINGS),
         "session_id = {sid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",
@@ -525,7 +554,7 @@ def _digest_descent_where(
 
 def digest_descent_sql(where_sql: str) -> str:
     """The descent's statement: one session's facts nearest the query, one row per writer and
-    key, tags, class and attestation selected."""
+    key, tags, class, status and attestation selected."""
     return f"""
                 SELECT memory_key, memory_type, content_excerpt,
                        1.0 - cosineDistance(embedding, {{qv:Array(Float32)}}) AS similarity,
@@ -535,6 +564,7 @@ def digest_descent_sql(where_sql: str) -> str:
                        ifNull(source_resource_id, '') AS source_resource_id,
                        source_class,
                        verified,
+                       status,
                        toString(created_at) AS created_at,
                        tags, namespace, agent, user_id, session_id, version, content_sha256
                 FROM loom.memory_embeddings FINAL

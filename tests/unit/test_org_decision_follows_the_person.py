@@ -158,14 +158,14 @@ async def test_the_admin_routes_decide_the_org_they_act_in_by_the_person(
     """`admit_org` for a body's org and `admits_found_row` for the org of a found row."""
     _accounts(two_orgs, theirs)
     info = _person()
-    await admin_routes.admit_org(info, "acme", "link an account in")
+    await admin_routes.admit_org(info, "acme", "link an account in", platform=True)
     assert await admin_routes.admits_found_row(info, "acme")
     assert await admin_routes.admits_found_row(info, "globex") is admitted
     if admitted:
-        await admin_routes.admit_org(info, "globex", "link an account in")
+        await admin_routes.admit_org(info, "globex", "link an account in", platform=True)
         return
     with pytest.raises(HTTPException) as refused:
-        await admin_routes.admit_org(info, "globex", "link an account in")
+        await admin_routes.admit_org(info, "globex", "link an account in", platform=True)
     assert refused.value.status_code == 403
     assert refused.value.detail == {
         "code": "AUTH_INSUFFICIENT",
@@ -827,16 +827,19 @@ _ADMITS = {
 # one org. Every other caller asks the token's own org.
 _PASSES_AN_ORG = {("server/auth/jwt.py", "authenticate_token")}
 # The functions that ask it for a subject (`refuses_subject`) outside the decision's own
-# modules: each asks the account's own org, with the address the caller verified.
+# modules: each asks the account's own org, with the address the caller verified, those the
+# directory holds verified for the person, or the name alone.
 _ASKS_FOR_A_SUBJECT = {
     ("server/auth/oauth.py", "_redirect_with_code"),
     ("server/auth/oauth.py", "_account_for"),
     ("server/auth/oauth.py", "_sign_in_refusal"),
-    ("server/auth/oauth.py", "issue_tokens"),
+    ("server/auth/oauth.py", "issue_session"),
     ("server/auth/oauth.py", "_refresh_session"),
     ("server/auth/device.py", "device_approve"),
     ("server/auth/org_claims.py", "_redeem_for_email"),
     ("server/knowledge/app/connected_accounts.py", "_standing"),
+    # The listing pass's check of a presenter, in the observed source's own org.
+    ("server/knowledge/app/presenters.py", "still_presents"),
     # The consent page's password sign-in, in the account's own org
     # (`login.password_org(link.org)`, the org host's on one).
     ("server/auth/delegation_page.py", "delegate_password"),

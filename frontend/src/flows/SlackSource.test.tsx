@@ -10,7 +10,7 @@
  * to when Slack's deletions and edits are reflected. The notice itself is
  * SlackNotice.test.tsx's.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -21,6 +21,7 @@ import {
   parseKnowledgeSourceLinks,
   updateKnowledgeSource,
 } from "../api/knowledgeSources";
+import type { KnowledgeSourceArchiveImport } from "../lib/archiveImport";
 import { ApiError } from "../lib/errors";
 import { listTimeTitle, utcDay } from "../lib/format";
 import {
@@ -29,16 +30,19 @@ import {
   sourceAddBody,
   type AccessRule,
   type KnowledgeSource,
+  type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type SourceCaller,
   type SourceForm,
 } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations, unlabeledControls } from "../test/axe";
+import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import { AddSourceDialog, CheckSourceDialog } from "./KnowledgeSourceDialog";
 import { NO_NOTICE } from "./SlackNotice";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
+import { POLL_MS } from "./sourceDetail/ArchiveImportJob";
 
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
@@ -117,8 +121,8 @@ afterEach(() => {
   useStore.setState({ whoami: null });
 });
 
-async function fillSlack() {
-  render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Eng" noun="namespace" onAdded={vi.fn()} />);
+async function fillSlack(onAdded = vi.fn()) {
+  render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Eng" noun="namespace" onAdded={onAdded} />);
   fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
   fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "eng-slack" } });
   fireEvent.change(screen.getByRole("textbox", { name: "Channels" }), {
@@ -190,6 +194,40 @@ describe("adding a slack source", () => {
       members_notified: true,
       dry_run: false,
     });
+  });
+
+  // Fails when the add after a check sends no switch: the notice the members were told names
+  // decision mining by the default the check took, and a server that defaults otherwise
+  // would store a switch the notice never named.
+  it.each([false, true])("adds with the mining switch the checked notice names (%s)", async (served) => {
+    const applied = [
+      {
+        field: "mine_decisions",
+        requested: null,
+        served,
+        setting: "knowledge_mine_decisions_default_origins",
+        reason: "default",
+      },
+    ];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addAnswer(dryRun),
+      ...(dryRun ? { applied, mining_origin: "chat" } : {}),
+    }));
+    const onAdded = vi.fn();
+    await fillSlack(onAdded);
+    fireEvent.change(screen.getByLabelText(/^Contact for removal requests/), { target: { value: "privacy@acme.io" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    expect(sentBody(1)).toMatchObject({ mine_decisions: served, members_notified: true, dry_run: false });
+    // The add sent the switch, so its answer names no default: the check's line is the one.
+    expect(onAdded.mock.calls[0]?.[4]).toBe(
+      served
+        ? "Decision mining: on by default for chat sources, whose decision quality check passed"
+        : "Decision mining: off by default for chat sources until their decision quality check passes",
+    );
   });
 
   // Fails when an add an older server stored without the statement or the window reads as a
@@ -399,158 +437,6 @@ describe("editing a slack source's channels", () => {
     });
   });
 
-  // Fails when a switch alone that rewrote the notice closes without the new text, or one
-  // that left it as it was keeps the dialog open.
-  it("shows the notice a mining switch rewrote, with Done, and closes when it did not change", async () => {
-    const plain = NOTICE.replace(/ A language model[^.]*\./, "");
-    vi.mocked(updateKnowledgeSource)
-      .mockResolvedValueOnce({ ...UPDATED, notice: `${plain} Mining is off.` } as never)
-      .mockResolvedValueOnce({ ...UPDATED, notice: NOTICE } as never);
-    const { onClose, onUpdated } = editSlack();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(await screen.findByText("The notice changed. Post the new text in #design:")).toBeInTheDocument();
-    expect(screen.getByText(`${plain} Mining is off.`)).toBeInTheDocument();
-    expect(onUpdated).toHaveBeenCalledTimes(1);
-    expect(onClose).not.toHaveBeenCalled();
-    expect(await axeViolations(document.body)).toEqual([]);
-    await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-    cleanup();
-
-    const again = editSlack();
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(again.onClose).toHaveBeenCalled());
-    expect(screen.queryByText(/^The notice changed/)).toBeNull();
-  });
-
-  // Fails when the new notice's lead leaves out a followed channel the source reads: its
-  // members were shown the old text too.
-  it("names the followed channels read where a mining switch's new notice goes", async () => {
-    const plain = NOTICE.replace(/ A language model[^.]*\./, "");
-    vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ ...UPDATED, notice: `${plain} Mining is off.` } as never);
-    const read = "2026-11-02T00:00:00+00:00";
-    editSlack({
-      ...SOURCE,
-      items: [...(SOURCE.items ?? []), { type: "follow", include: ["eng-*"], exclude: [] }],
-      channels: [
-        ...(SOURCE.channels ?? []),
-        { ...channel("C0000ENG1", "eng-api", "ok", read), follow: "reading" },
-        { ...channel("C0000ENG2", "eng-web"), follow: "pending_notice" },
-      ],
-    });
-    // A followed channel is no row to remove.
-    expect(screen.queryByRole("checkbox", { name: /eng-api/ })).toBeNull();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(
-      await screen.findByText("The notice changed. Post the new text in #design and #eng-api:"),
-    ).toBeInTheDocument();
-  });
-
-  // Fails when turning mining on says nothing of the channels it holds unmined, or offers
-  // no way to the list of them.
-  it("says how many read channels wait for the mining notice after mining is turned on", async () => {
-    const hint = "Post this notice in each listed channel, then confirm them.";
-    const waiting = {
-      ...channel(DESIGN, "design", "mining_pending_notice"),
-      pending_since: "2026-12-02T00:00:00+00:00",
-    };
-    const answer = {
-      ...UPDATED,
-      notice: `${NOTICE} A language model reads the messages to record decisions.`,
-      hint,
-      channels: [waiting, { ...waiting, id: "C0000ENG1", name: "eng-api" }],
-    };
-    vi.mocked(updateKnowledgeSource).mockResolvedValue(answer as never);
-    const onShowWaiting = vi.fn();
-    render(
-      <EditSourceItemsDialog
-        {...NS}
-        source={{ ...SOURCE, mine_decisions: false }}
-        canManage
-        onClose={vi.fn()}
-        onUpdated={vi.fn()}
-        onShowWaiting={onShowWaiting}
-      />,
-    );
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(await screen.findByRole("status")).toHaveTextContent(hint);
-    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ mine_decisions: true });
-    expect(await axeViolations(document.body)).toEqual([]);
-    await user.click(screen.getByRole("button", { name: "2 channels wait for the mining notice" }));
-    expect(onShowWaiting).toHaveBeenCalledOnce();
-    cleanup();
-
-    // Without a list to open, the count is plain text.
-    editSlack({ ...SOURCE, mine_decisions: false });
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(await screen.findByRole("status")).toHaveTextContent(`${hint} 2 channels wait for the mining notice.`);
-    expect(screen.queryByRole("button", { name: /wait for the mining notice/ })).toBeNull();
-  });
-
-  // Fails when a save that turns mining on and adds channels closes without saying which
-  // read channels now wait for the mining notice: the statement covered the added ones only.
-  it("says how many read channels wait for the mining notice when mining is turned on with added channels", async () => {
-    const hint = "Post this notice in each listed channel, then confirm them.";
-    const mined = `${NOTICE} A language model reads the messages to record decisions.`;
-    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
-      links: [{ link: NEW_LINK, kind: "slack", item: { type: "channel", id: "C0789IJKL" }, unreadable: "" }],
-    });
-    vi.mocked(updateKnowledgeSource)
-      .mockRejectedValueOnce(
-        new ApiError({
-          status: 422,
-          code: "BAD_CONFIG",
-          message: "members_notified: true is required",
-          detail: { reason: "members_not_notified", notice: mined, channels: [channel("C0789IJKL", "ops")] },
-        }),
-      )
-      .mockResolvedValueOnce({
-        ...UPDATED,
-        notice: mined,
-        hint,
-        channels: [
-          { ...channel(DESIGN, "design", "mining_pending_notice"), pending_since: "2026-12-02T00:00:00+00:00" },
-          channel("C0789IJKL", "ops"),
-        ],
-      } as never);
-    const onShowWaiting = vi.fn();
-    const onClose = vi.fn();
-    render(
-      <EditSourceItemsDialog
-        {...NS}
-        source={{ ...SOURCE, mine_decisions: false }}
-        canManage
-        onClose={onClose}
-        onUpdated={vi.fn()}
-        onShowWaiting={onShowWaiting}
-      />,
-    );
-    const user = userEvent.setup();
-    await user.type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), NEW_LINK);
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
-    await user.click(screen.getByRole("button", { name: "Review changes" }));
-    await user.click(await screen.findByRole("checkbox", { name: /^I've told the members of #ops/ }));
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(await screen.findByRole("status")).toHaveTextContent(hint);
-    expect(vi.mocked(updateKnowledgeSource).mock.calls[1]?.[2]).toEqual({
-      add_links: [NEW_LINK],
-      mine_decisions: true,
-      members_notified: true,
-    });
-    expect(screen.getByText("The notice changed. Post the new text in #design:")).toBeInTheDocument();
-    expect(onClose).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "1 channel waits for the mining notice" }));
-    expect(onShowWaiting).toHaveBeenCalledOnce();
-  });
-
   // Fails when the last channel of a source that keeps its follow item cannot be removed,
   // or when removing every channel of a source without one is offered.
   it("removes the last channel of a source that keeps its follow item", async () => {
@@ -582,77 +468,6 @@ describe("editing a slack source's channels", () => {
     });
   });
 
-  // Fails when a switch an older server ignored reads as saved, or its line shows the wire name.
-  it("says a mining switch the server did not apply in the switch's own words", async () => {
-    vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ ...UPDATED, ignored_args: ["mine_decisions"] } as never);
-    const { onClose, onUpdated } = editSlack();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Not applied by this server: Mine decisions from these documents. Try again after the upgrade.",
-    );
-    expect(onUpdated).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("checks added links with a changed switch, so the notice is the one the save makes true", async () => {
-    const mined = `${NOTICE} A language model reads them to find decisions.`;
-    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
-      links: [{ link: NEW_LINK, kind: "slack", item: { type: "channel", id: "C0789IJKL" }, unreadable: "" }],
-    });
-    vi.mocked(updateKnowledgeSource)
-      .mockRejectedValueOnce(
-        new ApiError({
-          status: 422,
-          code: "BAD_CONFIG",
-          message: "members_notified: true is required",
-          detail: { reason: "members_not_notified", notice: mined, channels: [channel("C0789IJKL", "ops")] },
-        }),
-      )
-      .mockResolvedValueOnce(UPDATED);
-    const { onUpdated } = editSlack({ ...SOURCE, mine_decisions: false });
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
-    await user.type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), NEW_LINK);
-    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members of #ops/ }));
-    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
-      add_links: [NEW_LINK],
-      mine_decisions: true,
-    });
-    expect(screen.getByText(mined)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(onUpdated).toHaveBeenCalled());
-    expect(vi.mocked(updateKnowledgeSource).mock.calls[1]?.[2]).toEqual({
-      add_links: [NEW_LINK],
-      mine_decisions: true,
-      members_notified: true,
-    });
-  });
-
-  it("asks for the notice again when the switch moves after the check", async () => {
-    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
-      links: [{ link: NEW_LINK, kind: "slack", item: { type: "channel", id: "C0789IJKL" }, unreadable: "" }],
-    });
-    vi.mocked(updateKnowledgeSource).mockRejectedValue(
-      new ApiError({
-        status: 422,
-        code: "BAD_CONFIG",
-        message: "members_notified: true is required",
-        detail: { reason: "members_not_notified", notice: NOTICE, channels: [channel("C0789IJKL", "ops")] },
-      }),
-    );
-    editSlack();
-    const user = userEvent.setup();
-    await user.type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), NEW_LINK);
-    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members of #ops/ }));
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
-    expect(screen.queryByRole("checkbox", { name: /I've told the members/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
-  });
-
   it("names a link to a channel the source holds and sends no check for it", async () => {
     const held = `https://acme.slack.com/archives/${DESIGN}`;
     vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
@@ -660,7 +475,6 @@ describe("editing a slack source's channels", () => {
     });
     editSlack();
     const user = userEvent.setup();
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
     await user.type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), held);
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     expect(
@@ -726,40 +540,6 @@ describe("editing a slack source's channels", () => {
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
     expect(onUpdated).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-  });
-
-  // Fails when a switch an older server missed beside links it stored is dropped from the
-  // form, or Save sends the stored links again.
-  it("keeps a switch a save stored without, and sends it alone again", async () => {
-    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
-      links: [{ link: NEW_LINK, kind: "slack", item: { type: "channel", id: "C0789IJKL" }, unreadable: "" }],
-    });
-    const added = [...SOURCE.channels!, channel("C0789IJKL", "ops")];
-    vi.mocked(updateKnowledgeSource)
-      .mockRejectedValueOnce(
-        new ApiError({
-          status: 422,
-          code: "BAD_CONFIG",
-          message: "members_notified: true is required",
-          detail: { reason: "members_not_notified", notice: NOTICE, channels: [channel("C0789IJKL", "ops")] },
-        }),
-      )
-      .mockResolvedValueOnce({ ...UPDATED, channels: added, ignored_args: ["mine_decisions"] })
-      .mockResolvedValueOnce({ ...UPDATED, channels: added });
-    const { onClose } = editSlack();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
-    await user.type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), NEW_LINK);
-    await user.click(screen.getByRole("button", { name: "Review changes" }));
-    await user.click(await screen.findByRole("checkbox", { name: /I've told the members/ }));
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Saved without Mine decisions from these documents. Try again after the upgrade.",
-    );
-    expect(screen.getByRole("switch", { name: "Mine decisions from these documents" })).not.toBeChecked();
-    await user.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(vi.mocked(updateKnowledgeSource).mock.calls.at(-1)?.[2]).toEqual({ mine_decisions: false });
   });
 
   // Fails when a wider window saves without the members' statement, or a narrower one asks
@@ -885,7 +665,7 @@ describe("editing a slack source's channels", () => {
 });
 
 describe("a slack source's details", () => {
-  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
 
   it("lists its channels with when reading started, its window and its notice", async () => {
     const detail: KnowledgeSourceDetail = { ...SOURCE, documents: [] };
@@ -982,7 +762,7 @@ describe("a slack source's details", () => {
 });
 
 describe("a slack source's stopped channels", () => {
-  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
   const OLD = "C0000OLD1";
   const GONE = "C0000GON1";
   const STOPPED: KnowledgeSourceDetail = {
@@ -996,7 +776,7 @@ describe("a slack source's stopped channels", () => {
     documents: [],
   };
 
-  function details(caller: SourceCaller = ADMIN, focusChannels = false, focusWaiting = false) {
+  function details(caller: SourceCaller = ADMIN, focusChannels = false) {
     const onChanged = vi.fn();
     render(
       <SourceDetailsDialog
@@ -1008,7 +788,6 @@ describe("a slack source's stopped channels", () => {
         onChanged={onChanged}
         onClose={() => {}}
         focusChannels={focusChannels}
-        focusWaiting={focusWaiting}
       />,
     );
     return { onChanged };
@@ -1060,6 +839,41 @@ describe("a slack source's stopped channels", () => {
     await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Channels/));
   });
 
+  // Fails when a read of the details that started before a channel was removed, and answers
+  // after the list was reloaded in place, lists the channel again, or is not started again.
+  it("keeps a removed channel removed over a read of the details that started before the removal", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // A running history import has the dialog read the details again every POLL_MS.
+      const polled = {
+        ...STOPPED,
+        archive_imports: [ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport],
+      };
+      const kept = STOPPED.channels!.filter((c) => c.id !== GONE);
+      const inspect = vi.mocked(inspectKnowledgeSource).mockResolvedValue(polled);
+      vi.mocked(updateKnowledgeSource).mockResolvedValue(UPDATED);
+      vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: kept }] });
+      details();
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const remove = await screen.findByRole("button", { name: `Remove ${GONE} from this source` });
+      // The dialog's next read of the details is in flight when the channel is removed.
+      let answer: (detail: KnowledgeSourceDetail) => void = () => {};
+      inspect.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+      await act(async () => void vi.advanceTimersByTime(POLL_MS));
+      await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+      // A read that starts after the removal answers the channels the source keeps.
+      inspect.mockResolvedValue({ ...polled, channels: kept });
+      await user.click(remove);
+      await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
+      await act(async () => answer(polled));
+      expect(screen.queryByText(GONE)).toBeNull();
+      await waitFor(() => expect(inspect).toHaveBeenCalledTimes(3));
+      expect(screen.queryByText(GONE)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reads a channel again and returns the focus to its row", async () => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
     vi.mocked(updateKnowledgeSource)
@@ -1087,26 +901,185 @@ describe("a slack source's stopped channels", () => {
     expect(screen.queryByText(/#leadership became private/)).toBeNull();
   });
 
+  // Fails when the list read a channel's Read again started, answering after the list read
+  // a later removal started, draws the channels as they were before the removal: the
+  // removed channel would show again.
+  it("keeps a removed channel removed over a list read that started before the removal", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "members_notified: …",
+          detail: { reason: "members_not_notified", notice: NOTICE },
+        }),
+      )
+      .mockResolvedValue(UPDATED);
+    const now = "2026-12-15T12:00:00+00:00";
+    // The channels once #leadership is read again, then once the deleted one is removed too.
+    const read = STOPPED.channels!.map((c) => (c.id === ENG ? channel(ENG, "leadership", "ok", now) : c));
+    const kept = read.filter((c) => c.id !== GONE);
+    const list = vi.mocked(listKnowledgeSources);
+    list.mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: kept }] });
+    details();
+    // The Content section's read of the source's extractors.
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    // The list read that Read again starts stays in flight.
+    let answer: (listed: Awaited<ReturnType<typeof listKnowledgeSources>>) => void = () => {};
+    list.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+    await userEvent.click(await screen.findByRole("button", { name: "Read #leadership again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Read #leadership again" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check" }));
+    await userEvent.click(await within(dialog).findByRole("checkbox"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Read #leadership again" })).toBeNull());
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: `Remove ${GONE} from this source` }));
+    await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
+    expect(list).toHaveBeenCalledTimes(3);
+    // It answers the channels the source held when it started: before the removal.
+    await act(async () => answer({ enabled: true, sources: [{ ...SOURCE, channels: read }] }));
+    expect(screen.queryByText(GONE)).toBeNull();
+    expect(screen.getByText(`Reading since ${listTimeTitle(now)}`)).toBeInTheDocument();
+    expect(screen.queryByText(/#leadership became private/)).toBeNull();
+  });
+
+  // The source's details where Read again on #leadership answers its notice before it is
+  // taken, and the list answers `listed` to every read a case does not answer itself.
+  function withReadAgain(listed: KnowledgeSourceChannel[]) {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "members_notified: …",
+          detail: { reason: "members_not_notified", notice: NOTICE },
+        }),
+      )
+      .mockResolvedValue(UPDATED);
+    const list = vi.mocked(listKnowledgeSources);
+    list.mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: listed }] });
+    return list;
+  }
+
+  async function readLeadershipAgain() {
+    await userEvent.click(await screen.findByRole("button", { name: "Read #leadership again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Read #leadership again" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check" }));
+    await userEvent.click(await within(dialog).findByRole("checkbox"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Read #leadership again" })).toBeNull());
+  }
+
+  // Fails when the page learns of a change from the list read that follows it: the read a
+  // later change overtook tells nothing, and the later change's own read failed.
+  it("tells the page of each change the server took, whatever its list read answers", async () => {
+    const read = STOPPED.channels!.map((c) => (c.id === ENG ? channel(ENG, "leadership", "ok") : c));
+    const list = withReadAgain(read.filter((c) => c.id !== GONE));
+    const { onChanged } = details();
+    // The Content section's read of the source's extractors.
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    // The list read that Read again starts stays in flight.
+    let answer: (listed: Awaited<ReturnType<typeof listKnowledgeSources>>) => void = () => {};
+    list.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+    await readLeadershipAgain();
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    // The list read that the removal starts fails.
+    list.mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" }));
+    await userEvent.click(screen.getByRole("button", { name: `Remove ${GONE} from this source` }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await act(async () => answer({ enabled: true, sources: [{ ...SOURCE, channels: read }] }));
+    expect(onChanged).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails when the failure of a list read that a later change overtook is shown: the dialog
+  // draws the channels the later read answered, and that read did not fail.
+  it("shows no error for a failed list read that a later change overtook", async () => {
+    const now = "2026-12-15T12:00:00+00:00";
+    const read = STOPPED.channels!.map((c) => (c.id === ENG ? channel(ENG, "leadership", "ok", now) : c));
+    const list = withReadAgain(read.filter((c) => c.id !== GONE));
+    details();
+    // The Content section's read of the source's extractors.
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    // The list read that Read again starts stays in flight.
+    let fail: (e: unknown) => void = () => {};
+    list.mockImplementationOnce(() => new Promise((_, reject) => void (fail = reject)));
+    await readLeadershipAgain();
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: `Remove ${GONE} from this source` }));
+    await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
+    await act(async () => fail(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" })));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(`Reading since ${listTimeTitle(now)}`)).toBeInTheDocument();
+  });
+
   it("focuses the Channels heading when opened to read a channel again", async () => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
     details(ADMIN, true);
     await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Channels/));
   });
 
+  // Turns mining on from the details' Decision mining block, whose answer leaves the
+  // `unmined` read channels waiting for the mining notice, and opens the list of them.
+  async function showWaitingAfterMining(channels: KnowledgeSourceChannel[]) {
+    const unmined = channels.filter((c) => c.status === "mining_pending_notice");
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue({ ...STOPPED, channels, mining: { ...MINING_OFF } });
+    vi.mocked(updateKnowledgeSource).mockResolvedValue({
+      ...UPDATED,
+      notice: `${NOTICE} A language model reads the messages to record decisions.`,
+      hint: "Post this notice in each listed channel, then confirm them.",
+      channels: unmined,
+    } as never);
+    useStore.setState({ myNamespaces: [ADMIN_GRANT] });
+    details(ADMIN);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: unmined.length === 1 ? "1 channel waits for the mining notice" : /channels wait for the mining notice/,
+      }),
+    );
+  }
+  const MINING_OFF = {
+    mine_decisions: false,
+    origin: "chat",
+    default_reason: "origin_not_listed",
+    select: [],
+    exclude: [],
+    daily_budget_usd: 25,
+    daily_budget_default: true,
+    spent_today_usd: 0,
+    queued: 0,
+    pending: 0,
+    discovering: false,
+    quiet_period_s: 21600,
+    quiet_period_default: true,
+  };
+  const ADMIN_GRANT = {
+    namespace: "eng",
+    role: "admin" as const,
+    status: "active" as const,
+    visibility: "private" as const,
+    description: "",
+    joined_at: null,
+    is_new: false,
+  };
+
   // Fails when the list the mining switch's answer opens lands anywhere but the channels
   // waiting for the mining notice.
-  it("focuses the channels waiting for the mining notice when opened to list them", async () => {
+  it("focuses the channels waiting for the mining notice when the mining switch's answer opens them", async () => {
     const unmined = {
       ...channel(DESIGN, "design", "mining_pending_notice", "2026-11-01T00:00:00+00:00"),
       pending_since: "2026-12-02T00:00:00+00:00",
     };
-    vi.mocked(inspectKnowledgeSource).mockResolvedValue({
-      ...STOPPED,
-      channels: [unmined, ...STOPPED.channels!.slice(1)],
-    });
-    details(ADMIN, false, true);
+    await showWaitingAfterMining([unmined, ...STOPPED.channels!.slice(1)]);
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ mine_decisions: true });
     await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Waiting for the mining notice/));
     expect(screen.getByRole("checkbox", { name: `#design (${DESIGN})` })).toBeInTheDocument();
+    useStore.setState({ myNamespaces: null });
   });
 
   // Fails when the channels not read yet, listed first, fill the page the list opens on
@@ -1121,11 +1094,11 @@ describe("a slack source's stopped channels", () => {
       ...channel(DESIGN, "design", "mining_pending_notice", "2026-11-01T00:00:00+00:00"),
       pending_since: "2026-12-02T00:00:00+00:00",
     };
-    vi.mocked(inspectKnowledgeSource).mockResolvedValue({ ...STOPPED, channels: [...unread, unmined] });
-    details(ADMIN, false, true);
+    await showWaitingAfterMining([...unread, unmined]);
     await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Waiting for the mining notice/));
     expect(screen.getByRole("checkbox", { name: `#design (${DESIGN})` })).toBeInTheDocument();
     expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    useStore.setState({ myNamespaces: null });
   });
 
   it("says up to when Slack's deletions and edits are reflected", async () => {

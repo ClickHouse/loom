@@ -9,15 +9,18 @@ endpoint the fault proxy sidecars poll (control.py), and the stub embedder, in p
 its own, which the cell's embedding base URL names, so F7 can take it down. It reaches the
 cell's web Service, the stores (for the oracle), the provider's failover call and the
 Kubernetes API, and refuses to start without any of them (REQUIRED). Setup reads the cell's
-workers-lease term, which the F1b and F6 timings follow, and its documents, and checks that
-F1 can see a standby rebuilt.
+workers-lease term, which the F1b, F5 and F6 timings follow, and its documents, and checks that
+F1 can see a standby rebuilt and that F4 has its two web pods.
 
 F1 goes through the provider's failover call and waits until another primary answers; F1b's
 procedure stops and starts the cell's workloads and runs the reconcile as a Job built from
 the workers pod template. F5 and F4's kill delete a pod. The other faults set the sidecars:
 a sidecar that delays every Postgres request of one pod stands in for SIGSTOP (F3, F6),
-since the Postgres sidecar relays TLS it cannot read. While a fault holds, the web HPA's
-floor is raised to its current count.
+since the Postgres sidecar relays TLS it cannot read. While a fault holds, and from
+F4's choice of its pods to that fault's heal, the web HPA's floor is raised to its current
+count.
+
+`create_orgs` is the local gate's setup too (scripts/gates/fault_gate.py).
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -38,15 +41,15 @@ import httpx
 from scripts.gates.testsupport.fault_gate import child, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.control import Control
 from scripts.gates.testsupport.fault_gate.deployment import (
-    _OWED,
     ROOT,
     Deployment,
     GateError,
     _quietly,
+    owed_sql,
 )
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
-from scripts.gates.testsupport.fault_gate.faults import GUARDED, Runner
-from scripts.gates.testsupport.fault_gate.workload import Workload
+from scripts.gates.testsupport.fault_gate.faults import DELIVERIES_HELD, GUARDED, Runner
+from scripts.gates.testsupport.fault_gate.workload import Answer, Workload
 from server.core.election_fence import ELECTION
 
 # What the gate's Job needs, each refused by name when unset.
@@ -200,6 +203,13 @@ class HostedDeployment(Deployment):
 
     def pod_names(self, component: str | None = None) -> list[str]:
         return [p["metadata"]["name"] for p in self.pods(component)]
+
+    def eraser_pods(self) -> tuple[str, str]:
+        """The web pods F4 sends its erasures to: the one the kill deletes and another."""
+        names = self.pod_names("web")
+        if len(names) < 2:
+            raise GateError(f"the cell runs {len(names)} web pods, and F4 needs two")
+        return names[0], names[-1]
 
     def pod_url(self, name: str) -> str:
         (pod,) = [p for p in self.pods("web") if p["metadata"]["name"] == name]
@@ -374,11 +384,8 @@ class HostedDeployment(Deployment):
         except _PG_ERRORS:
             return ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
-        counts = " + ".join(
-            f"(SELECT count(*) FROM {t} WHERE org = ANY($1::text[]))" for t in _OWED
-        )
-        return int(self.pg(f"SELECT {counts}", list(orgs)) or 0)
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
+        return int(self.pg(owed_sql("= ANY($1::text[])", stopped), list(orgs)) or 0)
 
     # -- setup and teardown -----------------------------------------------------------------
 
@@ -391,6 +398,11 @@ class HostedDeployment(Deployment):
         )
         if not self.lease_ttl_s:
             raise GateError("the cell holds no workers lease: no workers pod has run")
+        # F4 is the last fault, so a cell too small for it, now or once idle, stops here.
+        self.eraser_pods()
+        for hpa in self.kube.items(_HPAS, f"app.kubernetes.io/instance={self.release}"):
+            if int(hpa["spec"]["minReplicas"]) < 2:
+                raise GateError("the web HPA can leave one pod, and F4 needs two: raise its floor")
         # The planner's count, which a loaded table's last analyze keeps.
         self.documents = max(
             0,
@@ -717,15 +729,11 @@ class HostedRunner(Runner):
         self.fact(f"held_{int(delay_s)}s", self._counts("ch", "delayed") - self.delays)
 
     async def drop_guarded_insert(self) -> None:
-        self.drops = self._counts("ch", "drops")
+        self.drops = self._drops()
         await self.set_mode("ch", "drop_response", match=GUARDED.decode())
 
-    async def wait_dropped(self) -> None:
-        for _ in range(600):  # a minute at most
-            if self._counts("ch", "drops") != self.drops:
-                break
-            await asyncio.sleep(0.1)
-        await self.ch_pass()
+    def _drops(self) -> int:
+        return self._counts("ch", "drops")
 
     async def check_late_sends(self) -> None:
         """No publication insert that started after its deadline wrote a row, on any of the
@@ -805,17 +813,14 @@ class HostedRunner(Runner):
         fault = self.marks[-1][0] if self.marks else self.phase
         self.fact(f"{fault}_ready_s", round(await self.blocking(self.d.wait_ready), 1))
 
-    async def until_delivery_pass(self) -> None:
-        sql = "SELECT count(*) FROM loom.memory_deliveries WHERE held"
-        for _ in range(300):  # a minute at most
-            if int(await self.blocking(self.d.pg, sql) or 0):
-                break
-            await asyncio.sleep(0.2)
+    def _deliveries_held(self) -> int:
+        return int(self.d.pg(DELIVERIES_HELD) or 0)
 
     async def delete_holder_pod(self) -> None:
         holder = await self.blocking(self.d.holder)
         if not holder:
             raise GateError(f"{self.phase}: no pod holds the workers lease")
+        self.term = await self.blocking(self.d.lease_term)
         await self.blocking(self.d.delete_pod, holder)
         self.fact("deleted_holder", holder)
 
@@ -851,16 +856,18 @@ class HostedRunner(Runner):
     # -- F4: concurrent erasure -------------------------------------------------------------
 
     async def erase_f4(self) -> None:
-        """F4's erasures, sent to one web pod by its address, so one deletion ends their
-        sagas; the workers' erasure recovery resumes them. Only they and their follow-up
-        reads go there: the workload keeps the Service."""
-        pods = await self.blocking(self.d.pod_names, "web")
-        if not pods:
-            raise GateError("F4: the cell runs no web pod")
-        self.eraser = pods[0]
+        """F4's erasures, all but the second contended one sent to one web pod by its
+        address, so one deletion ends their sagas; the workers' erasure recovery resumes
+        them. A web process runs its sagas one at a time, and two requests to one pod can
+        meet the same process, so that second one goes to another pod. Only the
+        erasures and their follow-up reads go to a named pod: the workload keeps the
+        Service."""
+        # Before the pods are chosen, so none is scaled away while it is named.
+        await self.blocking(self.d.pin_hpa)
+        self.eraser, second = await self.blocking(self.d.eraser_pods)
         self.wl.named["eraser"] = await self.blocking(self.d.pod_url, self.eraser)
-        for scope_type, org, value, contended in schedule.F4_SCOPES:
-            self._erase(scope_type, self.wl.org(org), value, contended=contended, server="eraser")
+        self.wl.named["eraser 2"] = await self.blocking(self.d.pod_url, second)
+        await self._send_f4("eraser", "eraser 2")
         self.fact("eraser", self.eraser)
 
     async def cut_erasure_statement(self) -> None:
@@ -874,17 +881,18 @@ class HostedRunner(Runner):
         self.fact("cut", self._counts("ch", "cuts", self.eraser) - before)
 
     async def delete_eraser_pod(self) -> None:
-        for e in self.wl.ledger.erasures:
-            if e.contended and e.t_stop is None:
-                e.t_stop = time.time()
+        self.stop_contended()
         await self.blocking(self.d.delete_pod, self.eraser)
         # The sagas' status is read through the Service from now on.
-        self.wl.named["eraser"] = self.d.url
+        self.wl.named["eraser"] = self.wl.named["eraser 2"] = self.d.url
+        await self.report_contended()
 
     async def wait_f4_done(self) -> None:
         end = time.monotonic() + 3000
-        while pending := [e for e in self.wl.ledger.erasures if e.state == "in_progress"]:
+        while pending := [e for e in self.wl.ledger.erasures if e.open()]:
             if time.monotonic() > end:
+                if all(e.state == "failed" for e in pending):
+                    return  # the oracle reports each as an I2 violation
                 raise GateError(f"F4 not done: {len(pending)} erasures open")
             await asyncio.sleep(15)
 
@@ -918,19 +926,10 @@ class HostedRunner(Runner):
             "orgs": list(wl.orgs),
             "rung": True,
             "watched": sorted(covered),
-            "erasures": [
-                {
-                    "id": e.id,
-                    "scope_type": e.scope_type,
-                    "org": e.org,
-                    "value": e.value,
-                    "contended": e.contended,
-                    "meetings": list(e.meetings),
-                }
-                for e in wl.ledger.erasures
-            ],
+            "erasures": [e.scope() for e in wl.ledger.erasures if e.state != "refused"],
             "ch_ports": list(self.d.ch_ports),
             "keys": oracle.unfound(judged, readback),
+            "rewritten": oracle.rewritten(judged, readback),
         }
         snap = child.load(await self.blocking(self.d.child, "snapshot", payload))
         for e in wl.ledger.erasures:
@@ -956,19 +955,38 @@ class HostedRunner(Runner):
         )
 
 
+# The 503s to a new org that a wait does not clear.
+_FINAL_503 = ("ORG_REGISTRY_UNAVAILABLE", "TENANCY_REFUSED")
+
+
+async def _placed(send: Callable[[], Awaitable[Answer]]) -> Answer:
+    """The answer to a request that places an org, sent up to 60 times while it is a 503,
+    such as the router's at its placement rate, or a 429, the cell's own request limits. The
+    codes of `_FINAL_503` are final."""
+    for _ in range(60):
+        a = await send()
+        if a.status not in (429, 503) or a.code in _FINAL_503:
+            break
+        await asyncio.sleep(5)
+    return a
+
+
 async def create_orgs(wl: Workload, url: str, admin: str) -> None:
-    """The run's admin org, then its workload orgs, each new: rungs.org_names names them per
-    run, since an org left from an earlier run holds sentinels the oracle would misread, so
-    a name taken is refused. A refusal for the placement rate waits. Each workload org then
-    records the conversations of every namespace its writers write into, as locally."""
-    for org in (admin, *wl.orgs):
-        for _ in range(60):
-            a = await wl.client.call(url, "org.create", {"name": org}, org=admin, admin=True)
-            if a.status != 429:
-                break
-            await asyncio.sleep(5)
-        if a.status == 409:
-            raise GateError(f"org {org} exists: this run's org names are taken")
+    """The run's admin org, placed by its first request, then its workload orgs, each
+    recording the conversations of every namespace its writers write into. The admin org
+    has no registry row, so a cell whose org registry is required refuses it and the run
+    stops here."""
+    # With the org's own token: a platform admin's request places no org, its own included
+    # (server/auth/tenancy.py, `scoped_to`).
+    first = functools.partial(wl.client.call, url, "namespace.list", {"org": admin}, org=admin)
+    a = await _placed(first)
+    if a.status != 200:
+        raise GateError(f"the first request of {admin} answered {a}")
+    for org in wl.orgs:
+        create = functools.partial(
+            wl.client.call, url, "org.create", {"name": org}, org=admin, admin=True
+        )
+        a = await _placed(create)
         if a.status != 200:
             raise GateError(f"org.create {org} answered {a}")
     for org in wl.orgs:
@@ -977,4 +995,4 @@ async def create_orgs(wl: Workload, url: str, admin: str) -> None:
             a = await wl.client.call(url, "conversation.set_logging", body, org=org)
             if a.status != 200:
                 raise GateError(f"conversation.set_logging {org}/{namespace} answered {a}")
-    print(f"fault gate: {len(wl.orgs) + 1} orgs created", file=sys.stderr)
+    print(f"fault gate: {admin} placed, {len(wl.orgs)} orgs created", file=sys.stderr)

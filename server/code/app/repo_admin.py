@@ -74,6 +74,9 @@ from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.app.repo_scope import trunk_namespace_of
+from server.code.app.repo_settings import AT_ONCE as _AT_ONCE
+from server.code.app.repo_settings import UPDATABLE as _UPDATABLE
+from server.code.app.repo_settings import forge_overrides
 from server.code.domain import inheritance
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
@@ -124,7 +127,7 @@ from server.core.naming import (
     reserved_for_sso,
     sent_name_refusal,
 )
-from server.core.principals import EVERYONE, GROUP
+from server.core.principals import EVERYONE, GROUP, subject_in
 from server.memory.app.provenance import writer_actor
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -164,7 +167,7 @@ def _require_platform_admin() -> None:
             "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY); ask the operator"
         )
         raise AuthInsufficientError(
-            authz.unwielded_note(message, authz.wielding_admits(auth), auth)
+            authz.unwielded_note(message, authz.holds_unwielded(auth), auth)
         )
 
 
@@ -406,25 +409,25 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
     auth = current_auth()
     if identity and not _is_platform_admin(auth):
         raise AuthInsufficientError(
-            authz.unwielded_note(refusal, authz.wielding_admits(auth), auth)
+            authz.unwielded_note(refusal, authz.holds_unwielded(auth), auth)
         )
 
 
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
 
 
-def _require_reach_admin(named: bool) -> None:
-    """`org_readable` is the deployment's to decide, as the operator's configuration treats
-    it: only a platform admin (`_is_platform_admin`) names it (`named`), whatever
-    LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else is refused, before any
-    remote job."""
+def _require_reach_admin(named: bool, org: str) -> None:
+    """`org_readable` lets every member of the org read the index, an access decision the
+    org's own admins make: only an org admin of `org` (`authz.org_reach`) names it
+    (`named`), whatever LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else, a
+    platform admin included, is refused before any remote job. A call without a principal
+    names it only where auth is off."""
+    if not named:
+        return
     auth = current_auth()
-    if named and not _is_platform_admin(auth):
-        raise AuthInsufficientError(
-            authz.unwielded_note(
-                "org_readable: a platform admin's to set", authz.wielding_admits(auth), auth
-            )
-        )
+    admitted = not settings.auth_actually_required() if auth is None else authz.org_reach(auth, org)
+    if not admitted:
+        raise AuthInsufficientError("org_readable: an org admin's to set")
 
 
 async def _reuse_from(org: str, namespace: str) -> str:
@@ -532,17 +535,7 @@ def _require_forge(forge: str, git_remote: str, indexer: str = "local") -> None:
     bitbucket.org, which decides; `forgejo` for a remote that names no Forgejo repository;
     and `git` for an entry another Loom instance indexes, which has no mirror here. '' lets
     the host say."""
-    from server.code.domain.index.remote import forgejo_api_repo, public_provider
-
-    if not forge:
-        return
-    try:
-        if forge == "forgejo":
-            forgejo_api_repo(git_remote)
-        reads = not public_provider(git_remote) and (forge == "forgejo" or indexer == "local")
-    except ValueError:
-        reads = False
-    if not reads:
+    if forge and forge not in forge_overrides(git_remote, indexer):
         raise ValidationError(
             f"forge {forge!r} is not where this remote's pull requests can be read: "
             "`forgejo` is for a Forgejo host, `git` for another server whose `#N` names a "
@@ -658,8 +651,12 @@ async def _register(
     from server.code.app.index.registry import sync_maintainers
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
+    from server.identity.app.registration import refuse_platform_creator
 
-    subject = current_caller()[0] or auth_off_subject()
+    auth = current_auth()
+    subject = subject_in(auth, org) if auth is not None and auth.subject else auth_off_subject()
+    # Its creator administers the entry (`_store_entry`).
+    refuse_platform_creator(subject)
     async with _branch_claimed(org, repo, git_remote, branch, by_path, trunk=trunk):
         # A branch added from an entry holds that entry's account claim too, as each change
         # of the entry's access and its removal do. The two are taken by name
@@ -1018,18 +1015,12 @@ async def _add_extra_branches(
                 provider=provider,
                 branch=branch,
                 remote_head=head,
-                entry=EntryKeywords(
+                entry=_added_keywords(
+                    input,
                     classification=classification,
                     join_policy=join_policy,
                     github_token=input.access_token,
-                    path_prefixes=_stripped(input.path_prefixes),
-                    exclude=_stripped(input.exclude),
-                    exclude_generated=bool(input.exclude_generated),
-                    scip_producer=str(input.scip_producer or ""),
-                    git_proxy_identity=input.git_proxy_identity,
                     base_namespace=reuse_from,
-                    columns=_indexing_columns(input),
-                    name_stem=input.name,
                 ),
                 by_path=by_path,
             )
@@ -1119,10 +1110,50 @@ def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
     return columns
 
 
+def _add_rules(input: CodeRepoAddInput) -> IndexingRules:
+    """The indexing rules an add stores for `input`."""
+    return {
+        "path_prefixes": _stripped(input.path_prefixes),
+        "exclude": _stripped(input.exclude),
+        "exclude_generated": bool(input.exclude_generated),
+        "scip_producer": str(input.scip_producer or ""),
+        "columns": _indexing_columns(input),
+    }
+
+
+def _added_keywords(
+    input: CodeRepoAddInput,
+    *,
+    classification: str,
+    join_policy: str,
+    github_token: str,
+    base_namespace: str,
+) -> EntryKeywords:
+    """What an add registers a branch of `input` with."""
+    return {
+        "classification": classification,
+        "join_policy": join_policy,
+        "github_token": github_token,
+        "git_proxy_identity": input.git_proxy_identity,
+        "base_namespace": base_namespace,
+        "name_stem": input.name,
+        "inherits_trunk_access": inheritance.UNDECIDED,
+        **_add_rules(input),
+    }
+
+
+def unnamed_add_row() -> dict[str, Any]:
+    """The settings of the registry row an add that names none of them stores."""
+    input = CodeRepoAddInput.model_validate({"org": "", "repo": "owner/name"})
+    rules = _add_rules(input)
+    row = {key: value for key, value in rules.items() if key != "columns"}
+    return {**row, **(rules.get("columns") or {}), "repo": input.repo, "trunk": int(input.trunk)}
+
+
 def _require_reach(input: CodeRepoAddInput) -> None:
-    """What an add names of its reach, before any remote job: a platform
-    admin's (`_require_reach_admin`), never an org-readable restricted repository."""
-    _require_reach_admin(input.org_readable)
+    """What an add names of its reach, before any remote job: an org admin's
+    (`_require_reach_admin`), never an org-readable restricted repository."""
+    _require_reach_admin(input.org_readable, input.org)
     if input.org_readable and input.classification == "restricted":
         raise ValidationError(
             "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
@@ -1248,17 +1279,12 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         branch=branch,
         trunk=input.trunk,
         remote_head="",
-        entry=EntryKeywords(
+        entry=_added_keywords(
+            input,
             classification=classification,
             join_policy="approval" if classification == "restricted" else input.join_policy,
             github_token="",
-            path_prefixes=_stripped(input.path_prefixes),
-            exclude=_stripped(input.exclude),
-            exclude_generated=bool(input.exclude_generated),
-            scip_producer=str(input.scip_producer or ""),
-            name_stem=input.name,
             base_namespace=await _reuse_from(input.org, input.embed_reuse_from),
-            columns=_indexing_columns(input),
         ),
         indexer="external",
     )
@@ -1266,9 +1292,15 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
 
 @pg_registry.landing_keeps(_skipped_branches)
 async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
+    from server.auth.single_user import acting_subject
+    from server.identity.app.registration import refuse_platform_creator
+
     require_code_intel()
     _require_self_service()
     _require_platform_admin()
+    # Before any remote job or lookup, on both paths: an operator in another org creates
+    # nothing there (`_register` refuses a branch add the same way).
+    refuse_platform_creator(acting_subject(input.org))
     if input.indexer == "external":
         return await _add_external(input)
     if present(input.index_namespace):
@@ -1345,18 +1377,12 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         branch=branch,
         trunk=input.trunk,
         remote_head=head,
-        entry=EntryKeywords(
+        entry=_added_keywords(
+            input,
             classification=classification,
             join_policy=join_policy,
             github_token=token,
-            path_prefixes=_stripped(input.path_prefixes),
-            exclude=_stripped(input.exclude),
-            exclude_generated=bool(input.exclude_generated),
-            scip_producer=str(input.scip_producer or ""),
-            git_proxy_identity=proxy_identity,
             base_namespace=reuse_from,
-            columns=_indexing_columns(input),
-            name_stem=input.name,
         ),
         by_path=by_path,
     )
@@ -1400,16 +1426,8 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
     return subject
 
 
-# What `code.repo.update` takes, with whether each applies at once (every process reads the
-# entry per request, within `code_repos_refresh_seconds`) or at the next ingest pass or
-# fetch; and what it refuses as deciding what is indexed.
-_UPDATABLE = (
-    "forge",
-    "depends_on",
-    "org_readable",
-    "access_token",
-)
-_AT_ONCE = ("depends_on", "org_readable")
+# What `code.repo.update` refuses as deciding what is indexed; what it takes is
+# `repo_settings.UPDATABLE`.
 _DECIDES_WHAT_IS_INDEXED = (
     "repo",
     "branch",
@@ -1466,7 +1484,7 @@ async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
         raise ValidationError(
             f"send at least one of {', '.join(_UPDATABLE)}", reason="nothing_to_change"
         )
-    _require_reach_admin(input.org_readable is not None)
+    _require_reach_admin(input.org_readable is not None, input.org)
     await reg.refresh_db_repos(force=True)
     cfg: Any = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
@@ -2250,7 +2268,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     _require_same_org(input.org)
     from server.code.store.index import CodeRepo
 
-    _require_reach_admin(input.org_readable)
+    _require_reach_admin(input.org_readable, input.org)
     listed, src, current, stem = await _branch_source(input)
     reuse_from = (
         input.namespace
@@ -3360,7 +3378,7 @@ def _require_inheritable(cfg: Any, trunk: Any, branch: Any, top: Any) -> tuple[s
         )
     if inheritance.stricter(branch.join_policy, top.join_policy):
         raise ValidationError(
-            f"{quoted_name(cfg.namespace)}'s join policy {branch.join_policy} is stricter "
+            f"the join policy of {quoted_name(cfg.namespace)} ({branch.join_policy}) is stricter "
             f"than its trunk's ({top.join_policy}): change the branch's join policy first",
             reason="inherit_not_allowed",
             why="join_policy",
@@ -3396,13 +3414,13 @@ async def _inheritance_widening_refusal(
         refused = AuthInsufficientError(str(gate))
         refused.__cause__ = gate
         return refused
-    if not await maintainers.holds_own_admin(get_client(), org, namespace, auth.subject):
+    if not await maintainers.holds_own_admin(get_client(), org, namespace, subject_in(auth, org)):
         return AuthInsufficientError(
             f"turning on the trunk's readers of {quoted_name(namespace)} needs an admin grant "
             "of your own there (a copy that does not come from one of the repository's "
             "operator entries does not count)"
         )
-    if not authz.org_wide_admin(auth, org):
+    if not authz.org_reach(auth, org):
         return AuthInsufficientError(
             f"{quoted_name(namespace)} is restricted: an org admin who holds a direct admin "
             "grant on it turns on its trunk's readers"
@@ -3416,7 +3434,7 @@ async def may_turn_on_inheritance(auth: AuthInfo | None, org: str, namespace: st
     which the rule makes too, comes first: it reads nothing."""
     if auth is None:
         return True  # auth off: no principal to hold a grant
-    if not authz.org_wide_admin(auth, org):
+    if not authz.org_reach(auth, org):
         return False
     try:
         refused = await _inheritance_widening_refusal(auth, org, namespace, hides_answer=False)

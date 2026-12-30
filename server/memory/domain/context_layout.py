@@ -73,7 +73,7 @@ def fence_section(name: str, body: str) -> str:
 def fence_room(name: str) -> int:
     """The characters `fence_section` adds around a body of section `name`: a nonce is as
     long under any secret, and writing a link as text never lengthens it."""
-    return len(prompt_fence.fence_block("data", name, "", "0" * prompt_fence.NONCE_CHARS))
+    return len(prompt_fence.fence_block("data", name, "", prompt_fence.NO_NONCE))
 
 
 _LABEL_UNSAFE = re.compile(r'[\s\[\]=%",]')
@@ -297,7 +297,7 @@ def dispute_item_line(
         body = flat if len(flat) <= body_chars else flat[: body_chars - 1].rstrip() + "…"
     if nonce is not None and item.copied:
         body = prompt_fence.fence_data("body", body, nonce)
-        body = body if body_chars is None else body.replace("\n", " ")
+        body = body if body_chars is None else prompt_fence.one_line(body)
     label = f"{label_part(item.memory_key)}{writer([item.actor])}"
     return f"- [{label}] {item.lead} {body}{DISPUTE_READ if read else ''}"
 

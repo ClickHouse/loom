@@ -43,8 +43,9 @@ ReaderCode = Literal[
     # The row names an object outside the buckets and prefixes its profile allows: no
     # request was made for it.
     "object_outside",
-    # An issue thread's record could not be built: a value it needs is missing, or a
-    # column of its comments or changes is no JSON array of objects (`issue_thread`).
+    # A thread's record could not be built: a value it needs is missing, or a column of
+    # an issue's comments or changes, or of an email thread's messages, is no JSON array
+    # of objects (`issue_thread`, `email_thread`).
     "shape_record_incomplete",
     "shape_column_invalid",
 ]
@@ -104,7 +105,9 @@ class StepSpent(ReaderError):
 class Listed:
     """One listed document. A string the listing does not give is empty. `checkpoint`
     resumes the listing after this document, from a reader whose documents may name a
-    file (`OriginalReader`); any other resumes only after a page, and gives none."""
+    file (`OriginalReader`); any other resumes only after a page, and gives none.
+    `partition` names the container or region the upstream keeps the document in, ''
+    for none."""
 
     id: str
     revision: str
@@ -114,6 +117,7 @@ class Listed:
     created_at: str = ""
     author: str = ""
     checkpoint: str = ""
+    partition: str = ""
 
 
 @dataclass(frozen=True)
@@ -209,9 +213,11 @@ class OriginalRow:
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
     mark the copy as its source's; `mime_type` says what `text` is, `text/plain`,
-    `text/markdown` or an issue thread's record (`issue_thread.MEDIA_TYPE`). `access`
-    is the upstream's list of who may read it, from a reader that reads one; None when
-    the document carries none. `created_at` (ISO 8601 with an
+    `text/markdown` or an issue or email thread's record (`issue_thread.MEDIA_TYPE`,
+    `email_thread.MEDIA_TYPE`), and `mailbox` the mailbox an email thread was read from,
+    as its record names it ('' for any other document). `access` is the upstream's list
+    of who may read it, from a reader that reads one; None when the document carries
+    none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream
@@ -228,7 +234,9 @@ class SyncDocument:
     it derives from, '' for none. `dropped` counts the elements the HTML conversion of its
     text left out, as `(kind, count)` pairs in order of kind (`html_text.DROPPED_KINDS`);
     empty for a document no conversion made. `original` names the file a document is
-    read from, which the turn uploads in place of `text`; None for a document of text."""
+    read from, which the turn uploads in place of `text`; None for a document of text.
+    `partition` names the container or region the upstream keeps it in, as its listing
+    does, '' for none."""
 
     id: str
     title: str
@@ -252,6 +260,8 @@ class SyncDocument:
     derived_from_run: str = ""
     dropped: tuple[tuple[str, int], ...] = ()
     original: OriginalRow | None = None
+    mailbox: str = ""
+    partition: str = ""
 
 
 class ObjectMissing(Exception):
@@ -468,10 +478,12 @@ class ReportsOptions(Protocol):
 
 @runtime_checkable
 class ReportsContract(Protocol):
-    """A reader that declares the table contract it reads under and what the turn's
-    contract checks found: every last commit of the turn reports `contract_summary()`,
-    the commit's `table_contract`, so a refused grant reaches the source's row. A
-    check's text names a column, a type or a grant, never a value."""
+    """A reader that declares the table contract it reads under, what it does with the
+    table's access columns and what the turn's contract checks found: every commit of the
+    turn reports `contract_summary()`, the commit's `table_contract`, so a refused grant
+    reaches the source's row and ignored access columns withhold a source no person
+    acknowledged, from a commit the turn sends before its first upload. A check's text
+    names a column, a type or a grant, never a value."""
 
     def contract_summary(self) -> dict[str, Any]: ...
 
@@ -521,6 +533,24 @@ class ReadsMailboxes(Protocol):
     source may read."""
 
     async def mailbox_evidence(self, *, deadline: float) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
+class ReadsThreads(Protocol):
+    """A reader whose documents are thread records the server composes: `thread_type` is
+    their media type (`issue_thread.MEDIA_TYPE` or `email_thread.MEDIA_TYPE`), '' for a
+    reader of other documents."""
+
+    thread_type: str
+
+
+@runtime_checkable
+class ReadsMailboxMembers(Protocol):
+    """A reader that reads each mapped mailbox's delegates or members with its evidence:
+    by address, the addresses its last `mailbox_evidence` found, or None for a listing
+    that was not complete."""
+
+    def mailbox_members(self) -> dict[str, tuple[str, ...] | None]: ...
 
 
 @runtime_checkable

@@ -458,13 +458,16 @@ def test_the_lifespan_runs_the_steps_before_it_serves_or_starts_workers() -> Non
     assert [c for c in lifespan_calls() if c in wanted] == wanted
 
 
-def test_the_registry_head_is_copied_before_the_task_copy() -> None:
-    """The task copy reads from the registry head the spellings of the users of unfinished
-    erasures, and names the step it requires as the map does."""
+def test_the_heads_the_task_copy_reads_are_copied_before_it() -> None:
+    """The task copy reads the spellings of the users of unfinished erasures from the heads
+    of the registry and the links, in a read that requires the aliases' copy too, and
+    names the registry step it requires as the map does."""
+    from server.auth import pg_alias_rows, pg_sso_links
     from server.tasks.app import tasks_boot
 
     order = list(boot.MODE_STEPS)
-    assert order.index(boot.COPY_NAMESPACES) < order.index(tasks_boot.STEP)
+    for head in (boot.COPY_NAMESPACES, pg_sso_links.STEP, pg_alias_rows.STEP):
+        assert order.index(head) < order.index(tasks_boot.STEP), head
     assert tasks_boot.REGISTRY_COPIED == boot.COPY_NAMESPACES
 
 
@@ -698,7 +701,13 @@ def test_an_instance_transfer_refuses_at_its_entry_while_a_step_is_open(
     monkeypatch.setattr(org_quota, "load_once", no_limits)
     bundle = tmp_path / "bundle"
     args = argparse.Namespace(
-        orgs=["acme"], namespaces=None, out=bundle, bundle=bundle, map=None, dry_run=True
+        orgs=["acme"],
+        namespaces=None,
+        out=bundle,
+        bundle=bundle,
+        map=None,
+        dry_run=True,
+        with_memory_history=False,
     )
     cmd = instance._cmd_export if command == "export" else instance.cmd_import
     with pytest.raises(_ch.ModeStepsOpen, match=pg_grants.STEP):
@@ -826,6 +835,6 @@ def test_the_rolling_upgrade_rule_names_every_step() -> None:
     rule = page[page.index("**The one-time steps of the first Postgres-mode boot**") :]
     rule = rule[: rule.index("\n\n")]
     # By a step name's shape, not by `MODE_STEPS`, so a name it no longer holds fails too.
-    step = re.compile(r"\w+_(copied|carried|copy|unpartition)(:\w+)?")
+    step = re.compile(r"\w+_(copied|carried|copy|unpartition|landed)(:\w+)?")
     named = [n for n in re.findall(r"`([^`]+)`", rule) if step.fullmatch(n)]
     assert named == list(boot.MODE_STEPS)

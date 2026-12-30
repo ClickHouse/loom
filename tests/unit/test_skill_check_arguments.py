@@ -20,6 +20,7 @@ from server.identity.domain import skill_format as sf
 from server.identity.domain.skill_arguments import ARGUMENT_FINDINGS_MAX, argument_findings
 from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME, index_by_name
+from tests.unit.code_fixtures import untraced
 from tests.unit.tracked_files import ROOT
 
 FRONT = "---\nname: deploy-notes\ndescription: Use when deploying.\n---\n"
@@ -322,9 +323,13 @@ def test_a_package_at_the_size_limit_is_checked_in_linear_time() -> None:
     ]
     assert sum(len(text) for _, text in files) > 397_000
     assert all(len(text) <= sf.FILE_BYTES_MAX for _, text in files)
-    start = time.perf_counter()
-    notes = argument_findings(files, NOTES)
-    assert time.perf_counter() - start < 1.0
+    # CPU seconds, untraced: a loaded runner's wait and coverage's tracer are not the
+    # check's cost.
+    with untraced():
+        start = time.process_time()
+        notes = argument_findings(files, NOTES)
+        spent = time.process_time() - start
+    assert spent < 1.0
     assert [(n.path, n.line) for n in notes] == [("c.md", line) for line in range(2, 22)]
 
 
@@ -348,14 +353,25 @@ def test_hostile_spans_are_skipped() -> None:
         "notes.write {" + "nope: '" * 12_001 + "}",
     ]
     assert max(len(line) for line in hostile) >= 100_000
-    for line in hostile:
-        for text in (f"`{line}`\n", f"```\n{line}\n```\n"):
-            assert not _found(text, NOTES), line[:60]
     # Nesting is read to any depth, and only the top level is compared.
     assert _found(f"`{deep}`\n", NOTES) == [(1, "notes.write", "a")]
-    start = time.perf_counter()
-    answer = _check(
-        [{"path": "SKILL.md", "text": FRONT + "\n```\n" + "\n".join(hostile[:12]) + "\n```\n"}]
-    )
-    assert time.perf_counter() - start < 1.0
+    # The handler takes each long line in a file of its own, but for the longest, which
+    # is over a file's limit: a package that holds it is refused with no argument read.
+    files = [{"path": "SKILL.md", "text": FRONT + "\n```\n" + "\n".join(hostile[:12]) + "\n```\n"}]
+    for n, line in enumerate(hostile[12:]):
+        if len(text := f"```\n{line}\n```\n") <= sf.FILE_BYTES_MAX:
+            files.append({"path": f"long-{n}.md", "text": text})
+    assert len(files) == 3
+    # CPU seconds of the process, so a loaded runner's wait is not counted and the worker
+    # thread's work is; the tracer stays on there. The collector is off (`untraced`): one
+    # full collection inside the timed calls walks the heap every earlier test left, which
+    # alone can cost more than the bound.
+    with untraced():
+        start = time.process_time()
+        for line in hostile:
+            for text in (f"`{line}`\n", f"```\n{line}\n```\n"):
+                assert not _found(text, NOTES), line[:60]
+        answer = _check(files)
+        spent = time.process_time() - start
+    assert spent < 1.0
     assert answer["ok"] and not answer["refusals"] and not answer["findings"]

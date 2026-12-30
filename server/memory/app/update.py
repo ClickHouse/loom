@@ -17,9 +17,16 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
-from server.auth.machines import fleet_at
 from server.code.app.member_writes import assert_own_row
-from server.core import audit_label, idempotency, label_scope, pg, pg_lease, request_work
+from server.core import (
+    audit_label,
+    idempotency,
+    instances,
+    label_scope,
+    pg,
+    pg_lease,
+    request_work,
+)
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -31,7 +38,6 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import is_shadow, named, target_of
-from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.policy_gate import gate_row
@@ -47,6 +53,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import (
     after_write,
+    disclose_row,
     graph_holders,
     graph_write_marks,
     labels,
@@ -120,8 +127,6 @@ log = logging.getLogger(__name__)
 # key in the update's own shape (`idempotency._committed_hit`); an earlier one answers it
 # in memory.set's.
 KEYED_UPDATE_MIGRATION: Final = 286
-# one fleet read per minute per process, as knowledge.app.decision_gate.links_open does
-_keyed_fleet: TtlCache[str, bool] = TtlCache(60, name="memory.keyed_update_fleet", maxsize=1)
 
 
 async def _embed_value_and_key(
@@ -212,7 +217,13 @@ async def _supersede_and_probe(
     """Same-key supersession, exactly as memory.set runs it after its insert: a writer's own
     revision retires the older rows of its key, one nobody asked for retires none. Beside
     it, the restate probe of the value the revision replaced (`restates`), which reads rows
-    of other keys only and flags them after the response."""
+    of other keys only and flags them after the response. A revision of a row of a derived
+    shadow runs neither, as memory.set's row stored there runs neither
+    (`set_commit._SetWrite.stored_apart`, `restates.after_set`)."""
+    if is_shadow(str(memory_row["namespace"])):
+        # The shadow's name reads every row stored there, of any label set, and the
+        # target's rows would retire or be flagged for text their readers may not read.
+        return
     probe = restates.revision_probe(existing, memory_row, retired_vec, op=op, cfg=cfg)
     jobs: list[Awaitable[Any]] = [restates.after_revision(probe, landed)]
     if not pipeline:
@@ -243,7 +254,9 @@ async def handle_memory_update_by_id(
     Embedding row is also rewritten when the memory_type is searchable,
     so memory.search picks up the new content. `in_namespace`: the namespace an
     in-process caller read the row in, written there and in no other holder of the id.
-    Returns updated=False when memory_id doesn't resolve to a live row.
+    Returns updated=False when memory_id doesn't resolve to a live row. A share's dry
+    run (`per_item_outcome: labelled` with `dry_run`) answers the share's per-item parts
+    after its checks, with updated=False, and stores nothing.
     """
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import (
@@ -253,6 +266,9 @@ async def handle_memory_update_by_id(
     )
     from server.operations.base import Role
 
+    if input.disclosure is not None:
+        return await disclose_row.handle_disclosure_by_id(input, input.disclosure)
+    disclose_row.refuse_without_disclosure(input)
     ch = get_client()
     if share.asks_share(input):
         share.refuse_changes(input)
@@ -272,7 +288,9 @@ async def handle_memory_update_by_id(
             # it; to anyone else, the id holds no row.
             await share.refuse_unwritten(input.org, input.memory_id)
             return _no_live_row()
-        return MemoryUpdateByIdOutput(updated=False)
+        # A lookup by the id serves no row: its answer is `_no_live_row`'s. A caller in
+        # process named the namespace, and its call keeps its own note and marks.
+        return _no_live_row() if in_namespace is None else MemoryUpdateByIdOutput(updated=False)
     refuse_wildcard_row(namespace)
     existing = await memory_repo.get_by_id(
         input.memory_id,
@@ -291,6 +309,11 @@ async def handle_memory_update_by_id(
         shared = await share.prepare(input, existing) if share.asks_share(input) else None
     except share.NotShared:
         return _no_live_row()
+    if shared is not None and input.dry_run:
+        # The share's answer as it would be stored, after the checks its write runs first,
+        # and nothing stored.
+        _refuse_unrevisable(input, existing, op="memory.update_by_id")
+        return MemoryUpdateByIdOutput(updated=False, dry_run=True, **share.answer(shared))
     if shared is not None:
         input.char_limit = shared.char_limit
     (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
@@ -329,8 +352,10 @@ def _stated(
 
 def _no_live_row() -> MemoryUpdateByIdOutput:
     """memory.update_by_id's answer for an id whose namespace the caller writes and that
-    names no live row there. It is the answer for an id no namespace holds, so the call's
-    ledger row names no namespace either (`request_work.drop_row_namespace`)."""
+    names no live row there, and for one whose lookup found no namespace the caller writes
+    it in. It is the answer for an id no namespace holds, so the call's ledger row names
+    no namespace either and the answer carries no `mirrored` mark
+    (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryUpdateByIdOutput(updated=False)
 
@@ -638,6 +663,14 @@ def _update_embedding_row(
         **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
         content_sha256=str(memory_row["content_sha256"] or ""),
     )
+
+
+def _refuse_unrevisable(input: Any, existing: MemoryRow, *, op: str) -> None:
+    """The checks a revision of `existing` runs before it reads or writes anything more: a
+    lock on its value, an expired row revised without `revive`, a stale hash precondition."""
+    _lock.assert_unlocked(existing, "value", op=op)
+    _refuse_blind_revival(input, existing)
+    check_update_precondition(input, existing)
 
 
 def _refuse_blind_revival(input: Any, existing: MemoryRow) -> None:
@@ -1245,21 +1278,28 @@ async def _land_revision(
     committed revision whose publication failed returns its PublicationPending, so the
     caller's follow-ups still run; any other failure raises. `own`: the revision is the
     caller's, which the request's idempotency key commits with it under Postgres once the
-    fleet reads such a key (`_commits_key`)."""
+    fleet reads such a key (`_commits_key`). Once it lands, the open publication requests of
+    a kept head are withdrawn (`publish_requests.withdraw_on_revision`): their holders were
+    asked about the version this replaced."""
+    from server.memory.app import publish_requests
+
+    pending = None
     if pg.enabled():
-        return await _land_committed(
+        pending = await _land_committed(
             existing, memory_row, emb_rows, policy, ch, high=high, record=record, op=op, own=own
         )
-    await _land_inserted(
-        existing,
-        memory_row,
-        emb_rows,
-        ch,
-        retire_vectors=not searchable,
-        high=high,
-        record=record,
-    )
-    return None
+    else:
+        await _land_inserted(
+            existing,
+            memory_row,
+            emb_rows,
+            ch,
+            retire_vectors=not searchable,
+            high=high,
+            record=record,
+        )
+    await publish_requests.withdraw_on_revision(memory_row["org"], existing, memory_row)
+    return pending
 
 
 async def _land_inserted(
@@ -1346,15 +1386,11 @@ async def _commits_key(own: bool) -> bool:
     """Whether the caller's revision (`own`) commits the request's idempotency key under
     Postgres. Only once every replica runs KEYED_UPDATE_MIGRATION: an earlier build
     answers a resent memory.update_by_id from a committed key in memory.set's shape, so
-    until then the key keeps the stored answer every build reads. The fleet's answer is
-    kept a minute."""
+    until then the key keeps the stored answer every build reads. A fleet that cannot be
+    read keeps it too (`instances.fleet_at_cached`)."""
     if not own or idempotency.bound_key() is None:
         return False
-    ready = _keyed_fleet.get("fleet", MISS)
-    if ready is MISS:
-        ready = await fleet_at(get_client(), KEYED_UPDATE_MIGRATION)
-        _keyed_fleet.put("fleet", ready)
-    return bool(ready)
+    return await instances.fleet_at_cached(KEYED_UPDATE_MIGRATION)
 
 
 async def _insert_revision(
@@ -1581,9 +1617,7 @@ async def _write_revision(
     (`share.prepare`)."""
     import server.memory.store as memory_repo
 
-    _lock.assert_unlocked(existing, "value", op=op)
-    _refuse_blind_revival(input, existing)
-    check_update_precondition(input, existing)
+    _refuse_unrevisable(input, existing, op=op)
 
     # Above the head it revises: one written on a replica whose clock is ahead included.
     new_version = version_over(existing)

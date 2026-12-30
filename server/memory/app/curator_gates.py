@@ -56,7 +56,11 @@ RESTRICTED = "restricted"
 async def deployment_on(org: str = "", namespace: str = "") -> bool:
     """The worker supervisor starts the curator: its row of the worker registry is
     enabled, which the operator's switch decides."""
-    return "curator" in enabled_worker_names()
+    if "curator" not in enabled_worker_names():
+        return False
+    if settings.curator_enabled == "findings" and namespace:
+        return await store.pass_mode(org, namespace) in (codes.MODE_OFF, codes.MODE_FINDINGS)
+    return True
 
 
 async def fleet_ready(org: str = "", namespace: str = "") -> bool:
@@ -154,11 +158,11 @@ async def shared_documents(org: str, namespace: str) -> bool:
 
 
 async def mirrored_source(org: str, namespace: str) -> bool:
-    """An active document source of the namespace is mirrored: the question walk then
-    counts a person only through a miss recorded under the mirror rule. No entry of
-    `GATES`: it stops nothing. A registration that cannot be read raises, and its
-    callers count the namespace as mirrored."""
-    return await source_access.has_active_mirrored_sources(org, [namespace])
+    """An active document source of the namespace is read per item, mirrored or
+    observed: the question walk then counts a person only through a miss recorded under
+    the mirror rule. No entry of `GATES`: it stops nothing. A registration that cannot be
+    read raises, and its callers count the namespace as mirrored."""
+    return await source_access.has_active_per_item_sources(org, [namespace])
 
 
 async def under_draft_cap(org: str, namespace: str) -> bool:

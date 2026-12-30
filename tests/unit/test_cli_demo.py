@@ -18,6 +18,8 @@ import pytest
 import server.cli as cli
 import server.cli.demo as demo
 from server.cli import _client
+from server.memory.domain import corpus_synthesis
+from server.operations.registry import OPERATIONS_BY_NAME
 
 HITS = [
     {
@@ -58,8 +60,11 @@ class FakeServer:
         job: dict[str, Any] | None = None,
         default: tuple[int, dict[str, Any]] | None = None,
         health: dict[str, Any] | None = None,
+        hits: list[dict[str, Any]] | None = None,
     ):
         self.fake_llm = fake_llm
+        # What `knowledge.search` answers.
+        self.hits = HITS if hits is None else hits
         # More `/v1/health` fields; a build before `llm_jobs_enabled` sends none.
         self.health = health or {}
         # What `GET /v1/me/default-namespace` answers a token.
@@ -69,6 +74,8 @@ class FakeServer:
         # How the ingest job ends, after one poll that sees it running.
         self.job = job or {"state": "ready", "revision": 3, "chunks": 12, "format": "markdown"}
         self.posts: list[tuple[str, dict[str, Any], str]] = []
+        # The timeout each op's last call went out with.
+        self.timeouts: dict[str, float] = {}
         self.gets: list[tuple[str, str]] = []
         self.uploads: list[tuple[dict[str, list[str]], bytes, str]] = []
         self.polls = 0
@@ -100,6 +107,7 @@ class FakeServer:
         self, base_url: str, op: str, body: dict[str, Any], token: str, timeout: float = 90.0
     ) -> tuple[int, dict[str, Any]]:
         self.posts.append((op, body, token))
+        self.timeouts[op] = timeout
         if op in self.fail:
             return self.fail[op]
         if op == "knowledge.ingest":
@@ -109,7 +117,7 @@ class FakeServer:
             running = {"state": "processing"} if self.polls == 1 else self.job
             return 200, {"found": True, **running}
         if op == "knowledge.search":
-            return 200, {"results": HITS, "embedding_model": "fake-ngram-1024"}
+            return 200, {"results": self.hits, "embedding_model": "fake-ngram-1024"}
         if op == "knowledge.synthesize":
             return 200, self.synth
         raise AssertionError(f"unexpected op {op}")
@@ -206,6 +214,7 @@ def test_demo_real_llm_prints_answer_and_evidence(repo: Path, serve, capsys) -> 
             "answer": "Every row carries (org, namespace, agent, user_id, session_id) "
             "[file:///r/AGENTS.md#4].",
             "citations": ["file:///r/AGENTS.md#4"],
+            "cited_chunks": [{"source_uri": "file:///r/AGENTS.md", "chunk_idx": 4}],
             "chunks_read": 12,
             "windows": 1,
             "model": "gpt-4o-mini",
@@ -231,6 +240,31 @@ def test_demo_real_llm_prints_answer_and_evidence(repo: Path, serve, capsys) -> 
     assert "synthesis needs a real LLM" not in out
 
 
+def test_demo_marks_cited_chunks_by_their_stored_address(repo: Path, serve, capsys) -> None:
+    """The answer cites a chunk by its document's address as stored, and a range cites
+    several chunks at once; a hit carries the address as stored. The `*` marks follow
+    `cited_chunks`, which names each cited chunk by its stored address. Fails when the
+    marks are read from `citations`, where a range marks one row of its six."""
+    stored = "file:///r/my(work)/AGENTS.md"
+    serve(
+        fake_llm=False,
+        hits=[{**h, "source_uri": stored} for h in HITS],
+        synth={
+            "answer": f"Rows carry the identity tuple [{stored}#4-9].",
+            "citations": [f"{stored}#4-9"],
+            "cited_chunks": [{"source_uri": stored, "chunk_idx": idx} for idx in range(4, 10)],
+            "chunks_read": 12,
+            "windows": 1,
+            "abstain": False,
+        },
+    )
+    assert demo._cmd_demo(_args()) == 0
+    table = capsys.readouterr().out.split("Evidence (* = cited by the answer):", 1)[1]
+    tags = ("AGENTS.md#4", "AGENTS.md#9", "AGENTS.md#1")
+    marks = {tag: next(row for row in table.splitlines() if tag in row)[0] for tag in tags}
+    assert marks == {"AGENTS.md#4": "*", "AGENTS.md#9": "*", "AGENTS.md#1": " "}
+
+
 def test_demo_real_llm_abstain_is_shown(repo: Path, serve, capsys) -> None:
     serve(
         fake_llm=False,
@@ -245,6 +279,15 @@ def test_demo_real_llm_abstain_is_shown(repo: Path, serve, capsys) -> None:
     )
     assert demo._cmd_demo(_args()) == 0
     assert "A: (abstained: budget_capped)" in capsys.readouterr().out
+
+
+def test_the_demo_waits_for_a_synthesis_as_long_as_the_op_declares(repo: Path, serve) -> None:
+    """The demo waits for `knowledge.synthesize` the time the op declares for a client.
+    Fails when the demo waits a number of its own."""
+    fake = serve(fake_llm=False)
+    assert demo._cmd_demo(_args()) == 0
+    declared = OPERATIONS_BY_NAME["knowledge.synthesize"].client_timeout_s
+    assert fake.timeouts["knowledge.synthesize"] == corpus_synthesis.CLIENT_TIMEOUT_S == declared
 
 
 def test_demo_search_only_skips_synthesis_without_the_fake_hint(repo: Path, serve, capsys) -> None:

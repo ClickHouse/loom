@@ -34,6 +34,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app.retrieval import memory_vector_leg as leg
 from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
 from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store.vector_copy import FactKey
 from server.settings import settings
 
 ORG, NS, MODEL = "acme", "team", "m"
@@ -75,16 +76,17 @@ ROWS = [
 
 
 class _Verified:
-    """The org's vouched graphs: the namespace's, refused for `why`, its rows to rescore
-    `rescored`; the model and width each refusal was asked about."""
+    """The org's vouched graphs: the build unit of the namespace's `private` scope,
+    refused for `why`, its rows to rescore `rescored`; the unit, model and width each
+    refusal was asked about."""
 
     def __init__(self, why: str = "", rescored: int = 100) -> None:
         self.why, self.rescored = why, rescored
-        self.states: dict[str, _Verified] = {NS: self}
-        self.asked: list[tuple[str, str, int]] = []
+        self.states: dict[tuple[str, str], _Verified] = {(NS, "private"): self}
+        self.asked: list[tuple[str, str, str, int]] = []
 
-    def refusal(self, namespace: str, *, model: str, width: int) -> str:
-        self.asked.append((namespace, model, width))
+    def refusal(self, namespace: str, scope: str = "", *, model: str, width: int) -> str:
+        self.asked.append((namespace, scope, model, width))
         return self.why
 
     def rescored_rows(self) -> int:
@@ -164,7 +166,7 @@ async def _keys(
     )
 
 
-def _first(limit: int, user: str = "-") -> tuple[leg.FactKey, ...]:
+def _first(limit: int, user: str = "-") -> tuple[FactKey, ...]:
     return tuple(("bot", user, "-", f"k{i:02d}") for i in range(limit))
 
 
@@ -186,7 +188,7 @@ async def test_a_ready_graph_proposes_the_nearest_keys_of_the_namespaces_own_row
     )
     assert read["candidate_list"] == max(settings.vector_hnsw_ef_search, count)
     assert read["seconds"] == vi.SEARCH_READ_SECONDS
-    assert index["verified"].asked == [(NS, MODEL, len(VECTOR))]
+    assert index["verified"].asked == [(NS, "private", MODEL, len(VECTOR))]
     assert index["counts"] == [], "a namespace-wide read counts nothing"
 
 

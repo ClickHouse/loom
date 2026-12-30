@@ -9,6 +9,7 @@ import {
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
   fileTypePatterns,
+  heldPartitionLines,
   hintShareText,
   isTrackerItem,
   kindLabel,
@@ -24,9 +25,9 @@ import {
   rateWords,
   RECORDING_LINKS_LABEL,
   RETIREMENT_HELD,
+  revalidatedLine,
   rollingAgeLine,
   rollingLine,
-  ROLLING_NOT_MINED,
   rpsWords,
   SHOW_ITS_DOCUMENTS,
   recordingReadsRows,
@@ -34,6 +35,7 @@ import {
   sourceItemText,
   syncBadge,
   takesUnfurl,
+  termsLine,
   trackerItemText,
   turnTimesLine,
   UNFURL_APPLIES,
@@ -50,11 +52,11 @@ import { fmtInt } from "../../lib/format";
 import { ARCHIVED_ON_LABEL, archivedText } from "../../lib/sourceArchive";
 import { NameBadge } from "../../components/AgentBadge";
 import { ColumnValue } from "../../components/ColumnValue";
-import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { ListTime, MetaList, MetaRow, SectionHeading, Unavailable } from "../../components/ui";
 import { CardBlock } from "./CardBlock";
 import { MailboxList } from "../MailSourceFields";
 import { CutList } from "./CutList";
-import { UNVERIFIED, type DetailView } from "./view";
+import { UNVERIFIED, type DetailView, type RowActionControl } from "./view";
 
 const OWNER_LIVE = "As its owner you also get live results from the provider in your own searches.";
 
@@ -75,7 +77,8 @@ function retentionShortens(detail: KnowledgeSourceDetail): string {
  * administrator excludes a listed document, `excludeButton` draws its control on the row;
  * `onEditCard` (the administrator) opens the Edit card dialog. A source that takes an
  * unfurl option shows it to every reader, with the last sync's counts; `onEditUnfurl`
- * (the administrator) opens its dialog.
+ * (the administrator) opens its dialog. Where the row menu offers Sync now (`syncNow`),
+ * the Last sync row offers it too.
  */
 export function Overview({
   org,
@@ -87,6 +90,7 @@ export function Overview({
   onEditCard,
   onEditUnfurl,
   onShowDocuments,
+  syncNow,
 }: {
   org: string;
   namespace: string;
@@ -101,6 +105,8 @@ export function Overview({
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
   onShowDocuments?: () => void;
+  /** The row menu's Sync now; absent where it offers none to this caller. */
+  syncNow?: RowActionControl;
 }) {
   const { worker, assigned, hidden, unavailable, rule } = view;
   const evidence = evidenceWords(detail);
@@ -115,14 +121,17 @@ export function Overview({
   // An assigned source's copies are withheld: its badge says so, as its list row does.
   const withheld = assigned ? copiesWithheld(detail.sync, detail.created_at) : "";
   const limit = hidden ? "" : rateLimitLine(detail.sync);
+  const revalidation = hidden ? "" : revalidatedLine(detail.sync.revalidated);
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
   const tier = tierLine(detail.tier_check);
-  // A Drive source derives each copy again within its window, and is never mined.
+  // A Drive source derives each copy again within its window.
   const rolling = hidden ? "" : rollingLine(detail);
   // What the governance pass removes of it at each window's end.
   const copyAge = rolling ? rollingAgeLine(detail) : "";
+  // How long its terms let a derived copy be kept, which an org admin's attestation lifts.
+  const terms = hidden ? "" : termsLine(detail);
   // A page store source's bound on serving a page unshared from its integration.
   const unshare = hidden ? null : unshareLine(detail);
   const unfurl = takesUnfurl(detail) ? (detail.unfurl ?? null) : undefined;
@@ -237,6 +246,8 @@ export function Overview({
                 <MailboxList mailboxes={detail.mailboxes} />
               </MetaRow>
             )}
+            {/* A mail source's terms, in the server's words. */}
+            {!!detail.mail_terms_line && <MetaRow label={ASSIGNED_ROWS.terms}>{detail.mail_terms_line}</MetaRow>}
           </>
         ) : hidden ? (
           <MetaRow label="Reads">{unavailable}</MetaRow>
@@ -278,14 +289,12 @@ export function Overview({
           ))}
         {!!rolling && <MetaRow label="Derived copies">{rolling}</MetaRow>}
         {!!copyAge && <MetaRow label="Copy age">{copyAge}</MetaRow>}
+        {!!terms && <MetaRow label="Terms">{terms}</MetaRow>}
         {unshare && (
           <MetaRow label={UNSHARE_BOUND_LABEL} tone={unshare.warn ? "warn" : "default"}>
             {unshare.text}
             {unshare.warn && <div>{unshare.warn}</div>}
           </MetaRow>
-        )}
-        {!!rolling && detail.credential_mode === "shared" && detail.access === "namespace" && (
-          <MetaRow label="Decision mining">{ROLLING_NOT_MINED}</MetaRow>
         )}
         {/* The person whose account reads the source, and who alone reconnects it:
             answered to them and to the place's administrators. */}
@@ -305,7 +314,18 @@ export function Overview({
           )}
           {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
           {limit && <div>{limit}</div>}
+          {syncNow && (
+            <div className="mt-1">
+              <Unavailable reason={syncNow.reason}>
+                <Button type="secondary" htmlType="button" disabled={syncNow.disabled} onClick={syncNow.onPress}>
+                  Sync now
+                </Button>
+              </Unavailable>
+            </div>
+          )}
         </MetaRow>
+        {/* A kind whose listing cannot report a removal or a move reads its copies again. */}
+        {revalidation && <MetaRow label="Revalidation">{revalidation}</MetaRow>}
         {/* Answered to the place's administrators alone, and by no older server. */}
         {!!detail.sync.last_hint_at && (
           <MetaRow label={LAST_HINT}>
@@ -334,6 +354,9 @@ export function Overview({
         {(detail.sync.absent_held ?? 0) > 0 && (
           <MetaRow label={RETIREMENT_HELD} tone="warn">
             <div>{absentHeldLine(detail.sync)}</div>
+            {heldPartitionLines(detail.sync).map((line) => (
+              <div key={line}>{line}</div>
+            ))}
             {detail.sync.last_full_at && (
               <div>
                 {LAST_FULL_LISTING} <ListTime time={detail.sync.last_full_at} />

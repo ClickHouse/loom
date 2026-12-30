@@ -19,6 +19,26 @@ type Scope = Pick<Identity, "org" | "namespace">;
 /** The most pages one read follows: a longer catalogue is listed with `loom sources catalog`. */
 export const CATALOG_MAX_PAGES = 20; // not a setting: the default reply budget reads a namespace in one page
 
+/** The parts of a card the Catalogue shows, which its read names in `fields`: every part
+ *  the server lists but `progress`, which reads every namespace's pass records and no card
+ *  shows (tests/unit/test_frontend_card_mirrors.py). A read that names none leaves
+ *  `contract` out, since it repeats the mode, words and data sets. */
+export const CARD_FIELDS = [
+  "items",
+  "mode",
+  "capabilities",
+  "clocks",
+  "data_sets",
+  "card_lint",
+  "lifecycle",
+  "pending_notice",
+  "rate",
+  "cost_30d",
+  "contract",
+  "probe",
+  "mode_advice",
+] as const;
+
 /** A read the server answered without the stored card: a blank card in its place would
  *  have a save replace the stored lists, so the reader offers no field. The message is
  *  what the reader shows after its own lead; the name stays "Error", so `humanizeError`
@@ -38,6 +58,9 @@ export interface WordView {
   proven_at: string | null;
   /** Why it is unproven; "" when proven, and always "" for anyone but an admin. */
   reason: string;
+  /** On a proven `person_listing` alone, to every reader: whether each person's listing holds
+   *  every item they can open. Null on any other word; an older server sends none. */
+  enumeration_complete?: boolean | null;
 }
 
 /** A rung of the mode ladder: `none`, `live`, `cache` (with `ttl_s`), `rolling` (with
@@ -87,11 +110,13 @@ export interface LagBoundsView {
 }
 
 /** What the upstream's terms let Loom keep: `allowed`, `bounded` (for `bounded_days`) or
- *  `forbidden`. */
+ *  `forbidden`; and whether a mail source stores outside senders' bodies (`allow` or
+ *  `deny`), null when the terms do not say, which stores none. */
 export interface TermsView {
   storage: string;
   bounded_days: number | null;
   note: string;
+  outside_bodies?: "allow" | "deny" | null;
 }
 
 /** The stored qualification report of a worker source's spec, to a namespace admin. */
@@ -242,7 +267,7 @@ export interface ModeMove {
   /** Codes: `reads_high`, `latency_over_share`, `rate_limited`, `repeats`, `reads_low`,
    *  `cost_high`, `capped_by_terms`, `capped_by_capability`. */
   reasons: string[];
-  /** The figures read, by name; null for anyone but a namespace or platform admin. */
+  /** The figures read, by name; null for anyone but a namespace admin. */
   signals: Record<string, number> | null;
   /** Whether the reader may set the data set's mode. */
   applicable: boolean;
@@ -441,13 +466,14 @@ async function pages(
   return { pages: read, cut: typeof cursor === "string" && !!cursor };
 }
 
-/** The namespace's whole catalogue, each card complete (no `fields`). `lint` asks for the
- *  findings, which the server answers a namespace admin alone. */
+/** The namespace's whole catalogue, each card with every part the Catalogue shows, its
+ *  contract included, whose link pattern the Catalogue shows beside the words. `lint` asks
+ *  for the findings, which the server answers a namespace admin alone. */
 export function readCatalog(
   scope: Scope,
   opts: { lint: boolean; signal?: AbortSignal },
 ): Promise<{ pages: KnowledgeCatalogOutput[]; cut: boolean }> {
-  return pages({ org: scope.org, namespace: scope.namespace, lint: opts.lint }, opts.signal);
+  return pages({ org: scope.org, namespace: scope.namespace, fields: CARD_FIELDS, lint: opts.lint }, opts.signal);
 }
 
 /** One source's items as its card serves them, in server order, for the Edit card dialog.

@@ -112,7 +112,11 @@ class Delegated:
         session_protection: bool = False,
         answer_mirrors: bool = False,
         traffic_class: str | None = None,
+        impersonated_by: str = "",
     ) -> str:
+        """The child token for `subject`. `impersonated_by` is an assistant answer's alone:
+        the bot whose call for `subject` the answer serves (`jwt._impersonated_by_claim`),
+        which no other child carries."""
         return jwt_mod.mint_token(
             subject=subject,
             org=self.org,
@@ -145,6 +149,7 @@ class Delegated:
             delegation_group=self.delegation_group,
             aud_principal=self.aud_principal,
             credential_kind=self.credential_kind,
+            impersonated_by=impersonated_by,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:
@@ -196,7 +201,7 @@ class Delegated:
                 for ns in inside
                 if (role := authz.grant_role(ns_roles.get(ns))) is not None and role >= Role.WRITER
             )
-        flat = max(auth.wielded_roles, default=None)
+        flat = max(auth.tenant_roles, default=None)
         if flat is None or flat < Role.WRITER:
             return frozenset()
         # `ceiling_role` reads no claim of a primary flat token, which writes by its
@@ -357,8 +362,9 @@ def _flat_role(
 
 
 def _child_org(parent: AuthInfo, org: str) -> str:
-    """A child lives in its parent's org; an org-wide (`*`) parent names one."""
-    if parent.org not in ("*", org):
+    """A child lives in its parent's own org: a `*` parent claims no org's namespaces
+    (`claims_org`), so it mints no child."""
+    if not parent.claims_org(org):
         raise _refuse(
             f"cannot mint a token for org {quoted_name(org)} from org {quoted_name(parent.org)}"
         )
@@ -385,7 +391,7 @@ def _child_ttl(parent: AuthInfo, ttl_seconds: int | None) -> int | None:
     if never:
         raise _refuse(
             "a token that expires cannot make one that never does; only a `loom login` "
-            "or dashboard SSO session can"
+            "or dashboard sign-in session can"
         )
     return min(ttl, left)
 
@@ -510,14 +516,12 @@ def delegable_role(name: str | None) -> Role | None:
 
 
 def is_primary(token: AuthInfo) -> bool:
-    """A flat token minted from no other: Loom's own sign-in, or
-    `loom mint-token` with `--roles`. Its flat role is a platform role, not
-    its role on a namespace: the gate admits it to a standard namespace on
-    the subject's grant alone (`authz.check_authorized`), so a scoped child
-    takes that grant there; a platform admin's own authority over every
-    standard namespace (`authz._platform_covers`) is never delegated either. A
-    restricted namespace needs the role from the token too (`_check_restricted`),
-    so the token role stays a cap there."""
+    """A flat token minted from no other: Loom's own sign-in, or `loom mint-token` with
+    `--roles`. Its flat role is a platform role, not its role on a namespace: the gate
+    admits it to a standard namespace on the subject's grant alone
+    (`authz.check_authorized`), so a scoped child takes that grant there; an org admin's
+    reach (`authz.org_reach`) is never delegated either. A restricted namespace needs the
+    role from the token too (`_check_restricted`), so the token role stays a cap there."""
     return not token.has_ns_roles() and not token.creator
 
 
@@ -540,7 +544,7 @@ def ceiling_role(
         if write and token.write_namespaces and not token.can_write(org, namespace):
             return None
         return token.effective_role(org, namespace)
-    flat = max(token.wielded_roles, default=None)
+    flat = max(token.tenant_roles, default=None)
     if flat is None:
         return None
     if token.creator:

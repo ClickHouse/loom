@@ -18,7 +18,7 @@ from server.knowledge.store import document_text
 from server.knowledge.store.documents import DOCUMENT_COLUMNS, DocumentRow, _hydrate
 from server.knowledge.store.inspect import SCHEME_SQL, format_sql
 from server.knowledge.store.pg_documents import decode_row
-from server.knowledge.store.source_candidates import candidates
+from server.knowledge.store.source_candidates import candidates, coarse_filter
 
 # A mirrored copy's `source_uri` ends in `#<source id>` (`sources.mirror_uri`): the test
 # that a `loom.documents` row is such a copy, and the source id it names.
@@ -146,9 +146,14 @@ async def _pg_list_candidates(
 
 @asynccontextmanager
 async def list_candidates(
-    org: str, sources: dict[tuple[str, str], str], access_keys: list[str] | None
+    org: str,
+    sources: dict[tuple[str, str], str],
+    access_keys: list[str] | None,
+    observed_tags: Sequence[str] = (),
 ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
-    """Group metadata by public family before admission, without a candidate cutoff."""
+    """Group metadata by public family before admission, without a candidate cutoff;
+    outside the Postgres authority, only the copies `access_keys` or `observed_tags` keep
+    (`source_candidates.coarse_filter`)."""
     if not sources:
         raise ValueError("list discovery requires selected sources")
     bindings = sorted(sources)
@@ -165,8 +170,7 @@ async def list_candidates(
     }
     coarse = ""
     if access_keys is not None:
-        params["acl_keys"] = access_keys
-        coarse = " AND hasAny(access_keys, {acl_keys:Array(String)})"
+        coarse = f" AND {coarse_filter(params, access_keys, observed_tags)}"
     sql = (
         "SELECT namespace, source_uri, public_namespace, public_uri FROM ("
         "SELECT namespace, source_uri, indexOf({bindings:Array(Tuple(String, String))}, "

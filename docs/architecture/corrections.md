@@ -503,10 +503,12 @@ promotion and a report's resolution) says `single_user: true`
 4. **The resume read.** For every item without an `applied` outcome, the head at the
    item's key is read with sequential consistency. A served head under exactly the
    item's `agent`, `user_id` and `session_id` that carries the item's trace and the hash
-   of the item's value is this plan's own write: the item is recorded `applied` with
-   that head's `memory_id`, `version` and `content_sha256`. A definition item is
-   recorded only when the shared layer also holds that content; when it does not, the
-   promotion is made here and its outcome recorded
+   of the item's value is this plan's own write, and so is one that carries the trace
+   over a stored text holding that value, where the head serves the object as ClickHouse
+   renders it, with another hash (the value holds a whole float or a null member, say):
+   the item is recorded `applied` with that head's `memory_id`, `version` and
+   `content_sha256`. A definition item is recorded only when the shared layer also holds
+   that content; when it does not, the promotion is made here and its outcome recorded
    ([after a stop](#definition-and-procedure-items)). A procedure item is recorded when
    the procedure serves the item's graph and its row holds its fields in the shape Loom
    writes.
@@ -520,9 +522,9 @@ promotion and a report's resolution) says `single_user: true`
    `found`.
 6. **The writes**, one item at a time in plan order, each stored with its outcome
    before the next begins.
-7. **The reports** the plan resolves, each resolved on what its item published or held
-   open with a reason, and their lines stored in one row version
-   ([reports](#reports)).
+7. **The reports** the plan resolves, each resolved on the revision readers are served
+   of what its item published or held open with a reason, and their lines stored in one
+   row version ([reports](#reports)).
 
 | The recheck finds                                                                              | The call                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -588,12 +590,12 @@ path, under the reviewer's token, and writes no shared row and no procedure row 
 that refuses records the item `refused` with its code and writes nothing. The item's row
 is then written as any item's, with `agent: "-"`, type `definition` and no expiry. The
 promotion follows: the `memory.promote` a reviewed definition draft makes, naming the
-`content_sha256` of the row just written as the hash it approves, with the trace as its
-`rationale`. The item is `applied`, with `promoted: true` and `promotion_event`, only
-once the promotion answered: until then no reader of the namespace is served the text.
-A promotion refused after the row was written (a name taken or the ceiling reached in
-between) records the item `refused` with the promotion's code. The row stays, carrying
-the trace, and the next accept promotes it.
+`content_sha256` a read of the row just written serves as the hash it approves, with the
+trace as its `rationale`. The item is `applied`, with `promoted: true` and
+`promotion_event`, only once the promotion answered: until then no reader of the
+namespace is served the text. A promotion refused after the row was written (a name
+taken or the ceiling reached in between) records the item `refused` with the promotion's
+code. The row stays, carrying the trace, and the next accept promotes it.
 
 **A procedure item.** The procedure is revised as `procedure.revise` revises it, never
 with `force`, with the trace as the revision's `reason`. The revision compares the
@@ -631,9 +633,11 @@ revision.
 
 `outcomes` holds one entry per item an accept reached:
 `{item, state, memory_id, version, version_text, content_sha256, code, reason}`, and for
-an applied definition item `promoted` and `promotion_event`. An applied procedure item
-holds `memory_key`, `version`, `revision`, `digest` and `under_test`, with no
-`memory_id` and no `content_sha256`.
+an applied definition item `promoted` and `promotion_event`. For an applied item that is
+no procedure, `content_sha256` is the hash a read of the published row serves; where the
+read that follows the write does not find the plan's row at the key, it is the hash the
+write answered. An applied procedure item holds `memory_key`, `version`, `revision`,
+`digest` and `under_test`, with no `memory_id` and no `content_sha256`.
 
 | `state`   | Means                                                                                              |
 | --------- | -------------------------------------------------------------------------------------------------- |
@@ -675,20 +679,40 @@ is the one readers are served. For each report, in this order:
 4. The item that fixes the report ([check 5](#checks-at-submission)) must be applied:
    otherwise the line is `open` with `item_refused` and that item.
 5. A report on a procedure waits for the procedure's own evaluation. The procedure is
-   read: while it serves the item's graph with the revision under test, the line is
-   `open` with `under_test`; when it serves another graph, the evaluation restored the
-   graph before or someone revised the procedure, and the line is `open` with
-   `revision_replaced`. Once the revision is accepted, the report is resolved on the
-   version of the procedure's row read here: each evaluation rewrites the row, so the
-   version the accept published is no longer the served one.
+   read, and the first of these that holds decides the line. When the procedure serves
+   another graph than the item's, the evaluation restored the graph before or someone
+   revised the procedure, and the line is `open` with `revision_replaced`. Over a row a
+   procedure write refuses as `procedure_unreadable`, the line is `open` with
+   `not_served_revision` and no call is made, under test or not: the reads serve such a
+   row by a default, so a graph no read serves is compared as the empty graph, which an
+   item can publish, and the procedure's evaluation refuses the row too. While the row
+   holds a revision under test, the line is `open` with `under_test`. Once the revision
+   is accepted, the report is resolved on the version of the procedure's row read here:
+   each evaluation rewrites the row, so the version the accept published is no longer
+   the served one.
 6. A report with no target is resolved with a reference to the added row
    (`resolution_kind: "memory"`, the row's key and agent); the report record reads the
-   revision itself. The added row's head is read first: when it is not the `memory_id`
-   and `version` the item's outcome holds, the line is `open` with
-   `not_served_revision` and no call is made.
+   revision itself, and the line holds the revision the record stored. The head at the
+   added row's key is read first, by the row's own read, which serves nothing: when it
+   is not the plan's own write, the line is `open` with `not_served_revision` and no
+   call is made.
 7. One `knowledge.reports.update` with `action: "resolve"` and `expected_version` the
-   version read: for a report about a target, `resolution_revision` is the published
-   `version` as decimal text.
+   version read. For a report on a procedure, `resolution_revision` is, as decimal text,
+   the version of the procedure's row read in step 5. For a report about any other
+   memory row it is the `version` of the head at the item's key while that head is the
+   plan's own write, read the same way, and the published `version` over any other head,
+   which the report record refuses.
+
+The plan's own write is a head under the item's identity that carries the item's trace
+and the hash of the item's value, as [the resume read](#the-order-of-an-accept) finds
+it. It stands at the `version` the item's outcome holds or at a later one: a row stored
+again keeps its text and its trace ([a row stored again](#a-row-stored-again)), and a
+write that finds a conflicting peer stores its own row a second time before it answers,
+and each peer, flagged `conflicted`
+([verdicts](../features/memory/conflicts-and-refusal.md#verdicts)). So a report whose
+item's write is answered `conflict`, and one whose published row a later item of the
+same plan flags, is resolved on the flagged copy, the revision readers are served, while
+the item's outcome keeps the `version` its write answered.
 
 A line is `{report_id, state, resolution_revision, reason, item}`:
 
@@ -703,19 +727,27 @@ A line is `{report_id, state, resolution_revision, reason, item}`:
 | `item_refused`           | `item`, which lists the report or fixes it, is not applied                                                                                                                                            |
 | `under_test`             | the procedure revision is not accepted yet                                                                                                                                                            |
 | `revision_replaced`      | the procedure serves another graph than the item's                                                                                                                                                    |
-| `not_served_revision`    | readers are served another revision than the published one                                                                                                                                            |
+| `not_served_revision`    | another writer's row, or no row for an added one, is at the key in place of the plan's own write, or a procedure write refuses the procedure's row                                                    |
 | a code of the report     | the report record refused the resolution: `target_gone`, `not_newer`, `not_accepted`, `awaits_promotion`, `reference_gone` and [its other codes](knowledge-reports.md#maintainers-actions), unchanged |
-| `resolve_failed`         | anything else: the report changed since it was read, a claim was busy, a store error, a refusal with no code; it is logged                                                                            |
+| `resolve_failed`         | anything else: the report changed since it was read, a claim was busy, a store error in the report's update, a refusal with no code; it is logged                                                     |
 
 A line holds ids, a revision number and a code, never a refusal's words; a client words
 the codes it knows and prints any other as it is. No failure of a resolve fails the
-call or undoes a publication: the accept answers 200 with its lines.
+call or undoes a publication: the accept answers 200 with its lines. A read of the
+report phase is no resolve: when the read of the reports, of a procedure's row or of the
+head at an item's key fails, the call fails with the store's error and stores no line. A
+store that does not answer is no reason a report stays open, so no line records it. The
+publications stand, each with its outcome stored, and a repeat of the accept settles the
+lines.
 
 While a line is open the plan is `partly_applied` and `apply` stays in `actions`. The
 same call, with the same hash, publishes nothing for an applied item and settles the
-open lines. A line the plan cannot settle (the target was deleted, readers are served a
-later revision, the procedure revision was replaced) is closed on the report itself,
-with a resolve or a dismissal; the next accept reads the report as settled.
+open lines. A line the plan cannot settle (the target was deleted, another writer's row
+is at the key, the procedure revision was replaced) is closed on the report itself,
+with a resolve or a dismissal; the next accept reads the report as settled. A line open
+over a procedure's row that a procedure write refuses is settled by a repeat of the
+accept once the row is written again in Loom's shape, serves the item's graph and holds
+no revision under test, or is closed on the report itself.
 `knowledge.corrections.cancel` rejects a `partly_applied` plan whether an item or a line
 holds it open. `get` serves the stored lines as `reports`, empty until an accept ran; a
 plan that names no report has none and is `applied` when its items are.
@@ -733,14 +765,16 @@ resolve the accept made leaves the audit row of `knowledge.reports.update`.
 Nothing is published twice. A reply lost after an item's write, a process that stopped
 between a write and its outcome, and a second accept all reach the resume read, which
 finds the item's row by its trace and content hash. A `memory.update` that keeps the
-published text keeps the trace. A `memory.set` or `memory.pin` of the row stores the
-trace its caller sends, which is never this one, and a revision that holds another text,
-a copy of the row and a restored row carry no correction trace, so only the plan's own
-write matches. An accept whose work passes the claim's share of its lifetime is cut off
-and answers 503 `OVERLOADED`; the stored outcomes stay and the same call goes on from
-the resume read, and through the reports from their first step. An erasure that reaches a person the correction names, or the reviewer,
-refuses the accept before it publishes an item and refuses each outcome write, as it
-refuses every correction write; the rows already published are ordinary memory rows.
+published text keeps the trace, and so does a `memory.pin` that restates it and names no
+trace. A `memory.set` of the row and a pin that names a trace store the trace their
+caller sends, which is never this one, and a revision that holds another text, a copy of
+the row and a restored row carry no correction trace, so only a row that holds the text
+the plan published matches. An accept whose work passes the claim's share of its lifetime
+is cut off and answers 503 `OVERLOADED`; the stored outcomes stay and the same call goes
+on from the resume read, and through the reports from their first step. An erasure that
+reaches a person the correction names, or the reviewer, refuses the accept before it
+publishes an item and refuses each outcome write, as it refuses every correction write;
+the rows already published are ordinary memory rows.
 
 ### Redacting a published version
 
@@ -987,11 +1021,14 @@ the ClickHouse step, a page per transaction that holds the org's corrections loc
 `pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, plans
 included, so such a writer waits for one bounded page. A user's pages, and the residue
 census and `loom reconcile` when they count a user's corrections, read only the corrections
-that name the user, through the GIN index on `person_keys`: `<org>/<name>` for each person
-in `people`, the user id and `decided_by`, lower-cased, which every write of a row sets. The
-read stays on that index whatever share of the table names the user. The Postgres row is the
-newest version alone, and a stage only adds to `people`, so the row names everyone a
-correction rests on. A cleared correction keeps its version.
+that name the user, through the GIN index on `person_keys`, the keys of each person in
+`people`, the user id and `decided_by`, which every write of a row sets (`write_version` in
+`server/knowledge/app/corrections.py`). The read stays on that index whatever share of the
+table names the user. The Postgres row is the newest version alone, and a stage only adds to
+`people`, so the row names everyone a correction rests on. A cleared correction keeps its
+version. [Person keys](knowledge-reports.md#person-keys) says how a key is made, how the
+step fails on a correction whose keys name the user while none of its names does, what an
+operator does for such a row, and what a change that adds a name to the keys needs.
 
 ## Rolling upgrades
 
@@ -1027,6 +1064,13 @@ applied and resolves no report: its reports are resolved with `knowledge.reports
 It refuses a report with no target in `resolves`, and it reads every entry of `outcomes`
 as an item's, so it cannot serve a correction that holds a line. While two such builds
 serve, accept a plan that names a report through the build that knows the lines.
+
+A build that names a report's resolution by the `version` its item's write answered
+holds the report of a row stored again since that write `open` with
+`not_served_revision` at every accept: the flagged copy of a write answered `conflict`,
+or a copy a later item of the plan stored. A repeat of the accept through a build that
+reads the head at the item's key resolves it, and each build keeps a line stored
+`resolved` as it is ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 A build that does not know definition and procedure items refuses a plan with a
 `procedure` action or a definition target with 422. It serves the rows such an item
@@ -1099,7 +1143,9 @@ code, one line a report (`report <id>: resolved on revision <n>`, `report <id>:
 dismissed` or `report <id>: open (<reason>)`, with `, item <name>` after the reason
 that names one),
 then the plan's state, and exits 0 only when the plan reads `applied`. `show` prints the
-same report lines after the items. A plan is
+same report lines after the items. The revision of a `resolved` line is the one readers
+are served of what the item published, which can be later than the item's `v<version>`
+([reports](#reports)). A plan is
 submitted as the `plan` of the close's JSON body. Each command takes `--json`
 for the operation's answer and exits 1 when the server refuses the call or no correction
 the caller can read has the id.

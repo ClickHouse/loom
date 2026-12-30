@@ -1,10 +1,9 @@
 """What list, inspect and update show of a `slack` source of private channels, per viewer:
-a member its channel in full, counted over the copies that admit it; a platform admin
-every channel, counted over every copy; a namespace admin the copies do not admit each
-channel's name and state alone; anyone else nothing, whose follow block names no channel
-and no pattern either. A source whose copies every reader of the namespace reads shows
-its channels to all of them, over the in-memory registry and the fake Slack of
-`test_knowledge_source_slack`."""
+a member its channel in full, counted over the copies that admit it; a namespace admin the
+copies do not admit each channel's name and state alone; anyone else nothing, whose follow
+block names no channel and no pattern either. A source whose copies every reader of the
+namespace reads shows its channels to all of them, over the in-memory registry and the fake
+Slack of `test_knowledge_source_slack`."""
 
 from __future__ import annotations
 
@@ -12,6 +11,7 @@ import asyncio
 import json
 from collections.abc import Sequence
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -30,7 +30,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
-from server.observability import degradations
+from server.observability import degradations, events
 from tests.unit.test_knowledge_source_slack import _stored, _update, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
@@ -77,10 +77,10 @@ class _Plan:
 
 @pytest.fixture
 def seen(world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Who the caller is (`platform`, `admin`, `lists` its access lists admit, `stale`)
-    and the catalogue's count rows of the source's one channel: two copies for the
-    member and three for another person in the mirror, four in the namespace."""
-    state: dict[str, Any] = {"platform": False, "admin": False, "lists": (), "stale": False}
+    """Who the caller is (`admin`, `lists` its access lists admit, `stale`) and the
+    catalogue's count rows of the source's one channel: two copies for the member and three
+    for another person in the mirror, four in the namespace."""
+    state: dict[str, Any] = {"admin": False, "lists": (), "stale": False}
     counted = {MIRROR: [(MEMBER, 2), (OTHER, 3)], NS: [("", 4)]}
 
     async def read_stats(
@@ -117,7 +117,6 @@ def seen(world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     # Who reads as the namespace's admin: of a source's channels, and of its listing state.
     monkeypatch.setattr(app, "_channel_admin", admin)
     monkeypatch.setattr(app, "_admin_reads", admin)
-    monkeypatch.setattr(authz, "is_platform_admin", lambda auth: state["platform"])
     return state
 
 
@@ -196,28 +195,15 @@ def test_a_namespace_admin_who_is_not_a_member_sees_names_and_states_alone(
         assert answer.items == [{"type": "channel", "id": SECRET}]
 
 
-def test_a_platform_admin_sees_every_channel_counted_over_every_copy(
-    world: _World, seen: dict[str, Any]
-) -> None:
-    _added(world, MEMBERS)
-    seen["platform"] = True
-    for answer in _answers():
-        [channel] = answer.channels
-        assert (channel.id, channel.documents, bool(channel.read_from)) == (SECRET, 5, True)
-
-
 def test_a_channel_s_members_read_shows_only_to_a_caller_shown_the_channel_in_full(
     world: _World, seen: dict[str, Any]
 ) -> None:
     """Fails when a namespace admin the copies do not admit is told how the channel's
-    members were read, which the name-only entry leaves out, or when a member or a
-    platform admin is not told it."""
+    members were read, which the name-only entry leaves out, or when a member is not told
+    it."""
     _added(world, MEMBERS)
     _with_entry(world, acl_state="members_over_limit")
-    seen["platform"] = True
-    for answer in _answers():
-        assert [c.acl_state for c in answer.channels] == ["members_over_limit"]
-    seen.update(platform=False, admin=True)
+    seen["admin"] = True
     for answer in _answers():
         assert [c.acl_state for c in answer.channels] == [""]
     seen.update(admin=False, lists=(MEMBER,))
@@ -256,9 +242,9 @@ def test_a_channel_an_attested_source_does_not_read_shows_to_admins_alone(
     world: _World, seen: dict[str, Any]
 ) -> None:
     """Fails when every reader of the namespace is shown a followed channel the attested
-    source does not read: one an older source reads, maybe for its members alone, or one
-    the follow limit left out before it was read, whose members were never told. An
-    admin sees each by name alone, and a platform admin in full."""
+    source does not read: one an older source reads, maybe for its members alone, or one the
+    follow limit left out before it was read, whose members were never told. An admin sees
+    each by name alone."""
     follow = {"type": "follow", "include": ["secret-*"]}
     _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}, follow])
     _with_unread_followed(world)
@@ -272,9 +258,6 @@ def test_a_channel_an_attested_source_does_not_read_shows_to_admins_alone(
     assert {c.follow for c in named.values()} == {"overlap", "follow_capped"}
     for c in named.values():
         assert {k for k, v in c.model_dump().items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
-    seen.update(admin=False, platform=True)
-    _, inspected = _answers()
-    assert {c.id for c in inspected.channels} == {SECRET, OVERLAP, CAPPED}
 
 
 def test_with_sign_in_off_the_caller_reads_a_namespace_read_source_as_its_admin(
@@ -483,6 +466,89 @@ def test_the_list_says_whether_private_channels_may_be_added(
     assert flag() == (False, False)
 
 
+def test_the_transport_refreshes_mirror_readiness_that_the_list_and_an_add_follow(
+    world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a transport stops refreshing mirror readiness before a handler runs, or a
+    reader of the switch serves while readiness is not green: with the switch on and the
+    fleet mark red, the list offers no member access and a members add is refused naming
+    why; once the mark holds and the kept answer expires, the next call over the transport
+    refreshes it, and the list's synchronous check serves again."""
+    import types
+
+    from server.auth.jwt import mint_token
+    from server.core import grant_cache
+    from server.knowledge.app import mirror_readiness, source_controls
+    from server.operations.base import Role, grant_rank
+    from server.transport import mcp_call
+    from tests.unit.test_knowledge_source_slack import _refusal
+    from tests.unit.test_mcp_loom_op import _call, _client
+    from tests.unit.test_slack_private_options import _private_add
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={NS: grant_rank("admin")})
+
+    async def grant_role_for(org: str, namespace: str, subject: str) -> Role:
+        return Role.ADMIN
+
+    async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": ORG, "namespace": NS, "agent": "a"}
+
+    async def is_admin(org: str, namespace: str) -> bool:
+        return True
+
+    fleet = {"mark": False}
+
+    def check(name: str) -> mirror_readiness.Check:
+        async def _check() -> bool:
+            return fleet["mark"] if name == "fleet_mark" else True
+
+        return _check
+
+    now = {"t": 1000.0}
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
+    monkeypatch.setattr(source_controls, "is_admin", is_admin)
+    monkeypatch.setattr(
+        mirror_readiness,
+        "_registered",
+        {n: mirror_readiness.Prerequisite(n, n, check(n)) for n in mirror_readiness.REQUIRED},
+    )
+    monkeypatch.setattr(mirror_readiness, "time", types.SimpleNamespace(monotonic=lambda: now["t"]))
+    monkeypatch.setattr(mirror_readiness, "_kept", (0.0, False))
+    monkeypatch.setattr(mirror_readiness, "_evaluating", None)
+    token = mint_token(
+        subject="human:admin@example.com",
+        org=ORG,
+        namespaces=[NS],
+        roles=[],
+        ns_roles={NS: "admin"},
+        ttl_seconds=300,
+    )
+    client = _client(monkeypatch, authed=True)
+
+    def members_offered() -> bool:
+        r = client.post(
+            "/mcp",
+            json=_call("knowledge.source.list", {}),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        body = r.json()["result"]
+        assert not body.get("isError"), body
+        return bool(body["structuredContent"].get("slack_private_channel_members", False))
+
+    assert members_offered() is False
+    refused = _refusal(app.handle_knowledge_source_add(_private_add(MEMBERS)))
+    assert refused["reason"] == "mirrored_sources_off"
+    assert mirror_readiness.why_off() in refused["message"]
+    fleet["mark"] = True
+    assert members_offered() is False  # the kept answer stands until it expires
+    now["t"] += mirror_readiness.MIRROR_READINESS_TTL_S
+    assert members_offered() is True
+    _added(world, MEMBERS)
+
+
 def test_loom_op_answers_each_viewer_what_list_and_inspect_answer_it(
     world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -508,6 +574,9 @@ def test_loom_op_answers_each_viewer_what_list_and_inspect_answer_it(
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
     monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
+    # With sign-in on, inspect marks its call on a source that takes an enrolment, whoever
+    # asks, and a marked call's event is written before the answer.
+    monkeypatch.setattr(events, "write_marked_request_event", AsyncMock())
     _added(world, MEMBERS)
     token = mint_token(
         subject="human:viewer@example.com",

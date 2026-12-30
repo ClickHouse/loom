@@ -1779,31 +1779,10 @@ async def _queue_states(org: str) -> list[str]:
     return sorted(str(r["status"]) for r in rows)
 
 
-NOTE = re.compile(r"Note (\w+) reads ([^.]+)\.")
 SAID = "Note freeze_day reads deploys freeze on Friday afternoons. " + (
     "Note release_branch reads releases ship from the main branch."
 )
 HELD_KEY, NEW_KEY = "freeze_day", "release_branch"
-
-
-@pytest.fixture
-def notes(require_fake_llm: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fake model of this process answers one fact for each `Note <key> reads
-    <text>.` of the messages it is asked about, under that key. Its stock answer keys a
-    fact by the first words of a sentence of the prompt, the prompt's header included,
-    so no test could name the key a fact lands under."""
-    from server.llm import fake
-
-    def _facts(user: str, *, agent_rules: bool = False) -> dict[str, Any]:
-        current = user.rpartition("current_messages (extract from these):")[2]
-        return {
-            "facts": [
-                {"key": m[1], "value": m[0], "source_message_indices": [0]}
-                for m in NOTE.finditer(current)
-            ]
-        }
-
-    monkeypatch.setattr(fake, "_extract_facts_from_user_prompt", _facts)
 
 
 def _say(space: _Space, who: str, text: str = SAID, **more: Any) -> dict[str, Any]:
@@ -2565,8 +2544,8 @@ async def _offers(space: _Space, ch: Any) -> dict[str, str]:
     by `apply_to`. Not through a capture: the second session's capture names the memory the
     fake model stored of the first session's correction, which gives it another group."""
     from server.core.datetimes import naive_utc_now
+    from server.core.principals import actor_for
     from server.memory.domain import user_corrections as uc
-    from server.memory.domain.trust import actor_for
     from server.memory.store import user_corrections as corrections_repo
 
     bot = actor_for(BOT, is_service_account=True)

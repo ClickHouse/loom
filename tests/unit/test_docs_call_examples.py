@@ -29,6 +29,8 @@ PAGES = (
 # What each file an example sends with `--data @<file>` holds, as its page describes it:
 # `loom call` reads the file, and the page names it without showing it.
 DATA_FILES: dict[str, Callable[[], dict[str, Any]]] = {"composite.json": composite_decl}
+# What an example's `<hash>` stands for: a digest the call before it answered.
+HASH, A_HASH = "<hash>", "0" * 64
 # What each file an example reads into a field with `name=@<file>` or `name:=@<file>`
 # holds, as its page describes it: `loom call` opens the file itself, from the working
 # directory.
@@ -100,8 +102,8 @@ def body(line: str) -> tuple[str, dict[str, Any]]:
     words after `loom`, so an option is one where `loom call` reads one, and the words it
     leaves over follow the fields it took, in the order `loom call` sends them. A leftover
     word that starts with `-`, which `loom call` refuses as an unrecognized argument, fails
-    here as a field of that name. A field read from a file with no stand-in in FIELD_FILES
-    is refused by name, before `loom call` fails to open it."""
+    here as a field token. A field read from a file with no stand-in in FIELD_FILES is
+    refused by name, before `loom call` fails to open it."""
     args, left = _parser().parse_known_args(shlex.split(line, comments=True)[1:])
     tokens = [*args.fields, *left]
     data = _data(args.data) if args.data else None
@@ -111,6 +113,7 @@ def body(line: str) -> tuple[str, dict[str, Any]]:
         if named and value[1:] not in FIELD_FILES:
             raise LookupError(f"{value[1:]}: add what its page says it holds to FIELD_FILES")
     sent = build_body(args.target, tokens, data)
+    sent = {name: A_HASH if value == HASH else value for name, value in sent.items()}
     return args.target, {"org": "acme", "namespace": args.namespace or "pub", **sent}
 
 
@@ -239,7 +242,8 @@ def test_a_field_read_from_standard_input_needs_no_stand_in(
 
 def test_an_option_reads_as_loom_call_parses_it() -> None:
     """Joined to its value, shortened to a prefix no other option shares, or before the
-    fields: each is the option, and no field."""
+    fields: each is the option, and no field. Fields on both sides of an option keep the
+    order the line gives them."""
     two_words = body("loom call knowledge.composite.set --data @composite.json")
     assert body("loom call knowledge.composite.set --data=@composite.json") == two_words
     plain = body("loom call knowledge.search query=x")

@@ -1,26 +1,29 @@
 """The content directory (server/core/content_directory.py) and its shards' `placement` rows
 (server/core/content_placement.py), without stores: the cache's fence, the shard choice and
 the registry's refusals, the ids and writer buckets, the reader's rule on a `placement` row,
-a move's or a restore's target check, the routing to a warehouse's inserting member, and
-the censuses that keep the directory's tables classified and written by one module.
+a move's or a restore's target check, the name a restore's refusal and a cutover's mismatch
+give a namespace, the routing to a warehouse's writer and search services, and the censuses
+that keep the directory's tables classified and written by one module and pin the role each
+caller of a shard resolves.
 tests/integration/test_content_directory_pg.py runs the same rules on Postgres and
 ClickHouse."""
 
 from __future__ import annotations
 
+import ast
 import re
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import content_directory, content_placement, grant_cache, naming
+from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
     Entry,
-    Member,
     NamespaceNotPlaced,
     Shard,
     ShardRange,
@@ -28,6 +31,8 @@ from server.core.content_directory import (
     Warehouse,
 )
 from server.core.content_placement import Placed
+from server.core.errors import BackendUnavailableError
+from server.core.schema import content_migrate
 from server.erasure.store import org_scope
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
 from server.settings import settings
@@ -79,6 +84,8 @@ class _Directory:
             "state": "active",
             "generation": generation,
             "writer_buckets": 1,
+            "models": ["prefix:1024:m"],
+            "retired": [],
         }
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -300,15 +307,22 @@ async def test_a_cell_left_at_number_0_issues_no_id(monkeypatch: pytest.MonkeyPa
 
 
 def test_a_new_row_covers_every_bucket_and_a_key_finds_its_buckets_shard() -> None:
+    low, middle, high = bytes(16), bytes([0x80]) + bytes(15), b"\xff" * 16
     one = _entry(shards=content_directory.one_entry(5, 16), writer_buckets=16)
     content_directory.check_ranges(one.shards, 16)
-    assert {one.shard_of(k) for k in (0, 1 << 63, (1 << 64) - 1)} == {5}
+    assert {one.shard_of(k) for k in (low, middle, high)} == {5}
     spread = _entry(shards=(ShardRange(0, 31, 5), ShardRange(32, 63, 6)), writer_buckets=64)
     content_directory.check_ranges(spread.shards, 64)
-    assert spread.shard_of(0) == 5
-    assert spread.shard_of((1 << 64) - 1) == 6
-    assert content_directory.bucket_of(1 << 63, 64) == 32
+    assert (spread.shard_of(low), spread.shard_of(middle), spread.shard_of(high)) == (5, 6, 6)
+    assert content_directory.doc_bucket(middle, 64) == 32
     assert spread.shard_ids() == (5, 6)
+
+
+def test_a_documents_bucket_is_the_first_8_bytes_of_its_shard_key() -> None:
+    """A document's writer and its readers place it by `doc_bucket` alone."""
+    assert content_directory.doc_bucket(bytes(8) + b"\xff" * 8, 64) == 0
+    assert content_directory.doc_bucket(bytes(7) + b"\xff" + bytes(8), 2) == 0
+    assert content_directory.doc_bucket(bytes([0x40]) + bytes(15), 4) == 1
 
 
 def test_writer_buckets_take_up_to_16_on_one_shard_and_64_spread() -> None:
@@ -386,6 +400,19 @@ SHARDS = (
     _shard(3, "dedicated", "acme", "w2"),
     _shard(4, "dedicated", "globex", "w3"),
 )
+
+
+async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = {1: "active", 2: content_directory.REPLACED, 3: "closed"}
+    shards = {n: Shard(n, "pooled", "", "w1", f"db{n}", s, 1 << 30) for n, s in states.items()}
+
+    async def registry() -> content_directory._Registry:
+        return content_directory._Registry(0, 0.0, shards, {})
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    assert await content_directory.serving_shards() == [1, 3]
 
 
 async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
@@ -484,43 +511,192 @@ async def test_register_shard_writes_a_dedicated_row_with_its_org_and_a_pooled_w
     assert conn.inserted == [("acme", "dedicated", "w2", "db9", 5), ("", "pooled", "w1", "db8", 5)]
 
 
-async def test_register_warehouse_writes_one_inserting_member_with_no_start_time() -> None:
+WRITER = "writer.internal:8443"
+SEARCH = "search.internal:8443"
+
+
+def _warehouse_row(
+    services: list[str], replicas: tuple[int, int] = (1, 1), cloud_service: str = ""
+) -> dict[str, Any]:
+    least, most = replicas
+    return {
+        "warehouse": "w1",
+        "services": services,
+        "search_replicas_min": least,
+        "search_replicas_max": most,
+        "cloud_service": cloud_service,
+    }
+
+
+async def test_register_warehouse_writes_the_writer_service_then_the_search_service() -> None:
     conn = _Conn()
-    w = content_directory.Writing(conn)
-    row = await content_directory.register_warehouse(w, "w1", "shard-1.internal:8443")
-    assert row.members == (Member("shard-1.internal:8443", inserts=True),)
-    # Per member: its name, whether it inserts, whether it is the spare and a start time of
-    # its own, and no serving or standby mark.
-    assert conn.inserted[0] == (
-        "w1",
-        [{"name": "shard-1.internal:8443", "inserts": True, "spare": False, "started_at": None}],
+    row = await content_directory.register_warehouse(
+        content_directory.Writing(conn), "w1", WRITER, SEARCH, search_replicas=(2, 8)
     )
-    with pytest.raises(ShardRefused):
-        await content_directory.register_warehouse(w, "w2", "no-port")
+    assert row == Warehouse("w1", WRITER, SEARCH, (2, 8))
+    assert conn.inserted[0] == ("w1", [WRITER, SEARCH], 2, 8, "")
+    # The registry reads the row back as written.
+    assert content_directory._warehouse(_warehouse_row([WRITER, SEARCH], (2, 8))) == row
+
+
+async def test_a_single_service_warehouse_registers_its_one_endpoint_in_both_roles() -> None:
+    conn = _Conn()
+    row = await content_directory.register_warehouse(
+        content_directory.Writing(conn), "w1", WRITER, WRITER
+    )
+    assert row == Warehouse("w1", WRITER, WRITER, (1, 1))
+    assert conn.inserted[0] == ("w1", [WRITER, WRITER], 1, 1, "")
+
+
+async def test_a_warehouse_registers_the_cloud_service_whose_backups_hold_it() -> None:
+    conn = _Conn()
+    row = await content_directory.register_warehouse(
+        content_directory.Writing(conn), "w1", WRITER, SEARCH, cloud_service="svc-1"
+    )
+    assert row == Warehouse("w1", WRITER, SEARCH, (1, 1), "svc-1")
+    assert conn.inserted[0] == ("w1", [WRITER, SEARCH], 1, 1, "svc-1")
+    read = content_directory._warehouse(_warehouse_row([WRITER, SEARCH], cloud_service="svc-1"))
+    assert read == row
+
+
+@pytest.mark.parametrize(
+    ("name", "writer", "search", "replicas", "refusal"),
+    [
+        ("", WRITER, SEARCH, (1, 1), "a name"),
+        ("w1", "no-port", SEARCH, (1, 1), "host:port"),
+        ("w1", WRITER, "no-port", (1, 1), "host:port"),
+        ("w1", WRITER, SEARCH, (0, 4), "replicas"),
+        ("w1", WRITER, SEARCH, (3, 2), "replicas"),
+    ],
+)
+async def test_register_warehouse_refuses(
+    name: str, writer: str, search: str, replicas: tuple[int, int], refusal: str
+) -> None:
+    conn = _Conn()
+    with pytest.raises(ShardRefused, match=refusal):
+        await content_directory.register_warehouse(
+            content_directory.Writing(conn), name, writer, search, search_replicas=replicas
+        )
+    assert conn.inserted == []
+
+
+@pytest.mark.parametrize("services", [[], [WRITER], [WRITER, SEARCH, "other.internal:8443"]])
+def test_a_registry_row_without_exactly_two_services_raises(services: list[str]) -> None:
+    with pytest.raises(ValueError):
+        content_directory._warehouse(_warehouse_row(services))
 
 
 # -- routing ----------------------------------------------------------------------------
 
+SPLIT = Warehouse("w1", WRITER, SEARCH)
 
-def test_every_statement_of_a_shard_goes_to_its_database_on_the_inserting_member() -> None:
-    warehouse = Warehouse(
-        "w1",
-        (
-            Member("search-1.internal:8443", inserts=False),
-            Member("insert.internal:8443", inserts=True),
-            Member("spare.internal:8443", inserts=False, spare=True),
-        ),
-    )
+
+def test_a_shards_writes_go_to_the_writer_service_and_searches_to_the_search_service() -> None:
     a, b = _shard(1), _shard(2)
-    assert content_directory.route(a, warehouse) == ("insert.internal", 8443, "db1")
-    assert content_directory.route(b, warehouse) == ("insert.internal", 8443, "db2")
+    assert content_directory.writer_route(a, SPLIT) == ("writer.internal", 8443, "db1")
+    assert content_directory.writer_route(b, SPLIT) == ("writer.internal", 8443, "db2")
+    assert content_directory.search_route(a, SPLIT) == ("search.internal", 8443, "db1")
+    assert content_directory.search_route(b, SPLIT) == ("search.internal", 8443, "db2")
 
 
-def test_a_warehouse_with_no_inserting_member_refuses() -> None:
-    warehouse = Warehouse("w1", (Member("search-1.internal:8443", inserts=False),))
-    with pytest.raises(Exception, match="no inserting member") as e:
-        content_directory.route(_shard(1), warehouse)
-    assert getattr(e.value, "status_code", 0) == 503
+def test_a_single_service_warehouse_serves_both_roles_from_its_one_endpoint() -> None:
+    one = Warehouse("w1", WRITER, WRITER)
+    for shard in (_shard(1), _shard(2)):
+        route = ("writer.internal", 8443, shard.database)
+        assert content_directory.writer_route(shard, one) == route
+        assert content_directory.search_route(shard, one) == route
+
+
+@pytest.mark.parametrize("route", [content_directory.writer_route, content_directory.search_route])
+def test_a_service_with_no_host_port_endpoint_refuses_its_statements(
+    route: Callable[[Shard, Warehouse], tuple[str, int, str]],
+) -> None:
+    with pytest.raises(BackendUnavailableError, match="host:port") as e:
+        route(_shard(1), Warehouse("w1", "no-port", "no-port"))
+    assert e.value.status_code == 503
+
+
+class _Endpoint:
+    """A shard client that records the endpoint and database it was made for, and each
+    statement's kind, on `sent`."""
+
+    def __init__(self, sent: list[tuple[str, int, str, str]], at: tuple[str, int, str]) -> None:
+        self.sent = sent
+        self.at = at
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.sent.append((*self.at, "read"))
+        return []
+
+    async def insert(self, table: str, rows: Any) -> None:
+        self.sent.append((*self.at, "insert"))
+
+
+@pytest.fixture
+def endpoints(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, str, str]]:
+    """The registry of `SHARDS` with warehouse w1 split into a writer and a search service,
+    and every shard client the callers make, recorded."""
+    sent: list[tuple[str, int, str, str]] = []
+
+    async def shard_client(host: str, port: int, database: str) -> _Endpoint:
+        return _Endpoint(sent, (host, port, database))
+
+    async def registry() -> content_directory._Registry:
+        return content_directory._Registry(
+            0, time.monotonic(), {s.shard: s for s in SHARDS}, {"w1": SPLIT}
+        )
+
+    monkeypatch.setattr(content_directory.ch, "content_shard_client", shard_client)
+    monkeypatch.setattr(content_directory, "registry", registry)
+    return sent
+
+
+async def test_the_placement_insert_and_a_targets_check_reach_the_writer_service(
+    endpoints: list[tuple[str, int, str, str]],
+) -> None:
+    await content_placement.insert_placement([_entry()])
+    await content_placement.check_target_shard(1, _entry())
+    assert endpoints == [
+        ("writer.internal", 8443, "db1", "insert"),
+        ("writer.internal", 8443, "db1", "read"),
+    ]
+
+
+async def test_a_reads_placement_check_reaches_the_search_service(
+    endpoints: list[tuple[str, int, str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def resolve(org: str, names: Sequence[str]) -> content_directory.Resolution:
+        return content_directory.Resolution({"team": _entry()})
+
+    monkeypatch.setattr(content_directory, "resolve", resolve)
+    assert (await content_placement.served("acme", ["team"])).empty == ("team",)
+    assert endpoints == [("search.internal", 8443, "db1", "read")]
+
+
+async def test_the_held_id_check_of_a_placement_reaches_the_writer_service(
+    endpoints: list[tuple[str, int, str, str]],
+) -> None:
+    class _Warehouses(_Conn):
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
+            assert "FROM loom.content_warehouses" in sql
+            return _warehouse_row([WRITER, SEARCH])
+
+    await content_directory._refuse_held(_Warehouses(), SHARDS[1], 0, [5])
+    assert endpoints == [("writer.internal", 8443, "db2", "read")]
+
+
+async def test_the_shard_schema_is_applied_on_the_writer_service(
+    endpoints: list[tuple[str, int, str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applied: list[tuple[str, int, str]] = []
+
+    async def apply_at(host: str, port: int, database: str) -> list[str]:
+        applied.append((host, port, database))
+        return []
+
+    monkeypatch.setattr(content_migrate, "apply_at", apply_at)
+    await content_migrate.apply_shard(2)
+    assert applied == [("writer.internal", 8443, "db2")]
 
 
 # -- the reader's rule -------------------------------------------------------------------
@@ -641,14 +817,70 @@ def test_the_target_check() -> None:
             content_placement.check_target(entry, found, cell=0)
 
 
+# -- the name a refusal gives a namespace --------------------------------------------------
+
+
+class _LockedRow:
+    """A transaction's connection that answers the locked read of a namespace's row."""
+
+    def __init__(self, row: Mapping[str, Any] | None) -> None:
+        self.row = row
+
+    async def fetchrow(self, sql: str, *_args: Any) -> Mapping[str, Any] | None:
+        assert "FOR UPDATE" in sql
+        return self.row
+
+
+@pytest.mark.parametrize(
+    ("org", "named"),
+    [
+        ("acme", "'acme/team'"),
+        # The longest org name a cell records: its pair is past the bound on a listed name.
+        ("o" * ORG_MAX_BYTES, "(name not shown) with (org_id, ns_id) (7, 11)"),
+    ],
+)
+async def test_a_restores_refusals_name_the_namespace_by_its_quoted_name_or_its_ids(
+    org: str, named: str
+) -> None:
+    """A restore refuses a namespace a move or a drop runs on, and one deleted while it was
+    restored. Each text names it as one quoted name or, where the pair cannot be listed,
+    by its directory row's ids, which tell it from every other namespace."""
+    entry = _entry(org, state="restoring")
+    dropping = content_directory.Writing(_LockedRow({"state": "dropping"}))
+    with pytest.raises(ShardRefused) as refused:
+        await content_directory.start_restore(dropping, entry)
+    assert str(refused.value) == f"namespace {named} is dropping: retry after it"
+    deleted = content_directory.Writing(_LockedRow(None))
+    with pytest.raises(ShardRefused) as refused:
+        await content_directory.end_restore(deleted, entry, 2)
+    assert str(refused.value) == (
+        f"namespace {named} was deleted while it was restored: run the restore again"
+    )
+
+
+def test_a_cutover_mismatch_names_its_namespace_as_a_restores_refusal_does() -> None:
+    """The cutover copy stops at a namespace whose model is no cut of a served one, and its
+    text names the namespace by its quoted name or, where that cannot be listed, its ids."""
+    from server.knowledge.app import content_cutover
+
+    for org, named in (
+        ("acme", "'acme/team'"),
+        ("o" * ORG_MAX_BYTES, "(name not shown) with (org_id, ns_id) (7, 11)"),
+    ):
+        with pytest.raises(content_cutover.CutoverMismatch) as refused:
+            content_cutover._models(_entry(org, models=("no-cut",)))
+        assert str(refused.value) == f"{named}: no-cut is no cut of a model"
+
+
 # -- the censuses -------------------------------------------------------------------------
 
 
 def test_the_directory_tables_hold_no_memory_content_and_say_why() -> None:
     for table in TABLES:
         assert len(PG_NO_MEMORY_CONTENT[table]) >= 20, table
-    # Org deletion keeps the org-keyed ones while the org's shard rows remain.
-    assert set(TABLES[:3]) <= set(org_scope.PG_ORG_KEPT)
+    # Org deletion deletes the org-keyed ones by `forget_org`, once its shard rows are gone.
+    assert set(TABLES[:3]) <= set(org_scope.PG_ORG_CONTENT)
+    assert not set(TABLES) & {b.table for b in org_scope.PG_ORG_BATCHES}
 
 
 _WRITE = re.compile(
@@ -667,12 +899,162 @@ def test_only_the_directory_module_writes_the_directory_tables() -> None:
     assert writers == {"server/core/content_directory.py"}
 
 
-def test_no_server_module_applies_the_shard_schema_yet() -> None:
-    """Nothing in the server imports the shard schema's runner, so no boot makes a content
-    database; the switch to content shards adds its caller."""
+# Every server function that resolves a content shard's endpoint, and the role it resolves.
+# The writer service takes every insert, deletion, masking pass, compaction, mutation and
+# schema change, and the reads a write or a placement decides by; the search service takes
+# every search statement. A new caller fails `test_each_caller_resolves_its_pinned_role`
+# until it is pinned here with the role its statements need.
+CALLER_ROLES = {
+    ("server/core/content_directory.py", "_refuse_held"): "writer",
+    ("server/core/content_directory.py", "writer_client"): "writer",
+    ("server/core/content_directory.py", "search_client"): "search",
+    ("server/core/content_placement.py", "insert_placement"): "writer",
+    ("server/core/content_placement.py", "check_target_shard"): "writer",
+    ("server/core/content_placement.py", "_found"): "search",
+    ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
+    ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
+    ("server/erasure/app/content_compaction.py", "_bounds"): "writer",
+    ("server/erasure/app/content_retired_purge.py", "purge_shard"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
+    ("server/knowledge/app/content_backups.py", "back_up"): "writer",
+    ("server/knowledge/app/content_cutover.py", "cutover_namespace"): "writer",
+    ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
+    ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
+    ("server/knowledge/app/content_erasure.py", "_finish_shard"): "writer",
+    ("server/knowledge/app/content_holds.py", "write_held_keys"): "writer",
+    ("server/knowledge/app/content_holds.py", "_read_back"): "writer",
+    ("server/knowledge/app/content_holds.py", "kept_source_keys"): "writer",
+    ("server/knowledge/app/content_holds.py", "apply_rule"): "writer",
+    ("server/knowledge/app/shard_reads.py", "_held_keys"): "search",
+    ("server/knowledge/app/content_search.py", "held_on"): "search",
+    ("server/knowledge/store/shard_segments.py", "_held"): "search",
+    ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
+    ("server/knowledge/app/content_recount.py", "recount"): "writer",
+    ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
+    ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",
+    ("server/knowledge/app/content_metering.py", "_search_cpu"): "search",
+    ("server/knowledge/app/content_quotas.py", "on_shard"): "writer",
+    ("server/knowledge/app/content_restore.py", "_bring_back"): "writer",
+    ("server/knowledge/app/content_restore.py", "_restore_database"): "writer",
+    ("server/knowledge/app/content_restore.py", "restore_org"): "writer",
+    ("server/knowledge/app/content_restore.py", "restore_shard"): "writer",
+    ("server/knowledge/app/content_sync.py", "_embedding_backlog"): "writer",
+    ("server/knowledge/app/content_term_stats.py", "_turn"): "writer",
+    ("server/knowledge/app/content_writer.py", "_heads"): "writer",
+    ("server/knowledge/app/embed_drain.py", "_spent"): "writer",
+    ("server/knowledge/app/embed_drain.py", "_turn"): "writer",
+    ("server/knowledge/app/content_writer.py", "_shard"): "writer",
+    ("server/knowledge/app/model_switch.py", "_covered"): "writer",
+    ("server/knowledge/app/model_switch.py", "_retire"): "writer",
+    ("server/knowledge/app/org_lists.py", "_code_rows"): "writer",
+    ("server/knowledge/app/org_lists.py", "_count"): "writer",
+    ("server/knowledge/app/org_lists.py", "_drop_left"): "writer",
+    ("server/knowledge/app/org_lists.py", "_drop_model"): "writer",
+    ("server/knowledge/app/org_lists.py", "_sample"): "writer",
+    ("server/knowledge/app/org_lists.py", "relist"): "writer",
+    ("server/knowledge/app/org_lists.py", "space_deleted"): "writer",
+    ("server/knowledge/app/org_lists.py", "train"): "writer",
+    ("server/knowledge/app/permission_feeds.py", "_live_heads"): "writer",
+    ("server/knowledge/app/vector_codes_merge.py", "forced_merge"): "writer",
+    ("server/knowledge/app/recall_check.py", "_adjust_shard"): "writer",
+    ("server/knowledge/app/recall_check.py", "_count"): "writer",
+    ("server/knowledge/app/recall_check.py", "_truth"): "search",
+    ("server/knowledge/app/content_search.py", "_fresh_client"): "search",
+    ("server/knowledge/app/content_search.py", "hedged"): "search",
+    ("server/knowledge/app/content_search.py", "_read_plans"): "search",
+    ("server/knowledge/app/content_search.py", "admitted"): "search",
+    ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
+    ("server/knowledge/store/shard_heads.py", "statement"): "search",
+    ("server/knowledge/store/shard_segments.py", "_rows"): "search",
+    ("server/knowledge/store/shard_sync.py", "_insert_members"): "writer",
+    ("server/knowledge/store/shard_sync.py", "statement"): "search",
+}
+_RESOLVERS = {
+    "writer_client": "writer",
+    "writer_route": "writer",
+    "search_client": "search",
+    "search_route": "search",
+}
+# A client made from an endpoint, not a role, and `content_migrate.apply_at`, which makes
+# one from the endpoint it is given: only where the role was resolved just before, or by the
+# caller (`apply_shard` gives `apply_at` the writer's endpoint).
+_RAW = {"content_shard_client", "ContentShardClient", "apply_at"}
+RAW_CLIENTS = {
+    ("server/core/ch.py", "content_shard_client"),
+    ("server/core/content_directory.py", "_refuse_held"),
+    ("server/core/content_directory.py", "writer_client"),
+    ("server/core/content_directory.py", "search_client"),
+    # A warehouse's writer service, before a restore names a shard on it.
+    ("server/core/content_directory.py", "warehouse_client"),
+    # A service by its endpoint: an org deletion drops the caches of a dedicated
+    # warehouse's every service (`service_clients`), and the doctor asks whether one still
+    # answers.
+    ("server/core/content_directory.py", "endpoint_client"),
+    ("server/core/schema/content_migrate.py", "apply_at"),
+    ("server/core/schema/content_migrate.py", "apply_shard"),
+    ("server/knowledge/app/content_search.py", "_fresh_client"),
+}
+
+
+class _Calls(ast.NodeVisitor):
+    """The names in `wanted` each function calls, by its innermost enclosing function."""
+
+    def __init__(self, path: str, wanted: set[str]) -> None:
+        self.path = path
+        self.wanted = wanted
+        self.stack: list[str] = []
+        self.found: dict[tuple[str, str], set[str]] = {}
+
+    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.stack.append(node.name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    visit_FunctionDef = _function
+    visit_AsyncFunctionDef = _function
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if name in self.wanted:
+            where = self.stack[-1] if self.stack else "<module>"
+            self.found.setdefault((self.path, where), set()).add(name)
+        self.generic_visit(node)
+
+
+def _server_calls(wanted: set[str]) -> dict[tuple[str, str], set[str]]:
+    found: dict[tuple[str, str], set[str]] = {}
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        text = path.read_text()
+        # Parsing every server file takes seconds; few name any of `wanted`.
+        if not any(name in text for name in wanted):
+            continue
+        calls = _Calls(str(path.relative_to(ROOT)), wanted)
+        calls.visit(ast.parse(text))
+        found |= calls.found
+    return found
+
+
+def test_each_caller_resolves_its_pinned_role() -> None:
+    roles = {
+        where: {_RESOLVERS[n] for n in names}
+        for where, names in _server_calls(set(_RESOLVERS)).items()
+    }
+    assert roles == {where: {role} for where, role in CALLER_ROLES.items()}
+
+
+def test_a_shard_client_is_made_from_an_endpoint_only_where_its_role_was_resolved() -> None:
+    assert set(_server_calls(_RAW)) == RAW_CLIENTS
+
+
+def test_only_a_restore_applies_the_shard_schema() -> None:
+    """Of the server, only a shard's restore imports the shard schema's runner, for the
+    database it restored from a backup an older build may have taken; no boot makes a
+    content database, and the switch to content shards adds its caller."""
     importers = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "server").rglob("*.py")
         if re.search(r"\bimport content_migrate\b|schema\.content_migrate\b", path.read_text())
     }
-    assert importers == set()
+    assert importers == {"server/knowledge/app/content_restore.py"}

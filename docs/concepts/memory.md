@@ -115,10 +115,9 @@ flowchart LR
 1. **Write.** `memory.set` runs its checks ([below](#how-a-write-is-judged)), embeds the
    value inline, and inserts the memory row, its embedding row, verbatim chunks for long
    values and a hash-only audit row. If the inline embed fails, the call fails and nothing
-   is written. A new key's write that answers `pending` stores its row first and is
-   embedded and judged after the answer.
-   `memory.set_from_messages` has the LLM pick the durable facts in a transcript and
-   writes through the same bulk path.
+   is written. A write that answers `pending` stores its row first and is embedded and
+   judged after the answer. `memory.set_from_messages` has the LLM pick the durable facts in
+   a transcript and writes through the same bulk path.
 2. **Derive.** Workers add what is too slow for the write path: entity tags
    (`entity_extractor`), deferred extraction (`extraction_queue`), consolidated facts,
    gate recalibration, and usage folded into ranking signals (`usage_fold`). Derived rows
@@ -510,11 +509,12 @@ A searchable `memory.set` runs these checks in order:
 6. **Insert** into `loom.memory` and `loom.memory_embeddings`, supersession, entity
    projection and one hash-only row in `loom.audit_log`.
 
-A new key's write that does not wait answers `pending` once its row is stored, under the
-Postgres authority once it is committed, and is judged after the answer: a text close to a
-pinned peer is then stored and flagged `conflicted`, not refused. A write that sends
-`wait_for_verdict: true`, or comes over MCP, runs step 5 before step 6
-([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+A write that does not wait, a new key or under ClickHouse alone a key's next value, answers
+`pending` once its row is stored, under the Postgres authority once it is committed, and is
+judged after the answer: a text close to a pinned peer is then stored and flagged
+`conflicted`, not refused. A write that sends `wait_for_verdict: true`, or comes over MCP,
+runs step 5 before step 6 ([a verdict reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 A non-searchable type or a `high`-sensitivity row skips the peer search: it has no
 embedding to compare. `dry_run=true` runs every check and writes nothing, which answers
@@ -1158,8 +1158,8 @@ The links are read where the code is:
 - The first page of a `memory.list` also carries the caller's own
   [private notes](../features/namespaces-and-sharing.md#private-notes) about the namespace, in
   `private_entries` apart from `entries`. An `unchanged` answer carries them too: it says
-  only that the namespace's own memories did not change, and a saved note does not move
-  `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
+  only that `namespace_version` is still the one the caller sent, and a saved note does not
+  move it, so a client that polls with `known_version` reads `private_entries`,
   `private_total` and `private_namespace` on every answer. When the notes could not be read
   in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
 - A `memory.list` with `deleted_only` marks with `restore_refused` the deleted entries

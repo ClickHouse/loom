@@ -24,9 +24,11 @@ from server.core.principals import personal_name
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
 from server.insights.app import incidents
 from server.insights.app.incidents import handle_ops_incidents
+from server.knowledge.api.models_vector_search import VectorSearchReportEntry
 from server.knowledge.app import archive_import, source_controls
 from server.knowledge.domain.entity_catalog import CatalogState, HeldPartition, PartitionState
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.vector_search_option import NO_RECOMMENDATION
 from server.knowledge.store import archive_imports, entity_catalog_state
 from server.knowledge.store import sources as sources_store
 from server.observability import degradations, provider_health
@@ -64,12 +66,14 @@ ORG_WIDE = _token(roles=(Role.ORG_ADMIN,))
 PING = "SELECT 1 AS one"
 UP = [{"one": 1}]
 
-# The two sources reads of the sync states: the failing sources, and the sources whose
-# oldest followed channel waits for its notice.
+# The three sources reads of the sync states: the failing sources, the sources whose
+# oldest followed channel waits for its notice, and the worker sources that hold a
+# partition's absent documents.
 FAILING_READ = "AS failing"
 NOTICE_READ = "follow_pending_oldest"
 # The read of the entity catalogue states that hold a partition, on the same table.
 HELD_READ = "JSONLength(detail, 'held')"
+PARTITIONS_READ = "'held_partitions') AS held"
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +93,9 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={}))
     # The org's failed archive imports: none.
     monkeypatch.setattr(archive_imports, "failing", AsyncMock(return_value=[]))
+    # No vector scope listed by the threshold watch (its own cases below and in
+    # tests/unit/test_vector_method_watch.py).
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[]))
     org_quota.reset()
     provider_health.reset()
     degradations.begin()
@@ -134,6 +141,7 @@ def _ch(
     waiting=(),
     contract=(),
     held=(),
+    partitions=(),
 ) -> RecordingCH:
     ch = (
         RecordingCH()
@@ -141,6 +149,7 @@ def _ch(
         .on("sli_minute", list(sli))
         .on(NOTICE_READ, list(waiting))
         .on(HELD_READ, list(held))
+        .on(PARTITIONS_READ, list(partitions))
         .on("loom.code_index_state", list(sources))
         .on("loom.knowledge_source_stats", contract if callable(contract) else list(contract))
         .on(PING, UP)
@@ -410,6 +419,91 @@ async def test_a_provider_failure_older_than_the_window_is_not_current(monkeypat
     assert out.incidents == []
 
 
+def _scope(namespace: str, state: str = "over", **kw: Any) -> VectorSearchReportEntry:
+    """One memory scope the threshold watch lists, past its threshold by default."""
+    return VectorSearchReportEntry.model_validate(
+        {
+            "org": "acme",
+            "namespace": namespace,
+            "vector_class": "memory",
+            "scope": "shared",
+            "scope_kind": "memory",
+            "configured": "codes_first",
+            "serving": "codes_first",
+            "threshold_state": state,
+            "not_helping": False,
+            "share": 1.05,
+            "binding": "vector_rows",
+            "scan_cpu_share": 0.1,
+            "scope_vectors": 1_123_500,
+            "projected_p95_ms": 262.5,
+            "cpu_ms_per_search": 525.0,
+            "rate_source": "ledger",
+            "recommended": ["hnsw"],
+            "flags": ["method_threshold_passed"],
+            "evaluated_at": "2026-01-01T00:00:00Z",
+        }
+        | kw
+    )
+
+
+@pytest.mark.asyncio
+async def test_listed_vector_scopes_are_one_incident_per_kind_and_severity(monkeypatch) -> None:
+    """However many scopes the watch lists, they take at most three incidents, so worker
+    incidents still fit under the cap: each names the scope with the most scan CPU and how
+    many more share it."""
+    _ch(monkeypatch)
+    hurt = {"not_helping": True, "binding": "filtered_share", "filtered_share": 0.8}
+    scopes = [
+        *(_scope(f"over-{i:02}", scan_cpu_share=i / 100) for i in range(25)),
+        _scope("near", "report", share=0.85, recommended=[]),
+        _scope("filtered", "clear", recommended=["codes_first"], **hurt),
+    ]
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=scopes))
+    out = await _incidents()
+    assert [(i.kind, i.severity, i.subject) for i in out.incidents] == [
+        ("vector_method_threshold", "error", "over-24/memory/shared"),
+        ("vector_method_not_helping", "warn", "filtered/memory/shared"),
+        ("vector_method_threshold", "warn", "near/memory/shared"),
+    ]
+    over, filtered, near = (i.detail for i in out.incidents)
+    assert over == "105% of the codes_first row threshold; recommended: hnsw (24 more scopes)"
+    assert filtered.endswith("which the graph does not serve; recommended: codes_first")
+    assert near.endswith(NO_RECOMMENDATION["other"])
+    # A viewer over every namespace does not read the org whole, so reads none, nor
+    # the advice in them.
+    incidents._cache.clear()
+    out = await _incidents(auth=_token())
+    assert out.incidents == []
+
+
+@pytest.mark.asyncio
+async def test_a_listed_vector_scope_is_an_incident_and_a_failed_read_is_named(
+    monkeypatch,
+) -> None:
+    _ch(monkeypatch)
+    scope = _scope("team")
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[scope]))
+    out = await _incidents()
+    assert out.status == "degraded"
+    assert [(i.kind, i.subject, i.severity) for i in out.incidents] == [
+        ("vector_method_threshold", "team/memory/shared", "error")
+    ]
+    incidents._cache.clear()
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(side_effect=RuntimeError("x")))
+    out = await _incidents()
+    assert (out.status, out.incidents) == ("ok", [])
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: vector_methods_unread"
+    ]
+    # A caller that does not read the org whole reads none of them.
+    incidents._cache.clear()
+    degradations.begin()
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[scope]))
+    out = await _incidents(org="*")
+    assert out.incidents == []
+
+
 @pytest.mark.asyncio
 async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypatch) -> None:
     def _down(sql, params):
@@ -418,7 +512,7 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
     readiness.register("migrations", lambda: readiness.result(False, "pending: 200_x.sql"))
     down = RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down)
     down.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", _down)
-    down.on(NOTICE_READ, _down).on(PING, _down).install(monkeypatch)
+    down.on(NOTICE_READ, _down).on(PARTITIONS_READ, _down).on(PING, _down).install(monkeypatch)
 
     out = await _incidents()
 
@@ -650,8 +744,8 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     out = await _incidents()
     assert (out.incidents, out.requests, out.sources.read) == ([], "unread", "unread")
 
-    # A platform administrator's repository read checks the org's tenancy: a cell that
-    # cannot tell, or another cell's org, reads no counts and the other sources answer.
+    # An org admin's repository check checks the org's tenancy: a cell that cannot tell, or
+    # another cell's org, reads no counts and the other sources answer.
     for refused, kind in (
         (BackendUnavailableError("tenancy unread"), "BACKEND_UNAVAILABLE"),
         (WrongCellError("acme", cell="b"), "WRONG_CELL"),
@@ -804,6 +898,50 @@ async def test_no_failing_source_reads_zero(monkeypatch) -> None:
     out = await _incidents()
 
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("read", 0, [])
+
+
+# Two worker sources' held partitions as the partitions read answers them: each state's
+# `held_partitions` map, and how many partitions every listed state holds.
+_PARTITIONS = [
+    {
+        "namespace": "team",
+        "source_name": "tickets",
+        "held": '{"eu-west": {"absent": 30, "copies": 40}, "": {"absent": 21, "copies": 60}}',
+        "partitions": 3,
+    },
+    {
+        "namespace": "ops",
+        "source_name": "rows",
+        "held": '{"us-east": {"absent": 25, "copies": 30}}',
+        "partitions": 3,
+    },
+]
+
+
+@pytest.mark.asyncio
+async def test_held_partitions_are_listed_and_never_degrade_status(monkeypatch) -> None:
+    """Fails when the partitions the absent-share guard holds are not counted and named
+    by source and partition, or when they make `status` anything but Loom's own health:
+    accepting a partition's loss is the org's to decide."""
+    ch = _ch(monkeypatch, partitions=_PARTITIONS)
+
+    out = await _incidents()
+
+    assert (out.status, out.incidents) == ("ok", [])
+    assert out.sources.read == "read" and out.sources.partitions_held == 3
+    assert [
+        (h.namespace, h.name, h.partition, h.absent, h.copies)
+        for h in out.sources.partitions_held_sample
+    ] == [
+        ("team", "tickets", "", 21, 60),
+        ("team", "tickets", "eu-west", 30, 40),
+        ("ops", "rows", "us-east", 25, 30),
+    ]
+    (read,) = ch.statements(PARTITIONS_READ)
+    assert read.params["org"] == "acme" and read.params["limit"] == incidents.MAX_SOURCE_SAMPLE
+    # Only a source a worker subject serves holds a partition.
+    assert "credential_mode = 'worker'" in read.sql
+    assert degradations.current() == []
 
 
 @pytest.mark.asyncio
@@ -1241,7 +1379,7 @@ async def test_each_read_carries_the_readiness_bound_to_clickhouse(monkeypatch) 
         .on("loom.worker_status", _at("workers", []))
         .on("sli_minute", _at("requests", []))
     )
-    ch.on(HELD_READ, _at("sources", []))
+    ch.on(HELD_READ, _at("sources", [])).on(PARTITIONS_READ, _at("sources", []))
     ch.on("loom.code_index_state", _at("sources", _FAILING)).on(PING, _at("ping", UP))
     ch.on("loom.knowledge_source_stats", _at("contract", []))
     ch.install(monkeypatch)
@@ -1276,7 +1414,7 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
         return _FAILING
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", []).on(NOTICE_READ, [])
-    ch.on(HELD_READ, []).on("loom.code_index_state", _sources)
+    ch.on(HELD_READ, []).on(PARTITIONS_READ, []).on("loom.code_index_state", _sources)
     ch.on("loom.knowledge_source_stats", []).on(PING, UP).install(monkeypatch)
 
     for step in (0, 6, 50, 11, 6, 53, 1):
@@ -1288,25 +1426,20 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
 
 @pytest.mark.asyncio
 async def test_a_collection_the_caller_holds_no_grant_for_is_left_out(monkeypatch) -> None:
-    """An org admin reaches a collection only through a grant, so the sources of the
-    others are neither counted nor named; a platform admin reads every collection. A
-    caller is never served the read of a wider reach: one with the same reach shares it."""
+    """An org admin reaches a collection only through a grant, so the sources of the others
+    are neither counted nor named. A caller with the same reach shares the read."""
     monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=["col-board"]))
     ch = _ch(monkeypatch, sources=_FAILING)
 
     await _incidents()
-    # The same subject as a platform admin reaches every collection: its own read.
-    await _incidents(auth=_token(roles=(Role.PLATFORM_ADMIN,)))
     # Another org admin with the same reach shares the first read.
     await _incidents(auth=_token(roles=(Role.ORG_ADMIN,), subject="other-admin"))
 
-    admin, platform = ch.statements(FAILING_READ)
-    notice_admin, notice_platform = ch.statements(NOTICE_READ)
+    (admin,) = ch.statements(FAILING_READ)
+    (notice_admin,) = ch.statements(NOTICE_READ)
     assert notice_admin.params["col_readable"] == ["col-board"]
-    assert "col_prefix" not in notice_platform.params
     assert (admin.params["col_prefix"], admin.params["col_readable"]) == ("col-", ["col-board"])
     assert "startsWith(namespace, {col_prefix:String})" in admin.sql
-    assert "col_prefix" not in platform.params and "col_prefix" not in platform.sql
 
 
 @pytest.mark.asyncio

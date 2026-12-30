@@ -39,6 +39,21 @@ write back a row without fields it does not know, dropping a retention the newer
 set. A table no older build reads cannot lose a value that way. All four tables are
 retired with the source's other rows by the erasure step `knowledge_sources.retire`.
 
+A write that changes one control carries the others from the row it reads under the
+sources lease, so it needs a row this build decodes. `knowledge.source.update` refuses a
+change of the secret and author settings, the mining options or switch, the unfurl
+option, the recording links, the opt-out reaction or the disclosure option over controls
+it cannot read, and `knowledge.source.worker_assign` a mining switch sent to a source it
+holds: 409 `PRECONDITION_FAILED` with `reason` `retention_unreadable`, before anything
+is written (`source_controls.stored_for_change`; the disclosure option's write raises
+the same refusal, `source_controls.unreadable_refusal`). A read that failed is answered
+`retryable: true`. A row that does not decode is rewritten by a retention save where the
+source takes retention, and waits for the build that reads it where the source takes
+none. One write is taken over such a row: `disclosure: "off"` on a mirrored source whose
+row holds a disclosure value this build writes. Every read of the option reads its
+column alone, and `off` restricts whatever the other columns hold, so the row is written
+back with every other column as stored (`source_controls.write_disclosure_off`).
+
 The governance pass keeps one row per governed source in `loom.code_index_state` under
 the key `knowledge_source_governance:<source name>`: when the source was last governed,
 its counts (`retention_pending`, `retention_unknown_time`), the ids of changes whose
@@ -199,6 +214,33 @@ takes the defaults only, since it takes no `kind_options`: its window is 28 days
 re-derivation on. A rolling source's contract card shows `rolling(N)` as its admin's
 choice, and `modes` for it is refused (reason `rolling_days`).
 
+A source a worker feeds, one assigned to a worker subject, is rolling when its terms in
+force bound its copies: its spec's declared terms, tightened by its card's `terms`
+([source contracts](source-contract.md)), are `bounded` with N days. Loom cannot derive
+such a copy again, since the worker holds the content: the governance pass purges each
+copy past its expire age with no fetch, and a put or batch entry of an item unchanged past
+its re-derive age is written anew. A write of such a copy with new text, or past that
+age, derives it at the write and embeds it again with no stored vector reused, as a native
+rolling source's does; one that changes only its revision, list or bytes keeps the copy's
+`derived_at` and its vectors, in a put and a batch alike. Every check that decides by a
+source's window (the sweep, the release of a copy a legal hold kept, a suite pin, a
+decision sample's draw, a removal's purge and the revocation purge) reads a worker-fed
+source's from its terms (`source_windows.window`), and tells the two kinds of source apart
+the same way. A suite pin, `loom decisions extract` and the decision mining worker judge a
+copy by the window of the active source that wrote it whatever the copy's stamp
+(`rolling.document_rolling`): a copy stamped while its source's terms bound its copies is
+not rolling once they bind none, and a copy at a worker-fed source's addresses written
+before the terms bound its copies, or by an earlier build, carries no stamp and is rolling
+while they bind them. For a copy at an assigned source's addresses that source is the one
+its address names, registered in the copy's namespace (for a mirrored copy, the namespace
+the mirror serves); for any other copy it is the source of its name, of the copy's kind. A
+copy whose source is not found, such as a copy at an assigned source's addresses whose
+source's name another source took since, or one of a removed source, whose removal
+blanked its card and so the terms that bound its copies, is under the default window of
+28 days until it is purged. The ask, the curator and the restatement check below keep the
+stamp only as a mark: they count a stamped copy, and any copy of a rolling kind, as
+rolling with no source read, even once its source's terms bind none.
+
 **The clock.** A copy is stamped `source_terms: rolling` and `derived_at`, the second it
 was derived, and its age counts from then. Its expire age is N days less 24 hours, the
 latest a purge of it could start and still be done by the window's end. Before then it
@@ -306,7 +348,10 @@ age, where the margin leaves less than four hours between the two), once every c
 derived before `rolling_since` is past its expire age, counts in the gauge
 `loom.knowledge.rolling_overdue_sources` ([LoomRollingCopiesOverdue](../operations/alerts.md#loomrollingcopiesoverdue))
 and logs `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`. A strict
-source derives nothing again and is never counted.
+source derives nothing again and is never counted, nor is a source a worker feeds by its
+copies' age: only its worker's next put derives a copy again, and a worker sends no
+unchanged item. Such a source counts only while its org's cards cannot be read, which
+leaves it unswept.
 
 **Removed sources.** No turn reaches a removed source again, so the leg also sweeps each
 removed Drive source whose clock had started, by its last registry row, with the same
@@ -315,24 +360,49 @@ sweep that started at least the expire age after the removal found every live co
 the decisions stamped and nothing cut, the source is done (`rolling_removed_done`) and no
 later pass reads more than its state.
 
-**What a rolling copy feeds.** A decision outlives the copy it was mined from, so a
-rolling source is never mined: `mine_decisions: true` is refused for one (reason
-`mine_decisions`), an add that sends none stores false, and `loom decisions extract`
-refuses a copy of one before any model call. Nothing else is kept apart from a copy:
-a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
-or not, or one whose row was not read) skips the LLM response cache and stores no
-precedent, and the curator drafts no answer from such a copy (`rolling_source`). A query
-Loom composed from records can hold a rolling copy's words, which the search trace log
-would keep to its 180-day TTL and the query nodes with no TTL, so neither stores one
-unless its composer read those records as no copy that may be rolling. The restatement
-check of a mined decision reads the mined document by the response cache's test, so the
-statement of a decision mined from a Drive copy is not stored. The name an entity
-`memory.ask` follows, and the query the judge of a `quality` search writes from its hits'
-excerpts for its retry, are drawn from memories, and no read tells whether a memory
-holds a rolling copy's words, so neither is ever stored. A search that records itself
-still writes its trace row, with its keys, scores and class and an empty query, as for a
-query not captured, and no query node. Any
-query is stored only where its store is on (`search_trace_log_enabled`,
+**What a rolling copy feeds.** A decision would outlive the copy it was mined from, so a
+rolling source is mined only once an admin turns mining on for it, and its decisions,
+confirmed or not, and the rows derived from them are purged with its window (below). A
+stored `mine_decisions` never turns mining on for a native one: an add that does not send
+it stores it off with reason `rolling`, whatever origin default the deployment lists, and
+only an explicit `mine_decisions: true` on add or update mines it, which the server records
+as `mining_enabled_at`; `false` drops that time, and so does an update that leaves the
+source with no window (a terms attestation), so a later withdrawal leaves it unmined until
+an admin turns mining on again. The window must then be at least 4 days (`BAD_CONFIG`,
+reason `mine_decisions`, otherwise), so each decision's stamp falls well after its copy was
+derived. A source a worker feeds keeps its switch in its controls: under a window, a switch
+no admin set, its origin's default included, mines nothing and reads off with reason
+`rolling`; a mirrored one mines nothing whatever its switch, and turning it on is refused
+(`BAD_CONFIG`). The decisions it mined into the namespace's mirror before its terms bound
+its copies are stamped there by the step below and purged with the window
+([a new source's mining default](../features/knowledge.md#a-new-sources-mining-default)).
+`loom decisions extract` still refuses a copy of a rolling source before any model call:
+only the decision mining worker, which records each mined revision, mines one, and it
+judges each copy by the window its turn read, with no read of its own. Nothing else is
+kept apart from a copy:
+a `memory.ask` whose knowledge passages may be a rolling copy (any stamped copy and any
+Drive copy, a copy at a worker-fed source's addresses while its source's terms bound its
+copies or once its source is removed, or one whose row was not read) skips the LLM
+response cache and stores no precedent, and the curator drafts no answer from such a copy
+(`rolling_source`). A search marks each hit from its row alone and reads no source; a copy
+at a worker-fed source's addresses that carries no stamp (`rolling.unresolved_at`) is
+judged by its source's window only where text derived from it would be kept, once per ask
+and once per curator draft step: one registry read for the sources the copies' addresses
+name, then for the active ones a worker feeds one read of their sync states for each
+namespace on ClickHouse and one of their cards (`source_windows.resolve_rolling`). A
+source or window that cannot be read keeps nothing: the ask counts the copy as rolling,
+and the curator drafts nothing from it in that pass (`store_busy`). A query Loom composed
+from records can hold a rolling copy's words, which the search trace log would keep to its
+180-day TTL and the query nodes with no TTL, so neither stores one unless its composer
+read those records as no rolling source's copy. The restatement check of a mined decision
+reads the mined document by the response cache's test, with the window its run already
+read, so the statement of a decision mined from a Drive copy, or from a worker-fed copy
+under its source's window, is not stored. The name an entity `memory.ask` follows, and the
+query the judge of a `quality` search writes from its hits' excerpts for its retry, are
+drawn from memories, and no read tells whether a memory holds a rolling copy's words, so
+neither is ever stored. A search that records itself still writes its trace row, with its
+keys, scores and class and an empty query, as for a query not captured, and no query node.
+Any query is stored only where its store is on (`search_trace_log_enabled`,
 `memory_query_nodes_enabled`, both off by default) and query capture is on, which a
 namespace's `capture_generation_io` sets, else `langfuse_capture_io_level` (off by
 default). Rows an earlier build wrote, before an upgrade or from a replica still serving
@@ -344,23 +414,161 @@ names none); only erasing the namespace does.
 `knowledge.restore` and the hold answers read the removal cause `rolling_expired`, a
 copy removed at the end of its window.
 
-**Decisions mined before the window.** Since no rolling copy is mined, every extractor
-decision that cites a rolling source was mined before its window. Once a window, at the
-first sweep at least 6 hours after `rolling_since` (the decision cascade's backfill gives
-an edge to any decision mined before then whose edge write failed), the leg stamps the
-markable edges of the extractor's decisions in the source's namespace that cite its
-documents with the privacy cause `rolling_expired`, state and keeper unchanged
-([decision lineage](decision-lineage.md)). The decision cascade then decides each by its
-own rules: it purges an unfrozen decision and keeps, with its edges' quotes emptied, one
-a person stood behind. The step stamps nothing a second time in the window, so a kept
-decision is not judged again; a source that leaves rolling and comes back is stamped in
-its new window. A hold on the source defers the step; an address a document hold covers
-is left and stamped by the first sweep after the release. A sweep the deadline cuts
-between two pages of edges leaves the rest to the next sweep, which resumes past the last
-page stamped whole (`rolling_decisions_after`) and reads none of those pages again; a
-page with an edge rewritten since its read is read again. No extractor mines a mirrored source, so
-its step is done at once: the edges citing its name in its namespace are another
-source's.
+The ask, the curator and the restatement check each judge a copy at the moment text from
+it would be kept, so what was kept from a worker-fed copy while its source's terms bound
+none stays once they bind: the rolling leg removes the copies and their older versions,
+stamps the decisions mined from them for the cascade (below), and reads no store that
+keeps such text. An ask over such a copy may keep its answer in the LLM response cache, to
+the cache's 7-day TTL, and as a precedent, to its 30-day TTL. The restatement search of a
+decision mined from one keeps the decision's text, where those stores and query capture
+are on, in its search trace row, to the log's 180-day TTL, and in a query node with no
+TTL, which a provider rebuild embeds again and only erasing the namespace removes. A
+curator draft from one keeps its answer with no TTL, in `loom.learnings_queue`, or in the
+Postgres table `loom.learning_candidates` under the Postgres memory authority: a review
+keeps the text, and only an erasure removes it, or, for an accepted draft, a redaction of
+the fact it became. Loom keeps drafting from such a copy while no window binds it, as from
+any document, and keeps nothing more of it once one does.
+
+**A rolling source's decisions.** The decision mining worker mines a rolling copy only
+while the decisions mined from it come due more than 7 hours later, judged right before
+the copy's model calls: the decision cascade's forced sweep, by which its backfill writes
+an edge the extractor's write left out, and one governance sweep, so the read of every
+edge when the copy's range comes due finds that edge. A copy near its expire age, or one
+derived before the source began rolling, which counts from `rolling_since`, waits for its
+next derivation as `rolling_due`, looked at again every 30 minutes; a copy its turn could
+not record (the read of its revision missed it) waits for a later turn as
+`rolling_unrecorded`. Under the source's mining lease, before it mines, it reads the
+copies again and records each one's revision and derivation time in `rolling_mined`, one
+write for every copy the turn hands to the extractor (none the turn settles unmined: one
+its options leave out, a machine wrote, that waits or that is mined at its revision
+already), at most four revision ranges an address: past that the two oldest merge at the
+earlier time, so a revision comes due early, never late. A copy the turn does not reach
+before it ends is recorded too: a later turn mines it at the same revision, and a range no
+turn mines costs one read of the source's edges when it comes due. The extractor then
+mines a copy only at the revision recorded: one derived again since waits, and its next
+mining records the new revision. A decision the run writes, finds still stated or places
+a candidate onto carries in a `window-expires:<UTC time>` tag the earliest end of the windows of the
+copies it rests on: this copy's, and each other copy's at the revision its edge cites,
+from the recorded range the edge is judged by (`document_reads.copy_window_ends`). The tag is reserved:
+only the extractor writes it, and a caller's write keeps the one stored. The purge goes by
+the edges, not the tag (below), so no step lets go of such an edge before it: the
+extractor's retire step stamps an edge it would drop, which purges the decision early
+([retiring one source](decision-lineage.md#retiring-one-source-of-a-decision)), the
+cascade keeps a person's delete's edges `retired` for the stamp (R4w), and `memory.move`
+refuses such a decision, since no edge would name its new key.
+The leg stamps the markable edges of the extractor's decisions that cite the source's
+copies, in the namespace the copies live in, with the privacy cause `rolling_expired`,
+state and keeper unchanged ([decision lineage](decision-lineage.md)), each once the
+revision it cites is due: 30 hours before the copy's expire age (`decision_due`: the
+decision cascade's forced sweep, the purge's bound and one sweep, with an hour to spare
+for a stamp put off while a mining turn holds the lease), so the cascade has deleted the
+decision and its vectors before the window ends. An edge whose revision no range holds was
+mined before mining was turned on, or its range was dropped once due, so it is stamped at
+once; a decision a later mining moved to a fresher copy's revision is not. An edge the
+decision cascade's backfill wrote cites revision 0, since the extractor's write left it
+out. One first written since mining was turned on for the source comes due with the
+earliest range its address holds, since its decision was mined from a recorded copy no
+older, and at once at an address that holds none. One written before then, or while mining
+is off, is stamped at once, whatever state it moved to since: its decision may rest on a
+copy no range records, as does a confirmed decision an earlier step stamped and an older
+build's cascade kept and released. An edge's first write is read from its version, its
+first writer's clock in nanoseconds, which a state change raises by one, not from
+`changed_at`, which every state change moves. The cascade keeps no decision for this
+cause, confirmed, pinned or restored ones included, and purges the rows derived from it
+first ([terms causes](decision-lineage.md#terms-causes)).
+The leg also writes `live`, with its cause, an edge an earlier build's cascade kept under
+it, and with `rolling_expired` each due edge a person's confirmation kept for another
+cause (the copy's removal by a person, say), which the cascade then purges. With a 4-day
+window a copy's decisions are stamped at the first sweep after 42 hours and gone within 28
+hours of the stamp, so by about 71 hours, inside its 72-hour expire age.
+
+The step starts at the first sweep at least 6 hours after `rolling_since` (the decision
+cascade's backfill gives an edge to any decision mined before then whose edge write
+failed). It reads every edge citing the source at each sweep until a read of them all
+completes in its window (`rolling_terms_read_at`, when that read began, and
+`rolling_terms_swept`), and again at a sweep where a mined range is due; otherwise only
+the addresses it left to read again (`rolling_decisions_held`), while there are any;
+otherwise nothing: every edge mined after a complete read is judged by a recorded range
+that is not yet due, and under the terms no stamped edge is kept and released again. A step that
+reads edges holds the source's mining lease and reads the state again under it, so no
+range is recorded and no copy mined while it judges the edges against the ranges; it drops
+the ranges past due from the state as it is then, under the same lease, so a range
+recorded later stays. A sweep that finds a mining turn holding the lease records the time
+in `rolling_stamp_wanted_at` and no sweep time, and leaves the pass behind, so the next
+pass comes at the behind interval; for 15 minutes after that time a mining turn of the
+source stops before its next document, and its rows are chosen again once the step has
+run. It reads the holds by address beside each page of edges it writes
+([older versions and originals](legal-holds.md#older-versions-and-originals)), and leaves
+an address a hold covers there, and one where a due edge still carries another removal's
+mark that the cascade has yet to act on: the cascade may keep that decision for the other
+cause, and the next read turns the kept edge `live`. A sweep the deadline cuts between two
+pages of edges leaves the rest to the next sweep, which resumes past the last page written
+whole (`rolling_decisions_after`); a page with an edge rewritten since its read is read
+again. Once a read reaches the last edge, in one sweep or several, it drops the ranges
+that were due when it began and are still recorded as they were (`rolling_terms_spent`),
+since it judged every edge with each of them due. A range that came due or merged into an
+older one during the read stays, since its first pages judged edges at those revisions
+before it was due, and the next sweep reads every edge again. A hold on the source defers
+the step, at its start with no read and at the read beside a page, which leaves that page
+and the rest to the first sweep after the release; an address a hold covers at that read,
+by the address, the repository it names or a source name of either head, is left, for the
+stamp and for the kept edge alike, and done by the first sweep after the release. A source
+that leaves rolling and comes back is read whole in its new window.
+
+A mirrored or observed source's copies live in its namespace's mirror, and so do the
+decisions a per-item source mined from them
+([per-item decisions](decision-lineage.md#per-item-decisions)): none once a window bounds
+the copies (`mining.refusal`, `mining.window_refuses`), but those mined before it did,
+while an org admin's terms attestation held, say, would outlive the window. So the step
+reads the edges in the mirror by the rules above: its state keys are kept in the source's
+state, which a native source keeps in the mirror by its id and a source a worker feeds in
+its namespace by its name, and the mining lease and the gate on older builds' heartbeats
+are the same. In a mirror a copy is its source's by the id its address ends in
+(`mirror_uri_suffix`), never by its name, so the step reads only the edges of the
+source's name whose address ends in its id: another source of that name, an earlier one
+removed included, keeps its decisions. The edges in the namespace that cite the name are
+another source's, and the step leaves them. The holds read for the mirror are its
+namespace's source targets, so a hold on the source defers the step there as in the
+namespace. A document hold names an address of the namespace, so it reaches neither the
+mirror's copy of that item nor the decisions citing the copy: both go at the window's
+end. The cascade then purges each stamped decision in the mirror under the terms cause,
+as it does in the namespace.
+
+Until no process of a build that keeps a decision under the terms may still write (rule
+1049), the step stamps every edge once a window (`rolling_decisions_done`): an older
+build's cascade keeps a decision a person stood behind and releases it once its documents
+are live, so a stamp at every sweep would keep it again each time. It does not stamp a
+source that mines, holds a mined range or was stamped by revision in its window, since
+once a window would stamp the decisions of fresh copies, and each sweep logs a warning
+naming it. Mining is turned on for a rolling source only while every live process runs
+this build (`machines.fleet_at`), but a source turned on before an older process came back
+beside it (a rollback or a canary) keeps mining while the step waits. The leg reads when
+such a process last beat from the heartbeats, once a pass, which keep each build's newest
+beat after it stops, and counts the live window and the shutdown drain past it. While the
+heartbeats cannot be read, the step stamps nothing. The older process reads only
+`rolling_decisions_done`, which the sweep that begins a read by revision sets, under the
+turn lease the older process's sweep also takes, so it stamps none of them either. An
+older process that may have written after a read of every edge began, even one that ran
+only between two sweeps, has the next sweep read every edge again from the first. A
+process of a build below `MAIL_TERMS_MIGRATION` (rule 1074) reads no window of a source a
+worker feeds, so it mines one under its window, a namespace one on its origin's default
+and a mirrored one on its switch, and records no range. While such a process may write,
+judged by the same heartbeats, a read of such a source's edges that began before it last
+may have written does not count as complete, so a read that reaches the last edge, in the
+namespace or the mirror, is followed by another from the first, and each edge that no
+range judges is stamped at once. A read the deadline cuts still resumes past its last
+page unless a process that keeps a decision under the terms may have written since it
+began: one that does not leaves each stamped edge stamped, and the next read from the
+first edge finds a decision it mined behind that page.
+
+The window rides a tag rather than the row's `expires_at`. An expiry would have the expiry
+sweep tombstone the decision when its window ends, and it reads no legal hold. A decision
+whose stamp a document hold or an older build put off past that end would then leave
+every read while the hold stands, and be a tombstone another hand made, whose edges an
+older build's cascade drops (rule R4), so the stamp that comes once the older build is
+gone would find none, and the versions holding the copy's text would outlive the window
+with nothing left to purge them. With the tag, such a decision stays readable until its
+stamp, and the cascade then purges every version of it.
 
 ## Recording links
 
@@ -759,10 +967,10 @@ pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancell
 `sources`, `blocked` and `retired_links`, with the rolling leg's `rolling_sources`,
 `rolling_removed_sources`, `rolling_purged_unrederived`, `rolling_expired_retired`,
 `rolling_versions_purged`, `rolling_deferred`, `rolling_decisions_marked`,
-`rolling_decisions_held` and `rolling_overdue`, the catalogue leg's `tags_rewritten`,
-`tags_pending`, `cards_refreshed`, `cards_probed` and `index_refreshed`, the opt-out leg's
-`optout_namespaces` and `optout_rewritten`, and the advice leg's `advice_namespaces` and
-`advice_moves`;
+`rolling_decisions_restated`, `rolling_decisions_held` and `rolling_overdue`, the
+catalogue leg's `tags_rewritten`, `tags_pending`, `cards_refreshed`, `cards_probed` and
+`index_refreshed`, the opt-out leg's `optout_namespaces` and `optout_rewritten`, and the
+advice leg's `advice_namespaces` and `advice_moves`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
@@ -814,9 +1022,9 @@ A card edit, a channel rename or a changed `repo` or `author_tags` reaches the c
 already stored through the catalogue leg (`server/knowledge/app/catalog_leg.py`). It takes
 each card owner whose copies are in its namespace: an active source shown to every reader
 of the namespace, and a repository set with a card, of an org that takes work. The active
-sources and the inactive namespaces are read once per pass for the sources leg and this
-one. It reads the cards and the states of every owner across orgs, one statement each for
-as many keys as a parameter carries, and a chat source's channel names in one read of the
+sources and the inactive namespaces are read once per pass for the legs that use them. It
+reads the cards and the states of every owner across orgs, one statement each for as many
+keys as a parameter carries, and a chat source's channel names in one read of the
 sync states per org, eight reads at a time. An owner is due when the digest of its wanted
 tags or its card's version differs from the one it last applied, when its last scan did
 not finish, or when its last full check is older than
@@ -1549,18 +1757,20 @@ reads up to 200 completed erasures with open notices, on from where the last ful
 stopped. It settles each webhook notice by its delivery: `delivered`, or failed
 `webhook_missing` (the webhook was removed), `webhook_dead` (the delivery was given up)
 or `webhook_unknown` (no outcome within the 3 days the delivery records are kept from the
-notice's enqueue). It sends each notice still `pending`, one held for the rollout or one a
-build without the notify step completed past. The row is rewritten only while its
-`detail` reads as it did, so a run of the saga that wrote since keeps its own, and the
-pass logs and counts a row once it reads what the pass wrote. Two passes that overlap, as
-two colours do during a deploy, may both send an email a completed erasure left pending,
-as a crash just after the send may. `erasure.status` answers the notices as
-`owner_notices`, a person receipt's limited to the namespaces in the reader's view and a
-mirror receipt's without counts; a notice is no residue: the census leaves the outbox's
-notices out, and under the Postgres authority each is a job filed in namespace '' as
-`memory.erased` is. A restore's replay sends none again: the owner steps are no step it
-replays, and the Postgres ledger keeps a namespace erasure's `detail`, which a replay
-writes the request row again from, without the notices.
+notice's enqueue). It sends each notice still `pending`: one held for the rollout, one a
+build without the notify step completed past, or one on the row of an erasure whose wait
+for a reconcile a later erasure of the same scope ended. The owner of a source both
+erasures captured is told under each erasure's id, with the count that erasure captured.
+The row is rewritten only while its `detail` reads as it did, so a run of the saga that
+wrote since keeps its own, and the pass logs and counts a row once it reads what the pass
+wrote. Two passes that overlap, as two colours do during a deploy, may both send an email
+a completed erasure left pending, as a crash just after the send may. `erasure.status`
+answers the notices as `owner_notices`, a person receipt's limited to the namespaces in
+the reader's view and a mirror receipt's without counts; a notice is no residue: the
+census leaves the outbox's notices out, and under the Postgres authority each is a job
+filed in namespace '' as `memory.erased` is. A restore's replay sends none again: the
+owner steps are no step it replays, and the Postgres ledger keeps a namespace erasure's
+`detail`, which a replay writes the request row again from, without the notices.
 
 The card's `derived` flag says the source's documents are produced from Loom reads: every
 document it stores declares the namespaces it came from (`labels`) or a run whose reads
@@ -1679,30 +1889,76 @@ learns that the credential was revoked, it removes and purges every copy derived
 source within `LOOM_ROLLING_REVOCATION_PURGE_S` (3600 s by default, at least 1800 s: one
 governance interval, one pass and the wait for the purge's deletes).
 
-Two triggers queue the source, each under the sources lease it already holds: a connected
+Four triggers queue the source, each under the sources lease it already holds: a connected
 account stopped (a disconnect, a refused refresh, or a reconnect under another provider
-identity, which revokes the old credential with the provider; cause `credential_revoked`)
-and a source worker's report that its access was withdrawn (cause `access_revoked`). A
-refused refresh is the provider's 400 answer `invalid_grant`, a refresh token the owner
-revoked or that expired. A refresh that fails otherwise once its request went out (a
-timeout, a provider fault, a cancel, a failure of Loom's own) stops the account too, as
-the old refresh token may be spent, but queues no purge: the owner's grant still stands.
-Nor does a reconnect under the same provider identity, which stops the old account while
-its owner still grants the credential: the stopped sources keep their restorable
-retirement. Each trigger first queues the source's restorable retirement, and writes the
-revocation entry only when the source's card computes the rung `rolling`, or when its mode
-cannot be read. An entry already pending keeps its earlier time and its walk; a revocation
-from a newer registry row (the source assigned again since) moves the entry to that row
-and adds the homes that row reaches after the entry's own, so copies synced to a mirror
-since are walked too. The leg takes the same lease for each decision on an entry and each
-write of it, which it makes over the stored entry read again, so it keeps such a move: a
-home added while it walks is walked in the same pass, and one added after the walk ended
-leaves the entry pending for the next. A connected source the stop finds stopped already
-queues nothing: it learned of its revocation when it stopped, and a connected source is
-never active again (its sources are added anew after a reconnect). The entry is due
-`LOOM_ROLLING_REVOCATION_PURGE_S` after the moment Loom learned of the revocation, and the
-write leaves a `knowledge.source.revocation_learned` audit row whose actor is the
-trigger's principal.
+identity, which revokes the old credential with the provider; cause `credential_revoked`),
+a source worker's report that its access was withdrawn (cause `access_revoked`), a shared
+Drive source's token refused on two sync turns far enough apart (cause
+`credential_revoked`, below) and the removal of a rolling source (cause `source_removed`,
+below). A refused refresh is the provider's 400 answer `invalid_grant`, a refresh token the
+owner revoked or that expired. A refresh that fails otherwise once its request went out (a
+timeout, a provider fault, a cancel, a failure of Loom's own) stops the account too, as the
+old refresh token may be spent, but queues no purge: the owner's grant still stands. Nor
+does a reconnect under the same provider identity, which stops the old account while its
+owner still grants the credential: the stopped sources keep their restorable retirement.
+Each trigger first queues the source's restorable retirement, and writes the revocation
+entry only when the source is rolling, or when its mode cannot be read
+(`revocation_purge.rolling_ids`, which a legal hold's placement warning reads too): a
+source whose copies are kept under a window (`source_windows.windows`: a native source's
+from its kind, a worker-fed source's from its terms in force), whatever its card
+computes, or another whose card computes the rung `rolling`. A shared Drive
+source's card in a team namespace computes `none` while a release does not prove its words,
+and its copies are still kept only for the window. An entry already pending keeps its
+earlier time, its walk and the cause its records name; a revocation from a newer registry
+row (the source assigned again since) moves the entry to that row and adds the homes that
+row reaches after the entry's own, so copies synced to a mirror since are walked too. The
+leg takes the same lease for each decision on an entry and each write of it, which it makes
+over the stored entry read again, so it keeps such a move: a home added while it walks is
+walked in the same pass, and one added after the walk ended leaves the entry pending for
+the next. A connected source the stop finds stopped already queues nothing: it learned of
+its revocation when it stopped, and a connected source is never active again (its sources
+are added anew after a reconnect). The entry is due `LOOM_ROLLING_REVOCATION_PURGE_S` after
+the moment Loom learned of the revocation, and the write leaves a
+`knowledge.source.revocation_learned` audit row whose actor is the trigger's principal.
+
+A shared Drive source's turn runs the revoked-token clock on what the folder store's token
+endpoint answers its credential (`source_sync.rolling_revocation`): a refusal starts
+`revoked_since` or keeps it running, and a token clears it, as does a refusal of a source
+no longer rolling (one attested with no window), so a source that rolls again starts a new
+clock. A listing's or a file's 401 or 403 is an item's access and leaves the clock as it
+is, and so does a turn whose token step got no answer. A refused turn ends
+`credential_invalid` until the clock has run 10 minutes, or a quarter of
+`LOOM_ROLLING_REVOCATION_PURGE_S` when that is less (`source_revocation.rolling_after`), so
+one refused exchange queues nothing and the purge still ends within the bound of the first
+refusal; then it ends `credential_revoked` and queues the entry, learned at the first
+refusal, once per run of the clock: an entry that run already queued, done or not, is not
+queued again unless the leg cancelled it (a failed removal took it over, below). A mirrored
+source keeps its clock in the namespace's sync state, since a refused turn knows no mirror.
+Removing a rolling source queues its entry before the row is retired, learned at the
+removal: its terms keep no copy once it is removed, and the answer's `copies` reads
+`purging`. Until the purge is done, `add` refuses the source's name with
+`SOURCE_DELETE_PENDING`, naming the entry's due time, as no removal for good is needed to
+free it. A namespace source's copies stay readable until the leg's next pass removes them,
+within `LOOM_ROLLING_REVOCATION_PURGE_S` of the removal, unless the removal asks
+`delete_documents`: they have no restorable retirement to hide them sooner (a mirrored
+source's copies have one, which its removal queues as before), and a removal for good asks
+a reason and a requester that the terms' purge does not need, so the dashboard's retire
+dialog sends none. A removal turns a pending entry's cause to `source_removed`, keeping its
+time, its bound, its walk and the cause its records name, the revocation's, which its
+receipt names too. The leg never reads a removed source's mode again: it was read under the
+removal's lease while the row was active. A removal that fails after it queues the entry
+leaves the row active, and the leg, under the same lease, ends that entry `cancelled` with
+no copy walked and no receipt. The removal's entry and the refused token's clock wait for
+every live process to run the build that reads a source as rolling by its window and
+finishes such an entry ([rolling upgrades](rolling-upgrades.md), rule 1034); until then a
+removal retires the source as before, the rolling sweep removes its copies at their expiry
+age, and a refused token's turn ends `credential_invalid` with no clock.
+
+A Drive source's terms attestation (`kind_options.terms_attestation`, which an org admin
+records with the content owner's written permission) lifts its kind's 30-day limit: its
+card's terms allow copies (`kinds.ceiling_of`), a window up to 365 days may be kept, and a
+source that sets none is no longer rolling. The source row keeps when it was recorded and
+the reference's SHA-256; the update's audit row holds the reference.
 
 The queue is one `loom.code_index_state` row per source, keyed
 `knowledge_source_revocation:<source id>` under the source's registry namespace, under
@@ -1743,34 +1999,43 @@ walks the copies the source's sync wrote at each of its homes, tombstoned ones i
 member's and is not walked). A walk by the name's tag leaves a copy deleted before the
 source was registered: the tag also marks what an earlier source of the name retired, and
 `add` refuses the name while one of those is live, as the removal for good bounds its
-restorable deletions. Each slice goes through `document_removals.privacy_remove` with
-cause `credential_revoked` and mechanism `revocation`, then
-`document_removals.purge_batch` purges its records with the vector window closing at the
-entry's `due_by`. After the walk, records a purge left `removed` are purged again.
+restorable deletions. Each slice goes through `document_removals.privacy_remove` with cause
+`credential_revoked` and mechanism `revocation` (an entry a removal queued: cause and
+mechanism `source_removed`, so a copy a removal with its documents already recorded keeps
+that record). The entry keeps that cause from when it is written new: every read of its
+records (the slice's, those left `removed`, the counts, the holds and the receipts'
+addresses) is keyed on it, so the records a revocation's walk wrote stay the entry's once a
+removal takes it over. Then `document_removals.purge_batch` purges its records with the
+vector window closing at the entry's `due_by`. After the walk, records a purge left
+`removed` are purged again.
 
 A held address gets a `deferred` record naming its holds, and the
 `("*", "credential_revoked")` release evaluator removes it when the last hold is released,
 unless the registration that wrote it read its upstream again after the record; a newer
 row, or a later registration of the same name, does not cancel it. A mirror holds no
-registry row, so a record there is judged by the row of the namespace the mirror serves,
-and a Slack source's by Slack's own evaluator. The held copy stayed live, and the receipts
-of its reads while the hold kept it would otherwise outlive it. Each pass of the leg reads
-the done entries that count deferred copies, 40 a page, and sends one probe for each:
-whether a record of the source at any of its homes changed state since the entry last
-looked (from the start of its finish on), one statement with no `FINAL` and a `LIMIT 1`,
-since a record's change time moves only with its state. Only after such a change does it
-read the counts, delete the receipts of each copy whose record is `removed` or `purged`
-since then (by address, as the finish below does), and write the entry's counts and holds
-again. While no hold lets a copy go, a pass reads one page of the queue and sends one
-probe per such entry. A failed delete leaves the entry as it was, so the next pass deletes
-them; a copy the release returned to its source keeps its receipts. A finish that a later
-pass resumes (its receipts delete cut by the share, a home added since its walk, a step
-that failed) deletes the same way the receipts of each copy released since the earlier
+registry row, so a record there is judged by the row of the namespace the mirror serves, a
+Slack source's by Slack's own evaluator, and a shared Drive source's by
+`("gdrive", "credential_revoked")`, which cancels it once the registration is active, its
+clock cleared and a turn ended ok after the record (`last_ok_at`). A removed source's held
+copy goes on release whatever its kind (`("*", "source_removed")`). The held copy stayed
+live, and the receipts of its reads while the hold kept it would otherwise outlive it. Each
+pass of the leg reads the done entries that count deferred copies, 40 a page, and sends one
+probe for each: whether a record of the source at any of its homes changed state since the
+entry last looked (from the start of its finish on), one statement with no `FINAL` and a
+`LIMIT 1`, since a record's change time moves only with its state. Only after such a change
+does it read the counts, delete the receipts of each copy whose record is `removed` or
+`purged` since then (by address, as the finish below does), and write the entry's counts
+and holds again. While no hold lets a copy go, a pass reads one page of the queue and sends
+one probe per such entry. A failed delete leaves the entry as it was, so the next pass
+deletes them; a copy the release returned to its source keeps its receipts. A finish that a
+later pass resumes (its receipts delete cut by the share, a home added since its walk, a
+step that failed) deletes the same way the receipts of each copy released since the earlier
 pass began it: the finished entry looks for changes only from the start of the finish that
 wrote it. A revocation queued over a done entry that still counts deferred copies writes a
-new entry that takes over following their release: it keeps the done entry's homes, counts
-its deferred records from that entry's learned time and, as a resumed finish does, deletes
-the receipts of the copies released since that entry last looked.
+new entry that takes over following their release: it keeps the done entry's homes and the
+cause its records name, counts its deferred records from that entry's learned time and, as
+a resumed finish does, deletes the receipts of the copies released since that entry last
+looked.
 
 The records of what the leg purged are written once it has walked every entry it reached. A
 batch whose write fails writes none of its own, and the next pass purges those records
@@ -1841,6 +2106,7 @@ release ([legal holds](legal-holds.md#revocation-purges)).
 | Remove a source with its documents for good   | `knowledge.source.remove` `delete_documents`              | no       | `agent.client.knowledge.source_remove`        | `loom.call("knowledge.source.remove", …)`        | `loom knowledge source remove --delete-documents --reason`                          | a source's **Retire…** → **Remove its documents for good**                                                  |
 | Set retention when adding                     | `knowledge.source.add` `retention`                        | no       | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`, `--follow-store` | the add form's **Delete automatically**; the Zoom add form's **Delete transcripts Zoom has deleted** switch |
 | Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | `update` | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links`                 | the Zoom add form's **Recording links** switch; **Privacy and retention…**                                  |
+| Record, withdraw a Drive terms attestation    | `knowledge.source.update` `terms_attestation`             | no       | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom knowledge source update --terms-attestation`                                  | the source's row menu: **Record terms attestation**                                                         |
 | Check Zoom, follow Zoom's deletions           | `set_retention` `start_store_check`, `follow_store`       | no       | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --check-store`, `--follow-store`                            | **Privacy and retention…**; the row's **Review and turn on…**                                               |
 | Set an assigned source's first-run window     | `set_retention` `backfill_days`, `backfill_all`           | no       | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --backfill-days`, `--backfill-all`                          | **Privacy and retention…**'s **First run reads back (days)**                                                |
 | Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes      | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                                        | the hold dialog and the hold page                                                                           |

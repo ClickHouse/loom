@@ -325,7 +325,7 @@ export function DockBody() {
     <div className="flex flex-col flex-1 min-h-0">
       {showHistory && !owner ? (
         // No owner (a whoami that names no subject): nothing is saved.
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
+        <div className="relative flex-1 min-h-0 overflow-y-auto px-4 py-3">
           <p className="assistant-column text-sm text-text-muted">{NOT_SAVED}</p>
         </div>
       ) : showHistory && owner ? (
@@ -347,7 +347,7 @@ export function DockBody() {
       ) : (
         <>
           {/* It scrolls when the starters fill it; the padding keeps their focus rings whole. */}
-          <div className="px-4 pt-3 pb-2 min-h-0 overflow-y-auto">
+          <div className="relative px-4 pt-3 pb-2 min-h-0 overflow-y-auto">
             <div className="assistant-column space-y-3">
               {reason ? (
                 <ReasonBody reason={reason} starters={startersShown} onTryAgain={() => void tryAgain()} />
@@ -494,7 +494,7 @@ function History({
   // a write to the index in another tab.
   const entries = listConversations(owner, readable);
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
+    <div className="relative flex-1 min-h-0 overflow-y-auto px-4 py-3">
       <div className="assistant-column space-y-3">
         {entries.length === 0 ? (
           <p className="text-sm text-text-muted">No chats saved here yet.</p>
@@ -621,9 +621,8 @@ function ReasonBody({
 }) {
   const whoami = useStore((s) => s.whoami);
   const identity = useStore((s) => s.identity);
-  const platform = hasPlatformAdminClaim(whoami);
   const orgAdmin = hasOrgAdminClaim(whoami);
-  const modelCalls = useModelCalls(reason.kind === "model_calls_off" && (platform || orgAdmin), identity?.org ?? "");
+  const modelCalls = useModelCalls(reason.kind === "model_calls_off" && orgAdmin, identity?.org ?? "");
   const guardrails = (
     <Link component="button" type="button" size="sm" onClick={() => useStore.getState().navigate("admin:guardrails")}>
       Admin › Guardrails
@@ -756,10 +755,9 @@ function SetupState({
   );
 }
 
-/** The org's model-call switch, read only for an org or platform admin after a refusal
+/** The org's model-call switch, read only for an org admin after a refusal
  *  said model calls are off (org.model_calls is ORG_ADMIN). */
 function useModelCalls(wanted: boolean, org: string): ModelCallsState {
-  const whoami = useStore((s) => s.whoami);
   const [state, setState] = useState<ModelCallsState>("loading");
   useEffect(() => {
     if (!wanted || !org) return;
@@ -769,13 +767,13 @@ function useModelCalls(wanted: boolean, org: string): ModelCallsState {
       .then((r) => {
         if (ctl.signal.aborted) return;
         if (r.enabled) setState("just_on");
-        else if (r.locked && !hasPlatformAdminClaim(whoami)) setState("locked");
+        else if (r.locked) setState("locked");
         else setState("admin");
       })
       .catch(() => {
         if (!ctl.signal.aborted) setState("unknown");
       });
     return () => ctl.abort();
-  }, [wanted, org, whoami]);
+  }, [wanted, org]);
   return wanted ? state : "unknown";
 }

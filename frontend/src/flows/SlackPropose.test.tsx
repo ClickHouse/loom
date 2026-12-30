@@ -31,7 +31,7 @@ import { ConfirmChannelsDialog, PROPOSED_GROUP, WAITING_GROUP } from "./ConfirmC
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import { PROPOSE_LABELS } from "./FollowPatterns";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
-import { FOLLOW_CHANNELS_LABEL, PROPOSE_CHANNELS_LABEL } from "./SourceRegistrationFields";
+import { FOLLOW_CHANNELS_LABEL, PROPOSE_CHANNELS_LABEL } from "./sourceKinds/slack";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
@@ -65,7 +65,7 @@ const SYNC = {
   error: "",
 };
 const PROPOSE = { type: "propose", include: ["eng-*"], exclude: [] };
-const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
 const UPDATED = {
   name: "eng-slack",
   items: [],

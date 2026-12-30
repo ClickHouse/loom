@@ -87,6 +87,22 @@ def test_a_quote_takes_its_turns_speaker_offsets_and_time():
     assert TEXT[q.char_start : q.char_end] == "We ship the beta on Friday"
 
 
+def test_a_quote_the_section_heading_repeats_takes_the_turn_that_says_it():
+    """Fails when words a transcript's heading repeats from its first turn are located in the
+    heading, which no one says: the decision is then stored with no speaker and no time."""
+    heading = "# 01:00–04:30: Morning, everyone.\n\n"
+    turns = tuple(
+        replace(t, char_start=t.char_start + len(heading), char_end=t.char_end + len(heading))
+        for t in _turns()
+    )
+    text = heading + TEXT
+    said, title = locate_quotes(["Morning, everyone", "01:00–04:30"], text, _map(turns))
+    assert (said.turn_id, said.speaker, said.said_at) == (1, "Ana", T0.replace(minute=1))
+    assert (said.char_start, said.char_end) == (turns[0].char_start + 5, turns[0].char_end - 1)
+    # Words the heading alone holds are found there and said by no one.
+    assert (title.turn_id, title.speaker, title.char_start) == (None, "", 2)
+
+
 def test_a_quote_spanning_turns_takes_the_first():
     (q,) = locate_quotes(["after the review. Ben: Agreed"], TEXT, _map(_turns()))
     assert q.turn_id == 3

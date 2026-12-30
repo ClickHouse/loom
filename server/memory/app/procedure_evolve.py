@@ -8,7 +8,12 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    NotFoundError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name, quoted_scope
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_procedure import (
@@ -780,22 +785,19 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
     unscoped token needs the namespace in its claim plus a role, else a grant,
     with the service-account creator fallback). Returns the caller subject: the
     token's, or the single user of a single-user server only this machine reaches."""
-    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.authz import row_in_scope
     from server.auth.single_user import acting_subject
     from server.operations.base import Role
 
-    subject = acting_subject()
+    subject = acting_subject(org)
     if not subject:
         raise ValidationError(
             "procedure.fork requires an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
         )
     if not await row_in_scope(org, namespace, Role.VIEWER):
-        raise await scope_refusal(
+        raise AuthInsufficientError(
             f"{quoted_name(subject)} cannot read {quoted_scope(org, namespace)}; "
-            "cannot fork from it",
-            Role.VIEWER,
-            org,
-            namespace,
+            "cannot fork from it"
         )
     return subject
 
@@ -817,7 +819,9 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     revision, pending edit and rejection is reset, because a procedure proven
     by other agents in another namespace is unproven here — exactly what the
     per-agent record and the `authored` status will then say. Lineage is kept
-    in `forked_from`. The copy declares a copy's class across namespaces and, inside
+    in `forked_from`: the answer names the original to its caller, who read it, and the
+    copy's value keeps the rest, since every reader of the copy's namespace is served
+    it. The copy declares a copy's class across namespaces and, inside
     one, the class its source's row is read by where a request may declare it
     (`_fork_class`); the answer names the class it declares, which every later read of
     the copy names, and the class its source's row is read by where it declares none. A
@@ -871,10 +875,10 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     tags = [
         t for t in served_strings(source.get("tags")) if t not in ("template", "mined", "forked")
     ]
-    forked_from = {
-        "org": from_org,
-        "namespace": input.from_namespace,
-        "memory_key": input.memory_key,
+    # The fork's audit and ledger rows keep the original's org, namespace and key: they
+    # answer the first two to a reader of that namespace (`audit_naming.FORK_EVENT`,
+    # `copy_rules.LEDGER_SOURCE_EVENTS`) and the key to every reader of the row.
+    lineage = {
         "revision": served_revision(source),
         "digest": graph_digest(src_graph),
         "template": bool(source.get("template", False)),
@@ -894,7 +898,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         "runs": [],
         "template": False,
         "revision": 1,
-        "forked_from": forked_from,
+        "forked_from": lineage,
     }
     crosses = (from_org, input.from_namespace) != (input.org, input.namespace)
     declared = _fork_class(read.source_class, crosses)
@@ -917,6 +921,11 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         version=int(result.version),
         name=name,
         steps=list(value["steps"]),
-        forked_from=forked_from,
+        forked_from={
+            "org": from_org,
+            "namespace": input.from_namespace,
+            "memory_key": input.memory_key,
+            **lineage,
+        },
         source_class=declared or read.source_class,
     )

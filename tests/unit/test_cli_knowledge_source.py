@@ -4,7 +4,9 @@ refusals it answers on its own, before any request."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
+import copy
 import io
 import json
 import shlex
@@ -18,6 +20,8 @@ from loom import _person_only
 
 from server.cli import knowledge_source as cli
 from server.core.hashing import sha256_text
+from server.knowledge.app import mining_view
+from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as source_domain
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES, UNAPPLIED
@@ -35,7 +39,13 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
         seen.append((op, body))
         return 0
 
+    def _ask(args: Any, op: str, body: dict[str, Any], **_how: Any) -> dict[str, Any]:
+        # A copy, so the call after it is compared with the body as it was sent.
+        seen.append((op, copy.deepcopy(body)))
+        return {}
+
     monkeypatch.setattr(cli, "_call", _call)
+    monkeypatch.setattr(cli, "_ask", _ask)
     return seen
 
 
@@ -44,7 +54,8 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"app_key_file": None, "app_id": None, "installation_id": None}
     base |= {"private_repositories_attested": None}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
-    base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
+    base |= {"mining": None, "paused": None, "read_again": [], "access": None}
+    base |= {"mining_budget": None, "quiet_period": None, "mining_select": [], "mining_exclude": []}
     base |= {"backfill_days": None, "confirm_channel": [], "notice_sha256": None}
     base |= {"meeting_id": [], "recording_links": False, "config": None}
     base |= {"participants_notified": None, "rule_json": []}
@@ -57,12 +68,17 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
+    base |= {"duplicate_reason": None, "collection_wide_ack": None, "upstream_rights": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
+    base |= {"terms_attestation": None}
     base |= {"acknowledge_wide_credential": None}
+    base |= {"external_senders": None, "sender_exclusion": None, "clear_sender_exclusions": False}
+    base |= {"automated_senders": None, "attachment_names": None}
     base |= {"unfurl_host": [], "unfurl_per_item": None, "unfurl_timeout_s": None}
     base |= {"unfurl_max_chars": None, "unfurl_key_pattern": [], "no_unfurl_key_patterns": None}
-    base |= {"no_unfurl": None}
+    base |= {"no_unfurl": None, "audience_admission": [], "no_audience_admission": None}
+    base |= {"accountable": None, "host_enforced": False, "preview_sha256": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -218,6 +234,8 @@ def test_a_failed_call_prints_one_line_and_exits_1(
         server_url="http://x",
         progress=False,
         unread=False,
+        unresolved=False,
+        presentable=False,
     )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
@@ -244,6 +262,8 @@ def test_list_prints_the_rule_the_server_answered(
         server_url="http://x",
         progress=False,
         unread=False,
+        unresolved=False,
+        presentable=False,
     )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
@@ -279,6 +299,7 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         changed_since=False,
         max_documents=None,
         paused=True,
+        mining=None,
         access=None,
         permission_lag_bound_s=None,
         identity_stream=None,
@@ -289,7 +310,14 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         attest_mailbox=[],
         withdraw_attestation=[],
         acknowledge_wide_credential=None,
+        external_senders=None,
+        sender_exclusion=None,
+        clear_sender_exclusions=False,
+        automated_senders=None,
+        attachment_names=None,
         preview_sha256="",
+        collection_wide_ack=None,
+        upstream_rights=None,
         dry_run=False,
     )
     assert cli._cmd_assign(args) == 0
@@ -318,13 +346,19 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
 
 def test_assign_sends_access_and_its_bound_only_when_given(calls: list[Any]) -> None:
     """Fails when a run without --access sends one, which would switch or reset a held
-    source a pause re-sends, or when the flags are not sent as given."""
+    source a pause re-sends, or when the flags are not sent as given. A switch to
+    `mirrored` is previewed first with the same body, which here changes no decision."""
     assign = ["assign", "--namespace", "docs", "--name", "notes", "--worker-subject", "sa:w"]
     assign += ["--reader", "pages", "--ref", "notes-1", "--generation", "3"]
     assign += ["--profile-digest", "ab" * 32, "--selection", "selected", "--item", "page-1"]
     assert run_source(assign) == 0
+    assert [op for op, _ in calls] == ["knowledge.source.worker_assign"]
     assert "access" not in calls[-1][1] and "permission_lag_bound_s" not in calls[-1][1]
+    calls.clear()
     assert run_source([*assign, "--access", "mirrored", "--permission-lag-bound-s", "7200"]) == 0
+    ops = [op for op, _ in calls]
+    assert ops == ["knowledge.source.worker_assign_preview", "knowledge.source.worker_assign"]
+    assert calls[0][1] == calls[1][1]
     assert calls[-1][1]["access"] == "mirrored"
     assert calls[-1][1]["permission_lag_bound_s"] == 7200
 
@@ -357,6 +391,83 @@ def test_assign_exits_1_when_the_server_did_not_apply_access(
     assert "access" in err and "run the assignment again" not in err
 
 
+def test_add_sends_per_item_access_only_when_asked(tmp_path: Path, calls: list[Any]) -> None:
+    """Fails when an add sends `access` it was not given, or namespace access, which an
+    older server would name in `ignored_args` of an add it stored as asked."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source(add) == 0 and "access" not in calls[-1][1]
+    assert run_source([*add, "--access", "namespace"]) == 0 and "access" not in calls[-1][1]
+    assert run_source([*add, "--access", "mirrored"]) == 0
+    assert calls[-1][1]["access"] == "mirrored"
+    assert run_source([*add, "--access", "observed"]) == 0
+    assert calls[-1][1]["access"] == "observed"
+
+
+@pytest.mark.parametrize(
+    ("kw", "sent"),
+    [
+        ({"kind": "slack", "private_channels": "members"}, False),
+        ({"kind": "linear", "kind_option": ['private_teams:={"access": "members"}']}, False),
+        ({"kind": "recording", "item_json": []}, False),
+        ({"kind": "slack", "private_channels": "namespace"}, True),
+    ],
+    ids=["chat-members", "tracker-members", "recording-participants", "chat-namespace"],
+)
+def test_add_sends_no_access_its_options_already_keep_for_members(
+    tmp_path: Path, kw: dict[str, Any], sent: bool
+) -> None:
+    """Fails when an add whose options keep its copies for members sends `access:
+    mirrored`, which an older server stores mirrored through those options and names in
+    `ignored_args`, so the CLI would tell the person to remove a source stored as asked;
+    or when options that keep them for every reader hold `access` back."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps({"provider": "zoom", "scope": "account", "audience": "participants"}),
+        encoding="utf-8",
+    )
+    flags = {"credential_file": str(key), "access": "mirrored"}
+    flags["item_json"] = ['{"type": "channel", "id": "C0123456789"}']
+    if kw["kind"] == "recording":
+        flags["config"] = str(config)
+    body = cli._add_body(_args(**(flags | kw)))
+    assert body is not None and ("access" in body) is sent
+
+
+def test_an_add_whose_access_was_not_applied_prints_the_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an older server's add, stored for every reader of the namespace, exits
+    0, or prints no line saying so and no removal that takes the source and its documents
+    away in the run's namespace and org, since no update changes who reads a source."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    answer_every_call(monkeypatch, 200, {"name": "decks", "ignored_args": ["access"]})
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key), "--access", "mirrored"]
+    assert run_source(add) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[:2] == [
+        "not applied by this server: access; the server stored the source without it",
+        cli._ACCESS_NOT_ADDED,
+    ]
+    removal = shlex.split(lines[2])
+    assert removal[:4] == ["loom", "knowledge", "source", "remove"]
+    assert removal[removal.index("--namespace") + 1] == "docs"
+    assert removal[removal.index("--org") + 1] == "acme"
+    assert removal[removal.index("--confirm") + 1] == "decks"
+    assert "--delete-documents" in removal and "--token" not in removal
+    assert len(lines) == 3
+    # A dry run stored nothing: it asks for the add again after the upgrade.
+    assert run_source([*add, "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "try again after the upgrade" in err and "remove" not in err
+
+
 def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
     tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -377,6 +488,141 @@ def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
         run_source([*update, "--mining", "--no-mining"])
     assert refused.value.code == 2 and len(calls) == sent
     assert "not allowed with" in capsys.readouterr().err
+
+
+def test_add_takes_mining_on_and_refuses_both_switches(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--mining` turns mining on for an origin the deployment does not mine by default;
+    with `--no-mining` beside it argparse refuses the run before any call."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source([*add, "--mining"]) == 0 and calls[-1][1]["mine_decisions"] is True
+    sent = len(calls)
+    with pytest.raises(SystemExit) as refused:
+        run_source([*add, "--mining", "--no-mining"])
+    assert refused.value.code == 2 and len(calls) == sent
+    assert "not allowed with argument --mining" in capsys.readouterr().err
+
+
+def test_add_sends_its_mining_option_flags_with_the_source(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    """An add's option flags reach the request as `mining`, only the options named and
+    beside the switch when one is given; an add without them sends neither."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source([*add, "--mining-budget", "5", "--mining-select", "channels=C024BE91L"]) == 0
+    sent = calls[-1][1]
+    assert sent["mining"] == {"daily_budget_usd": 5.0, "select": {"channels": ["C024BE91L"]}}
+    assert "mine_decisions" not in sent
+    assert run_source([*add, "--no-mining", "--quiet-period", "default"]) == 0
+    assert calls[-1][1]["mining"] == {"reset": ["quiet_period_s"]}
+    assert calls[-1][1]["mine_decisions"] is False
+    assert run_source(add) == 0
+    assert "mining" not in calls[-1][1] and "mine_decisions" not in calls[-1][1]
+
+
+def test_the_mining_option_flags_send_only_the_options_named(calls: list[Any]) -> None:
+    """A run that sent an option it did not name would change the stored selection with the
+    budget; `default`, `all` and `none` name their field in `reset` and send no value."""
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert run_source([*update, "--mining-budget", "50"]) == 0
+    assert calls[-1] == (
+        "knowledge.source.update",
+        {"name": "decks", "mining": {"daily_budget_usd": 50.0}},
+    )
+    assert (
+        run_source([*update, "--quiet-period", "3600", "--mining-exclude", "label=draft,wip"]) == 0
+    )
+    assert calls[-1][1]["mining"] == {
+        "quiet_period_s": 3600,
+        "exclude": [{"facet": "label", "values": ["draft", "wip"]}],
+    }
+    argv = [*update, "--mining-select", "channels=C024BE91L", "--mining-select", "projects=Alpha"]
+    assert run_source(argv) == 0
+    assert calls[-1][1]["mining"] == {"select": {"channels": ["C024BE91L"], "projects": ["Alpha"]}}
+    argv = [*update, "--mining-budget", "default", "--quiet-period", "default"]
+    argv += ["--mining-select", "all", "--mining-exclude", "none"]
+    assert run_source(argv) == 0
+    assert calls[-1][1]["mining"] == {
+        "reset": ["daily_budget_usd", "quiet_period_s", "select", "exclude"]
+    }
+    # The switch may go with them.
+    assert run_source([*update, "--mining", "--mining-budget", "0"]) == 0
+    assert calls[-1][1] == {
+        "name": "decks",
+        "mining": {"daily_budget_usd": 0.0},
+        "mine_decisions": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--mining-budget", "-1"],
+        ["--mining-budget", "100001"],
+        ["--quiet-period", "604801"],
+        ["--quiet-period", "1.5"],
+    ],
+)
+def test_a_mining_option_out_of_its_bound_is_refused_before_any_call(
+    argv: list[str], calls: list[Any]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        run_source(["update", "--namespace", "docs", "--name", "decks", *argv])
+    assert refused.value.code == 2 and calls == []
+
+
+def test_mining_options_beside_another_change_are_refused_before_any_call(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["update", "--namespace", "docs", "--name", "decks", "--mining-budget", "5"]
+    assert run_source([*argv, "--link", LINK]) == 2 and calls == []
+    assert "given alone" in capsys.readouterr().err
+
+
+def test_add_prints_the_default_it_took_with_the_update_that_changes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "linear"]
+    add += ["--link", "https://linear.app/acme/project/roadmap-0123456789ab"]
+    add += ["--credential-file", str(key)]
+    applied = {"field": "mine_decisions", "requested": None, "served": False}
+    applied |= {"setting": "knowledge_mine_decisions_default_origins", "reason": "default"}
+    answer = {"name": "decks", "kind": "linear", "applied": [applied], "mining_origin": "issue"}
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source(add) == 0
+    err = capsys.readouterr().err
+    assert "Decision mining: off (default for issue sources; loom knowledge source update" in err
+    assert "--name decks --mining turns it on)" in err
+    answer["applied"] = [{**applied, "served": True}]
+    answer["mining_origin"] = "meeting"
+    assert run_source(add) == 0
+    assert "--no-mining turns it off)" in capsys.readouterr().err
+    answer["applied"] = []
+    assert run_source([*add, "--mining"]) == 0
+    assert "Decision mining: on (set by you)" in capsys.readouterr().err
+    # A sent switch the default holds, as the add after a Slack notice sends it, is the
+    # default's, as the source card says.
+    answer |= {"applied": [{**applied, "requested": False}], "mining_origin": "chat"}
+    assert run_source([*add, "--no-mining"]) == 0
+    err = capsys.readouterr().err
+    assert "Decision mining: off (default for chat sources;" in err and "set by you" not in err
+    answer["applied"] = []
+    # An older server's answer names no default: no line.
+    assert run_source(add) == 0
+    assert "Decision mining" not in capsys.readouterr().err
+    # A dry run stores no switch: its answer's `applied` is the default it would take.
+    answer["applied"] = [applied]
+    assert run_source([*add, "--dry-run"]) == 0
+    assert "Decision mining" not in capsys.readouterr().err
 
 
 def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_channels(
@@ -408,6 +654,143 @@ def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_cha
     answer_every_call(monkeypatch, 200, answer | {"hint": ""})
     assert run_source(update) == 0
     assert capsys.readouterr().err == ""
+
+
+ROLLING_UPDATE = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks", "--mining"]
+# The warning and the question the source card's switch asks too.
+_ROLLING: dict[str, str] = json.loads(
+    (Path(__file__).resolve().parents[2] / "sdk/testdata/rolling_mining_question.json").read_text()
+)
+ROLLING_WARNING = _ROLLING["warning"]
+ROLLING_QUESTION = f"{_ROLLING['question']} [y/N] "
+
+
+def _inspected_as(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], answer: Any
+) -> list[tuple[str, str]]:
+    """`knowledge.source.inspect` answers `answer` (a status and body, or the body's
+    `mining`), every other op `{"name": "decks"}`; each call's op is returned with what the
+    command printed on stderr before it."""
+    seen: list[tuple[str, str]] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, Any]:
+        seen.append((op, capsys.readouterr().err))
+        if op != "knowledge.source.inspect":
+            return 200, {"name": "decks"}
+        return answer if isinstance(answer, tuple) else (200, {"name": "decks", "mining": answer})
+
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    return seen
+
+
+def _at_terminal(monkeypatch: pytest.MonkeyPatch, answer: str | None) -> list[str]:
+    """A terminal whose person answers `answer` to each question; None: no terminal. The
+    questions asked are returned."""
+    asked: list[str] = []
+
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        if answer is None:
+            raise EOFError
+        return answer
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: answer is not None)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: answer is not None)
+    monkeypatch.setattr("builtins.input", ask)
+    return asked
+
+
+def test_turning_a_rolling_source_on_warns_before_it_sends_and_asks_at_a_terminal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `update --mining` on a rolling source not mined yet sends before it
+    printed the warning, sends after an answer other than yes at a terminal, or asks off a
+    terminal, where the flag is the admin's choice."""
+    seen = _inspected_as(monkeypatch, capsys, {"mine_decisions": False, "rolling": True})
+    asked = _at_terminal(monkeypatch, "n")
+    assert run_source(ROLLING_UPDATE) == 1
+    assert [op for op, _ in seen] == ["knowledge.source.inspect"]
+    assert asked == [ROLLING_QUESTION]
+    assert capsys.readouterr().err.splitlines() == [ROLLING_WARNING, "nothing was changed"]
+    for answer, argv in [("y", ROLLING_UPDATE), (None, [*ROLLING_UPDATE, "--mining-budget", "5"])]:
+        seen.clear()
+        asked = _at_terminal(monkeypatch, answer)
+        assert run_source(argv) == 0
+        assert [op for op, _ in seen] == ["knowledge.source.inspect", "knowledge.source.update"]
+        assert seen[1][1].splitlines() == [ROLLING_WARNING]
+        assert asked == ([] if answer is None else [ROLLING_QUESTION])
+
+
+def test_turning_on_a_rolling_source_whose_stored_switch_mines_nothing_warns_first(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a rolling source whose switch is stored on with no `mining_enabled_at`,
+    so it mines nothing (an older add's default), is turned on with no warning: its view,
+    as the server builds it, reads off."""
+    held = source_domain.KnowledgeSource(
+        org="acme", namespace="docs", name="decks", kind="gdrive", source_id="id-decks"
+    )
+    views = mining_view.views(
+        "acme",
+        [(held, "")],
+        {},
+        None,
+        frozenset(),
+        {},
+        windows={"decks": rolling.rolling_of(held)},
+        op="knowledge.source.inspect",
+    )
+    view = asyncio.run(views)["decks"]
+    seen = _inspected_as(monkeypatch, capsys, view.model_dump(mode="json"))
+    _at_terminal(monkeypatch, None)
+    assert run_source(ROLLING_UPDATE) == 0
+    assert [op for op, _ in seen] == ["knowledge.source.inspect", "knowledge.source.update"]
+    assert seen[1][1].splitlines() == [ROLLING_WARNING]
+
+
+@pytest.mark.parametrize(
+    "mining",
+    [{"mine_decisions": True, "rolling": True}, {"mine_decisions": False}, None],
+    ids=["already-on", "not-rolling", "older-server"],
+)
+def test_turning_on_a_source_that_mines_or_is_not_rolling_prints_and_asks_nothing(
+    mining: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen = _inspected_as(monkeypatch, capsys, mining)
+    asked = _at_terminal(monkeypatch, "n")
+    assert run_source(ROLLING_UPDATE) == 0
+    assert seen == [("knowledge.source.inspect", ""), ("knowledge.source.update", "")]
+    assert asked == [] and capsys.readouterr().err == ""
+
+
+def test_turning_mining_on_sends_nothing_when_the_source_cannot_be_read_and_off_reads_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = (404, {"detail": {"code": "NOT_FOUND", "message": "no source 'decks'"}})
+    seen = _inspected_as(monkeypatch, capsys, missing)
+    assert run_source(ROLLING_UPDATE) == 1
+    assert [op for op, _ in seen] == ["knowledge.source.inspect"]
+    seen.clear()
+    assert run_source([*ROLLING_UPDATE[:-1], "--no-mining"]) == 0
+    assert [op for op, _ in seen] == ["knowledge.source.update"]
+
+
+def test_add_of_a_rolling_source_prints_that_its_default_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--item", "folder:1AbC", "--credential-file", str(key)]
+    applied = {"field": "mine_decisions", "requested": None, "served": False, "reason": "rolling"}
+    answer = {"name": "decks", "kind": "gdrive", "applied": [applied], "mining_origin": "document"}
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source(add) == 0
+    err = capsys.readouterr().err
+    assert "Decision mining: off (default for a rolling source; loom knowledge source" in err
+    assert "--name decks --mining turns it on)" in err
 
 
 def test_remove_without_confirm_sends_nothing(
@@ -663,6 +1046,8 @@ EXPIRING = (
             EXPIRING,
         ),
         ({"copies": "retiring"}, "Its stored copies will be removed."),
+        # A removed rolling source's: its terms keep none once it is removed.
+        ({"copies": "purging"}, "Its copies are being deleted for good."),
         ({"copies": "none"}, "Nothing is stored for this source."),
         # A word a later server sends is printed as sent; an empty one prints nothing.
         ({"copies": "archived"}, "archived"),
@@ -760,6 +1145,112 @@ def test_dry_run_calls_the_preview_operation(
     assert preview["items"] == [{"id": "page-1"}, {"id": "page-2"}] and "dry_run" not in preview
 
 
+_WHO_READS = {
+    "paths": [
+        {"access": "namespace", "needs_ack": True, "word": ""},
+        {"access": "mirrored", "needs_ack": False, "word": ""},
+    ],
+    "exposure": {"roots": [{"id": "f1", "title": "Team", "kind": "container"}], "counted": 0},
+    "reader_count": 12,
+    "ack_hash": "cd" * 32,
+}
+
+
+def test_an_assign_dry_run_prints_the_offers_and_the_hash(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the preview's Who reads offers or its ack_hash go unprinted, or the
+    hash and the declaration are not sent with the assignment."""
+    sent = answer_every_call(monkeypatch, 200, {**PREVIEWED, **_WHO_READS})
+    assert run_source([*ASSIGN, "--upstream-rights", "per_item", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "Who reads, as --access takes it: namespace (needs --collection-wide-ack), mirrored" in out
+    )
+    assert f"--collection-wide-ack {'cd' * 32}" in out and "12 reader(s)" in out
+    assert (
+        run_source([*ASSIGN, "--upstream-rights", "per_item", "--collection-wide-ack", "cd" * 32])
+        == 0
+    )
+    assert sent[-1]["collection_wide_ack"] == "cd" * 32
+    assert sent[-1]["upstream_rights"] == "per_item"
+
+
+def test_an_add_dry_run_prints_the_offers_and_takes_the_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    sent = answer_every_call(monkeypatch, 200, {"name": "decks", **_WHO_READS})
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key)]
+    assert run_source([*add, "--dry-run"]) == 0
+    err = capsys.readouterr().err
+    assert "namespace (needs --collection-wide-ack), mirrored" in err
+    assert f"--collection-wide-ack {'cd' * 32}" in err
+    assert run_source([*add, "--collection-wide-ack", "cd" * 32]) == 0
+    assert sent[-1]["collection_wide_ack"] == "cd" * 32 and "access" not in sent[-1]
+
+
+def test_an_add_naming_no_path_prints_the_server_s_text_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal of a page store add that names no permission path is cut,
+    as a refusal's line cuts a long message, or is worded otherwise than the server and
+    the dashboard word it (`sdk/testdata/refusals/permission_path_missing.json`)."""
+    root = Path(__file__).resolve().parents[2]
+    held = json.loads((root / "sdk/testdata/refusals/permission_path_missing.json").read_text())
+    key = tmp_path / "token"
+    key.write_text("ntn_example", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "wiki", "--kind", "notion"]
+    add += ["--item", "workspace", "--credential-file", str(key)]
+    for case in held["cases"].values():
+        detail = {"code": held["code"], "message": case["message"], "reason": held["reason"]}
+        answer_every_call(
+            monkeypatch, held["status"], {"detail": {**detail, "paths": case["paths"]}}
+        )
+        assert run_source(add) == 1
+        assert capsys.readouterr().err.splitlines() == [case["message"], cli._PATH_HINT]
+
+
+def test_an_update_dry_run_alone_asks_for_the_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = answer_every_call(monkeypatch, 200, {"name": "handbook", **_WHO_READS})
+    assert run_source([*UPDATE, "--dry-run"]) == 0
+    assert sent[-1] == {"op": "knowledge.source.update", "name": "handbook", "dry_run": True} | {
+        k: v for k, v in sent[-1].items() if k in ("org", "namespace")
+    }
+    assert f"--collection-wide-ack {'cd' * 32}" in capsys.readouterr().err
+    assert run_source([*UPDATE, "--collection-wide-ack", "cd" * 32]) == 0
+    assert sent[-1]["collection_wide_ack"] == "cd" * 32 and "dry_run" not in sent[-1]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        ["--description", "Team handbook"],
+        ["--tag", "policy"],
+        ["--profile-file", "profile.json"],
+        ["--apply"],
+        ["--json"],
+        ["--pause"],
+        ["--include", "docs"],
+    ],
+)
+def test_an_acknowledgement_beside_another_change_is_refused_before_any_call(
+    other: list[str], calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `update --collection-wide-ack` sends the acknowledgement alone and drops
+    a card, profile or settings flag given beside it, or a lone `--dry-run` beside a card
+    flag reaches the server."""
+    assert run_source([*UPDATE, "--collection-wide-ack", "cd" * 32, *other]) == 2
+    if other[0] not in ("--profile-file", "--apply", "--json"):
+        assert run_source([*UPDATE, "--dry-run", *other]) == 2
+    assert calls == []
+    assert "go with no other change: run it without --" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("status", "answer", "code", "line"),
     [
@@ -771,6 +1262,18 @@ def test_dry_run_calls_the_preview_operation(
             "This server cannot preview; nothing was written.",
         ),
         (404, {}, 2, "This server cannot preview; nothing was written."),
+        (
+            404,
+            {
+                "detail": {
+                    "code": "UNKNOWN_OP",
+                    "message": "no operation 'knowledge.source.worker_assign_preview'",
+                    "did_you_mean": [],
+                }
+            },
+            2,
+            "This server cannot preview; nothing was written.",
+        ),
         (
             404,
             {"detail": {"code": "NAMESPACE_NOT_FOUND", "message": "no namespace 'fleet-scout'"}},
@@ -786,7 +1289,7 @@ def test_dry_run_calls_the_preview_operation(
             "managed by host",
         ),
     ],
-    ids=["no-such-path", "no-such-method", "no-detail", "coded-404", "refusal"],
+    ids=["no-such-path", "no-such-method", "no-detail", "unknown-op", "coded-404", "refusal"],
 )
 def test_an_unknown_operation_is_reported_as_nothing_written(
     monkeypatch: pytest.MonkeyPatch,
@@ -804,9 +1307,13 @@ def test_an_unknown_operation_is_reported_as_nothing_written(
     printed = capsys.readouterr()
     assert printed.out == "" and printed.err.strip() == line
     assert [call["op"] for call in sent] == ["knowledge.source.worker_assign_preview"]
-    # The assignment itself keeps its one line for the same answer.
+    # The assignment prints its own refusal line for the same answer, then, from a server
+    # that does not serve the op, that it does not.
     assert run_source(ASSIGN) == 1
-    assert "cannot preview" not in capsys.readouterr().err
+    refusal, *rest = capsys.readouterr().err.splitlines()
+    assert refusal.startswith(f"knowledge.source.worker_assign → HTTP {status}")
+    unserved = cli.UNSERVED_LINE.format(op="knowledge.source.worker_assign")
+    assert rest == ([unserved] if code == 2 else [])
 
 
 @pytest.mark.parametrize(
@@ -966,9 +1473,51 @@ def test_list_unread_prints_what_each_source_s_last_full_listing_did_not_read(
         "design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1200, acl_stale=unknown",
         "orders       —                          —",
         "wiki         2026-12-02T09:30:00+00:00  none",
-        "shares       —                          "
-        "platform admins only: every item of the source is private",
+        "shares       —                          not shown: every item of the source is private",
     ]
+
+
+def test_list_presentable_prints_each_observed_source_with_your_state_and_the_notice(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the list asks without `presentable`, a source with no presenter row
+    reads as presenting, or the notice a present confirms is left out."""
+    rows = [
+        {"id": "s1", "name": "team-wiki", "kind": "notion", "namespace": "support"},
+        {"id": "s2", "name": "handbook", "kind": "notion", "namespace": "people"},
+    ]
+    rows[0] |= {"presenter_state": "presenting", "notice_version": 1}
+    rows[1] |= {"presenter_state": "", "notice_version": 1}
+    answer = {"presentable": rows, "presenter_notice": "Read this\nfirst."}
+    sent = answer_every_call(monkeypatch, 200, answer)
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--presentable"]) == 0
+    assert sent == [
+        {"op": "knowledge.source.list", "org": "acme", "namespace": "docs", "presentable": True}
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        "SOURCE     KIND    NAMESPACE  YOUR STATE",
+        "team-wiki  notion  support    presenting",
+        "handbook   notion  people     —",
+        "",
+        "Presenting means: Read this first.",
+    ]
+    answer_every_call(monkeypatch, 200, {"presentable": []})
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--presentable"]) == 0
+    assert capsys.readouterr().out.strip() == cli.NO_PRESENTABLE
+
+
+def test_list_presentable_exits_1_when_the_server_ignored_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a server that ignored `presentable` has its namespace's sources printed
+    as presentable, or the run exits 0."""
+    answer_every_call(
+        monkeypatch, 200, {"sources": [{"name": "decks"}], "ignored_args": ["presentable"]}
+    )
+    assert run_source(["list", "--namespace", "docs", "--org", "acme", "--presentable"]) == 1
+    captured = capsys.readouterr()
+    assert "decks" not in captured.out
+    assert "presentable" in captured.err
 
 
 SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]
@@ -1343,6 +1892,57 @@ def test_a_slack_add_without_the_attestation_sends_a_dry_run_and_prints_the_noti
         [SLACK_LINK],
         args.credential_file,
     )
+
+
+# The `applied` entry of an answer that took the mining default.
+def _mining_applied(served: bool) -> dict[str, Any]:
+    return {
+        "field": "mine_decisions",
+        "requested": None,
+        "served": served,
+        "setting": "knowledge_mine_decisions_default_origins",
+        "reason": "default",
+    }
+
+
+@pytest.mark.parametrize(("served", "flag"), [(False, "--no-mining"), (True, "--mining")])
+def test_the_slack_add_command_after_the_notice_sends_the_switch_the_notice_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    served: bool,
+    flag: str,
+) -> None:
+    """Fails when the add printed after a notice sends no switch: the notice names decision
+    mining by the default the dry run took, and a replica that defaults otherwise would
+    store a switch the posted notice never named."""
+    answer = {"notice": NOTICE, "backfill_days": 30, "applied": [_mining_applied(served)]}
+    answer["mining_origin"] = "chat"
+    _slack_server(monkeypatch, 200, answer)
+    assert cli._cmd_add(_slack_args(tmp_path)) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert [w for w in command if w in ("--mining", "--no-mining")] == [flag]
+    again = _command(command[1:])
+    assert (again.mining, again.members_notified) == (served, True)
+    # A switch the run gave is replayed as given, and nothing is added beside it.
+    assert cli._cmd_add(_slack_args(tmp_path, extra=["--mining"])) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert [w for w in command if w in ("--mining", "--no-mining")] == ["--mining"]
+
+
+def test_the_command_printed_again_replays_each_mining_option_as_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a budget is replayed rounded: the add the notice confirms would store
+    another budget than the one typed."""
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    extra = ["--mining-budget", "12345.67", "--quiet-period", "3600"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert command[command.index("--mining-budget") + 1] == "12345.67"
+    assert command[command.index("--quiet-period") + 1] == "3600"
+    again = _command(command[1:])
+    assert (again.mining_budget, again.quiet_period) == (12345.67, 3600)
 
 
 def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(
@@ -1936,14 +2536,20 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
     # Once the governance pass read its copies: the oldest's age and those removed.
     swept = {**sync, "max_derived_age_s": 25 * 86400 + 3600, "purged_unrederived": 3}
     assert _list_lines(monkeypatch, capsys, {**decks, "sync": swept}) == [
-        "decks: 28-day window: 12 copies re-derived; oldest copy 25 d; 3 removed unrederived"
+        "decks: 28-day window: 12 copies re-derived; oldest copy 25 days 1 h; 3 removed unrederived"
     ]
-    # Under a day the age is in hours.
-    for age, words in ((5 * 3600 + 60, "5 h"), (59 * 60, "<1 h")):
+    # The age in its two largest units, as every age `list` prints.
+    for age, words in ((5 * 3600 + 60, "5 h 1 min"), (59 * 60, "59 min")):
         young = {**sync, "max_derived_age_s": age}
         assert _list_lines(monkeypatch, capsys, {**decks, "sync": young}) == [
             f"decks: 28-day window: 12 copies re-derived; oldest copy {words}"
         ]
+    # One that mines, which an admin turned on: its decisions go with the window.
+    mined = {**short, "mine_decisions": True}
+    assert _list_lines(monkeypatch, capsys, mined) == [
+        "decks: 14-day window: 0 copies re-derived",
+        "decks: mining on: decisions purged with the 14-day window",
+    ]
     # Below the gate, and from an older server: no line.
     for quiet in ({**decks, "sync": {"rolling_since": ""}}, {**decks, "sync": {}}):
         assert _list_lines(monkeypatch, capsys, quiet) == [""]
@@ -3073,9 +3679,10 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         (
             "later_option=1",
             "later_option: not a kind option; known: archived, audience_attested, author_tags, "
-            "board_rules, include_comments, private_channels, private_repositories_attested, "
-            "private_teams, private_teams_attested, rolling_days, rolling_rederive, "
-            "unshare_bound_s",
+            "board_rules, include_comments, issue_event_fields, listing_cadence_s, "
+            "private_channels, private_repositories_attested, private_teams, "
+            "private_teams_attested, rolling_days, rolling_rederive, single_presenter_offer, "
+            "terms_attestation, unshare_bound_s",
         ),
         ("rolling_rederive=no", "rolling_rederive: expected true or false, got 'no'"),
         ("rolling_days=ten", "rolling_days: expected a whole number, got 'ten'"),
@@ -3161,6 +3768,21 @@ def test_update_sends_a_rolling_window(calls: list[Any]) -> None:
     both = [*update, "--kind-option", "rolling_rederive=true", "--rolling-days", "1"]
     assert run_source(both) == 0
     assert calls[-1][1]["kind_options"] == {"rolling_rederive": True, "rolling_days": 1}
+
+
+def test_update_sends_a_terms_attestation_and_its_withdrawal(calls: list[Any]) -> None:
+    """Fails when `--terms-attestation` is sent as other than the typed option, or does
+    not go beside `--rolling-days` in one update: a withdrawal from a window past the
+    limit lowers it in the same call."""
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    reference = "Written permission, file ACME-12"
+    assert run_source([*update, "--terms-attestation", reference]) == 0
+    assert calls[-1][1]["kind_options"] == {"terms_attestation": {"reference": reference}}
+    assert run_source([*update, "--terms-attestation", "", "--rolling-days", "30"]) == 0
+    assert calls[-1][1]["kind_options"] == {
+        "rolling_days": 30,
+        "terms_attestation": {"reference": ""},
+    }
 
 
 def test_a_rolling_window_past_the_bound_prints_the_servers_refusal(
@@ -3282,6 +3904,12 @@ def test_every_update_flag_that_changes_the_source_is_refused_beside_pause() -> 
     dests = {a.dest for a in update._actions}
     own = {"namespace", "org", "server_url", "token", "profile", "name", "paused", "help"}
     own |= {"profile_file", "dry_run", "apply", "json", "derivation"}
+    # Given alone, with a lone --dry-run: `_ack_update` refuses --pause beside them.
+    own |= {"collection_wide_ack", "upstream_rights"}
+    # Routed first: `_audience_update` refuses --pause beside them, and the flags that
+    # qualify a binding are refused without one.
+    own |= {"audience_admission", "no_audience_admission", "accountable", "host_enforced"}
+    own |= {"preview_sha256"}
     assert dests - own == {*cli._UPDATE_CHANGES, *cli._CARD_OPTIONS}
 
 
@@ -3785,6 +4413,22 @@ def test_the_github_attestation_is_sent_as_a_kind_option(tmp_path: Path, calls: 
     assert "kind_options" not in calls[0][1]
 
 
+def test_a_github_attestation_previews_and_sends_its_acknowledgement(calls: list[Any]) -> None:
+    """Fails when `update --private-repositories-attested` with `--dry-run` or
+    `--collection-wide-ack` is refused as a lone acknowledgement, or does not send them
+    beside the statement and the items, as the server takes the acknowledgement of
+    private repositories every reader of the collection then reads."""
+    attest = [*_UPDATE, "--item", "repository:acme/secret", "--private-repositories-attested"]
+    assert cli._cmd_update(_command([*attest, "--dry-run"])) == 0
+    assert cli._cmd_update(_command([*attest, "--collection-wide-ack", "a" * 64])) == 0
+    [(_, previewed), (_, confirmed)] = calls
+    for body in (previewed, confirmed):
+        assert body["add_items"] == [{"type": "repository", "id": "acme/secret"}]
+        assert body["kind_options"] == {"private_repositories_attested": True}
+    assert previewed["dry_run"] is True and "collection_wide_ack" not in previewed
+    assert confirmed["collection_wide_ack"] == "a" * 64 and "dry_run" not in confirmed
+
+
 def test_an_update_adds_and_removes_a_repository_by_its_name(calls: list[Any]) -> None:
     assert cli._cmd_update(_command([*_UPDATE, "--item", "repository:acme/web"])) == 0
     assert cli._cmd_update(_command([*_UPDATE, "--remove-item", "repository:acme/web"])) == 0
@@ -4008,7 +4652,7 @@ def test_a_profile_answer_prints_as_json_with_json(
 @pytest.mark.parametrize(
     ("flags", "line"),
     [
-        (["--dry-run"], "--dry-run goes with --profile-file"),
+        (["--dry-run", "--pause"], "a lone --dry-run go with no other change"),
         (["--apply"], "--apply goes with --profile-file"),
         (["--pause", "--json"], "--json goes with --profile-file"),
         (["--profile-file", "{p}", "--link", LINK], "run it without --link"),
@@ -4238,6 +4882,14 @@ def test_update_help_tells_derivation_resume_from_resume(
         (["--pause"], "--derivation is given alone: run it without --pause"),
         (["--link", LINK], "--derivation is given alone: run it without --link"),
         (["--description", "x"], "--derivation is given alone: run it without --description"),
+        (
+            ["--collection-wide-ack", "cd" * 32],
+            "--derivation is given alone: run it without --collection-wide-ack",
+        ),
+        (
+            ["--upstream-rights", "per_item"],
+            "--derivation is given alone: run it without --upstream-rights",
+        ),
     ],
 )
 def test_derivation_beside_another_change_sends_nothing(
@@ -4343,6 +4995,50 @@ NO_ROUTE = (
     "each {item} is counted no_extractor. An operator enables one (the chart's "
     "transcriber.enabled, or audio and video routes in document_extractors_json)."
 )
+# On `none` before every process transcribes a source's media, when no kind is named: no
+# route is read then, so the warning says nothing is transcribed for now, never that every
+# item will be once every process is upgraded.
+ROLLOUT = (
+    "Not every Loom process on this deployment transcribes a source's audio and video yet, so "
+    "nothing is transcribed for now; a later dry run or check names any kind no transcriber "
+    "takes."
+)
+# A remote route with no price leaves the files it takes untranscribed, never all of them.
+UNPRICED = (
+    "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files "
+    "routed to it are not transcribed: each of their jobs ends stt_unpriced. A platform "
+    "admin sets the price."
+)
+NO_QUOTA = (
+    "This namespace's daily quota is 0, so it transcribes nothing until "
+    "knowledge_stt_daily_audio_seconds is raised."
+)
+# A kind no file of which is transcribed, by why.
+KIND_NO_ROUTE = (
+    "{kinds} files are not transcribed: no transcriber on this deployment takes them, so each "
+    "is counted no_extractor. An operator adds a route for them (document_extractors_json)."
+)
+KIND_UNPRICED = (
+    "{kinds} files are not transcribed: the remote transcriber that takes them has no price "
+    "(knowledge_stt_price_per_minute_usd), so each of their jobs ends stt_unpriced. A platform "
+    "admin sets the price."
+)
+
+
+def _named(*pairs: tuple[str, str]) -> list[dict[str, str]]:
+    """`untranscribed` as the answer carries it: each kind with why."""
+    return [{"kind": kind, "reason": reason} for kind, reason in pairs]
+
+
+# What a connected source's answer holds: a route, nothing counted.
+UNSERVED = _projection(
+    audio_hours_per_window=None,
+    window_days=None,
+    files_counted=0,
+    backfill_hours=0.0,
+    backfill_days_at_quota=0,
+    untranscribed=[],
+)
 
 
 @pytest.mark.parametrize(
@@ -4371,17 +5067,66 @@ NO_ROUTE = (
             ],
         ),
         (_projection(route="none"), [NO_ROUTE.format(item="audio or video file")]),
+        # Every kind is named no_route on `none`: the one warning says so.
+        (
+            UNSERVED | {"route": "none", "untranscribed": _named(("audio", "no_route"))},
+            [NO_ROUTE.format(item="audio or video file")],
+        ),
         (
             _projection(route="none", backfill_days=30),
             [NO_ROUTE.format(item="meeting without a transcript")],
         ),
+        # Not every process transcribes a source's media yet: no kind is named, and the
+        # warning names no missing transcriber.
+        (UNSERVED | {"route": "none"}, [ROLLOUT]),
         (
-            _projection(route="unpriced"),
-            [
-                "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
-                "nothing is transcribed: each job ends stt_unpriced. A platform admin sets "
-                "the price."
-            ],
+            _projection(route="none", files_counted=0, backfill_days=30, untranscribed=[]),
+            [ROLLOUT],
+        ),
+        # Nothing counted, as a connected source's answer has it: the warning alone.
+        (_projection(route="unpriced", files_counted=0, untranscribed=[]), [UNPRICED]),
+        # Some of a kind's media types go to an unpriced remote route and the rest to a local
+        # one, which alone count: no kind is named.
+        (_projection(route="unpriced", untranscribed=[]), [UNPRICED, *DRIVE_LINES]),
+        # A previous build's answer has no `untranscribed` and counts the files it never
+        # transcribes: the warning stands in place of its hours and of the quota they pass.
+        (_projection(route="unpriced", fits=False), [UNPRICED]),
+        # The answer names the kind: one warning says which, the general one is not added.
+        (
+            _projection(route="unpriced", untranscribed=_named(("video", "unpriced"))),
+            [KIND_UNPRICED.format(kinds="Video"), *DRIVE_LINES],
+        ),
+        # No route takes video, though the route is local.
+        (
+            _projection(untranscribed=_named(("video", "no_route"))),
+            [KIND_NO_ROUTE.format(kinds="Video"), *DRIVE_LINES],
+        ),
+        # A connected source's answer: the warnings alone, one for each reason.
+        (
+            UNSERVED
+            | {
+                "route": "unpriced",
+                "untranscribed": _named(("video", "no_route"), ("audio", "unpriced")),
+            },
+            [KIND_NO_ROUTE.format(kinds="Video"), KIND_UNPRICED.format(kinds="Audio")],
+        ),
+        (
+            UNSERVED
+            | {
+                "route": "unpriced",
+                "untranscribed": _named(("video", "unpriced"), ("audio", "unpriced")),
+            },
+            [KIND_UNPRICED.format(kinds="Audio and video")],
+        ),
+        # A daily quota of 0 with nothing counted, as a connected source's answer has it.
+        (
+            UNSERVED | {"daily_quota_hours": 0.0, "fits": False, "backfill_days_at_quota": None},
+            [NO_QUOTA],
+        ),
+        (
+            UNSERVED
+            | {"route": "unpriced", "daily_quota_hours": 0.0, "backfill_days_at_quota": None},
+            [UNPRICED, NO_QUOTA],
         ),
         (
             _projection(route="unread", estimated=True),
@@ -4446,6 +5191,65 @@ NO_ROUTE = (
                 MEETING_TRANSCRIPTS,
             ],
         ),
+        # Some of the hours go to a local route, which costs nothing: each cost says it
+        # prices only the hours the remote route takes.
+        (
+            RECORDING_PROJECTION | {"partly_local": True},
+            [
+                "About 1,234.5 h of audio to transcribe every 30 days, about $444.42 for the "
+                "hours the remote transcriber takes; this namespace transcribes up to 24.0 h a "
+                "day.",
+                "First backfill: about 3,703.5 h of audio over the last 90 days, about 155 days "
+                "at the daily quota, about $1,333.26 for the hours the remote transcriber takes.",
+                RECORDING_LINES[2],
+            ],
+        ),
+        (
+            _projection(
+                audio_hours_per_window=None,
+                window_days=None,
+                backfill_hours=30.0,
+                backfill_days_at_quota=None,
+                backfill_cost_usd=10.8,
+                route="remote",
+                partly_local=True,
+                daily_quota_hours=0.0,
+            ),
+            [
+                "Each audio or video file is transcribed once, as it is new or changed; this "
+                "namespace transcribes up to 0.0 h a day.",
+                "First sync: about 30.0 h of audio, about $10.80 for the hours the remote "
+                "transcriber takes, and this namespace transcribes nothing until "
+                "knowledge_stt_daily_audio_seconds is raised.",
+            ],
+        ),
+        # A recording source at a daily quota of 0, as a Drive source is told.
+        (
+            RECORDING_PROJECTION | {"daily_quota_hours": 0.0, "backfill_days_at_quota": None},
+            [
+                "About 1,234.5 h of audio to transcribe every 30 days, about $444.42; this "
+                "namespace transcribes up to 0.0 h a day.",
+                "First backfill: about 3,703.5 h of audio over the last 90 days, about "
+                "$1,333.26, and this namespace transcribes nothing until "
+                "knowledge_stt_daily_audio_seconds is raised.",
+                RECORDING_LINES[2],
+            ],
+        ),
+        # With no meeting counted, the warning alone stands in place of the hours.
+        (
+            RECORDING_PROJECTION
+            | {
+                "audio_hours_per_window": 0.0,
+                "files_counted": 0,
+                "backfill_hours": 0.0,
+                "daily_quota_hours": 0.0,
+                "fits": True,
+                "backfill_days_at_quota": None,
+                "cost_usd_per_window": 0.0,
+                "backfill_cost_usd": 0.0,
+            },
+            [NO_QUOTA],
+        ),
         (None, []),
     ],
     ids=[
@@ -4454,14 +5258,29 @@ NO_ROUTE = (
         "cut",
         "no-quota",
         "none",
+        "none-named",
         "none-recording",
+        "none-rollout",
+        "none-rollout-recording",
         "unpriced",
+        "unpriced-mixed",
+        "unpriced-previous-build",
+        "unpriced-named",
+        "no-route-named",
+        "uncounted-two-reasons",
+        "uncounted-both-unpriced",
+        "no-quota-uncounted",
+        "no-quota-unpriced-uncounted",
         "unread",
         "once",
         "meeting-transcripts",
         "meeting-transcripts-cut",
         "cut-estimated",
         "meeting-transcripts-estimated",
+        "partly-local",
+        "partly-local-once-no-quota",
+        "no-quota-recording",
+        "no-quota-recording-uncounted",
         "absent",
     ],
 )
@@ -4511,3 +5330,57 @@ def test_a_recording_dry_run_prints_the_notice_then_its_projection(
     command = lines[-len(RECORDING_LINES) - 1]
     assert lines[-len(RECORDING_LINES) - 2] == "Then add the source:"
     assert shlex.split(command)[-1] == "--participants-notified"
+
+
+def test_the_sender_options_reach_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a sender option is not sent as given, an exclusion is sent twice, a
+    clear is not an empty list, or a run without a sender option sends one."""
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}})
+    senders = ["--external-senders", "omit_bodies", "--sender-exclusion", "@example.org"]
+    senders += ["--sender-exclusion", "bot@example.net", "--sender-exclusion", "@example.org"]
+    senders += ["--attachment-names", "off"]
+    assert run_source([*UPDATE, *senders]) == 0
+    assert run_source([*UPDATE, "--clear-sender-exclusions"]) == 0
+    assert run_source([*UPDATE, "--automated-senders", "include"]) == 0
+    assert _updates(sent) == [
+        {
+            "external_senders": "omit_bodies",
+            "sender_exclusions": ["@example.org", "bot@example.net"],
+            "attachment_names": "off",
+        },
+        {"sender_exclusions": []},
+        {"automated_senders": "include"},
+    ]
+    with pytest.raises(SystemExit):
+        run_source([*UPDATE, "--clear-sender-exclusions", "--sender-exclusion", "@example.org"])
+    assert run_source([*UPDATE, "--attachment-names", "off", "--pause"]) == 2
+
+
+def test_assign_sends_the_sender_options_and_its_preview_prints_the_terms_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `assign` leaves a sender option out, or its preview words the terms
+    itself rather than printing the line the server answered."""
+    line = (
+        "At most 7 days (your limit); the provider's terms are known after the worker's first pass"
+    )
+    sent = answer_every_call(
+        monkeypatch,
+        200,
+        {
+            "name": "help",
+            "created": True,
+            "changed": True,
+            "access_rule": {"reader_policy": "source_permission_checked", "stores_copy": True},
+            "mail_terms_line": line,
+            "external_senders_effective": "omit_bodies",
+        },
+    )
+    mail = ["--shape", "email_thread", "--mailbox", "help@example.com"]
+    mail += ["--external-senders", "exclude", "--attachment-names", "off", "--dry-run"]
+    assert run_source([*ASSIGN_MAIL, "--org", "acme", *mail]) == 0
+    assert sent[-1]["op"] == "knowledge.source.worker_assign_preview"
+    assert (sent[-1]["external_senders"], sent[-1]["attachment_names"]) == ("exclude", "off")
+    out = capsys.readouterr().out.splitlines()
+    assert line in out
+    assert "external senders in force: omit_bodies" in out

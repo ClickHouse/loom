@@ -105,14 +105,20 @@ _DROP = (
 )
 _CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), *_DROP, ("OTHER", "INSERT")))
 _CHUNK_VECTORS_NS = ("chunk_vectors.drop", (*_DROP, (L, "loom.chunk_vector_state")))
-# The same for the memory index table and its state.
+# The same for the memory index table and its state, where a user erasure also deletes the
+# namespace-wide `build` row, whose cursor and recall sample may be keys of erased rows.
 _MEMORY_DROP = (
     ("DROP PARTITION", "loom.memory_vectors_staging"),
     ("DROP PARTITION", "loom.memory_vectors"),
 )
 _MEMORY_VECTORS_USER = (
     "memory_vectors.drop",
-    (("OTHER", "INSERT"), *_MEMORY_DROP, ("OTHER", "INSERT")),
+    (
+        ("OTHER", "INSERT"),
+        *_MEMORY_DROP,
+        (L, "loom.memory_vector_state"),
+        ("OTHER", "INSERT"),
+    ),
 )
 _MEMORY_VECTORS_NS = ("memory_vectors.drop", (*_MEMORY_DROP, (L, "loom.memory_vector_state")))
 
@@ -160,7 +166,8 @@ _MEMORY_CHUNK_VECTORS_USER = (
 )
 _MEMORY_CHUNK_VECTORS_NS = ("memory_chunk_vectors.drop", _MEMORY_CHUNK_DROP)
 # The memory coded copies and memory centroids, by lightweight delete: a user erasure
-# writes a reset request before the deletes and after them.
+# writes a reset request before the deletes and after them, and before the second deletes
+# its targets' derived shadow build rows, whose recall reference holds the shadows' keys.
 _MEMORY_COPIES = (
     (L, "loom.memory_ivf"),
     (L, "loom.memory_chunk_ivf"),
@@ -168,7 +175,12 @@ _MEMORY_COPIES = (
 )
 _MEMORY_COPIES_USER = (
     "memory_copies.delete",
-    (("OTHER", "INSERT"), *_MEMORY_COPIES, ("OTHER", "INSERT")),
+    (
+        ("OTHER", "INSERT"),
+        *_MEMORY_COPIES,
+        (L, "loom.memory_vector_state"),
+        ("OTHER", "INSERT"),
+    ),
 )
 _MEMORY_COPIES_NS = ("memory_copies.delete", _MEMORY_COPIES)
 # The spelling counts: once a refresh pass that may have read the erased rows has ended,
@@ -378,6 +390,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_user_corrections"),
         ),
     ),
+    ("capture_inbox.delete", ((D, "loom.capture_inbox"),)),
     (
         "link_suggestions.delete",
         (
@@ -444,6 +457,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _CHUNK_TERMS,
     _chunk_ivf_ns(),
     ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
+    ("vector_access_sets.delete", ((L, "loom.vector_access_sets"),)),
     _CHUNK_VECTORS_NS,
     _MEMORY_COPIES_NS,
     _MEMORY_CHUNK_VECTORS_NS,
@@ -468,13 +482,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
     *_ITEM_LINKS_NS,
-    # The namespaces' label sets, removal entries and mirrors' label items, then the named
-    # ones' label settings.
+    # The namespaces' label sets, removal entries, publication requests, record of sets
+    # whose items left and mirrors' label items, then the named ones' label settings.
     (
         "label_state.delete",
         (
             (D, "loom.label_removals"),
             (D, "loom.label_sets"),
+            (D, "loom.publication_requests"),
+            (D, "loom.label_items_gone"),
             (D, "loom.label_item_sets"),
             (D, "loom.namespace_label_settings"),
         ),
@@ -511,6 +527,8 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("run_reads.delete", ((L, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     ("decision_strata.delete", ((L, "loom.decision_strata"),)),
+    ("decision_mining.delete", ((D, "loom.decision_mining"),)),
+    ("decision_rederivations.delete", ((D, "loom.decision_rederivations"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
@@ -619,6 +637,9 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),
     ("knowledge_source_passes.delete", ((D, "loom.knowledge_source_passes"),)),
     ("knowledge_group_members.delete", ((L, "loom.knowledge_group_members"),)),
+    ("knowledge_source_presenters.delete", ((D, "loom.knowledge_source_presenters"),)),
+    ("knowledge_presenter_listing.delete", ((L, "loom.knowledge_presenter_listing"),)),
+    ("knowledge_presenter_sets.delete", ((L, "loom.knowledge_presenter_sets"),)),
     ("knowledge_mirrors.forget", ()),
     (
         "copy_rules.delete",
@@ -626,6 +647,10 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
 ]
 
+
+# The cached answers and the precedents that list a row a user step deletes under the
+# row's own key: deleted before the step's rows and again after them.
+_ANSWERS = ((D, "loom.llm_response_cache"), (D, "loom.memory_ask_precedents"))
 
 # The memory rows the later steps read the user's keys from are stamped first and
 # deleted, with the summaries built from them, in `memory.retire`.
@@ -649,8 +674,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory_embeddings.tombstone", ((L, "loom.memory_embeddings"),) * 3),
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((D, "loom.working_memory"),)),
-    # the copies' search rows again, then the copies
-    ("shared.tombstone", ((L, "loom.memory_embeddings"), (D, "loom.shared"))),
+    # the copies' search rows again, then the copies, between the two deletes of the
+    # answers that list a copy
+    ("shared.tombstone", (*_ANSWERS, (L, "loom.memory_embeddings"), (D, "loom.shared"), *_ANSWERS)),
     ("shared_versions.delete", ((D, "loom.shared_versions"),)),
     _MEMORY_VECTORS_USER,
     (
@@ -673,6 +699,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_user_corrections"),
         ),
     ),
+    ("capture_inbox.delete", ((D, "loom.capture_inbox"),)),
     (
         "link_suggestions.delete",
         (
@@ -685,7 +712,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "change_requests.delete",
         ((D, "loom.memory_change_requests"), (U, "loom.memory_change_requests")),
     ),
-    ("memory_chunks.tombstone", ((L, "loom.memory_chunks"), (L, "loom.memory_chunks"))),
+    (
+        "memory_chunks.tombstone",
+        (*_ANSWERS, (L, "loom.memory_chunks"), (L, "loom.memory_chunks"), *_ANSWERS),
+    ),
     _MEMORY_CHUNK_VECTORS_USER,
     _MEMORY_COPIES_USER,
     (
@@ -722,17 +752,21 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "summaries.tombstone",
         (
+            *_ANSWERS,
             (L, "loom.session_summaries"),
             (L, "loom.entity_summaries"),
+            *_ANSWERS,
         ),
     ),
     (
         "records.tombstone",
         (
+            *_ANSWERS,
             (D, "loom.memory_record_fields"),
             (D, "loom.memory_record_conflicts"),
             (D, "loom.memory_records"),
             (D, "loom.memory_record_versions"),
+            *_ANSWERS,
         ),
     ),
     ("session_outcomes.delete", ((D, "loom.session_outcomes_by_user"),)),
@@ -742,8 +776,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         (
             # the user's late rows stamped, the summaries' and the user's search rows
             # deleted, the answers that quoted either, the shared copies with their search
-            # rows and what a summary written since fed, the spelling counts rebuilt after
-            # the last search row's delete, then the rows
+            # rows and what a summary written since fed (the copies and the chunks each
+            # between the two deletes of the answers that list one), the spelling counts
+            # rebuilt after the last search row's delete, then the rows
             (U, "loom.memory"),
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
@@ -753,11 +788,15 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.llm_response_cache"),
             (D, "loom.memory_ask_precedents"),
             (L, "loom.code_answers"),
+            *_ANSWERS,
             (L, "loom.memory_embeddings"),
             (D, "loom.shared"),
+            *_ANSWERS,
             (D, "loom.shared_versions"),
+            *_ANSWERS,
             (L, "loom.memory_chunks"),
             (L, "loom.memory_chunks"),
+            *_ANSWERS,
             (L, "loom.entity_vectors"),
             (L, "loom.entity_vectors"),
             (D, "loom.entity_triples"),
@@ -811,6 +850,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     # The user's name blanked on the evidence pack exports they made: no live row names
     # them here, so no older version is deleted.
     ("compliance_exports.scrub", (("OTHER", "INSERT"),)),
+    # The newest-call rows of the subjects that name the user, before the alias steps.
+    ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
+    # The user as a binding's accountable person: the stub holds no source with a binding.
+    ("knowledge_sources.forget_accountable", ()),
     # The user's addresses held out of the org identity source's turns, then the org's
     # memberships that name them rewritten without them and the older versions deleted.
     ("org_identity_members.rewrite", ((L, "loom.knowledge_group_members"),)),
@@ -827,6 +870,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     _CONSENTS,
+    ("knowledge_source_presenters.delete", ((D, "loom.knowledge_source_presenters"),)),
+    ("knowledge_presenter_listing.delete", ((L, "loom.knowledge_presenter_listing"),)),
+    ("knowledge_presenter_sets.delete", ((L, "loom.knowledge_presenter_sets"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     # The checks and locks naming the user on any memory, then the versions they wrote of
@@ -882,7 +928,6 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("namespaces.forget_optout_adder", ()),
-    ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
     # The conversation index's reset request, while the turns still name its namespaces.
     ("class_vectors.mark_conversations", (("OTHER", "INSERT"),)),
     (
@@ -926,6 +971,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("run_reads.delete", ((L, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     ("decision_strata.delete", ((L, "loom.decision_strata"),)),
+    ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
         "code_search_trace.delete",
         (
@@ -998,8 +1044,16 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     _class_vectors_user("conversations"),
-    # The label sets that hold the user's person entry.
-    ("label_state.delete", ((D, "loom.label_sets"),)),
+    # The label sets that hold the user's person entry, then the publication requests
+    # naming the user as a holder or as their person.
+    (
+        "label_state.delete",
+        (
+            (D, "loom.label_sets"),
+            (D, "loom.publication_requests"),
+            (D, "loom.publication_requests"),
+        ),
+    ),
 ]
 
 
@@ -1166,10 +1220,9 @@ async def test_unconfigured_backends_are_noted_as_stubs(run: Any) -> None:
 
 def test_a_code_link_erasure_waits_longer_than_a_linking_pass_runs() -> None:
     from server.erasure.app import saga_steps
-    from server.workers.registry import _WORKERS, _spec_for
+    from server.workers.registry import worker_spec
 
-    (row,) = [w for w in _WORKERS if w.name == "memory_code_links"]
-    assert _spec_for(row).deadline_seconds() < saga_steps._LINK_PASS_WAIT_S
+    assert worker_spec("memory_code_links").deadline_seconds() < saga_steps._LINK_PASS_WAIT_S
 
 
 @pytest.mark.parametrize("scope", ["user_id", "namespace"])

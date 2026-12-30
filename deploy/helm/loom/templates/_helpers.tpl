@@ -87,6 +87,66 @@ without the block has none. */}}
 {{- if dig "enabled" false (.Values.transcriber | default dict) }}true{{ end }}
 {{- end }}
 
+{{/* The content embedder's pods are named and labelled apart, as the extractor's are, so no
+policy or Service that selects Loom's pods takes them in. Takes (dict "root" $ "suffix"
+<content-embedder, or content-embedder-previous for the previous model's server>). */}}
+{{- define "loom.contentEmbedderName" -}}
+{{- include "loom.suffixed" (dict "root" .root "suffix" .suffix) }}
+{{- end }}
+
+{{- define "loom.contentEmbedderSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "loom.name" .root | trunc (int (sub 62 (len .suffix))) | trimSuffix "-" }}-{{ .suffix }}
+app.kubernetes.io/instance: {{ .root.Release.Name }}
+{{- end }}
+
+{{/* "true" with contentEmbedder.enabled. A release upgraded with --reuse-values from a chart
+without the block has none. */}}
+{{- define "loom.contentEmbedderEnabled" -}}
+{{- if dig "enabled" false (.Values.contentEmbedder | default dict) }}true{{ end }}
+{{- end }}
+
+{{/* "true" with contentEmbedder.previous.model: the server of the model content namespaces
+served before, which embeds their queries until each has switched. */}}
+{{- define "loom.contentEmbedderPrevious" -}}
+{{- if dig "previous" "model" "" (.Values.contentEmbedder | default dict) }}true{{ end }}
+{{- end }}
+
+{{/* "true" when the chart runs either server, and so owns the content settings and key. */}}
+{{- define "loom.contentEmbedderRuns" -}}
+{{- if or (include "loom.contentEmbedderEnabled" .) (include "loom.contentEmbedderPrevious" .) }}true{{ end }}
+{{- end }}
+
+{{/* The content model's name, which the server answers to and the Loom pods embed with:
+<model>@<revision> for a hub id, where the revision is a commit id, so the name pins the
+weights and a new revision is a new name; or the directory, whose path changes with its
+files. Takes (dict "root" $ "server" <the values of contentEmbedder or its previous> "at"
+<their path>). */}}
+{{- define "loom.contentEmbedderModel" -}}
+{{- $e := .root.Values.contentEmbedder -}}
+{{- $s := .server -}}
+{{- $model := required (printf "%s.model is required: the embedding model's hub id, or a directory under /models" .at) $s.model | toString -}}
+{{- if hasPrefix "/" $model -}}
+{{- if not (hasPrefix "/models/" $model) }}{{ fail (printf "%s.model must be a hub id or a directory under /models (contentEmbedder.models.volume)" .at) }}{{ end -}}
+{{- if not (dig "volume" dict ($e.models | default dict)) }}{{ fail (printf "%s.model names a directory but contentEmbedder.models.volume mounts none at /models" .at) }}{{ end -}}
+{{- $model -}}
+{{- else -}}
+{{- $revision := required (printf "%s.revision is required with a hub id: the commit its weights are read at" .at) $s.revision | toString -}}
+{{- if not (regexMatch "^[0-9a-f]{40}$" $revision) }}{{ fail (printf "%s.revision must be a 40-character commit id: a branch or tag can move, and serve other weights under the same name" .at) }}{{ end -}}
+{{- printf "%s@%s" $model $revision -}}
+{{- end -}}
+{{- end }}
+
+{{/* The model's context, which the Loom pods fit their inputs within by their own count:
+required, since the server cuts a longer input to its head, and at most maxBatchTokens,
+which caps the server's own limit. At least 64, as the setting is. */}}
+{{- define "loom.contentEmbedderMaxInputTokens" -}}
+{{- $e := .Values.contentEmbedder -}}
+{{- $tokens := int ($e.maxInputTokens | default 0) -}}
+{{- if lt $tokens 64 }}{{ fail "contentEmbedder.maxInputTokens is required: the model's context in tokens, at least 64" }}{{ end -}}
+{{- if gt $tokens (int $e.maxBatchTokens) }}{{ fail "contentEmbedder.maxInputTokens must be at most maxBatchTokens: the server cuts a longer input to maxBatchTokens" }}{{ end -}}
+{{- $tokens -}}
+{{- end }}
+
 {{/* "true" when the operator sets the setting `name` (an env name) for the Loom pods:
 through env, extraEnv, secrets.extra or the settings file. Takes (dict "root" $ "name"
 <env name>). */}}
@@ -171,18 +231,15 @@ A JSON array: `include "loom.guardedNames" . | fromJsonArray`. */}}
 ["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_SEALING_SECRET", "LOOM_SEALING_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
 {{- end -}}
 
-{{- /* The release whose post-upgrade reseal moves stored credentials under the sealing
-root, which this chart's release alone opens them under; install.sh's SEALING_RELEASE
-names the same one. */}}
+{{- /* The first release line with a separate sealing root. Keep in sync with
+SEALING_RELEASE in install.sh. */}}
 {{- define "loom.sealingRelease" -}}1.5.0{{- end -}}
 
-{{- /* What the sealing-check hook prints when a stored value does not open under the
-sealing root (its check exits 1). The hook cannot tell the release it upgrades from, so the
-step through loom.sealingRelease is named for a release older than it. No single quote: the
-hook's shell quotes it in them. */}}
+{{- /* The pre-upgrade hook cannot tell which release is running. Its shell
+wraps this message in single quotes. */}}
 {{- define "loom.sealingRefusal" -}}
 {{- $release := include "loom.sealingRelease" . -}}
-This release opens stored credentials only under the sealing root, and the values above do not open under it. Enter again each value named above, or: from a release older than Loom {{ $release }}, upgrade to Loom {{ $release }} first with secrets.sealingSecret set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let its post-upgrade reseal finish (`loom secrets reseal` in one of its pods runs it again); from Loom {{ $release }} or later, set the root that sealed them as secrets.sealingSecretPrevious (or LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret), which this release opens and its post-upgrade reseal moves them from, or run `loom secrets reseal` in a pod of the running release, which moves those it opens. Then upgrade again. Nothing was changed.
+The values above do not open under the configured sealing roots. For Loom 1.4 on ClickHouse alone, stop every server and worker and follow the offline import procedure in docs/operations/upgrades.md (`loom secrets reseal --from-1-4` in the destination image) before upgrading the chart. For Loom {{ $release }} or later, set secrets.sealingSecretPrevious (LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret) to the root that sealed the values, or enter the values again. Then retry the upgrade. Nothing was changed.
 {{- end -}}
 
 {{- /* What the sealing-check hook prints when its check could not run (any other exit): no
@@ -451,6 +508,35 @@ LOOM_DOCUMENT_EXTRACTORS_JSON: {{ dict "audio" $url "video" $url | toJson | quot
 LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT: {{ .Values.transcriber.replicaCount | int | toString | quote }}
 {{- end }}
 {{- end }}
+{{- if include "loom.contentEmbedderRuns" . }}
+{{- /* The chart owns these while either of its servers runs: set anywhere else, the Loom
+pods would send content to another endpoint, name another model than it serves, or send
+another key. */}}
+{{- $contentNames := list "LOOM_CONTENT_EMBEDDING_PROVIDER" "LOOM_CONTENT_EMBEDDING_BASE_URL" "LOOM_CONTENT_EMBEDDING_MODEL" "LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS" "LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL" "LOOM_CONTENT_EMBEDDING_PREVIOUS_BASE_URL" "LOOM_CONTENT_EMBEDDING_API_KEY" }}
+{{- $through := dict "LOOM_CONTENT_EMBEDDING_API_KEY" "secrets.contentEmbedderKey (or secrets.existingSecret)" }}
+{{- range $contentNames }}
+{{- $via := get $through . | default "contentEmbedder.*" }}
+{{- if hasKey $.Values.env . }}{{ fail (printf "set %s through %s, not env" . $via) }}{{ end }}
+{{- if hasKey $.Values.secrets.extra . }}{{ fail (printf "set %s through %s, not secrets.extra" . $via) }}{{ end }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has .name $contentNames }}{{ fail (printf "set %s through %s, not extraEnv" .name (get $through .name | default "contentEmbedder.*")) }}{{ end }}
+{{- end }}
+{{- range $k, $_ := $settingsFile }}
+{{- if has (printf "LOOM_%s" (upper $k)) $contentNames }}{{ fail (printf "set %s through contentEmbedder.*, not settingsFile or settingsFileWithPostgres" $k) }}{{ end }}
+{{- end }}
+# The release's content embedder (content-embedder.yaml); its key is in the release Secret.
+{{- if include "loom.contentEmbedderEnabled" . }}
+LOOM_CONTENT_EMBEDDING_PROVIDER: compatible
+LOOM_CONTENT_EMBEDDING_BASE_URL: {{ printf "http://%s:8080/v1" (include "loom.contentEmbedderName" (dict "root" . "suffix" "content-embedder")) | quote }}
+LOOM_CONTENT_EMBEDDING_MODEL: {{ include "loom.contentEmbedderModel" (dict "root" . "server" .Values.contentEmbedder "at" "contentEmbedder") | quote }}
+LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS: {{ include "loom.contentEmbedderMaxInputTokens" . | quote }}
+{{- end }}
+{{- if include "loom.contentEmbedderPrevious" . }}
+LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL: {{ include "loom.contentEmbedderModel" (dict "root" . "server" .Values.contentEmbedder.previous "at" "contentEmbedder.previous") | quote }}
+LOOM_CONTENT_EMBEDDING_PREVIOUS_BASE_URL: {{ printf "http://%s:8080/v1" (include "loom.contentEmbedderName" (dict "root" . "suffix" "content-embedder-previous")) | quote }}
+{{- end }}
+{{- end }}
 {{- $ownAssistant := hasKey .Values.env "LOOM_ASSISTANT_ENABLED" }}
 {{- range .Values.extraEnv }}{{ if eq .name "LOOM_ASSISTANT_ENABLED" }}{{ $ownAssistant = true }}{{ end }}{{ end }}
 {{- if not $ownAssistant }}
@@ -491,8 +577,8 @@ LOOM_LLM_MODEL: {{ . | quote }}
 {{- end }}
 {{- end }}
 
-{{/* The postgres block, checked: "" host for the ClickHouse authority. A release
-upgraded with --reuse-values from a chart without the block has none. */}}
+{{/* The postgres block, checked: a "" host renders no authority. A release upgraded with
+--reuse-values from a chart without the block has none. */}}
 {{- define "loom.postgres" -}}
 {{- $pg := .Values.postgres | default dict -}}
 {{- if $pg.host -}}
@@ -508,6 +594,28 @@ upgraded with --reuse-values from a chart without the block has none. */}}
 {{- if not (and (regexMatch "^[1-9][0-9]{0,4}$" (toString $pg.port)) (le (int $pg.port) 65535)) }}{{ fail "postgres.port must be a port number, 1 to 65535" }}{{ end -}}
 {{- end -}}
 {{- toYaml $pg -}}
+{{- end }}
+
+{{/* "true" when the Loom pods run the Postgres authority: postgres.host is set, or
+LOOM_STORAGE_AUTHORITY is "postgres" as the pods take it from what the chart renders. Read
+in the pods' order, the last one winning: the settings file, the release Secret's
+secrets.extra (an envFrom source, rendered only without existingSecret), env, then extraEnv,
+appended after the chart's own entries. An extraEnv valueFrom reads as "": the chart cannot
+see that value. Nor can it read existingSecret or envFrom, so a value there is not counted,
+and one that overrides secrets.extra or the settings file is not seen. */}}
+{{- define "loom.postgresAuthority" -}}
+{{- if dig "host" "" (.Values.postgres | default dict) -}}
+true
+{{- else -}}
+{{- $name := "LOOM_STORAGE_AUTHORITY" -}}
+{{- $file := dict -}}
+{{- $_ := include "loom.settingsFileMap" (list . $file) -}}
+{{- $value := get $file "storage_authority" | default "" -}}
+{{- if and (hasKey .Values.secrets.extra $name) (not (include "loom.existingSecret" .)) }}{{ $value = get .Values.secrets.extra $name }}{{ end -}}
+{{- if hasKey .Values.env $name }}{{ $value = get .Values.env $name }}{{ end -}}
+{{- range .Values.extraEnv }}{{ if eq .name $name }}{{ $value = .value | default "" }}{{ end }}{{ end -}}
+{{- if eq (toString $value) "postgres" }}true{{ end -}}
+{{- end -}}
 {{- end }}
 
 {{/* The Postgres connection sizes loom.config renders beside postgres.host, as a JSON
@@ -917,13 +1025,15 @@ key against; a root change itself rolls through the publish token. */}}
 {{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "extractor" (ternary $s.extractorToken "" (or .Values.extractor.enabled (eq (include "loom.transcriberEnabled" .) "true"))) -}}
 {{- /* Keyed only when set: a key manager's root, or the existing Secret, holds none. */}}
 {{- with $s.sealingSecret }}{{ $_ := set $keys "sealing" . }}{{ end -}}
+{{- if include "loom.contentEmbedderRuns" . }}{{ $_ := set $keys "contentEmbedder" ($s.contentEmbedderKey | default "") }}{{ end -}}
 {{- with $s.sealingSecretPrevious }}{{ $_ := set $keys "sealingPrevious" . }}{{ end -}}
 {{- printf "%s\n%s" $s.jwtSecret ($keys | toJson) | sha256sum -}}
 {{- end }}
 
 {{/* The pod's name labels its ledger rows. Every pod of the deployment shares
 the `deploy:k8s:` family, so a new workers leader finds the previous leader's
-passes and runs an overdue worker instead of restarting its interval. */}}
+passes and takes each worker's due time from its last pass instead of starting
+that wait again. */}}
 {{- define "loom.podEnv" -}}
 - name: POD_NAME
   valueFrom:

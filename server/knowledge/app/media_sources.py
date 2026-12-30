@@ -46,6 +46,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
     ChecksRequiredError,
+    ClaimLostError,
     DerivationPendingError,
     HoldsUnreadableError,
     ModelCallDeferred,
@@ -55,7 +56,14 @@ from server.core.errors import (
 )
 from server.core.leases import LeaseBusy, LeaseLost
 from server.core.naming import is_mirror_name
-from server.knowledge.app import ingest_jobs, mirrors, source_controls, source_draw, source_tiers
+from server.knowledge.app import (
+    ingest_jobs,
+    mirror_readiness,
+    mirrors,
+    source_controls,
+    source_draw,
+    source_tiers,
+)
 from server.knowledge.app import media as app_media
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
@@ -123,6 +131,7 @@ _NO_ORIGINAL = "0" * 64  # a source media job stores no original
 # acts, so the job ends and the next listing that names the item records the hold
 # (`queue_item`).
 _NOT_YET: tuple[type[Exception], ...] = (
+    mirror_readiness.NotServing,
     ControlsUnreadable,
     RulesUnreadable,
     ExclusionsUnreadable,
@@ -139,7 +148,9 @@ class SourceMediaGone(Exception):
 class SourceBusy(Exception):
     """The source cannot take the copy now: its environment tier holds it or it is paused,
     its turn lease is held, its gate is blocked, a governance read failed, its org has no
-    room or its credential's checkout did not answer. The job waits; nothing is written."""
+    room, its credential's checkout did not answer or this replica serves no mirrored
+    source until mirror readiness is green (`mirror_readiness.NotServing`). The job
+    waits; nothing is written."""
 
 
 class Deferred(Exception):
@@ -304,17 +315,18 @@ def _download_url(found: Mapping[str, Any] | None, file_id: str) -> str:
 async def _drive_token(src: KnowledgeSource) -> Credential:
     """The source's Drive credential, as a folder turn builds it (`drive_token`), whose
     checkout outlasts the longest call: CredentialRefused when it no longer opens or its
-    mode is unavailable; SourceBusy when the checkout did not answer in time, which may
-    pass, so a written transcript is kept and the job waits."""
+    mode is unavailable; SourceBusy when the checkout did not answer in time or this
+    replica waits for mirror readiness (`mirror_readiness.NotServing`): either passes, so
+    a written transcript is kept and the job waits."""
     longest = media.call_deadline_s(
         settings.knowledge_stt_max_media_seconds, settings.knowledge_stt_timeout_factor
     )
     try:
         token = await gdrive_items.drive_token(src, deadline=time.monotonic() + longest)
+    except (TimeoutError, mirror_readiness.NotServing) as e:
+        raise SourceBusy() from e
     except ValidationError as e:
         raise CredentialRefused("the source connection is unavailable", status=401) from e
-    except TimeoutError as e:
-        raise SourceBusy() from e
     if token is None:
         raise CredentialRefused("the stored credential no longer opens", status=401)
     return token
@@ -328,6 +340,11 @@ class DriveMedia:
     async def open(
         self, src: KnowledgeSource, ref: MediaSourceRef, *, job: Mapping[str, Any]
     ) -> AsyncIterator[SourceStream]:
+        """The file's stream at the listed revision. A connected checkout reads the source's
+        standing, and so mirror readiness, again before each request: readiness that
+        turned not green since `_drive_token` is the wait it is there (SourceBusy). The
+        check once the body ends raises it inside the extraction's `SourceReadFailed`,
+        on which the transcribe stage waits too (`ingest_run._source_stopped`)."""
         with _scope(src):
             try:
                 token = await _drive_token(src)
@@ -336,6 +353,8 @@ class DriveMedia:
                 raise deferred_of(e) from e
             except gdrive.NotFound:
                 raise SourceMediaGone() from None
+            except mirror_readiness.NotServing as e:
+                raise SourceBusy() from e
             if meta.get("trashed") or str(meta.get("modifiedTime") or "") != ref.revision:
                 raise SourceMediaGone()
             async with contextlib.AsyncExitStack() as stack:
@@ -347,6 +366,8 @@ class DriveMedia:
                     raise deferred_of(e) from e
                 except gdrive.NotFound:
                     raise SourceMediaGone() from None
+                except mirror_readiness.NotServing as e:
+                    raise SourceBusy() from e
                 yield body
 
     async def write(
@@ -470,40 +491,51 @@ class TableMedia:
         *,
         job: Mapping[str, Any],
     ) -> Outcome:
-        """The copy written under the source's turn lease, kept renewed while the write
-        runs, as the source's work (`source_sync.as_source`: its org's model calls, the
-        sync's actor, its query tag), charged where the job lives (`charged_to`), as a
-        turn's adapter writes (`_write_turn`). SourceBusy while the worker's turn holds the
-        lease, when the lease is lost, and when the source cannot take the copy yet
-        (`_NOT_YET`, the suppression or the opt-out list unread, the label's entries not
-        stored, the model gateway asking for a wait): the job waits with its transcript."""
-        from server.knowledge.app import (
-            attribution_optout,
-            source_sync,  # it imports this module
-            suppression,
-        )
-
-        not_yet: tuple[type[Exception], ...] = (
-            *_NOT_YET,
-            LeaseBusy,
-            LeaseLost,
-            ModelCallDeferred,
-            DerivationPendingError,
-            suppression.SuppressionUnreadable,
-            attribution_optout.OptOutUnreadable,
-        )
-        name = turn_lease_name(src.org, src.namespace, src.name)
+        """The copy written under the source's turn lease (`under_turn_lease`), charged
+        where the job lives (`charged_to`), as a turn's adapter writes (`_write_turn`):
+        SourceBusy leaves the job waiting with its transcript."""
         holder = f"media:{job['ingestion_id']}"
-        try:
-            with source_sync.as_source(src, MEDIA_WRITE_WORKER):
-                lease = await leases.take(name, ttl_s=MEDIA_WRITE_LEASE_S, holder=holder)
-                if lease is None:
-                    raise SourceBusy()
-                async with lease.renewed(), charged_to(job):
-                    guard = functools.partial(_lease_guard, src, name, holder)
-                    return await _write_original(src, ref, transcript, by, coverage, job, guard)
-        except not_yet as e:
-            raise SourceBusy() from e
+        async with under_turn_lease(src, holder), charged_to(job):
+            name = turn_lease_name(src.org, src.namespace, src.name)
+            guard = functools.partial(_lease_guard, src, name, holder)
+            return await _write_original(src, ref, transcript, by, coverage, job, guard)
+
+
+@contextlib.asynccontextmanager
+async def under_turn_lease(src: KnowledgeSource, holder: str) -> AsyncIterator[None]:
+    """A job's writes as `src`'s copies, run under its turn lease taken as `holder` and
+    kept renewed, as the source's work (`source_sync.as_source`: its org's model calls,
+    the sync's actor, its query tag), so they never race a worker's turn. SourceBusy while
+    a worker's turn holds the lease, once the job lost it, and while the source cannot take
+    a copy yet (`_NOT_YET`, the suppression or the opt-out list unread, the label's
+    entries not stored, the model gateway asking for a wait): the job waits, and what it
+    wrote before stays written."""
+    from server.knowledge.app import (
+        attribution_optout,
+        source_sync,  # it imports this module
+        suppression,
+    )
+
+    not_yet: tuple[type[Exception], ...] = (
+        *_NOT_YET,
+        LeaseBusy,
+        LeaseLost,
+        ClaimLostError,
+        ModelCallDeferred,
+        DerivationPendingError,
+        suppression.SuppressionUnreadable,
+        attribution_optout.OptOutUnreadable,
+    )
+    name = turn_lease_name(src.org, src.namespace, src.name)
+    try:
+        with source_sync.as_source(src, MEDIA_WRITE_WORKER):
+            lease = await leases.take(name, ttl_s=MEDIA_WRITE_LEASE_S, holder=holder)
+            if lease is None:
+                raise SourceBusy()
+            async with lease.renewed():
+                yield
+    except not_yet as e:
+        raise SourceBusy() from e
 
 
 @contextlib.asynccontextmanager
@@ -732,7 +764,9 @@ async def _write_item(
     """`discussion_writes.write_item` inside `_write_turn`, under the gate it opened:
     `refused` when the write stored nothing (the address is another writer's, the
     exclusion list names it, a rule keeps the item out) or the store refuses the copy
-    whatever the run (a ValidationError: its secret policy, the source's chunk bound)."""
+    whatever the run (a ValidationError: its secret policy, the source's chunk bound).
+    Mirror readiness that turned not green before the commit, which the source's commit
+    guard reads again, is no refusal: `_write_turn` makes the job wait on it."""
     from server.knowledge.app import discussion_writes
 
     try:
@@ -743,6 +777,8 @@ async def _write_item(
             ingested_format="transcript",
             permissions=access_list.UNREAD if access is None else access,
         )
+    except mirror_readiness.NotServing:
+        raise
     except ValidationError:
         return "refused"
     return "written" if written else "refused"
@@ -1156,5 +1192,6 @@ __all__ = [
     "submit",
     "transcribed_metadata",
     "transcribes",
+    "under_turn_lease",
     "write_job",
 ]

@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from server.auth import authz, namespace_labels
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.code.api.models_repo_groups import CodeRepoGroupSetOutput, RepoGroup
 from server.code.app import repo_scope
 from server.core import ratelimit, request_work
 from server.core.errors import AuthInsufficientError, register_exception_handler
@@ -88,6 +89,7 @@ _CODE_CALLS: dict[str, tuple[dict[str, Any], str]] = {
 
 
 _KEY = "key-canary"
+_ADDRESS, _OTHER_ADDRESS = "doc://made-up/one", "doc://made-up/two"
 _COPY = OPERATIONS_BY_NAME["memory.copy_to"]
 
 
@@ -370,6 +372,25 @@ def test_a_row_in_a_namespace_the_gate_checked_keeps_the_names_the_call_sent(
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_row_copies_a_count_only_where_its_op_declares_it_and_the_field_takes_it(
+    env: _Env, transport: str
+) -> None:
+    """Fails when the row of a served call, over either transport, loses the count its
+    op declares, or holds an entry under the name of a count its op does not declare or
+    under `source_id`; or when the row of a call refused for a count its field does not
+    take holds an entry under that count's name."""
+    assert not {"top_k", "source_id"} & set(env.gated.input_model.model_fields)
+    sent = {**_keyed("n"), "top_k": _ADDRESS, "source_id": _OTHER_ADDRESS}
+    row = _serve(env, env.gated, sent, transport)
+    assert row.args["limit"] == "7"
+    assert not {"top_k", "source_id"} & set(row.args)
+    unread = {**_keyed("n"), "limit": _ADDRESS}
+    refused = _refused(env, env.gated, unread, transport, "VALIDATION_FAILED")
+    assert "limit" not in refused.args
+    assert refused.args["memory_key"] == _KEY
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
 def test_a_copy_is_filed_in_the_namespace_it_writes_to_once_its_check_admits_the_caller(
     env: _Env, transport: str
 ) -> None:
@@ -453,6 +474,54 @@ def test_a_code_op_that_names_no_namespace_is_filed_under_none_without_text(
     assert _tenant(row) == ("o", "-")
     assert text not in row.args
     assert _text_entries(row) == []
+
+
+def test_a_row_no_check_placed_keeps_no_list_of_its_answer() -> None:
+    """Fails when the row of a call no check placed in a namespace keeps a list its answer
+    holds under a kept key. `removed` is a count or a flag in most answers and the members
+    removed in a repository group edit's, so the key alone does not say which. A row a
+    check placed keeps the list, and both keep a count."""
+    answer = {"removed": ["member-canary", "member-other"], "written": 2, "noop": False}
+    kept = {"out_noop": "false", "out_written": "2"}
+    assert event_args.project_result(answer, op_name="test.op", names=False) == kept
+    placed = event_args.project_result(answer, op_name="test.op")
+    assert placed == {**kept, "out_removed": "member-canary,member-other"}
+    counted = event_args.project_result({"removed": 2}, op_name="test.op", names=False)
+    assert counted == {"out_removed": "2"}
+
+
+def test_a_group_edit_filed_under_no_namespace_names_no_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row of a served `code.repo_group.set`, which no check places in a
+    namespace, holds a member of the group: the call names them in `members`, and its
+    answer in the group it wrote and in `added` and `removed`. The audit row of the edit
+    names a member only to a caller `code.repos` lists it to, and the ledger row is read
+    by the same people."""
+    group = RepoGroup(repo_group="g", members=["kept-canary"], readable=True, maintainer=True)
+
+    async def _edited(_inp: Any) -> CodeRepoGroupSetOutput:
+        return CodeRepoGroupSetOutput(
+            group=group, created=False, added=["added-canary"], removed=["removed-canary"]
+        )
+
+    _authz_without_a_store(monkeypatch)
+    _a_code_namespace(monkeypatch)
+    monkeypatch.setattr(event_args, "directory", lambda: _Directory())
+    monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_kw: None)
+    edits = dataclasses.replace(
+        OPERATIONS_BY_NAME["code.repo_group.set"], handler=_edited, audit=False
+    )
+    rows: list[Any] = []
+    wired = wire(monkeypatch, [edits], rows)
+    register_exception_handler(wired.app)
+    body = {"repo_group": "g", "members": ["kept-canary", "added-canary"]}
+    answer = wired.post(edits, body)
+    assert answer.status_code == 200 and answer.json()["removed"] == ["removed-canary"]
+    (row,) = rows
+    assert _tenant(row) == ("o", "-")
+    assert [f"{key}={value}" for key, value in row.args.items() if "canary" in value] == []
+    assert "out_removed" not in row.args
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -586,6 +655,7 @@ def test_every_identifier_key_is_kept_or_left_out_of_a_row_no_check_placed() -> 
         "read_user_id",
         "run_id_created",
         "trace_run_id",
+        "removal_id",
         # Paths, prefixes, patterns and sources.
         "path",
         "prefix",

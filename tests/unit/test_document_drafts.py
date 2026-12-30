@@ -469,6 +469,110 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
     }
 
 
+EDITED = "# A\n\nEdited.\n"
+ROUTES_HELD = ("upsert", "bulk_add", "rebuild")
+
+
+async def _held_draft(monkeypatch: pytest.MonkeyPatch, route: str, held: str, content: str) -> Any:
+    """The draft row an agent's write of `content` stores under Agent drafts over the
+    live document of class `held`, whose text is `# A`: a `knowledge.upsert` with another
+    title, a `knowledge.bulk_add` entry with another title, or a write of the live fields
+    with `derived_from`, held under the claim with its links (`rebuild`)."""
+    from unittest.mock import AsyncMock
+
+    from server.knowledge.api.models_knowledge import (
+        KnowledgeAddInput,
+        KnowledgeBulkAddInput,
+        KnowledgeUpsertInput,
+    )
+    from server.knowledge.app import document_rules, link_targets, writes
+    from server.knowledge.app import drafts as app
+    from server.knowledge.app.link_targets import LinkPlan
+    from server.knowledge.store import document_drafts as store
+    from tests.unit.document_store_fake import DocumentWrites
+
+    world = DocumentWrites(monkeypatch)
+    world.documents = {"a.md": _head("a.md").model_copy(update={"source_class": held})}
+    monkeypatch.setattr(link_targets, "declaring_replaces", AsyncMock(return_value=set()))
+    monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
+    read = AsyncMock(side_effect=lambda _o, namespaces: dict.fromkeys(namespaces, DRAFTS_ON))
+    monkeypatch.setattr(document_rules, "rules_for_many", read)
+    monkeypatch.setattr(document_rules, "_protections", AsyncMock(return_value={}))
+    insert = AsyncMock()
+    monkeypatch.setattr(store, "of_documents", AsyncMock(return_value=[]))
+    monkeypatch.setattr(store, "full_rows", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        store, "open_counts", AsyncMock(return_value={"ns": drafts.OpenCounts(0, 0, AT)})
+    )
+    monkeypatch.setattr(store, "insert", insert)
+    monkeypatch.setattr(app, "_dry_run", AsyncMock(return_value=app._DryRun()))
+    monkeypatch.setattr(app, "_token_creator", AsyncMock(return_value=""))
+    monkeypatch.setattr(writes.anchoring_app, "marks_open", AsyncMock(return_value=[]))
+    monkeypatch.setattr(writes.document_effects, "after_publish_many", AsyncMock(return_value=[]))
+    if route == "upsert":
+        body = KnowledgeUpsertInput(
+            org="o", namespace="ns", source_uri="a.md", content=content, title="B"
+        )
+        out = await writes.handle_knowledge_upsert(body)
+        assert out.outcome == "draft"
+    elif route == "bulk_add":
+        entry = {"source_uri": "a.md", "content": content, "title": "B"}
+        answer = await writes.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput(org="o", namespace="ns", entries=[entry])
+        )
+        assert [o.outcome for o in answer.outcomes] == ["draft"]
+    else:
+        built = [{"source_uri": "src.md", "revision": 2}]
+        sent = KnowledgeAddInput(
+            org="o", namespace="ns", source_uri="a.md", content=content, title="A",
+            derived_from=built,
+        )  # fmt: skip
+        stamp = writes.authorship(sent)
+        rebuilt = await writes._rebuild(
+            sent,
+            LinkPlan(derived_from=()),
+            route="knowledge.add",
+            review_route="knowledge.add",
+            stamp=stamp,
+            kind=None,
+        )
+        assert isinstance(rebuilt, app.DraftStored) and rebuilt.outcome == "draft"
+    assert world.document_inserts == 0
+    ((written,), _) = insert.await_args
+    (row,) = written
+    return row
+
+
+# The class a draft stores over a live document whose text, `# A`, the write keeps.
+_KEPT_TEXT = [
+    ("imported", "imported"),
+    ("external", "external"),
+    # A document that stores no class is read as copied text and stays as stored.
+    ("", ""),
+    ("derived", "derived"),
+]
+HELD_WRITES = [
+    *((route, held, "# A\n", stored) for route in ROUTES_HELD for held, stored in _KEPT_TEXT),
+    # Other text is the writer's own; a rebuild holds only the live text.
+    ("upsert", "imported", EDITED, "asserted"),
+    ("bulk_add", "imported", EDITED, "asserted"),
+]
+
+
+@pytest.mark.parametrize(("route", "held", "content", "stored"), HELD_WRITES)
+async def test_a_held_write_stores_the_class_its_publish_would_store(
+    monkeypatch: pytest.MonkeyPatch, route: str, held: str, content: str, stored: str
+) -> None:
+    """Fails when an agent's write held as a draft stores the class the write declares on
+    the draft row where its publish would store another: a draft that keeps the text a
+    live document holds as copied would name a class of Loom's own, and a read would
+    serve its title, note and text by that class. A draft of other text stores its
+    writer's class."""
+    row = await _held_draft(monkeypatch, route, held, content)
+    assert (row.source_uri, row.content, row.state) == ("a.md", content, "open")
+    assert row.source_class == stored
+
+
 async def test_an_unchanged_write_judged_a_draft_that_sends_only_an_empty_replaces_stores_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -585,7 +689,7 @@ async def test_a_batch_reads_its_drafts_once_and_writes_them_in_one_insert(
     batch = app.DraftBatch("o", "ns", uris, stamp=stamp, at=AT)
 
     def edit(expected: str | None = None) -> app.Proposal:
-        return app.Proposal("A", "", "# A\n\nEdited.\n", (), "{}", "", expected)
+        return app.Proposal("A", "", "# A\n\nEdited.\n", (), "{}", "", expected, "asserted")
 
     new = await batch.store("a.md", _head("a.md"), edit())
     with pytest.raises(DraftLimitError):
@@ -976,7 +1080,8 @@ async def test_a_retry_of_a_write_that_took_its_drafts_links_is_the_same_draft(
     assert [s.model_dump() for s in built.derived_from or []] == json.loads(sources)
     batch = app.DraftBatch("o", "ns", ["a.md"], stamp=STAMP, at=AT)
     head = _head("a.md").model_copy(update={"revision": 3})
-    stored = await batch.store("a.md", head, writes.proposal_of(built, kind=None))
+    proposal = writes.proposal_of(built, kind=None, source_class="asserted")
+    stored = await batch.store("a.md", head, proposal)
     assert isinstance(stored, app.DraftStored)
     assert stored.outcome == "draft" and stored.draft == second
 

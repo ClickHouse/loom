@@ -25,6 +25,7 @@ from typing import Any, Final, Literal
 from server.core.datetimes import naive_utc_now, to_naive_utc, to_naive_utc_second
 from server.core.errors import LoomServerError
 from server.core.hashing import served_row_value
+from server.core.principals import HUMAN_PREFIX
 from server.memory.domain import fact_scope, trust
 from server.memory.domain.conflicts import ConflictResult, refused_advice
 from server.memory.domain.labels import row_label
@@ -69,6 +70,7 @@ Cause = Literal[
     "retention",
     "restore",
     "source_purge",
+    "capture",
 ]
 
 # The (org, namespace) pairs of a batch whose rule is on and judges it, each a target and
@@ -460,7 +462,7 @@ def protected_sql(alias: str = "") -> str:
         f"({a}tombstoned_at IS NULL AND ({a}expires_at IS NULL OR {a}expires_at > now())"
         f" AND ({pin_held_sql(a)}"
         f" OR ({a}verified_via != '{AGENT}'"
-        f" AND startsWith({a}verified_by, '{trust.HUMAN_PREFIX}')"
+        f" AND startsWith({a}verified_by, '{HUMAN_PREFIX}')"
         f" AND {a}verified_sha256 NOT IN ('', '0')"
         f" AND {a}verified_sha256 = {a}content_sha256)))"
     )
@@ -514,6 +516,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.dedup_collapse",
             "memory.dedup_resolve",
             "memory.delete",
+            "memory.delete_unreadable",
             "memory.delete_version",
             "memory.demote",
             "memory.instructions_sync",
@@ -648,5 +651,11 @@ ROUTES: tuple[Route, ...] = (
         "deletes what was read from a source whose terms or whose owner removed it",
         modules=("server.memory.app.decision_cascade",),
         cause="source_purge",
+    ),
+    Route(
+        EXEMPT,
+        "lands, after its answer, a capture that a call the rule did not judge accepted",
+        modules=("server.memory.app.capture_landing",),
+        cause="capture",
     ),
 )

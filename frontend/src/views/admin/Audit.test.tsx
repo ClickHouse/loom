@@ -165,6 +165,12 @@ describe("Audit rows", () => {
     );
   });
 
+  // Fails when a disclosure's row names no target or miscounts its items.
+  it("says how many items a disclosure published, and to which target", () => {
+    expect(summarize("memory.disclosed", { target: "eng", item_count: 1 })).toBe("Disclosed 1 item to eng");
+    expect(summarize("memory.disclosed", { target: "eng", item_count: 3 })).toBe("Disclosed 3 items to eng");
+  });
+
   it("tells a revoke's dry run from the revoke", () => {
     const grant = { subject: "everyone", namespace: "col-handbook" };
     expect(summarize("grants.revoke", { ...grant, dry_run: true })).toBe(
@@ -608,7 +614,6 @@ describe("Audit evidence pack tab", () => {
 
   it.each([
     ["an org admin", { authenticated: true, subject: "ana", org: "dev", roles: ["org_admin"] }],
-    ["a platform admin", { authenticated: true, subject: "ana", org: "dev", roles: ["platform_admin"] }],
     ["auth off", { authenticated: false }],
   ])("is shown to %s", (_, whoami) => {
     useStore.setState({ whoami: whoami as api.WhoAmI });
@@ -619,6 +624,7 @@ describe("Audit evidence pack tab", () => {
   it.each([
     ["a namespace admin", ["admin"]],
     ["a viewer", ["viewer"]],
+    ["a platform admin, an operations role", ["platform_admin"]],
   ])("is hidden from %s", (_, roles) => {
     useStore.setState({ whoami: { authenticated: true, subject: "ana", org: "dev", roles } });
     render(<Audit />);

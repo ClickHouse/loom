@@ -397,9 +397,9 @@ async def test_the_mcp_screen_reads_a_grants_only_bots_namespace_for_a_grant_op_
     assert seen == ([tool] if screened else [])
 
 
-@pytest.mark.parametrize("name", ["code.search", "knowledge.vector_search_set"])
+@pytest.mark.parametrize("op_name", ["code.search", "knowledge.vector_search_set"])
 async def test_a_grants_only_bots_branch_name_is_resolved_for_no_op_the_gate_refuses(
-    name: str, monkeypatch: pytest.MonkeyPatch
+    op_name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a `<repository>@<branch>` namespace is resolved for a grants-only bot's
     call of an op the gate refuses whatever it names, a code op or a vector search op: an
@@ -415,7 +415,7 @@ async def test_a_grants_only_bots_branch_name_is_resolved_for_no_op_the_gate_ref
         return "code-main"
 
     monkeypatch.setattr(nr, "resolve_branch", resolve)
-    op = OPERATIONS_BY_NAME[name]
+    op = OPERATIONS_BY_NAME[op_name]
     args = {"org": "acme", "namespace": "acme/app@main"}
     assert await gates.with_branch_name(op, args, _bot(BotFlags(grants_only=True))) is args
     assert asked == []
@@ -481,11 +481,11 @@ async def test_the_fleet_state_follows_the_gate_migration(
 ) -> None:
     asked: list[int] = []
 
-    async def fleet_state(_ch: Any, migration: int) -> bool:
+    async def fleet_state_cached(migration: int) -> bool:
         asked.append(migration)
         return fleet
 
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     assert await bot_flags.state() == said
     assert asked == [bot_flags.BOT_FLAGS_MIGRATION]
 
@@ -517,14 +517,14 @@ async def test_an_enforced_fleet_is_read_once_per_period(monkeypatch: pytest.Mon
     from server.core import ttl_cache
 
     clock = ManualClock(t=100.0)
-    reads: list[int] = []
+    reads: list[Any] = []
 
-    async def fleet_state(_ch: Any, migration: int) -> bool:
-        reads.append(migration)
-        return True
+    async def fleet_schema_version(ch: Any) -> int:
+        reads.append(ch)
+        return bot_flags.BOT_FLAGS_MIGRATION
 
     monkeypatch.setattr(ttl_cache.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
     assert [await bot_flags.state() for _ in range(3)] == ["enforced"] * 3
     assert len(reads) == 1
     clock.advance(instances.FLEET_CACHE_S)
