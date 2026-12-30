@@ -28999,15 +28999,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ClickHouse authority N writes the sweep's governance removal record whatever it
       matched; N-1 writes none for a sweep that matched nothing. `loom reconcile` has no
       replay of a sweep, so after a restore each such record N wrote from the replay start
-      is listed: re-issue, exit 3. Both builds tombstone the same rows and answer the same
-      fields, so a rollback needs no step, and the upgrade needs no operator step.
+      is listed: re-issue, exit 3. Under the ClickHouse authority both builds tombstone
+      the same rows and answer the same fields; under the Postgres authority they match in
+      different stores, as the rule on a sweep's match of the authority's live heads says.
+      A rollback needs no step, and the upgrade needs no operator step.
       `tests/unit/test_blacklist_sweep.py` checks N's side; the mixed-version gate does
       not check this rule.
 
 1125. **Under the Postgres authority a blacklist sweep matches the authority's live heads**
       (no migration, no setting, no stored form, no wire field;
       `blacklist_sweep.sweep_pattern`, `blacklist_sweep._authority_matches`,
-      `pg_memory.live_heads_in`). N's `blacklist.sweep`, and `blacklist.add` with `sweep`,
+      `pg_memory.swept_heads`). N's `blacklist.sweep`, and `blacklist.add` with `sweep`,
       read every live head of the pattern's scope from Postgres, an org pattern's in one
       walk of the org's heads in key order, and judge each with the write path's matcher.
       They neither wait for ClickHouse, so no sweep answers 503 `PROJECTION_BEHIND`, nor
@@ -29017,7 +29019,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and leaves it served. N's `matched` counts the matches the caller reads, at most
       `memory_blacklist_sweep_limit`; N-1 added each parked head it tombstoned. N also
       takes a row whose case ClickHouse folds otherwise than the write path (a final sigma,
-      a titlecase digraph). With no match the caller reads, N answers a failure as a sweep
+      a titlecase digraph), where the row's stored text holds the character itself rather
+      than the `\u` escape `memory.set` and `memory.bulk_set` store. With no match the
+      caller reads, N answers a failure as a sweep
       that matched nothing; N-1 answered it as the call's error. Both builds tombstone
       through the same cascade and read each other's tombstones, so the upgrade and a
       rollback need no step. A sweep issued on N-1 after a Postgres restore is issued again

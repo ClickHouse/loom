@@ -40,11 +40,13 @@ alone it holds the tombstones of earlier sweeps over heads the restore made live
 The sweep matches the authority's live heads instead, and neither reads nor waits for
 ClickHouse. A head's value is sealed under its memory's content key, so no SQL
 condition can read it: the match reads every live head of the scope, a page at a time in
-key order, and judges each with `_matcher`. That is a superset of ClickHouse's match
-confirmed with the rules that confirm each of ClickHouse's matches. The two differ only
-where ClickHouse folds case per code point and Python's `lower` does not (a final sigma, a
-titlecase digraph): ClickHouse leaves such a row out, and the in-process check matches it,
-as the write path refuses it.
+key order, sealed, and the sweep's thread opens each page and judges each head with
+`_matcher`. That is a superset of ClickHouse's match confirmed with the rules that
+confirm each of ClickHouse's matches. The two differ only where ClickHouse folds case per
+code point and Python's `lower` does not (a final sigma, a titlecase digraph), in a row
+whose stored text holds the character itself rather than the `\\u` escape `memory.set` and
+`memory.bulk_set` store: ClickHouse leaves such a row out, and the in-process check
+matches it, as the write path refuses it.
 """
 
 from __future__ import annotations
@@ -84,8 +86,8 @@ log = logging.getLogger(__name__)
 # insert would stop the writes of its keys for as long as it runs and meet more moved heads.
 PART_ROWS = 500
 
-# not a setting: the heads one read of the authority returns. The sweep opens and judges
-# each, and keeps only their matches.
+# not a setting: the heads one read of the authority returns, which the sweep's thread
+# opens and judges in one call, and of which it keeps only the matches.
 HEAD_PAGE = 1000
 
 # A sweep judges a page of texts, which takes seconds under a costly regex: on a thread of
@@ -301,27 +303,39 @@ async def _clickhouse_matches(
     return rows
 
 
-async def _live_pages(org: str, scoped: str | None) -> AsyncGenerator[list[dict[str, Any]]]:
+async def _live_pages(org: str, scoped: str | None) -> AsyncGenerator[list[Any]]:
     """The authority's live heads of a namespace pattern's namespace and its derived
-    shadow, or of every namespace of the org, `HEAD_PAGE` a read in key order."""
+    shadow, or of every namespace of the org, `HEAD_PAGE` a read in key order, sealed
+    (`pg_memory.swept_heads`)."""
     from server.memory.store import pg_memory
 
     for name in [None] if scoped is None else naming.key_names(scoped):
         after: IdentityKey | None = None
         while True:
-            page = await pg_memory.live_heads_in(org, name, after=after, limit=HEAD_PAGE)
+            page = await pg_memory.swept_heads(org, name, after=after, limit=HEAD_PAGE)
             yield page
             if len(page) < HEAD_PAGE:
                 break
             after = identity_key(page[-1])
 
 
-def _matching(heads: list[dict[str, Any]], matches: Callable[[str], bool]) -> list[dict[str, Any]]:
-    """The heads of a page the pattern matches, live as `sweep_where` reads a row: no
-    tombstone stamp (the read's own condition) and not `tombstoned`."""
-    return [
-        h for h in heads if h.get("status") != "tombstoned" and matches(str(h.get("value") or ""))
-    ]
+def _judged(
+    page: list[Any], matches: Callable[[str], bool], served: label_scope.LabelScope
+) -> list[tuple[bool, bool, str, str]]:
+    """The heads of a page the pattern matches, each opened (`pg_memory.open_swept`) and
+    judged on the sweep's thread: whether the caller reads it (`served`), whether a person
+    stands behind it, and its namespace and id. A head matches live as `sweep_where` reads
+    a row: no tombstone stamp (the read's own condition) and not `tombstoned`."""
+    from server.memory.store import pg_memory
+
+    out = []
+    for record in page:
+        head = pg_memory.open_swept(record)
+        if head.get("status") == "tombstoned" or not matches(str(head.get("value") or "")):
+            continue
+        read = label_scope.admits(head, served, table="loom.memory")
+        out.append((read, is_protected(head), str(head["namespace"]), str(head["memory_id"])))
+    return out
 
 
 async def _authority_matches(
@@ -334,9 +348,9 @@ async def _authority_matches(
     """Under the Postgres authority: the live heads of the pattern's scope it matches, as
     `_clickhouse_matches` answers ClickHouse's rows. Each head's value is sealed under its
     memory's content key, so no SQL condition reads it: the read takes every live head of
-    the scope, and each is opened and judged here with the in-process matcher, on the
-    sweep's thread. The read stops once the caller reads `limit + 1` matches nobody stands
-    behind, which no later head can displace. Its statements are private work
+    the scope, and the sweep's thread opens and judges each page (`_judged`), so the event
+    loop only awaits it. The read stops once the caller reads `limit + 1` matches nobody
+    stands behind, which no later head can displace. Its statements are private work
     (`ch.uncounted_in_request`), since how many it takes grows with the heads the caller
     cannot read."""
     take = limit + 1
@@ -348,11 +362,11 @@ async def _authority_matches(
     with uncounted_in_request():
         async with contextlib.aclosing(_live_pages(org, scoped)) as pages:
             async for page in pages:
-                for head in await loop.run_in_executor(_JUDGE, _matching, page, matches):
-                    read = label_scope.admits(head, served, table="loom.memory")
-                    kind = (read, is_protected(head))
-                    if len(picked[kind]) < take:
-                        picked[kind].append((str(head["namespace"]), str(head["memory_id"])))
+                for read, held, ns, mid in await loop.run_in_executor(
+                    _JUDGE, _judged, page, matches, served
+                ):
+                    if len(picked[read, held]) < take:
+                        picked[read, held].append((ns, mid))
                 if len(picked[True, False]) == take:
                     break
     return [

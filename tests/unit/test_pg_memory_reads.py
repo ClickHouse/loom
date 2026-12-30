@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -18,10 +19,12 @@ import pytest
 
 from server.core import pg
 from server.core.label_scope import LabelScope
+from server.core.seal import SEALED
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import instructions
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.labels import SUPERSEDED_TRACE
+from server.memory.domain.sealed_memory import CONTENT_FIELDS
 from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory, reads
 from server.memory.store.instructions import RefRow
@@ -193,37 +196,70 @@ async def test_a_first_page_of_live_heads_reads_the_whole_namespace(fake: _PG) -
 
 
 @pytest.mark.asyncio
-async def test_a_page_of_an_orgs_live_heads_walks_the_primary_key_from_its_cursor(
-    fake: _PG,
-) -> None:
-    """Fails when a page of every namespace's live heads (a blacklist sweep's org pattern)
-    is read in another order than the primary key's, (org, namespace, agent, user_id,
+async def test_a_page_of_swept_heads_walks_the_primary_key_from_its_cursor(fake: _PG) -> None:
+    """Fails when a blacklist sweep's page of live heads, of every namespace of an org or of
+    one, is read in another order than the primary key's, (org, namespace, agent, user_id,
     session_id, memory_key), or continues after a key by a condition that is not that
     key's own row comparison: the read could then not start at the cursor in
-    `memory_current_pkey` and stop at the page, and would sort the org's heads first. The
+    `memory_current_pkey` and stop at the page, and would sort the scope's heads first. The
     plan is checked against a real Postgres (`test_pg_authority.py`)."""
-    fake.rows = [_record(_head())]
     after = ("o", "n", "a", "u", "s", "k0")
-    page = await pg_memory.live_heads_in("o", None, after=after, limit=5)
-    assert [h["memory_key"] for h in page] == ["k"]
+    await pg_memory.swept_heads("o", None, after=after, limit=5)
     sql, args = fake.only()
     assert args == ("o", 5, "n", "a", "u", "s", "k0")
-    where = sql.rsplit(" WHERE ", 1)[1]
-    assert where == (
-        "org = $1 AND row->>'tombstoned_at' IS NULL "
-        "AND (namespace, agent, user_id, session_id, memory_key) > ($3, $4, $5, $6, $7) "
-        "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $2"
+    order = "ORDER BY c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key"
+    assert sql.rsplit(" WHERE ", 1)[1] == (
+        "c.org = $1 AND (c.namespace, c.agent, c.user_id, c.session_id, c.memory_key) > "
+        f"($3, $4, $5, $6, $7) AND c.row->>'tombstoned_at' IS NULL {order} LIMIT $2"
     )
     fake.calls.clear()
-    await pg_memory.live_heads_in("o", None)
+    await pg_memory.swept_heads("o", "n", after=after, limit=5)
     sql, args = fake.only()
-    assert args == ("o", 1000)
+    assert args == ("o", "n", 5, "a", "u", "s", "k0")
     assert sql.rsplit(" WHERE ", 1)[1] == (
-        "org = $1 AND row->>'tombstoned_at' IS NULL "
-        "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $2"
+        "c.org = $1 AND c.namespace = $2 AND (c.agent, c.user_id, c.session_id, c.memory_key) "
+        f"> ($4, $5, $6, $7) AND c.row->>'tombstoned_at' IS NULL {order} LIMIT $3"
     )
-    assert await pg_memory.live_heads_in(NUL, None) == []
-    assert len(fake.calls) == 1  # Postgres holds no such org: nothing sent
+    fake.calls.clear()
+    await pg_memory.swept_heads("o", None, after=None, limit=1000)
+    sql, args = fake.only()
+    assert args == ("o", 1000) and ") >" not in sql
+    assert await pg_memory.swept_heads(NUL, None, after=None, limit=10) == []
+    assert await pg_memory.swept_heads("o", NUL, after=None, limit=10) == []
+    assert len(fake.calls) == 1  # Postgres holds no such name: nothing sent
+
+
+@pytest.mark.asyncio
+async def test_a_swept_head_is_read_sealed_and_opened_to_what_the_sweep_judges(
+    fake: _PG,
+) -> None:
+    """Fails when a blacklist sweep's read of a head selects more than the sweep judges (the
+    whole row, the usage counters), or hands the driver JSON to decode on the event loop,
+    or when the head opened lacks a field the sweep judges it by: its value, its status,
+    its label and writer (`label_scope.admits`), or what protects it
+    (`protection.is_protected`)."""
+    row = projection_row(**{**_head(), "value": '"the secret"', "pinned": 1})
+    stored = sealed(pg_memory.encode_row(row))
+    fields = [f for f in pg_memory.SWEPT_FIELDS if f not in CONTENT_FIELDS]
+    fake.rows = [
+        {
+            **{col: row[col] for col in TYPED_HEAD_FIELDS},
+            "row": json.dumps({f: stored[f] for f in (*fields, SEALED) if f in stored}),
+            "content_key": CONTENT_KEY,
+        }
+    ]
+    (record,) = await pg_memory.swept_heads("o", "n", after=None, limit=10)
+    sql, _ = fake.only()
+    selected = sql.split(" FROM loom.memory_current c ", 1)[0]
+    assert "::text AS row" in selected and "c.row," not in selected
+    assert "memory_usage_counters" not in sql and "LATERAL" not in sql
+    for field in fields:
+        assert f"'{field}', c.row->'{field}'" in selected, field
+    head = pg_memory.open_swept(record)
+    assert (head["value"], head["pinned"], head["status"]) == ('"the secret"', 1, row["status"])
+    assert {f: head[f] for f in pg_memory.SWEPT_FIELDS} == {
+        f: pg_memory.decode_row(pg_memory.encode_row(row))[f] for f in pg_memory.SWEPT_FIELDS
+    }
 
 
 @pytest.mark.asyncio

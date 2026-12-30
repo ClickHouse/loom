@@ -5230,27 +5230,19 @@ async def fold_usage(
 
 async def live_heads_in(
     org: str,
-    namespace: str | None,
+    namespace: str,
     *,
     user_id: str | None = None,
     agent: str | None = None,
     after: IdentityKey | None = None,
     limit: int = 1000,
 ) -> list[dict[str, Any]]:
-    """A page of a namespace's live heads, or with `namespace` None of every namespace of
-    `org` (of one user and/or one agent when given), in key order, the next after the key
-    `after`. Either way the read walks the primary key from `after` and stops at the page."""
-    if pg.unstorable((org, namespace or "", user_id or "", agent or "")):
+    """A page of a namespace's live heads (of one user and/or one agent when given) in
+    key order, the next after the key `after`."""
+    if pg.unstorable((org, namespace, user_id or "", agent or "")):
         return []  # no head holds what Postgres cannot store
-    cursor: tuple[str, ...] = ("agent", "user_id", "session_id", "memory_key")
-    if namespace is None:
-        args: list[Any] = [org, limit]
-        where = "org = $1 AND row->>'tombstoned_at' IS NULL"
-        cursor = ("namespace", *cursor)
-    else:
-        args = [org, namespace, limit]
-        where = "org = $1 AND namespace = $2 AND row->>'tombstoned_at' IS NULL"
-    page = f"${len(args)}"
+    args: list[Any] = [org, namespace, limit]
+    where = "org = $1 AND namespace = $2 AND row->>'tombstoned_at' IS NULL"
     if user_id is not None:
         args.append(user_id)
         where += f" AND user_id = ${len(args)}"
@@ -5258,16 +5250,79 @@ async def live_heads_in(
         args.append(agent)
         where += f" AND agent = ${len(args)}"
     if after is not None:
+        args += list(after[2:])
+        n = len(args)
+        where += (
+            f" AND (agent, user_id, session_id, memory_key) > (${n - 3}, ${n - 2}, ${n - 1}, ${n})"
+        )
+    rows = await pg.fetch(
+        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} WHERE {where} "
+        "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
+        *args,
+    )
+    return [_counted(r) for r in rows]
+
+
+# What a blacklist sweep reads of a live head (`swept_heads`): the value it judges, its
+# status, and the fields `label_scope.admits` (the label columns and the writer) and
+# `protection.is_protected` (the pin, the attestation and the expiry) read. Its typed
+# columns give its key, id and content hash.
+SWEPT_FIELDS = (
+    "value",
+    "status",
+    "actor",
+    "input_namespaces",
+    "label_set_id",
+    "reach_removed",
+    "expires_at",
+    "pinned",
+    "pinned_by",
+    "verified_via",
+    "verified_by",
+    "verified_sha256",
+)
+
+
+async def swept_heads(
+    org: str, namespace: str | None, *, after: IdentityKey | None, limit: int
+) -> list[Any]:
+    """A page of the live heads of `namespace`, or with None of every namespace of `org`, in
+    key order after the key `after`, as a blacklist sweep judges them: `SWEPT_FIELDS`
+    sealed, as text, beside the head's content key and typed columns. The page costs the
+    event loop no decryption and no JSON; `open_swept` opens each head, on the sweep's
+    thread. The read walks the primary key from `after` and stops at the page."""
+    if pg.unstorable((org, namespace or "")):
+        return []  # no head holds what Postgres cannot store
+    cursor: tuple[str, ...] = ("c.agent", "c.user_id", "c.session_id", "c.memory_key")
+    if namespace is None:
+        args: list[Any] = [org, limit]
+        where = "c.org = $1"
+        cursor = ("c.namespace", *cursor)
+    else:
+        args = [org, namespace, limit]
+        where = "c.org = $1 AND c.namespace = $2"
+    page = f"${len(args)}"
+    if after is not None:
         first = len(args) + 1
         args += list(after[-len(cursor) :])
         marks = ", ".join(f"${n}" for n in range(first, len(args) + 1))
         where += f" AND ({', '.join(cursor)}) > ({marks})"
-    rows = await pg.fetch(
-        f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} WHERE {where} "
-        f"ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT {page}",
+    # As text: the driver would decode its JSON on the event loop; `open_swept` does.
+    rows: list[Any] = await pg.fetch(
+        f"SELECT {_HEAD_TYPED}, {fields_sql('c', SWEPT_FIELDS)}::text AS row, "
+        f"{key_sql('c')} AS content_key FROM loom.memory_current c "
+        f"WHERE {where} AND c.row->>'tombstoned_at' IS NULL {_KEY_ORDER} LIMIT {page}",
         *args,
     )
-    return [_counted(r) for r in rows]
+    return rows
+
+
+def open_swept(record: Mapping[str, Any]) -> dict[str, Any]:
+    """A `swept_heads` row opened with its content key and decoded (`decode_row`), its typed
+    columns laid over it."""
+    return decode_row(
+        typed_over(open_row(json.loads(record["row"]), record["content_key"]), record)
+    )
 
 
 async def kept_head_count(org: str, shadow: str) -> int:

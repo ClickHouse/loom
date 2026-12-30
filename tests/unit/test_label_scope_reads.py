@@ -337,6 +337,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:pair_still_held",
             "server.memory.store.pg_memory:redact",
             "server.memory.store.pg_memory:settled_head_versions",
+            "server.memory.store.pg_memory:swept_heads",
             "server.memory.store.pg_records:_delete_orphan_heads_sql",
             "server.memory.store.pg_records:live_writer_head",
             "server.memory.store.pg_shared:copy",

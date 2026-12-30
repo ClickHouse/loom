@@ -3181,10 +3181,14 @@ may trail the authority, and after a restore of Postgres alone it still holds th
 tombstones of earlier sweeps over the heads the restore brought back. A head's value is
 sealed under its content key, so no SQL condition can read it. The sweep reads every live
 head of the pattern's scope (the namespace and its derived shadow, or every namespace of
-the org), 1,000 a statement in primary-key order (`pg_memory.live_heads_in`), opens each
-and judges it with the write path's matcher on the sweep's own thread: RE2 for a regex,
-and a substring in any case as Python folds it. Where ClickHouse's case-insensitive search
-folds a character otherwise (a final sigma, a titlecase digraph), the sweep matches what a
+the org), 1,000 a statement in primary-key order (`pg_memory.swept_heads`). The statement
+selects only what the sweep judges: the value, sealed, as text beside its content key,
+and the status, label, writer and protection fields, with no usage counters. The sweep's
+own thread opens each page and judges each head with the write path's matcher, so the
+event loop decodes no row: RE2 for a regex, and a substring in any case as Python folds
+it. Where ClickHouse's case-insensitive search folds a character otherwise (a final
+sigma, a titlecase digraph) in a row whose stored text holds the character itself rather
+than the `\u` escape `memory.set` and `memory.bulk_set` store, the sweep matches what a
 write of the value is refused for. Of the matches the caller reads it keeps one more than
 `memory_blacklist_sweep_limit` (5,000), to tell whether there are more, the rows a person
 stands behind last, and as many of the rest. It stops reading once the caller's matches

@@ -10550,7 +10550,7 @@ async def test_a_sweep_issued_again_after_a_postgres_restore_tombstones_the_rest
     first = (org, ns, "a", "-", "-", "a")
     with monkeypatch.context() as patched:
         patched.setattr(pg, "fetch", _sent)
-        await pg_memory.live_heads_in(org, None, after=first, limit=1)
+        await pg_memory.swept_heads(org, None, after=first, limit=1)
     try:
         ((sql, args),) = sent
         plan = await pg_conn.fetchval(f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {sql}", *args)

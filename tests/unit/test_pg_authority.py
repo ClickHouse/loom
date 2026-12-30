@@ -8218,11 +8218,11 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
     heads = {**read, "m2": _head("m2", "rewritten, no number")}
     _, written, retired = _sweep_heads(monkeypatch, heads, matched=[], authority=read)
     asked: list[Any] = []
-    live_heads_in = pg_memory.live_heads_in
+    swept_heads = pg_memory.swept_heads
 
     async def _pages(org: str, namespace: str | None, **kw: Any) -> list[Any]:
         asked.append((namespace, kw["after"] and kw["after"][-1]))
-        return await live_heads_in(org, namespace, **kw)
+        return await swept_heads(org, namespace, **kw)
 
     threads: set[str] = set()
     matcher = blacklist_sweep._matcher
@@ -8239,7 +8239,7 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
     monkeypatch.setattr(blacklist_sweep, "_matcher", _watched)
     monkeypatch.setattr(blacklist_sweep, "HEAD_PAGE", 4)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads_in", _pages)
+    monkeypatch.setattr(pg_memory, "swept_heads", _pages)
     result = await blacklist_sweep.sweep_pattern(
         org="o",
         namespace="n",
@@ -8300,7 +8300,7 @@ async def test_a_sweep_under_postgres_reads_the_heads_of_its_scope_and_waits_for
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", _waited)
-    monkeypatch.setattr(pg_memory, "live_heads_in", _pages)
+    monkeypatch.setattr(pg_memory, "swept_heads", _pages)
     result = await blacklist_sweep.sweep_pattern(
         org="o",
         namespace="n",
@@ -8364,7 +8364,7 @@ async def test_a_sweep_that_stops_answers_what_it_tombstoned(
         raise pg.PostgresUnavailableError("down")
 
     _failing_after(2, RuntimeError("unused"))
-    monkeypatch.setattr(pg_memory, "live_heads_in", _down)
+    monkeypatch.setattr(pg_memory, "swept_heads", _down)
     result = await blacklist_sweep.sweep_pattern(**sweep)
     assert (result.matched, result.tombstoned) == (0, 0)
     assert result.error == "the match query failed (POSTGRES_UNAVAILABLE: down)"
@@ -8431,7 +8431,7 @@ async def test_a_sweep_that_stops_answers_what_it_tombstoned(
     async def _quotes(*_: Any, **__: Any) -> list[Any]:
         raise quoted
 
-    monkeypatch.setattr(pg_memory, "live_heads_in", _quotes)
+    monkeypatch.setattr(pg_memory, "swept_heads", _quotes)
     caplog.clear()
     out = await blacklist_sweep.sweep_pattern(**sweep)
     assert out.error and "match query failed" in caplog.text and "card 1234" not in caplog.text

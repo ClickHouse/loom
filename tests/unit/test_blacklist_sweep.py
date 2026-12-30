@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -13,12 +14,16 @@ import pytest
 from server.core import audit_label, diagnostics, label_scope, request_work
 from server.core.ch import sequential_reads_active
 from server.core.lease_writes import FenceUnavailableError
+from server.core.seal import SEALED
 from server.memory.app import blacklist_sweep as bs
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.domain.sealed_memory import CONTENT_FIELDS
 from server.memory.store import pg_memory
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.observability import degradations, ledger
 from server.transport.http import server_timing_header
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 
 def test_sweep_where_mirrors_the_in_process_matcher() -> None:
@@ -578,6 +583,39 @@ async def test_the_authority_match_takes_the_page_clickhouse_takes(monkeypatch) 
     ]
 
 
+async def test_the_authority_s_heads_are_opened_and_judged_off_the_event_loop(
+    monkeypatch,
+) -> None:
+    """Fails when a page of the authority's heads is opened (its content decrypted and
+    decompressed, its JSON parsed) or judged on the event loop: the sweep reads every live
+    head of its scope, so each page would hold every other request of the process for as
+    long as it takes. The sweep's thread opens and judges it; the loop only awaits."""
+    threads: list[str] = []
+    open_row = pg_memory.open_row
+
+    def opened(row: Any, key: Any) -> Any:
+        threads.append(threading.current_thread().name)
+        return open_row(row, key)
+
+    monkeypatch.setattr(pg_memory, "open_row", opened)
+    judge = bs._matcher("secret", "substring")
+
+    def matches(text: str) -> bool:
+        threads.append(threading.current_thread().name)
+        return judge(text)
+
+    asked = _authority(
+        monkeypatch, *(_live("a", f"m{i}", "a secret" if i % 2 else "none") for i in range(5))
+    )
+    rows = await bs._authority_matches(
+        "o", "a", matches, label_scope.LabelScope(targets=("a",)), limit=10
+    )
+    assert [(r["memory_id"], r["served"]) for r in rows] == [("m1", 1), ("m3", 1)]
+    assert len(asked) == 2  # the target, then its shadow, which holds none
+    assert len(threads) == 10, threads  # each head opened, then judged
+    assert {name.rsplit("_", 1)[0] for name in threads} == {"loom-sweep"}
+
+
 class _Heads:
     """The rows of a store and the cascade over them: each call reads its rows' heads and
     judges them, and lands on all it kept or, when one moved since, on none. `moves` names
@@ -714,8 +752,8 @@ def _sweep_stores(
 
 
 def _live(ns: str, mid: str, text: str, **over: Any) -> dict[str, Any]:
-    """A live head as the authority's head read answers it (`pg_memory.live_heads_in`):
-    its stored row decoded, `value` the stored JSON text."""
+    """A live head of the authority, its stored row decoded, `value` the stored JSON text:
+    `_authority` serves it sealed, as `pg_memory.swept_heads` reads it."""
     row = {"org": "o", "namespace": ns, "agent": "-", "user_id": "-", "session_id": "-"}
     return pg_memory.decode_row(
         {
@@ -732,22 +770,36 @@ def _live(ns: str, mid: str, text: str, **over: Any) -> dict[str, Any]:
     )
 
 
+def _swept(head: dict[str, Any]) -> dict[str, Any]:
+    """`head` as `pg_memory.swept_heads` answers it: its typed columns, and only the fields
+    the sweep reads (`SWEPT_FIELDS`), sealed under its content key, as JSON text."""
+    stored = sealed(pg_memory.encode_row(head))
+    plain = [f for f in pg_memory.SWEPT_FIELDS if f not in CONTENT_FIELDS]
+    fields = {f: stored[f] for f in (*plain, SEALED) if stored.get(f) is not None}
+    return {
+        **{col: head[col] for col in TYPED_HEAD_FIELDS},
+        "row": json.dumps(fields),
+        "content_key": CONTENT_KEY,
+    }
+
+
 def _authority(monkeypatch: pytest.MonkeyPatch, *heads: dict[str, Any]) -> list[Any]:
-    """The authority's live heads `heads`, read a page at a time in key order: those of the
-    namespace asked for, or of the whole org for None. Each read is a statement on the
-    request bound. Returns each read's (namespace, after, limit)."""
+    """The authority's live heads `heads`, read a page at a time in key order, sealed: those
+    of the namespace asked for, or of the whole org for None. Each read is a statement on
+    the request bound. Returns each read's (namespace, after, limit)."""
     asked: list[Any] = []
 
-    async def page(org: str, namespace: str | None, *, after: Any = None, limit: int = 1000):
+    async def page(org: str, namespace: str | None, *, after: Any, limit: int) -> list[Any]:
         asked.append((namespace, after, limit))
         _statement(postgres=True)
         held = sorted(
             (h for h in heads if namespace is None or h["namespace"] == namespace),
             key=pg_memory.identity_key,
         )
-        return [h for h in held if after is None or pg_memory.identity_key(h) > after][:limit]
+        page = [h for h in held if after is None or pg_memory.identity_key(h) > after][:limit]
+        return [_swept(h) for h in page]
 
-    monkeypatch.setattr(pg_memory, "live_heads_in", page)
+    monkeypatch.setattr(pg_memory, "swept_heads", page)
     return asked
 
 
