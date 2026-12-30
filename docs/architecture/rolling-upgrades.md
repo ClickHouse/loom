@@ -28614,8 +28614,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_upstream_name_lists.py` and `tests/unit/test_upstream.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1113. **Over MCP, the memory type and the tag a count names are fenced whatever the class
-      of the rows counted, and a memory type Loom ships is served as written** (no
+1113. **Over MCP, the memory type and the tag a count view names are fenced whatever the
+      class of the rows counted, and a memory type Loom ships is served as written** (no
       migration, no setting, no wire field; `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`,
       `UNTRUSTED_ANY_CLASS_FIELDS_BESIDE`, `AS_WRITTEN_UNDER` and `AS_WRITTEN_KEYS` in
       `server/memory/domain/prompt_fence.py`; `BUILT_IN_TYPES` in
