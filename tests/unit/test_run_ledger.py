@@ -108,11 +108,12 @@ def _every_row(keys: Any, hidden: AbstractSet[str] = frozenset()) -> dict[tuple[
 
 
 async def _none_hidden(org: str, namespace: str, keys: Any, **_: Any) -> Any:
-    """`hidden_keys` for a caller whose labels read every row at every key."""
+    """`hidden_keys` for a caller whose labels read every row at every key, each stored in
+    the namespace judged."""
     from server.memory import store as memory_repo
 
     read = {k: [{"memory_key": k}] for k in keys}
-    return memory_repo.HiddenKeys(set(), set(keys), read, _every_row(keys))
+    return memory_repo.HiddenKeys(set(), set(keys), read, {(namespace, k): True for k in keys})
 
 
 def _traced(*keys: str) -> list[dict[str, str]]:
