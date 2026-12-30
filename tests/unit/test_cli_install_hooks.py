@@ -134,12 +134,21 @@ def _snapshot(home: Path) -> dict[str, bytes]:
     }
 
 
+def _cursor_handoff(home: Path, script: str, event: str) -> dict[str, object]:
+    path = _bundle(home) / "hooks" / f"loom-{script}.mjs"
+    assert path.is_file()
+    return {"command": f"'{_node()}' '{path}' {event} cursor", "timeout": 5}
+
+
 def _cursor_session_end(home: Path, *, capture: bool) -> list[dict[str, object]]:
     """The sessionEnd entries `loom install --client cursor` writes: the code hook's, then
-    transcript capture's wrapper when `capture`."""
+    the brief and transcript capture's wrapper when `capture`."""
     hook = {"command": _command(home, _node(), "SessionEnd", "cursor"), "timeout": 5}
     wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
-    return [hook, {"command": f"'{wrapper}'", "timeout": 150}] if capture else [hook]
+    entries = [hook, _cursor_handoff(home, "session-brief", "SessionEnd")]
+    if capture:
+        entries.append({"command": f"'{wrapper}'", "timeout": 150})
+    return entries
 
 
 # ---- what install writes -------------------------------------------------------------
@@ -273,9 +282,29 @@ def test_cursor_entries_merge_into_hooks_json_after_the_self_test(
                     "timeout": 5,
                 },
             ],
-            "sessionEnd": [{"command": _command(home, node, "SessionEnd", "cursor"), "timeout": 5}],
+            "sessionStart": [_cursor_handoff(home, "session-start", "SessionStart")],
+            "stop": [_cursor_handoff(home, "working-memory", "Stop")],
+            "sessionEnd": _cursor_session_end(home, capture=False),
         },
     }
+
+
+def test_cursor_handoff_reinstall_and_remove_preserve_other_hooks(home: Path) -> None:
+    path = home / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    events = ("sessionStart", "stop", "sessionEnd")
+    mine = {event: [{"command": f"./{event}.sh"}] for event in events}
+    original = {"version": 1, "hooks": mine, "other": True}
+    path.write_text(json.dumps(original))
+    for _ in range(2):
+        assert _install("--client", "cursor", "--record-sessions") == 0
+        installed = json.loads(path.read_text())["hooks"]
+        assert installed["sessionEnd"] == mine["sessionEnd"] + _cursor_session_end(
+            home, capture=True
+        )
+        assert len(installed["sessionStart"]) == len(installed["stop"]) == 2
+    assert _remove("cursor") == 0
+    assert json.loads(path.read_text()) == original
 
 
 def test_cursor_without_a_verified_allow_output_gets_mcp_and_no_code_hook(

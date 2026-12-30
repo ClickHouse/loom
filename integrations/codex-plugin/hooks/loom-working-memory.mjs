@@ -28,6 +28,8 @@
 // for the same cause (sendCited).
 
 import crypto from "node:crypto";
+import { cursorWindow } from "../lib/cursor-transcript.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
 
 import {
   envSwitch,
@@ -94,8 +96,11 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  // The transcript's last MiB: it reaches the session's end unbroken.
-  const tail = transcript ? parseLines(readTail(transcript)) : [];
+  // Cursor reads one bounded window for the whole session. Other clients
+  // need only the last MiB to reach the end unbroken.
+  const cursor = hookClient() === "cursor" ? cursorWindow(transcript) : null;
+  if (cursor && (!payload.cwd || !firstUserPrompt(cursor.objs))) return scheduleExit(0);
+  const tail = cursor?.objs ?? (transcript ? parseLines(readTail(transcript)) : []);
   // Asked before the scope and git: a session that did not end inside a turn
   // just now costs that read and nothing else.
   if (event === "SessionEnd" && !endedInsideTurn(tail)) {
@@ -116,7 +121,7 @@ async function main() {
   }
   // The transcript when the client names one this script can read; the
   // hook payload and the turn journal otherwise.
-  const objs = transcript ? parseLines(readHeadTail(transcript, HEAD_BYTES, TAIL_BYTES)) : [];
+  const objs = cursor?.objs ?? (transcript ? parseLines(readHeadTail(transcript, HEAD_BYTES, TAIL_BYTES)) : []);
   const journal = readJournal(sessionId);
   // An `off-record` line no prompt hook recorded becomes a span of the record
   // here too: this hook reads only the transcript's ends and the journal's
@@ -126,7 +131,7 @@ async function main() {
   // The ends leave out a long transcript's middle, where an `on-record` may
   // end such a line: its span is read from the whole transcript, up to
   // MAX_WHOLE_BYTES, and stays open past that.
-  if (unrecordedLines(prompts, view).length && fileSize(transcript) > HEAD_BYTES + TAIL_BYTES) {
+  if (!cursor && unrecordedLines(prompts, view).length && fileSize(transcript) > HEAD_BYTES + TAIL_BYTES) {
     const whole = readAllLines(transcript);
     if (whole.length) prompts = personTurns(whole);
   }

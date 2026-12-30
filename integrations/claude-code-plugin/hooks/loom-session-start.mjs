@@ -234,6 +234,7 @@ const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
+  if (hookClient() === "cursor" && (!payload.cwd || !payload.session_id)) return scheduleExit(0);
   // A resume, fork or clear can change context while the session id survives.
   if (payload.session_id) removeFile(sessionStatePath("prompt-focus", payload.session_id));
   // First, for the headers helper waiting on it (for its code scope or its

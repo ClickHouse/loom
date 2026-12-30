@@ -1,0 +1,140 @@
+import "./temp-home.mjs";
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { hostEnv } from "./host-env.mjs";
+
+test("the installed Cursor hooks and plugin hooks exchange a project note and branch brief", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-cursor-"));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+  const cwd = path.join(dir, "demo");
+  execFileSync("git", ["init", "-q", "-b", "topic", cwd]);
+  execFileSync(
+    "git",
+    ["-c", "user.name=Fixture", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "fixture"],
+    { cwd, env: hostEnv({ HOME: dir, PATH: process.env.PATH }) },
+  );
+  const transcript = path.join(dir, "session.jsonl");
+  const posts = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const op = req.url.split("/").at(-1);
+    const body = raw ? JSON.parse(raw) : {};
+    posts.push({ op, body });
+    const note = posts.findLast((p) => p.op === "working_memory.set" && p.body.agent === body.agent)?.body;
+    const brief = posts.findLast((p) => p.op === "session.brief_save")?.body;
+    const replies = {
+      "context.pack": {
+        rendered:
+          note && body.session_block === note.block_key
+            ? `<working-memory block="${note.block_key}">\n${note.content}\n</working-memory>`
+            : "",
+      },
+      "session.brief_list": { briefs: brief ? [{ brief_key: brief.brief_key, revision: 1 }] : [] },
+      "session.brief_save": { revision: 1, changed: true, brief_key: body.brief_key },
+      "namespace.get": { record_conversations: true },
+      health: { version: "1.2.0" },
+    };
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(replies[op] || {}));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const run = (client, script, event, id, extra = {}, agent = "shared") => {
+    const plugin = client === "cursor" ? "code-hook" : client + "-plugin";
+    const hook = fileURLToPath(new URL(`../../${plugin}/hooks/loom-${script}.mjs`, import.meta.url));
+    const payload =
+      client === "cursor"
+        ? {
+            conversation_id: id,
+            workspace_roots: [cwd],
+            user_email: "private@example.test",
+            hook_event_name: event[0].toLowerCase() + event.slice(1),
+          }
+        : { session_id: id, cwd, source: "startup" };
+    const env = hostEnv({
+      PATH: process.env.PATH,
+      TMPDIR: dir,
+      HOME: dir,
+      LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+      LOOM_API_KEY: "fixture-token",
+      LOOM_SESSION_BRIEF_PRIMER: "on",
+      LOOM_AGENT: agent,
+      LOOM_AUTO_SIGNUP: "off",
+    });
+    return new Promise((resolve, reject) => {
+      const child = execFile(
+        process.execPath,
+        [hook, event, client],
+        { cwd: dir, env, timeout: 5000 },
+        (err, stdout, stderr) => {
+          if (err || stderr) reject(err || new Error(stderr));
+          else resolve(stdout);
+        },
+      );
+      child.stdin.end(JSON.stringify({ ...payload, transcript_path: transcript, ...extra }));
+    });
+  };
+  const write = (rows) => fs.writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const row = (role, content) => ({ role, message: { content } });
+  const rows = [
+    row("user", "<user_query>Fix the parser</user_query>"),
+    row("assistant", [{ type: "tool_use", id: "a", name: "Edit", input: { file_path: "main.py" } }]),
+    row("assistant", [{ type: "tool_use", id: "b", name: "Shell", input: { command: "pytest -q" } }]),
+    row("user", [{ type: "tool_result", tool_use_id: "b", content: "2 passed in 0.5s" }]),
+    row("assistant", "Parser fixed"),
+  ];
+  write(rows);
+  await run("cursor", "working-memory", "Stop", "first");
+  await run("cursor", "session-brief", "SessionEnd", "first");
+  for (let i = 0; i < 80 && !posts.some((p) => p.op === "session.brief_save"); i++) await delay(50);
+  const note = posts.find((p) => p.op === "working_memory.set")?.body;
+  assert.equal(note?.block_key, "session:demo");
+  assert.match(note.content, /Fix the parser/);
+  assert.match(note.content, /Parser fixed/);
+  assert.match(note.content, /pytest -q.*2 passed/);
+  const brief = posts.find((p) => p.op === "session.brief_save")?.body;
+  assert.equal(brief?.brief_key, "auto/demo/topic");
+  assert.equal(brief.event_cursor, String(fs.statSync(transcript).size));
+  const primer = await run("claude-code", "session-start", "SessionStart", "second");
+  assert.match(primer, /Parser fixed/);
+  assert.match(primer, /auto\/demo\/topic/);
+  const codex = await run("codex", "session-start", "SessionStart", "other");
+  assert.match(codex, /Parser fixed/);
+  assert.match(codex, /auto\/demo\/topic/);
+  write([
+    { type: "user", message: { content: "Review the change" } },
+    { type: "assistant", message: rows[1].message },
+    { type: "assistant", message: { content: [{ type: "text", text: "From Claude" }] } },
+  ]);
+  await run("claude-code", "working-memory", "Stop", "second");
+  await run("claude-code", "session-brief", "SessionEnd", "second");
+  for (let i = 0; i < 80 && posts.filter((p) => p.op === "session.brief_save").length < 2; i++) await delay(50);
+  assert.equal(posts.findLast((p) => p.op === "session.brief_save").body.session_id, "second");
+  const start = async (agent) =>
+    JSON.parse(await run("cursor", "session-start", "SessionStart", "third", {}, agent)).additional_context;
+  const cursor = await start();
+  assert.match(cursor, /From Claude/);
+  assert.match(cursor, /auto\/demo\/topic/);
+  assert.doesNotMatch(await start("different"), /From Claude/);
+  execFileSync("git", ["checkout", "-qb", "another"], { cwd });
+  assert.doesNotMatch(await start(), /From Claude/);
+  const count = posts.length;
+  await run("cursor", "working-memory", "Stop", "empty", { transcript_path: null });
+  write([row("user", "<user_query>loom: off-record</user_query>"), ...rows]);
+  await run("cursor", "working-memory", "Stop", "private");
+  await run("cursor", "session-brief", "SessionEnd", "private");
+  write(rows);
+  fs.truncateSync(transcript, 8 * 1024 * 1024 + 1);
+  await run("cursor", "working-memory", "Stop", "oversized");
+  await run("cursor", "session-brief", "SessionEnd", "oversized");
+  assert.equal(posts.length, count);
+  assert.doesNotMatch(JSON.stringify(posts), /private@example|conversation\.append/);
+});

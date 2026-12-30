@@ -38,7 +38,7 @@ def test_the_bundle_is_the_closure_of_its_entries_and_is_current() -> None:
 
 
 def _plugin(root: Path) -> Path:
-    """A plugin of five entries, an adapter and the modules they import."""
+    """A plugin with each entry, an adapter and the modules they import."""
     src = root / "plugin"
     files = {
         "hooks/loom-code-shunt.mjs": (
@@ -47,6 +47,10 @@ def _plugin(root: Path) -> Path:
             'const m = await import("../lib/later.mjs");\n'
         ),
         "hooks/loom-code-events-flush.mjs": 'import "../lib/b.mjs";\n',
+        "hooks/loom-session-start.mjs": 'import "../lib/b.mjs";\n',
+        "hooks/loom-working-memory.mjs": 'import "../lib/b.mjs";\n',
+        "hooks/loom-session-brief.mjs": 'import "../lib/b.mjs";\n',
+        "hooks/loom-flush.mjs": 'import "../lib/b.mjs";\n',
         "opencode/plugin.mjs": 'const m = await import("../lib/later.mjs");\n',
         "bin/loom-agent-token.mjs": 'import { b } from "../lib/b.mjs";\n',
         "bin/loom-code-check.mjs": 'import { a } from "../lib/a.mjs";\n',
@@ -84,6 +88,10 @@ def test_the_sync_writes_the_closure_and_the_manifest(fake: Path) -> None:
     assert written == {
         "hooks/loom-code-shunt.mjs",
         "hooks/loom-code-events-flush.mjs",
+        "hooks/loom-session-start.mjs",
+        "hooks/loom-working-memory.mjs",
+        "hooks/loom-session-brief.mjs",
+        "hooks/loom-flush.mjs",
         "opencode/plugin.mjs",
         "bin/loom-agent-token.mjs",
         "bin/loom-code-check.mjs",

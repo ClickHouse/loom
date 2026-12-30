@@ -387,6 +387,10 @@ function dropLastLine(lines) {
  *  (lib/host-text.mjs). */
 export function sessionStartOutput(primer, notice = "") {
   const context = hostText(primer);
+  if (hookClient() === "cursor") {
+    const additional_context = [context, hostText(notice)].filter(Boolean).join("\n");
+    return JSON.stringify({ additional_context }) + "\n";
+  }
   if (!notice) return context;
   const output = { systemMessage: hostText(notice) };
   if (context) output.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: context };

@@ -10,18 +10,19 @@ Connect Cursor to Loom to save decisions and reuse lessons from earlier sessions
 Other clients connected to the same Loom server with access to that namespace
 can recall those lessons.
 
-Cursor gets Loom in four pieces:
+Cursor gets Loom in five pieces:
 
 | Piece              | What it gives                                                              | How                                                                                                                                                      |
 | ------------------ | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | MCP tools          | the `loom_*` tools in Cursor's agent                                       | the [plugin](#plugin), the [install link](#mcp-tools) for a local single-user server, or `loom install --client cursor` ([MCP clients](mcp-clients.md))  |
 | Skills             | the root [skills](standalone-skills.md)                                    | the [plugin](#plugin), or `npx skills add ClickHouse/loom --skill loom loom-memory loom-code loom-status`                                                |
 | Code hook          | whole-file reads and one-file symbol searches answered from the code index | `loom install --client cursor` ([code hook in other clients](../../guides/code-hook-in-other-clients.md#cursor-grok-build))                              |
+| Session handoff    | the project note and pointers to saved branch briefs                       | `loom install --client cursor` ([session handoff](#session-handoff))                                                                                     |
 | Transcript capture | each conversation's turns in `conversation.append`                         | the `sessionEnd` hook `integrations/cursor/cursor-session-hook.sh`, which `loom install --client cursor --record-sessions` registers ([below](#install)) |
 
 The Cursor plugin carries the MCP entry and the `loom`, `loom-memory`, `loom-code` and
 `loom-status` skills, and has no hooks. `loom install --client cursor` writes the MCP
-entry, the code hook's entries in `~/.cursor/hooks.json` and, if you choose it,
+entry, code and session hooks in `~/.cursor/hooks.json` and, if you choose it,
 transcript capture. The code hook is experimental, needs macOS or Linux and Node 18 or
 newer, and is checked with Grok Build 3.34.14 and 3.34.23. Its output for a call it lets
 run names no permission, so your run mode still decides whether a command asks. In
@@ -30,8 +31,26 @@ and in the Allowlist run mode still asked before a shell command that is not on 
 allowlist (3.34.23). Cursor puts your email address in every hook payload (`user_email`);
 the hook neither records nor sends it. The tools it refuses or only observes are in the
 [client table](../code-index/agent-use.md#clients-with-a-code-hook). Capture of tool
-calls, runs and working memory is in the [Claude Code](claude-code.md) and
+calls and runs is in the [Claude Code](claude-code.md) and
 [Codex](codex.md) plugins.
+
+## Session handoff
+
+With Cursor's JSONL transcripts enabled, `stop` updates the `session:<project>` note
+with the goal, branch, last check when the transcript includes it, and last reply.
+At `sessionEnd`, Loom sends events for a [branch brief](../plans-and-handoffs.md)
+under the same recording and minimum activity rules as Claude Code and Codex.
+Saving a brief can make a model call on the server.
+The hooks skip missing transcripts and those over 8 MiB so they never skip a
+middle section that might contain an off-record request. Set `LOOM_WORKING_MEMORY=off`
+and `LOOM_SESSION_BRIEF=off` to disable the two writes. Keeping full conversations
+with `--record-sessions` is a separate choice.
+
+On clients that send `sessionStart`, the hook returns the primer as additional context.
+For a handoff in either direction, use the same namespace and checkout. Set
+`LOOM_SESSION_BRIEF_PRIMER=on` to see pointers to saved briefs. To share the note too,
+set `LOOM_AGENT` to the same label in both clients. Otherwise each client keeps
+its own note. Restart the clients after changing their environment.
 
 ## Plugin
 
