@@ -27852,6 +27852,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_ask_deep_evidence.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1093. **An evidence import labels the chunks it stores from its runs' reads** (no migration;
+      no wire field added or removed; `memory.import_evidence` answers 422
+      `derived_from_mirror`, `person_entry_user` and `label_too_wide` and 503
+      `derivation_pending` and `rollout_incomplete`, and its audit row gains the label
+      fields; the text of the export's chunk link read and of a user erasure's chunk and
+      chunk link predicates changes). N stores a chunk whose label names a namespace or a
+      person in the target's derived shadow with its label set, once every live build
+      stores labels, and checks it against the target's refusals as well as the shadow's.
+      N-1 stores every imported chunk in the target with no label, so while both serve, one
+      import is stored for every reader of the target or for its label's readers alone by
+      the replica that serves it. N reads a served chunk's links under the name the chunk
+      is stored in; N-1 reads them in the target alone, so it exports a chunk N stored in a
+      shadow linked to no key and judges its hold by its parent key alone. A user erasure
+      N runs deletes a chunk stored with no user in a shadow, and its links there, when the
+      user's row of its parent key lies in the target; N-1's saga and census match such a
+      chunk under the shadow's name alone, so an erasure N-1 completes during the rollout
+      leaves it and its links and records the saga `completed`. Once every replica runs N,
+      file the erasure of each user erased since the rollout began again. A rollback to N-1
+      leaves the chunks N stored in a shadow there, served to their label's readers alone,
+      exported without their links and left by a user erasure as above.
+      `tests/unit/test_import_evidence_label.py` and
+      `tests/unit/test_import_evidence_label_sql.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

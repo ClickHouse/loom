@@ -130,9 +130,11 @@ def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
     assert chunks.user_pred.startswith(f"({erasure_predicates.USER_CHUNKS} OR ")
     # and a summary's chunks, by its identity
     assert "(namespace, agent, user_id, parent_memory_key) IN (SELECT" in chunks.user_pred
+    keys = erasure_predicates.USER_KEYS_SUBQ
     assert erasure_predicates.USER_CHUNKS == (
         "(user_id = {uid:String} OR (user_id = '-' AND "
-        f"(namespace, parent_memory_key) IN {erasure_predicates.USER_KEYS_SUBQ}))"
+        f"((namespace, parent_memory_key) IN {keys} OR "
+        f"(replaceRegexpOne(namespace, '~derived$', ''), parent_memory_key) IN {keys})))"
     )
 
 

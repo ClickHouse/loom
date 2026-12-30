@@ -4,7 +4,11 @@ label that names a namespace or a person stores them in the target's derived sha
 its set id, a removal rides them in the target, and a run that read nothing stores them in
 the target unlabelled. Text per-item reads attribute, a person entry the import's user does
 not name and label state that cannot be read refuse the call before anything is written.
-The run's record is faked (`test_label_for_write.world`); the label is computed for real.
+A label that names a namespace waits for every live build, and one wider than the setting
+allows is refused, with nothing written either way. A labelled import marks its request as
+one that touched a labelled row, its audit row names the chunks' label and a stored write is
+counted by what its label rests on. The run's record is faked (`test_label_for_write.world`);
+the label is computed for real.
 
 A defect this fails on: a bot exports the chunks of a restricted namespace and imports them,
 in the same run, into a namespace whose every reader is then served them.
@@ -20,8 +24,14 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
-from server.core.errors import DerivationPendingError, DerivedFromMirrorError, ValidationError
+from server.core import label_scope, request_work
+from server.core.errors import (
+    DerivationPendingError,
+    DerivedFromMirrorError,
+    LabelTooWideError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.naming import shadow_of
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
@@ -32,7 +42,9 @@ from server.memory.app import evidence_transfer, labels
 from server.memory.app.chunk_links import SOURCES_TABLE
 from server.memory.domain import labels as rules
 from server.memory.domain.labels import LabelSet
+from server.observability import metrics
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from tests.unit.evidence_import_world import VECTOR, ImportCH
 from tests.unit.evidence_import_world import wired as wired  # the fixture
 from tests.unit.test_label_for_write import BOT, World, _reads
@@ -155,7 +167,15 @@ async def test_a_run_that_read_nothing_stores_the_chunks_in_the_target_unlabelle
     `derivation_required`."""
     out = await evidence_transfer.handle_memory_import_evidence(_import())
     assert _stored(bound) == _row(NS, 0, [])
-    assert bound.recorded == [] and out.chunks_written == 1
+    # `record_write` stores nothing for a label with no entry and no removal.
+    [(target, label, _)] = bound.recorded
+    assert (target, label.entries, label.reach_removed, label.declaration) == (
+        NS,
+        (),
+        (),
+        "implicit",
+    )
+    assert out.chunks_written == 1
 
 
 async def test_a_removal_rides_the_chunks_in_the_target(bound: Bound, world: World) -> None:
@@ -214,6 +234,96 @@ async def test_unreadable_label_state_refuses_the_call_with_nothing_written(
     with pytest.raises(DerivationPendingError):
         await evidence_transfer.handle_memory_import_evidence(_import())
     assert bound.ch.inserts == {} and bound.recorded == []
+
+
+async def test_a_label_naming_a_namespace_waits_for_every_build_with_nothing_written(
+    bound: Bound, world: World
+) -> None:
+    """Fails when a labelled chunk, or its label set, is stored while a live build does not
+    store labels: that build would serve the shadow's rows as it reads them."""
+    world.records[TOKEN_RUN] = _reads("vault")
+    world.labels_ready = False
+    with pytest.raises(OverloadedError) as refused:
+        await evidence_transfer.handle_memory_import_evidence(_import())
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert bound.ch.inserts == {} and bound.recorded == []
+
+
+async def test_a_label_wider_than_the_setting_refuses_the_call_with_nothing_written(
+    bound: Bound, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "write_label_max_namespaces", 1)
+    world.records[TOKEN_RUN] = _reads("vault", "attic")
+    with pytest.raises(LabelTooWideError) as refused:
+        await evidence_transfer.handle_memory_import_evidence(_import())
+    assert (refused.value.extra["cause"], refused.value.extra["limit"]) == ("width", 1)
+    assert bound.ch.inserts == {} and bound.recorded == []
+
+
+async def test_a_labelled_import_marks_its_request_as_one_that_touched_a_labelled_row(
+    bound: Bound, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a labelled chunk is not noted before it is sent: the request's ledger row
+    would keep its payload (`request_work.touched_labelled`), and so would that of a send
+    that failed after its chunk may have landed. A chunk stored unlabelled is not noted."""
+    with request_work.bind(request_work.RequestWork()):
+        await evidence_transfer.handle_memory_import_evidence(_import())
+        assert request_work.touched_labelled() is False
+    world.records[TOKEN_RUN] = _reads("vault")
+    with request_work.bind(request_work.RequestWork()):
+        await evidence_transfer.handle_memory_import_evidence(_import())
+        assert request_work.touched_labelled() is True
+    sent = bound.ch.insert
+
+    async def reset(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        await sent(table, rows, **kw)
+        if table == "loom.memory_chunks":
+            raise ConnectionError("connection reset")
+
+    monkeypatch.setattr(bound.ch, "insert", reset)
+    with request_work.bind(request_work.RequestWork()):
+        with pytest.raises(ConnectionError):
+            await evidence_transfer.handle_memory_import_evidence(_import())
+        assert request_work.touched_labelled() is True
+
+
+async def test_the_audit_row_names_the_chunks_label_and_a_stored_write_is_counted(
+    bound: Bound, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the import's audit row does not say what the chunks' label rests on, as
+    a labelled write's does (`labels.audit_fields`), or when a stored import declared as
+    content from outside Loom is not counted, or one that stores no chunk is."""
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        metrics,
+        "count_write_label_declared_empty",
+        lambda op, declaration: counted.append((op, declaration)),
+    )
+    op = OPERATIONS_BY_NAME["memory.import_evidence"]
+    assert op.audit_subject is evidence_transfer.import_audit_subject
+    sent = _import()
+    out = await evidence_transfer.handle_memory_import_evidence(sent)
+    subject = evidence_transfer.import_audit_subject(sent, out)
+    assert {k: subject[k] for k in ("writer_rule", "label_checked", "declaration")} == {
+        "writer_rule": "bot",
+        "label_checked": True,
+        "declaration": "implicit",
+    }
+    # The input as its subject shapes it: the chunks keep their length alone, never a text.
+    assert (subject["namespace"], list(subject["chunks"])) == (NS, ["chars"])
+    assert counted == [("memory.import_evidence", "implicit")]
+
+    world.records[TOKEN_RUN] = _reads("vault")
+    sent = _import()
+    out = await evidence_transfer.handle_memory_import_evidence(sent)
+    subject = evidence_transfer.import_audit_subject(sent, out)
+    assert (subject["writer_rule"], subject["declaration"]) == ("bot", "")
+    # A label that rests on a read is not declared empty.
+    assert counted == [("memory.import_evidence", "implicit")]
+
+    digests_alone = MemoryImportEvidenceInput(org=ORG, namespace=NS, agent="a")
+    out = await evidence_transfer.handle_memory_import_evidence(digests_alone)
+    assert "writer_rule" not in evidence_transfer.import_audit_subject(digests_alone, out)
 
 
 async def test_a_call_of_digests_alone_reads_no_label(bound: Bound, world: World) -> None:

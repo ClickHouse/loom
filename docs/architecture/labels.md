@@ -1597,8 +1597,15 @@ again is stored for that namespace's readers alone:
   shadow with its `label_set_id` (`labels.store_namespace`), and a removal rides them in
   the target in `reach_removed`. The label set and removal entries are stored first
   (`labels.record_write`), and each labelled chunk is noted for the request's audit and
-  ledger rows (`audit_label.note`). A chunk's links to memory keys are stored under the
-  chunk's own name, the shadow for a labelled one.
+  ledger rows before it is sent (`audit_label.note`). A chunk's links to memory keys are
+  stored under the chunk's own name, the shadow for a labelled one, and an export reads a
+  served chunk's links under the name the chunk is stored in
+  (`chunk_links.chunk_memory_keys`).
+- A chunk stored in the shadow is checked against the refusals of the shadow and of the
+  target (`refusals.raw_content_policy_rows`), before the embedder and in the insert's
+  fence: a text its writer deleted in the target is left out and named in
+  `forgotten_chunks`, as it is for a chunk stored in the target, and an unfinished erasure
+  of the target holds the call back.
 - A label with a person entry stores the chunks as that person's, under their login handle
   (`labels.person_user`). An import that names another user, or with no user pinned or
   named, a chunk that names another user, is refused 422 `person_entry_user`.
@@ -1606,9 +1613,19 @@ again is stored for that namespace's readers alone:
   (`labels.refuse_drawn_from_items`, `evidence_transfer.IMPORT_FROM_ITEMS_TEXT`), as a
   decision's text is: an imported chunk is served to every reader its label admits, never
   through an item's access list.
-- A record or label state that cannot be read refuses the call 503 `derivation_pending`,
-  and a label that names or drops a namespace waits for every live build as any labelled
-  write does. Nothing is stored either way.
+- A label that names more namespaces than `write_label_max_namespaces` refuses the call
+  422 `label_too_wide`. A record or label state that cannot be read refuses it 503
+  `derivation_pending`, and a label that names or drops a namespace while a live build does
+  not store labels refuses it 503 `rollout_incomplete`, as any labelled write is refused.
+  Nothing is stored in any of these cases.
+
+The import's audit row carries the label fields of the chunks' label
+(`evidence_transfer.import_audit_subject`, `labels.audit_fields`), and a call that stores a
+chunk is counted by what its label rests on (`labels.count_stored`). A user erasure deletes
+a chunk stored with no user, and its links, under the shadow's name or under the target's,
+where the row of its parent key can be held (`predicates.USER_CHUNKS`,
+`predicates.chunk_source_user`); a capture's chunk a label stores in the shadow is matched
+the same way.
 
 A digest takes no label: it is written only where it repeats its source rows exactly, and
 served only to a reader of every one of them (`resolves_source`, [derived

@@ -114,12 +114,24 @@ USER_KEYS_SUBQ = (
     "WHERE org = {org:String} AND user_id = {uid:String})"
 )
 USER_PARENT_KEYS = f"(namespace, memory_key) IN {USER_KEYS_SUBQ}"
-PARENT_KEYS_IN = "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}"
+KEYS_PARAM = "{keys:Array(Tuple(String, String))}"
+PARENT_KEYS_IN = f"(namespace, memory_key) IN {KEYS_PARAM}"
+
+
+def _named_or_targeted(key_column: str, keys: str) -> str:
+    """A row whose `(namespace, key_column)` pair is in `keys` under the name it is stored
+    in or under that name's target: a row of a derived shadow (a labelled chunk or its
+    link) can name a key whose row its target holds."""
+    return f"((namespace, {key_column}) IN {keys} OR ({target_sql()}, {key_column}) IN {keys})"
 
 
 # A user-bound restore can carry links to keys the target has never held.
-def chunk_source_user(parent_keys: str) -> str:
-    return f"(import_user_id = {{uid:String}} OR (import_user_id = '' AND {parent_keys}))"
+def chunk_source_user(keys: str) -> str:
+    """The chunk links of a user: those a restore bound to the user, and an unbound one of
+    a key in `keys`, the user's `(namespace, memory_key)` pairs, under its own name or its
+    target's (`_named_or_targeted`)."""
+    parents = _named_or_targeted("memory_key", keys)
+    return f"(import_user_id = {{uid:String}} OR (import_user_id = '' AND {parents}))"
 
 
 # loom.memory_chunks names its parent `parent_memory_key`; same pair, same
@@ -128,14 +140,16 @@ def chunk_source_user(parent_keys: str) -> str:
 # share extractor keys, so the pair reaches only the chunks stamped with no user
 # ('-'): a legacy chunk of the user's memory can carry '-', and the write path
 # retires those as the writer's own too (`set_chunks._key_chunks`). Another
-# user's chunks of the key stay.
+# user's chunks of the key stay. A no-user chunk stored in a derived shadow (an
+# import's or a capture's under a label) is matched under its target too, where
+# the row of its parent key can be held (`_named_or_targeted`).
 USER_CHUNKS = (
     "(user_id = {uid:String} OR (user_id = '-' AND "
-    f"(namespace, parent_memory_key) IN {USER_KEYS_SUBQ}))"
+    f"{_named_or_targeted('parent_memory_key', USER_KEYS_SUBQ)}))"
 )
 CHUNK_KEYS_IN = (
     "(user_id = {uid:String} OR (user_id = '-' AND "
-    "(namespace, parent_memory_key) IN {keys:Array(Tuple(String, String))}))"
+    f"{_named_or_targeted('parent_memory_key', KEYS_PARAM)}))"
 )
 USER_RECORDS_SUBQ = (
     "(SELECT record_id FROM loom.memory_records "

@@ -96,17 +96,20 @@ def import_link_rows(chunks: list[tuple[dict[str, Any], list[str]]]) -> list[dic
 
 # A user-bound import can name the same session and index as a capture or another import.
 type ChunkAddress = tuple[str, int, str, str]
+# A chunk's address under the name it is stored in: a labelled chunk and its links are
+# stored in the derived shadow, where the target's chunk of the same address is not theirs.
+type LinkAddress = tuple[str, str, int, str, str]
 
 
 KEYS_SQL = f"""
-SELECT session_id, chunk_index, import_user_id,
+SELECT namespace, session_id, chunk_index, import_user_id,
        if(empty(import_user_id), '', toString(content_sha256)) AS link_hash,
        groupUniqArray(memory_key) AS memory_keys
 FROM {SOURCES_TABLE} FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}}
+WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
   AND session_id IN {{sessions:Array(String)}}
   AND tombstoned_at IS NULL AND memory_key != ''
-GROUP BY session_id, chunk_index, import_user_id, link_hash
+GROUP BY namespace, session_id, chunk_index, import_user_id, link_hash
 """
 
 
@@ -114,16 +117,20 @@ async def chunk_memory_keys(
     ch: Any,
     *,
     org: str,
-    namespace: str,
-    chunks: list[ChunkAddress],
-) -> dict[ChunkAddress, list[str]]:
-    """Sorted memory keys by session, chunk index and bound importer."""
+    chunks: list[LinkAddress],
+) -> dict[LinkAddress, list[str]]:
+    """Sorted memory keys by the name a chunk is stored in, its session, index and bound
+    importer. Only the names `chunks` are stored in are read: a link row carries no label,
+    and is served only beside the chunk at its address, which the read of the chunk's own
+    label admitted."""
     if not chunks:
         return {}
-    sessions = sorted({sid for sid, _, _, _ in chunks})
-    rows = await ch.query_all(KEYS_SQL, params={"org": org, "ns": namespace, "sessions": sessions})
+    names = sorted({ns for ns, _, _, _, _ in chunks})
+    sessions = sorted({sid for _, sid, _, _, _ in chunks})
+    rows = await ch.query_all(KEYS_SQL, params={"org": org, "names": names, "sessions": sessions})
     return {
         (
+            str(r["namespace"]),
             str(r["session_id"]),
             int(r["chunk_index"]),
             str(r["import_user_id"]),

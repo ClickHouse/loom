@@ -55,7 +55,7 @@ from server.memory.api.models_evidence_transfer import (
     MemoryImportEvidenceOutput,
 )
 from server.memory.app import labels
-from server.memory.app.chunk_links import ChunkAddress
+from server.memory.app.chunk_links import ChunkAddress, LinkAddress
 from server.memory.app.filled_pages import filled
 from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
@@ -289,10 +289,11 @@ def _chunk_at(row: dict[str, Any]) -> ChunkAddress:
     )
 
 
-def _link_at(row: dict[str, Any]) -> ChunkAddress:
-    # Captures and older links identify a position, even across edits.
+def _link_at(row: dict[str, Any]) -> LinkAddress:
+    # Captures and older links identify a position, even across edits. A chunk's links are
+    # stored beside it: a labelled chunk's in the derived shadow.
     session, index, owner, sha = _chunk_at(row)
-    return session, index, owner, sha if owner else ""
+    return str(row["namespace"]), session, index, owner, sha if owner else ""
 
 
 async def _chunk_names(input: MemoryExportEvidenceInput, params: dict[str, Any]) -> str:
@@ -310,11 +311,12 @@ async def _export_chunks(
     input: MemoryExportEvidenceInput, where: list[str], params: dict[str, Any]
 ) -> MemoryExportEvidenceOutput:
     """`kind: chunks`: the live chunks `where` admits, paged by session, index, importer and hash,
-    each with its links to the keys the caller reads a row of."""
+    each with its links to the keys the caller reads a row of, read under the name the chunk
+    is stored in (a labelled chunk's in the derived shadow)."""
     from server.memory.app.chunk_links import chunk_memory_keys
 
     ch = get_client()
-    links: dict[ChunkAddress, list[str]] = {}
+    links: dict[LinkAddress, list[str]] = {}
     hidden: set[str] = set()
 
     async def read_chunks(after: ChunkAddress | None, size: int) -> list[dict[str, Any]]:
@@ -343,9 +345,7 @@ async def _export_chunks(
         # A chunk follows the row it was cut from, its parent key at its writer: it is left
         # out when the caller reads no row of that key or does not read one of its writer's
         # rows of it, and its link to a key the caller reads no row of is dropped.
-        found = await chunk_memory_keys(
-            ch, org=input.org, namespace=input.namespace, chunks=[_link_at(r) for r in rows]
-        )
+        found = await chunk_memory_keys(ch, org=input.org, chunks=[_link_at(r) for r in rows])
         links.update(found)
         parents = [_parent(r) for r in rows]
         named_keys = {p.memory_key for p in parents} | {k for v in found.values() for k in v}
@@ -517,20 +517,28 @@ async def _without_forgotten[T](
     input: MemoryImportEvidenceInput,
     kind: Literal["chunks", "digests"],
     items: list[T],
-    policy: list[dict[str, Any]],
+    policy: list[list[dict[str, Any]]],
     name: Callable[[T], str],
     out: MemoryImportEvidenceOutput,
 ) -> list[T]:
-    """The `items` whose row in `policy` holds no text a previous deletion refuses
-    (`refusals.without_forgotten`). A deletion is a decision, as a blacklist pattern is:
-    an item that holds one is dropped, counted in `skipped` and named by `name` in
-    `forgotten_chunks` or `forgotten_digests`, as `kind` says, and the rest of the call
-    is written. The insert's fence still checks what is written. An unfinished erasure
-    that may reach the call fails it here, whatever the items: the insert reads the
-    policy only for a chunk and for a digest with complete source proof."""
+    """The `items` none of whose rows in `policy` holds a text a previous deletion refuses
+    (`refusals.without_forgotten`): an item's row, and for a chunk stored in the derived
+    shadow the same row under the target (`refusals.raw_content_policy_rows`). A deletion
+    is a decision, as a blacklist pattern is: an item that holds one is dropped, counted in
+    `skipped` and named by `name` in `forgotten_chunks` or `forgotten_digests`, as `kind`
+    says, and the rest of the call is written. The insert's fence still checks what is
+    written. An unfinished erasure that may reach the call fails it here, whatever the
+    items: the insert reads the policy only for a chunk and for a digest with complete
+    source proof."""
     from server.memory.store import refusals
 
-    kept, gone = await refusals.without_forgotten(get_client(), items, policy)
+    rows = [(at, row) for at, own in enumerate(policy) for row in own]
+    _, gone_at = await refusals.without_forgotten(
+        get_client(), [at for at, _ in rows], [row for _, row in rows]
+    )
+    refused = set(gone_at)
+    kept = [item for at, item in enumerate(items) if at not in refused]
+    gone = [item for at, item in enumerate(items) if at in refused]
     if gone:
         names = [name(item) for item in gone]
         out.skipped += len(gone)
@@ -655,22 +663,20 @@ async def _held_by_either(
 
 
 async def _chunks_with_hold(
-    input: MemoryImportEvidenceInput, out: MemoryImportEvidenceOutput
+    input: MemoryImportEvidenceInput, sent: list[EvidenceChunk], out: MemoryImportEvidenceOutput
 ) -> list[tuple[EvidenceChunk, bool]]:
-    """The chunks of the call that may be written, each with whether it is written
-    without a vector (`_read_hold`). Each session's text is rebuilt from every chunk of
-    the call that has content and a session, before a chunk is dropped for a blacklist
-    pattern, so the chunk beside a dropped one keeps the hold for the key they share;
-    after a drop the hold is read again over the chunks that are left
-    (`_held_by_either`)."""
-    sent = _sendable(input)
+    """The chunks of `sent` (`_sendable`) that may be written, each with whether it is
+    written without a vector (`_read_hold`). Each session's text is rebuilt from every
+    chunk of `sent`, before a chunk is dropped for a blacklist pattern, so the chunk beside
+    a dropped one keeps the hold for the key they share; after a drop the hold is read
+    again over the chunks that are left (`_held_by_either`)."""
     held = await _read_hold(sent)
     kept = [
         (c, h)
         for c, h in zip(sent, held, strict=True)
         if not await _refused(input, "chunk", c.session_id, [c.content], out)
     ]
-    out.skipped += len(input.chunks) - len(kept)
+    out.skipped += len(sent) - len(kept)
     return await _held_by_either(kept) if len(kept) < len(sent) else kept
 
 
@@ -685,11 +691,13 @@ async def _write_chunks(
 ) -> None:
     """Embed and insert `chunks`, each with its hold (`_chunks_with_hold`), under `label`
     (`_chunk_label`), and their links beside them, less the chunks that hold a text a
-    previous deletion refuses: those get no vector, no row and no link, and the hold of the
-    others is read again without them (`_held_by_either`). A label set and removal entries
-    the chunks carry are stored before them (`labels.record_write`), so no chunk names a
-    set or removal that is not stored, and each labelled chunk is noted for the request's
-    audit and ledger rows (`audit_label.note`)."""
+    previous deletion refuses, in the namespace or, for a chunk stored in the derived
+    shadow, in the shadow or the target: those get no vector, no row and no link, and the
+    hold of the others is read again without them (`_held_by_either`). A label set and
+    removal entries the chunks carry are stored before them (`labels.record_write`), so no
+    chunk names a set or removal that is not stored, each labelled chunk is noted for the
+    request's audit and ledger rows before it is sent (`audit_label.note`), and a stored
+    write is counted by what its label rests on (`labels.count_stored`)."""
     from server.memory.app.chunk_links import SOURCES_TABLE, import_link_rows
     from server.memory.store import refusals
 
@@ -700,7 +708,7 @@ async def _write_chunks(
         input,
         "chunks",
         [(c, row, held) for (c, held), row in zip(chunks, rows, strict=True)],
-        [refusals.raw_content_policy_row(row) for row in rows],
+        [refusals.raw_content_policy_rows(row, under_target=True) for row in rows],
         lambda item: f"{item[0].session_id}:{item[0].chunk_index}",
         out,
     )
@@ -734,11 +742,11 @@ async def _write_chunks(
         written.append(row)
         link_specs.append((row, c.memory_keys))
     if written:
-        if labels.carries_label(label):
-            await labels.record_write(input.org, input.namespace, label, actor=writer_actor())
-        await refusals.insert_content_rows(ch, "loom.memory_chunks", written)
+        await labels.record_write(input.org, input.namespace, label, actor=writer_actor())
         for row in written:
             audit_label.note(row)
+        await refusals.insert_content_rows(ch, "loom.memory_chunks", written, under_target=True)
+        labels.count_stored(IMPORT_EVIDENCE, label)
         out.chunks_written = len(written)
     link_rows = import_link_rows(link_specs)
     if link_rows:
@@ -750,12 +758,20 @@ async def _write_chunks(
         out.links_written = len(link_rows)
 
 
+def import_audit_subject(input: MemoryImportEvidenceInput, response: Any) -> dict[str, Any]:
+    """The subject of memory.import_evidence's audit row: its input as
+    `audit.input_subject` shapes it, and the label fields of the chunks' label when the call
+    computed one (`labels.audit_fields`), among them the namespaces only a bot's token run
+    read (`token_run_excluded`)."""
+    return {**_audit.input_subject(input), **labels.audit_fields(input._label)}
+
+
 async def handle_memory_import_evidence(
     input: MemoryImportEvidenceInput,
 ) -> MemoryImportEvidenceOutput:
     """memory.import_evidence: the call's chunks under the label of what its runs read
-    (`_chunk_label`), computed first, so a refusal stores nothing; then its digests, which
-    take none."""
+    (`_chunk_label`), computed first, so a refusal stores nothing, and kept on the input
+    for the audit row (`import_audit_subject`); then its digests, which take none."""
     from server.embedding import get_embedder
     from server.memory.store import build_session_summary_row, summary_sources
 
@@ -765,14 +781,12 @@ async def handle_memory_import_evidence(
     out = MemoryImportEvidenceOutput(embedding_model=embedder.model_name)
 
     importer_user = _importer_user(input)
-    label: LabelSet | None = None
-    chunk_user = importer_user
-    if sendable := _sendable(input):
-        label, chunk_user = await _chunk_label(input, sendable, importer_user)
-    chunks = await _chunks_with_hold(input, out)
-    # Every chunk left is one of `sendable`, so the call's label is computed.
-    if chunks and label is not None:
-        await _write_chunks(input, chunks, chunk_user, label, embedder, now, out)
+    sendable = _sendable(input)
+    out.skipped += len(input.chunks) - len(sendable)
+    if sendable:
+        input._label, chunk_user = await _chunk_label(input, sendable, importer_user)
+        if chunks := await _chunks_with_hold(input, sendable, out):
+            await _write_chunks(input, chunks, chunk_user, input._label, embedder, now, out)
 
     digests = [
         d
@@ -805,7 +819,7 @@ async def handle_memory_import_evidence(
             input,
             "digests",
             drows,
-            [summary_sources.policy_row(row) for row in drows],
+            [[summary_sources.policy_row(row)] for row in drows],
             lambda row: str(row["session_id"]),
             out,
         )
