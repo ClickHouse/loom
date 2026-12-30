@@ -189,6 +189,14 @@ def _line_heads[R: NamedVersion](rows: Iterable[R], record_ns: int) -> dict[str,
     return heads
 
 
+def _rank[R: NamedVersion](head: R, readable: Callable[[R], bool]) -> tuple[bool, bool, bool]:
+    """How a name's newest version ranks against the other name's (`standing_lines`):
+    whether the request may read it, may read it and it is no delete, and may read it and
+    it is served."""
+    seen = readable(head)
+    return seen, seen and head.tombstoned_at is None, seen and _served(head)
+
+
 def standing_lines[R: NamedVersion](
     rows: Iterable[R], record_ns: int, readable: Callable[[R], bool]
 ) -> list[R]:
@@ -205,16 +213,38 @@ def standing_lines[R: NamedVersion](
     decides; one name's rows are returned whole."""
     held = list(rows)
     heads = _line_heads(held, record_ns)
-
-    def rank(head: R) -> tuple[bool, bool, bool]:
-        seen = readable(head)
-        return seen, seen and head.tombstoned_at is None, seen and _served(head)
-
     if not heads:
         return held
-    top = max(rank(h) for h in heads.values())
-    gone = {name for name, h in heads.items() if rank(h) != top}
+    top = max(_rank(h, readable) for h in heads.values())
+    gone = {name for name, h in heads.items() if _rank(h, readable) != top}
     return [r for r in held if r.namespace not in gone]
+
+
+def first_change[R: NamedVersion](
+    rows: Iterable[R], after: int, through: int, readable: Callable[[R], bool]
+) -> int | None:
+    """The first time above `after`, and at or below `through`, at which the version a
+    key's lines decide changes: of each name's newest version that counts, the one that
+    ranks first (`standing_lines`), then the newer. `rows` hold every version of the key
+    stamped at or below `through`. Each version takes its place from when it counts
+    (`counts_from`) and becomes its name's newest there only when it is newer by stamp
+    (`_line_heads`), as the bounds statement replays a key's rows (`_next_above`). None
+    for none."""
+    heads: dict[str, R] = {}
+    decided: tuple[tuple[bool, bool, bool], int] | None = None
+    for r in sorted(rows, key=lambda r: (counts_from(r), r.version)):
+        at = counts_from(r)
+        if at > through:
+            break
+        head = heads.get(r.namespace)
+        if head is not None and head.version >= r.version:
+            continue
+        heads[r.namespace] = r
+        now = max((_rank(h, readable), h.version) for h in heads.values())
+        if at > after and now != decided:
+            return at
+        decided = now
+    return None
 
 
 def lines_unread[R: NamedVersion](rows: Iterable[R], record_ns: int, full: Collection[str]) -> bool:

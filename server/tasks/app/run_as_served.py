@@ -191,9 +191,12 @@ def _not_served(
 
 
 def _served_version(
-    answer: KeyAnswer, *, since: str | None, anonymized_at: datetime | None, above: list[int]
+    answer: KeyAnswer, *, since: str | None, anonymized_at: datetime | None
 ) -> RunRelianceServed:
-    """The version `answer` holds, as a read by key of that version returns it."""
+    """The version `answer` holds, as a read by key of that version returns it, with the
+    time the version was superseded that read gives (`KeyAnswer.superseded_at`: the
+    first time the version the key's lines decide changed, so a version of the other
+    name that never stood over it, or that the request may not read, dates nothing)."""
     row = answer.row
     assert row is not None
     redacted = answer.verdict == "redacted"
@@ -211,7 +214,9 @@ def _served_version(
         valid_to=row.valid_to,
         valid_basis=answer.decision.valid_basis,
         since=since,  # type: ignore[arg-type]
-        superseded_at=bound_time(min(above)) if above else None,
+        superseded_at=(
+            None if answer.superseded_at is None else as_aware_utc(answer.superseded_at)
+        ),
     )
 
 
@@ -253,7 +258,6 @@ def _item_revisions(
     matches: list[Resolved],
     read: VersionsRead,
     shared: SharedVersions,
-    held: list[tuple[KeyId, int, str]],
     content: Content,
     now: datetime,
 ) -> str | None:
@@ -275,16 +279,13 @@ def _item_revisions(
         if answer is None or target is None or not answer.found or answer.row is None:
             out.append(_not_served(revision, answer, content))
             continue
-        key_id, version = target[0], answer.row.version
+        key_id = target[0]
         bounds = read.bounds.get(key_id)
         since = _since(answer, read.heads.get(key_id), bounds, now)
         newest_since = newest_since or since
         content.nearest = content.nearest or match.match == "nearest_version"
         served = _served_version(
-            answer,
-            since=since,
-            anonymized_at=bounds.anonymized_at if bounds else None,
-            above=[v for k, v, _ in held if k == key_id and v > version],
+            answer, since=since, anonymized_at=bounds.anonymized_at if bounds else None
         )
         out.append(_stamped(revision, match.match, served))
     content.revisions[(MEMORY, item.key)] = out
@@ -374,9 +375,7 @@ async def _memory(
     changed: list[KeyId] = []
     for item in items:
         matches = resolved[item.key]
-        newest_since = _item_revisions(
-            item, matches, read, shared, ladder.get(item.key, []), content, now
-        )
+        newest_since = _item_revisions(item, matches, read, shared, content, now)
         # An item served from the shared copy alone stands beside the copy of today,
         # whoever else holds a row of the key.
         if any(m.shared for m in matches) and not any(m.held for m in matches):

@@ -852,10 +852,9 @@ async def test_a_ladder_lists_the_key_as_if_the_kept_version_were_absent(
     """The ladder a run's items are read as served by (`store.ladder`, through
     `version_ladder`) lists, for a reader who does not read the kept set, the key's other
     versions alone, as a namespace that never held the kept version lists them, with the
-    same statements, so the version the run was served is superseded by none
+    same statements, and the version the run was served is superseded by none
     (`run_as_served._served_version`). The holder's ladder lists the kept versions. Fails
-    when the ladder lists the kept version: it is then above the served version, whose
-    `superseded_at` gives its time, and takes a place in a cut list."""
+    when the ladder lists the kept version, which then takes a place in a cut list."""
     started_s = int(START.timestamp())
 
     async def rungs(ch: _Local, label: LabelScope) -> tuple[Any, list[Any]]:
@@ -867,9 +866,8 @@ async def test_a_ladder_lists_the_key_as_if_the_kept_version_were_absent(
     read = await past_time.read_versions(
         ORG, NS, [(KEY_ID, V1)], started_s=started_s, admitted=True
     )
-    above = [v for k, v, _ in ladder[0][KEY] if k == KEY_ID and v > V1]
     served = run_as_served._served_version(
-        read.answers[(KEY_ID, V1)], since="current", anonymized_at=None, above=above
+        read.answers[(KEY_ID, V1)], since="current", anonymized_at=None
     )
     assert served.superseded_at is None
     assert (ladder, sent) == await rungs(_without_kept(), READER)

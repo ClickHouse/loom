@@ -680,6 +680,110 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     assert named == [(holder, 0)]
 
 
+async def test_a_revision_of_a_key_under_two_names_is_superseded_as_its_lines_decide(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run was served a holder's kept version of a key, in the namespace's derived
+    shadow, beside a shared version stored as a duplicate above it in the namespace, and
+    a second key at a higher version, so the first key's versions are read up to it. The
+    kept version stands over the duplicate, which no read serves: the revision is current
+    and superseded by none, as a read by key of that version answers. Fails when the
+    revision is dated by the next version the key holds under either name."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import past_time
+    from server.memory.store import past_time as store
+    from server.memory.store.rows import MemoryRow
+    from server.tasks.app import run_as_served
+
+    written = T0.replace(tzinfo=UTC)
+    shadow = naming.shadow_of("n")
+    holder, other = ("writer-a", "-", "-", "k"), ("writer-a", "-", "-", "j")
+    v4 = V3 + 1
+
+    def row(key: str, namespace: str, version: int, sha: str, **kw: Any) -> MemoryRow:
+        return MemoryRow(
+            memory_id=f"{key}-{version}",
+            org="o",
+            namespace=namespace,
+            agent="writer-a",
+            user_id="-",
+            session_id="-",
+            memory_key=key,
+            memory_type="semantic",
+            value="",
+            confidence=1.0,
+            version=version,
+            pinned=False,
+            created_at=written,
+            expires_at=None,
+            content_sha256=sha,
+            **kw,
+        )
+
+    history = {
+        holder: [
+            row("k", "n", V3, H2, status="duplicate"),
+            row("k", shadow, V2, H1, label_set_id=21),
+        ],
+        other: [row("j", "n", v4, H2)],
+    }
+
+    def statement(answer: Any) -> Any:
+        async def read(*_a: Any, **_k: Any) -> Any:
+            return answer
+
+        return read
+
+    async def versions_naming(
+        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
+    ) -> dict:
+        return {key: [r for r in rows if r.version <= record_ns] for key, rows in history.items()}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (21,)}, kept={shadow: frozenset({21})})
+
+    def bounds(newest: int, sha: str) -> Any:
+        return store.KeyBounds(
+            newest=newest,
+            last_delete=None,
+            key_delete=None,
+            next_above=None,
+            anonymized_through=None,
+            high=False,
+            first_write=written,
+            newest_sha256=sha,
+            newest_status="active",
+            name_deletes=(("n", None), (shadow, None)),
+        )
+
+    heads = {
+        holder: store.Head(V2, None, None, written),
+        other: store.Head(v4, None, None, written),
+    }
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(past_time, "_admit", statement(None))
+    monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
+    monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
+    ladder = {"k": [(holder, V3, H2), (holder, V2, H1)], "j": [(other, v4, H2)]}
+    monkeypatch.setattr(store, "ladder", statement((ladder, {})))
+    monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
+    monkeypatch.setattr(store, "versions_naming", versions_naming)
+    both = {holder: bounds(V3, H1), other: bounds(v4, H2)}
+    monkeypatch.setattr(store, "bounds_and_heads", statement((both, heads, None)))
+    monkeypatch.setattr(past_time, "_fence_and_sizes", statement((past_time.Fence(), {})))
+    monkeypatch.setattr(past_time, "_refused", statement(set()))
+
+    items = reliance([_served("k", [(H1, V2)]), _served("j", [(H2, v4)])], [], "n")
+    label = runs_store.run_label("r1", (T0, T1))
+    content = await run_as_served.read_content("o", "n", items, label, None, started_s=0)
+
+    [revision] = content.revisions[(MEMORY, "k")]
+    assert revision.served is not None and revision.served.version == str(V2)
+    assert (revision.served.since, revision.served.superseded_at) == ("current", None)
+
+
 def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
     """While an erasure that may reach a key is unfinished, and once the key's retention
     window has passed, the item shows no row of today, as an item of a key the history

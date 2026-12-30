@@ -367,13 +367,13 @@ def _stamp_ordered(late: str, floors: tuple[str, str], versions: bool) -> str:
     name's newest version, as rows of `ended_rows`. A judged retirement is stamped one
     above the version it retires and counts from when it was judged (`invalid_at`), which
     is later (`lifecycle.supersede_duplicates`); a version of its name stamped between the
-    two, by a write that drew its stamp before the judgment and landed after the resolver
-    read the head it retires (on ClickHouse, which checks no head there), is newer and
-    counts first. Such a retirement is left out: one under whose time a version of its
-    name stamped above it counted first, whether a version that counts from its stamp
-    (`ended_on_time`), another judged retirement, or the name's version at the bound the
-    rows count past (`floors`, the namespace's and the shadow's, 0 for none). A key holds
-    few judged retirements, and most keys none, so each is matched against every row."""
+    two, by a write that raced the resolver or one from a replica whose clock lags, is
+    newer and counts first. Such a retirement is left out: one under whose time a version
+    of its name stamped above it counted first, whether a version that counts from its
+    stamp (`ended_on_time`), another judged retirement, or the name's version at the
+    bound the rows count past (`floors`, the namespace's and the shadow's, 0 for none). A
+    key holds few judged retirements, and most keys none, so each is matched against
+    every row."""
     floor = f"if(bitTest(l.2, 4), {floors[1]}, {floors[0]})"
     newer = (
         "arrayExists(r -> bitTest(bitXor(r.2, l.2), 4) = 0 AND r.1 > l.3 AND r.1 <= l.1,"
@@ -450,24 +450,27 @@ def _next_above() -> str:
 # retained life: a key deleted and written again carries a later `created_at` on its
 # later versions. The two NULL columns are the head leg's, under names of their own: a
 # select alias shadows the column of its name, and `tombstoned_at` here would make
-# `last_delete` count nothing.
-_BOUNDS_SQL = """
+# `last_delete` count nothing. `next_above` is the first time a version stamped above the
+# bound counts from: under one name the first of them to count becomes the key's version,
+# as it is newer than every version that counted before it.
+_NEXT_ABOVE = f"minIf({_EFFECTIVE}, version > {{k:UInt64}}) AS next_above"
+_BOUNDS_SQL = f"""
         SELECT 0 AS head, agent, user_id, session_id, memory_key,
                max(version) AS newest,
                maxIf(version, tombstoned_at IS NOT NULL) AS last_delete,
-               minIf(version, version > {k:UInt64}) AS next_above,
+               {_NEXT_ABOVE},
                max(sensitivity = 'high') AS high,
-               maxIf(version, startsWith(redaction_reason, {anonymized:String}))
+               maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))
                    AS anonymized_through,
                argMaxIf(redacted_at, version,
-                        startsWith(redaction_reason, {anonymized:String})) AS anonymized_at,
+                        startsWith(redaction_reason, {{anonymized:String}})) AS anonymized_at,
                min(created_at) AS first_write,
                argMax((toStringCutToZero(content_sha256), status), version) AS newest_state,
                NULL AS head_tombstoned_at, NULL AS head_expires_at
         FROM loom.memory_versions
-        WHERE org = {org:String} AND /*key*/
+        WHERE org = {{org:String}} AND /*key*/
           AND (agent, user_id, session_id, memory_key)
-              IN {ids:Array(Tuple(String, String, String, String))}/*scope*//*unkept*/
+              IN {{ids:Array(Tuple(String, String, String, String))}}/*scope*//*unkept*/
         GROUP BY agent, user_id, session_id, memory_key
         """
 
@@ -515,7 +518,7 @@ _DIRECTORY_LEG_SQL = """
 # in the three added columns.
 _LINE_COLUMNS = "0 AS key_delete, 0 AS ns_delete, 0 AS shadow_delete, "
 _LINE_BOUNDS_SQL = _BOUNDS_SQL.replace(
-    "minIf(version, version > {k:UInt64}) AS next_above",
+    _NEXT_ABOVE,
     f"{_ended(versions=True)} AS key_delete,\n"
     f"               maxIf(version, tombstoned_at IS NOT NULL AND {_IN_NAMESPACE}) AS ns_delete,\n"
     f"               maxIf(version, tombstoned_at IS NOT NULL AND {_IN_SHADOW}) AS shadow_delete,\n"
