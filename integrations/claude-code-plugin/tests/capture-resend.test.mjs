@@ -534,7 +534,7 @@ async function fakeLoom(answer) {
     req.on("end", () => {
       const op = String(req.url).replace("/v1/", "");
       seen.push({ op, body: raw ? JSON.parse(raw) : {}, headers: req.headers });
-      const { status, body } = answer(op, seen);
+      const { status, body } = answer(op);
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     });
