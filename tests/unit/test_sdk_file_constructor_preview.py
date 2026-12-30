@@ -140,10 +140,45 @@ async def test_the_graph_alone_cannot_confirm_a_connection(path: str, old: str, 
     assert await _compare(files=_FILES | {path: _FILES[path].replace(old, new)}) is None
 
 
+@pytest.mark.parametrize(
+    ("path", "original", "write"),
+    [
+        (_ORIGIN, "receipt =", "estimate.total = parcel.flat_fee\n    receipt ="),
+        (_ORIGIN, "receipt =", "setattr(estimate, 'total', parcel.flat_fee)\n    receipt ="),
+        (_ORIGIN, "receipt =", "estimate.__dict__['total'] = parcel.flat_fee\n    receipt ="),
+        (_ORIGIN, "def print_receipt", "Estimate.total = flat_fee\n\ndef print_receipt"),
+        (_TARGET, "try:", "self.total = lambda: 42\n        try:"),
+        (_TARGET, "try:", "setattr(self, name, callback)\n        try:"),
+        (_TARGET, "return self.rate or 0", "return self.rate or 0\n\nEstimate.total = flat_fee"),
+        (
+            _TARGET,
+            "def total",
+            "def __getattribute__(self, name): return lambda: 0\n\n    def total",
+        ),
+    ],
+)
+async def test_replaced_instance_methods_are_not_verified(
+    path: str, original: str, write: str
+) -> None:
+    files = _FILES | {path: _FILES[path].replace(original, write)}
+    assert await _compare(files=files) is None
+
+
 async def test_both_files_and_the_indexed_edge_are_required() -> None:
     assert await _compare(linked=False) is None
     assert await _compare(paths=(_ORIGIN, _OTHER)) is None
     assert await _compare(paths=(_OTHER, _TARGET)) is None
+
+
+async def test_the_two_parsed_files_share_the_source_budget() -> None:
+    padding = "#" + " " * (130 * 1024) + "\n"
+    files = {path: text + padding if path != _OTHER else text for path, text in _FILES.items()}
+    assert await _compare(files=files) is None
+
+
+async def test_a_lone_carriage_return_changes_python_line_numbers() -> None:
+    files = _FILES | {_ORIGIN: _FILES[_ORIGIN] + "# trailer\r# end\n"}
+    assert await _compare(files=files) is None
 
 
 async def test_a_unique_class_name_cannot_confirm_a_mismatched_handler() -> None:

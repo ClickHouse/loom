@@ -9,11 +9,11 @@ from typing import Any
 
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
-from loom.file_candidate_lines import _verified
+from loom.file_candidate_lines import _verified, verified_pair
 from loom.file_catalog import _Declaration
 from loom.file_linked_preview import Assessment
 from loom.file_links import Link
-from loom.file_local_calls import _top_level
+from loom.file_local_calls import _top_level, _writes
 from loom.file_lookups import _body
 from loom.file_question_candidates import _leader
 from loom.file_scoped_pairs import indexed_class, indexed_method
@@ -87,6 +87,18 @@ def _handler_methods(
                     and members[method.name] == 1
                 }
     return set()
+
+
+def _unmodified(
+    origin: ast.Module, destination: ast.Module, owner: str, methods: set[str]
+) -> set[str]:
+    # An assignment on the instance can hide the method even when the class
+    # and its initializer match the indexed declarations exactly.
+    changed = _writes(origin) | _writes(destination)
+    changed |= {key.removeprefix(owner + "::") for key in changed}
+    if changed.intersection(("*", "__new__", "__init__", "__getattribute__")):
+        return set()
+    return methods - changed
 
 
 def _stores_result(fn: ast.FunctionDef, target: str, methods: set[str], words: set[bytes]) -> bool:
@@ -190,15 +202,21 @@ def suggest(
         or not (a := _leader(request, first, second, observed))
         or not (b := _leader(request, second, first, observed))
         or (a.path, b.path) != paths
-        or not (checked := _verified(tuple(preview), docs, texts, openings))
+        or not (checked := verified_pair(paths, docs, texts, openings))
     ):
+        return None
+    other = tuple(path for path in preview if path not in paths)
+    if other and not _verified(other, docs, texts, openings):
         return None
     words = terms.terms(passages.action_text(first), _digest) - terms.terms(second, _digest)
     try:
-        methods = _handler_methods(ast.parse(checked[target.path]), target, init, error)
-        if methods and _calls(
-            ast.parse(checked[caller.path]), edge, files, methods, words & a.code_terms
-        ):
+        destination = ast.parse(checked[target.path])
+        methods = _handler_methods(destination, target, init, error)
+        if not methods:
+            return None
+        origin = ast.parse(checked[caller.path])
+        methods = _unmodified(origin, destination, target.name, methods)
+        if methods and _calls(origin, edge, files, methods, words & a.code_terms):
             return LinkedPair(*paths, "indexed_call")
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return None
