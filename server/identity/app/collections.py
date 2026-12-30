@@ -24,6 +24,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.logging_config import request_id_var
 from server.core.naming import validate_namespace_name
 from server.core.per_item_scope import LIMIT_NAMES
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
@@ -669,12 +670,13 @@ async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDe
         except LoomServerError as e:
             e.extra["erasure_id"] = erasure.erasure_id
             raise
-        except Exception as e:
+        except Exception as e:  # the answer names the recorded erasure
             log.exception("collection.delete: erasure %s recorded", erasure.erasure_id)
             raise LoomServerError(
                 "the collection was not removed after its erasure was recorded; send the "
                 "delete again",
                 erasure_id=erasure.erasure_id,
+                request_id=request_id_var.get(),
             ) from e
     return CollectionDeleteOutput(
         namespace=input.namespace,

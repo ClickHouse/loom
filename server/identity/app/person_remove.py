@@ -180,7 +180,7 @@ async def handle_remove(input: PersonRemoveInput) -> PersonRemoveOutput:
         out.grants_revoked = await _revoke_grants(org, names, actor)
         if own:
             erased = await namespace_purge.erase_namespaces(
-                org, own, requester=actor, external=True
+                org, own, requester=actor, external=True, answers_its_id=True
             )
             out.erasure_ids.append(_completed(erased.erasure_id, erased.status))
         if input.erase_rows:

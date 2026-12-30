@@ -321,7 +321,12 @@ def _require_encodable_names(input: ErasureRequestInput) -> None:
 
 
 async def _run_recorded(
-    input: ErasureRequestInput, row: RequestRow, erasure_id: str, now: datetime
+    input: ErasureRequestInput,
+    row: RequestRow,
+    erasure_id: str,
+    now: datetime,
+    *,
+    answers_its_id: bool = True,
 ) -> ErasureRequestOutput:
     """The first run of a saga `begin_erasure` recorded, which answers its id even when it
     raises: an error would hide from the caller an erasure that will run."""
@@ -331,11 +336,15 @@ async def _run_recorded(
         erasure_id=erasure_id,
         requested_at=now,
         previously_completed=set(),
-        answers_its_id=True,
+        answers_its_id=answers_its_id,
     )
 
 
-async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOutput:
+async def handle_erasure_request(
+    input: ErasureRequestInput, *, answers_its_id: bool = True
+) -> ErasureRequestOutput:
+    """`erasure.request`. `answers_its_id`: as `run_saga` takes it, False for a caller that
+    reads an error as its failure (`namespace_purge.erase_namespaces`)."""
     _require_encodable_names(input)
     # Scope-specific authz beyond the wire-level WRITER check: erasure needs
     # admin on the target. namespace and session scopes → ADMIN on the namespace;
@@ -377,7 +386,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                 input.org, scope_namespaces(input.scope_type, input.scope_value)
             )
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
-        out = await _run_recorded(input, row, erasure_id, now)
+        out = await _run_recorded(input, row, erasure_id, now, answers_its_id=answers_its_id)
     out.ignored_args = ignored
     if input.scope_type == "user_id":
         out.memories_written_left, out.memories_written_left_truncated = await written_left(

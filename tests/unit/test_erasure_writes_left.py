@@ -19,17 +19,19 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import mode_steps, pg
 from server.core.errors import LegalHoldError, LoomServerError, RequestDeadlineError
+from server.core.logging_config import request_id_var
 from server.erasure.api.erasure import (
     ErasureRequestInput,
     ErasureRequestOutput,
     ErasureStatusInput,
     ErasureStatusOutput,
 )
-from server.erasure.app import handlers, saga
+from server.erasure.app import handlers, namespace_purge, saga
 from server.erasure.store import writes_left
 from server.erasure.store.exports import Shown
 from server.identity.api.models_collections import CollectionDeleteInput
 from server.identity.app import collections
+from server.identity.workers import namespace_gc
 from server.knowledge.app import legal_holds
 from server.memory.domain.trust import PRINCIPAL_KINDS, principal_subject
 from server.observability import degradations
@@ -540,6 +542,27 @@ async def test_a_cancelled_run_is_not_answered(
         await _erase(scope_type)
 
 
+async def test_a_collection_pass_fails_with_its_run_and_a_named_erasure_does_not(
+    monkeypatch: pytest.MonkeyPatch, recorded: None
+) -> None:
+    """Fails when a namespace_gc pass whose erasure raised ends as a pass that worked, or
+    when `person.remove`, which names the erasure, gets the error."""
+
+    async def none_held(*_: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(legal_holds, "namespaces_with_active_holds", none_held)
+    _steps_that_raise(monkeypatch, pg.PostgresUnavailableError("Postgres did not answer"))
+    found: Any = [SimpleNamespace(org=ORG, namespace="team-x", rows=1)]
+    cfg = namespace_gc.GcConfig(batch=10, sagas_per_pass=5, requester="gc", external=False)
+    with pytest.raises(pg.PostgresUnavailableError):
+        await namespace_gc._erase(found, cfg, namespace_gc.GcResult())
+    out = await namespace_purge.erase_namespaces(
+        ORG, ["team-x"], requester="a", external=False, answers_its_id=True
+    )
+    assert (out.erasure_id, out.status) == (_ID, "in_progress")
+
+
 async def test_a_run_no_call_answers_for_raises_its_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -591,7 +614,13 @@ async def test_a_collection_delete_names_its_recorded_erasure(
         out = await delete
         assert (out.erasure_id, out.erasure_status, out.deleted) == (_ID, "in_progress", True)
         return
-    with pytest.raises(LoomServerError) as raised:
-        await delete
+    bound = request_id_var.set("r-1")
+    try:
+        with pytest.raises(LoomServerError) as raised:
+            await delete
+    finally:
+        request_id_var.reset(bound)
     detail = raised.value.to_detail()
+    # An uncoded error's answer names the request, as the transport's own does.
+    assert detail.get("request_id") == ("r-1" if code == "INTERNAL_ERROR" else None)
     assert (detail["code"], detail["erasure_id"]) == (code, _ID)

@@ -274,6 +274,31 @@ async def test_repeat_delete_reuses_saga(_world: dict[str, Any], state: str, sta
     assert _world["erased"] == []
 
 
+@pytest.mark.parametrize(("requester", "session"), [(ANA, SID), (BEN, SID), (ANA, "other")])
+async def test_an_open_delete_whose_turns_are_gone_is_told_to_its_requester_alone(
+    _world: dict[str, Any], requester: str, session: str
+) -> None:
+    """Fails when a second delete answers 404 while the caller's erasure of the session is
+    unfinished, or when anyone else learns from it that the session exists."""
+    _world["writers"] = set()
+    _world["open"] = [
+        {
+            "erasure_id": "e-1",
+            "requester": requester,
+            "state": "in_progress",
+            "namespace": NS,
+            "session_id": session,
+        }
+    ]
+    if (requester, session) == (ANA, SID):
+        out = await _delete(_signed_in())
+        assert (out.erasure_id, out.status) == ("e-1", "in_progress")
+    else:
+        with pytest.raises(NotFoundError):
+            await _delete(_signed_in())
+    assert _world["erased"] == []
+
+
 async def test_requester_saga_cap(_world: dict[str, Any]) -> None:
     def saga(i: int, requester: str = ANA) -> dict[str, Any]:
         return {
