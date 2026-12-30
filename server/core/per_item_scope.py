@@ -407,15 +407,16 @@ def deciding(*, serves_nothing: bool = False) -> Iterator[None]:
     limits it read. With `serves_nothing`, for reads of which the request serves nothing,
     which only rows the caller may not read bring in (`namespace_labels.judged_apart`),
     nothing of the block reaches the request: a count it left incomplete marks none, since
-    the answer's count covers none of its rows, and it reads a copy of the request's limits,
-    so the reads of limits it makes stay in the copy and no later read of the request skips
-    a statement, or fails, for one of them. Nothing changes outside a bound request."""
+    the answer's count covers none of its rows, so no label scope it builds checks items
+    only to count them (`answers_entry`), and it reads a copy of the request's limits, so
+    the reads of limits it makes stay in the copy and no later read of the request skips a
+    statement, or fails, for one of them. Nothing changes outside a bound request."""
     outer = _bound.get()
     if outer is None:
         yield
         return
     limits = dict(outer.limits) if serves_nothing else outer.limits
-    held = _Bound(outer.scope, limits=limits, answers=outer.answers)
+    held = _Bound(outer.scope, limits=limits, answers=outer.answers and not serves_nothing)
     token = _bound.set(held)
     try:
         yield

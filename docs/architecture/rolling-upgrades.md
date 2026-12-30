@@ -29215,21 +29215,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       incomplete, which takes the count off the `include_per_item` entry. N names a
       hidden replacer neither way and runs no reach check or titles read for it; it
       counts neither the reverse read nor any replacer's read in `Server-Timing` or
-      the ledger row, its label check and the search prior's read among them; and
-      what the label check's scopes, the read of whether a replacer the reader may
-      not read is live and the search prior's read note stays apart from the request,
-      so only the titles read of a replacer the reader reads notes its namespace's
-      scope. A check that could not be verified marks the answer the server's on
-      both. When the label check of the replacers fails, N-1 serves the page without
-      its links and notes `knowledge: links_unread`, and when a search's `current`
-      prior cannot read the replacers it notes `knowledge: replacers_unread`;
-      N takes the replacers either read was to judge as hidden and marks the
-      answer the server's. A replacer the label condition keeps and the reader
-      may not read, a shadow's one whose set the reader holds among them, is
-      `readable: false` on both. While both serve, a history's `replaced` closes,
-      the audit rows, recorded checks, run records, mirror marks, `degraded` entries,
-      `include_per_item` counts and coverage of a read with replacers, and the
-      request's figures follow the build that served it. A rollback needs no step.
+      the ledger row, its label check and the search prior's read among them; and what
+      the label check's scopes, the read of whether a replacer the reader may not read
+      is live and the search prior's read note stays apart from the request, so only
+      the titles read of a replacer the reader reads notes its namespace's scope. A
+      check that could not be verified marks the answer the server's on both. When
+      a read of the replacers fails, N-1 serves the page without its links and notes
+      `knowledge: links_unread`, and when a search's `current` prior cannot read the
+      replacers it notes `knowledge: replacers_unread`; N takes the replacers as hidden
+      when its label check fails, and does as N-1 does when a reach check or titles
+      read of a replacer it keeps fails. Where its label check or the search prior's
+      read fails, N marks the answer the server's. A replacer the label condition keeps
+      and the reader may not read, a shadow's one whose set the reader holds among
+      them, is `readable: false` on both. While both serve, a history's `replaced`
+      closes, the audit rows, recorded checks, run records, mirror marks, `degraded`
+      entries, `include_per_item` counts and coverage of a read with replacers, and
+      the request's figures follow the build that served it. A rollback needs no step.
       `tests/unit/test_links_read.py` and `tests/unit/test_links_read_replaces.py`
       check N's side; the mixed-version gate does not check this rule.
 

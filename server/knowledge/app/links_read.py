@@ -2,13 +2,15 @@
 know of the documents they name (FR-37, FR-37a, FR-39, FR-40).
 
 `page_links` reads the edges the documents declare and, when asked, the replaces
-edges naming them, as private work (`_naming`), and a get's rests_on edges; `serve`
-decides, from the addresses the edges name (`_named`) and, as private work, the
-replacers (`_replacers`), what each edge says to the reader: a source they cannot
-read, or one that is no longer available, is named by its state alone, and so is a
-replacer they cannot read, while one a label hides from them is not named at all. A
-read of marks runs them beside its own two rounds (`read_links`, then `serve_read`),
-and a failed read serves the page without its sources and replacers. `derived_from`
+edges naming them, as private work (`_naming`), and a get's rests_on edges;
+`serve` decides, from the addresses the edges name (`_named`) and, as private
+work, the replacers (`_replacers`), what each edge says to the reader: a source
+they cannot read, or one that is no longer available, is named by its state alone,
+and so is a replacer they cannot read, while one a label hides from them is not
+named at all. A read of marks runs them beside its own two rounds (`read_links`,
+then `serve_read`), and a failed read serves the page without its sources and
+replacers, except a failed label check of the replacers, which keeps the sources
+and the other namespaces' replacers and notes nothing in `degraded`. `derived_from`
 serves the same sources to a read without marks, `derived_into` lists the readable
 live pages built from a document, and `replacers` each document's live replacer."""
 
@@ -396,7 +398,9 @@ def replaced_by_out(r: ServedReplacer | None) -> ReplacedByOut | None:
 async def replacers(org: str, docs: Sequence[Key]) -> Mapping[Key, ServedReplacer]:
     """Each of `docs` a live document replaces: that replacer, as the reader may know of
     it (`serve`). One reverse read for all of `docs`, at most `NAMING_MAX` edges; none
-    when a read failed, after a degradation note."""
+    when a read failed, after a degradation note, except a failed label check, which
+    keeps the other namespaces' replacers and notes nothing in `degraded`
+    (`_label_hidden`)."""
     if not docs:
         return {}
     try:

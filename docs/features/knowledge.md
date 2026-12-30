@@ -8470,9 +8470,10 @@ benchmarks](../benchmarks/running.md#document-search)).
   and names it in `applied` (`reason: "unfused"`).
 - `current` adds a prior to a hit whose document no live document replaces and
   whose source and namespace are not archived. When the replaces links cannot be
-  read, `degraded` names `knowledge: links_unread`, and when the replacing documents
-  cannot be read, the request counts as the server's failure, since a replacer no
-  read judged may be one a label hides; either way no document counts as replaced.
+  read, `degraded` names `knowledge: links_unread`. When the replacing documents
+  cannot be read, the answer looks as usual and has no `degraded` entry, since
+  a replacer no read judged may be one a label hides; only the request's ledger
+  row counts it as a server failure. Either way no document counts as replaced.
 - `authoritative` adds a prior by the grade of the hit's source: all of it for `primary`,
   three quarters for `authoritative`, a quarter for `corroborating`, none unrated.
 

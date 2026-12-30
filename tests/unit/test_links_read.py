@@ -637,11 +637,11 @@ def _labels(
     the request, and the read runs inside a count open around it. The rows are those of
     `_stored`. The titles read takes the label scope of the names its addresses are stored
     under, as `documents.page_documents` does, and finds every address live that the scope
-    admits. With `mirrored`, the request serves per-item items and sets 7 and 9 carry X,
-    whose item check (`item_check.check`) prepares a plan over COL's sources, which marks
-    the request as one that read a mirror (`"read"`), or cannot read them and notes
-    `knowledge: mirror_unread` too (`"unread"`). With `counting`, the request serves no
-    item and counts what its scope leaves out (`include_per_item: "own"`). `capped` caps
+    admits. With `mirrored`, sets 7 and 9 carry X, whose item check (`item_check.check`)
+    prepares a plan over COL's sources, which marks the request as one that read a mirror
+    (`"read"`), or cannot read them and notes `knowledge: mirror_unread` too (`"unread"`),
+    and the request serves per-item items. With `counting`, it serves no item instead and
+    counts what its scope leaves out (`include_per_item: "own"`). `capped` caps
     the shadows of `ops` and SECRET. With `fails`, the read of the newest rows of `ops`
     (`"check"`), or a titles read sent an address of `ops` (`"read"`), fails."""
 
@@ -757,10 +757,10 @@ def _labels(
     )
     monkeypatch.setattr(links_read, "documents", store)
     items = (
-        PerItemScope(Items.ADMITTED, Rows.ADMITTED)
-        if mirrored
-        else PerItemScope(Items.NONE, Rows.OWN, counts=True)
+        PerItemScope(Items.NONE, Rows.OWN, counts=True)
         if counting
+        else PerItemScope(Items.ADMITTED, Rows.ADMITTED)
+        if mirrored
         else None
     )
 
@@ -942,6 +942,35 @@ async def test_a_capped_shadow_a_replacer_the_reader_may_not_know_of_brings_in_k
     uncounted, entry = without.per_item
     assert not uncounted and entry is not None and entry.left_out == 0
     assert got.notes() == without.notes()
+
+
+async def test_a_label_check_held_apart_checks_no_item_for_a_count_it_drops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a label scope built inside `judged_apart` checks the items of its sets
+    only to count what the request leaves out, though the block keeps that count from the
+    answer: the request counts (`include_per_item: "own"`), and a document of `ops` that
+    carries vault's removal replaces PAGE. The label check builds the scope of `ops`,
+    whose set 7 carries X, and would load and check X for the count alone
+    (`_readable_item_sets`'s `counting`), private statements that change nothing."""
+    left = _labels(monkeypatch, legal="platform", mirrored="read", counting=True)
+    counted: list[list[int]] = []
+    read = namespace_labels._readable_item_sets
+
+    async def readable_item_sets(org: str, sets: Any, **kw: Any) -> Any:
+        if kw.get("counting") and sets:
+            counted.append(sorted(s.label_set_id for s in sets))
+        return await read(org, sets, **kw)
+
+    monkeypatch.setattr(namespace_labels, "_readable_item_sets", readable_item_sets)
+    declared = {PAGE: [_edge("src", OPEN_SRC)]}
+    replaces = _edge("new", PAGE, (OPS, "kb/new.md"), kind="replaces")
+
+    without = await left(lambda: links_read.serve(ORG, PageLinks(declared)))
+    got = await left(lambda: links_read.serve(ORG, PageLinks(declared, [replaces])))
+
+    assert counted == []
+    assert (got.answer, *got.notes()) == (without.answer, *without.notes())
 
 
 @pytest.mark.parametrize("capped", [False, True], ids=["sets", "capped"])
