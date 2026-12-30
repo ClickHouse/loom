@@ -22,16 +22,17 @@ list's refusal and a retired item neither. The bound counts the item rows a requ
 loaded, once a load succeeds, a count's loads within a bound of their own, and a set that
 does not fit refuses itself alone; a memo apart has a bound of its own; a write's citation
 leaves out the cited heads a lapsed removal hides, judges those under removals past the
-bound by the cited sets, checks the sets the other cited rows carry alone, apart from the
-request's loads, reads by id and judges as loaded ones those the shadow's loaded copy
-lacks, and refuses a scope that may leave one out; a hidden cited row, by an item's list
-or by its removals, leaves no statement, audit row, served set, audience cut or answer of
-the request that a missing one does not, a delegated token's creator grants included, and
-a read inside the block takes its scope with no statement; a shadow lets in at most
-`SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets load in parts that each fit a
-form field, or as bigints from Postgres, and the statement that finds the caller's own
-sets sends its ids in such parts too, and asks once per request and writer of a set, also
-from scopes built at once."""
+bound by the cited sets, built again until the heads it admits hold so that a hidden
+head's set lends no namespace to another, checks the sets the other cited rows carry
+alone, apart from the request's loads, reads by id and judges as loaded ones those the
+shadow's loaded copy lacks, and refuses a scope that may leave one out; a hidden cited
+row, by an item's list or by its removals, leaves no statement, audit row, served set,
+audience cut or answer of the request that a missing one does not, a delegated token's
+creator grants included, and a read inside the block takes its scope with no statement; a
+shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets load in
+parts that each fit a form field, or as bigints from Postgres, and the statement that
+finds the caller's own sets sends its ids in such parts too, and asks once per request and
+writer of a set, also from scopes built at once."""
 
 from __future__ import annotations
 
@@ -1201,6 +1202,90 @@ async def test_a_hidden_cited_row_spares_no_later_read_of_whom_the_writer_reads_
 
     assert await later(_head(26)) == await later() == 1
     assert asked == ["ana@example.com"] * 3
+
+
+async def test_a_hidden_head_whose_set_names_a_removal_holder_leaves_nothing(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under removals past the bound, a row is read only where the writer holds the
+    namespace of each of its removal entries, which the gate checks of the sets a scope
+    reads decide. A cited head of 25, which names `r6`, read on a platform grant, carries a
+    removal entry of `r5`. No set names `r5` but 26, and a cited head of 26 also names
+    `r3`, which the writer does not read, so it is hidden, and the head of 25 is hidden
+    under a scope over 25 alone. Fails when citing both leaves a `namespace.platform_access`
+    row for `r6` or notes 25 among the sets the request let in (`Served.admitted`), where
+    citing the head of 25 alone does neither: the writer would learn the hidden head
+    exists."""
+    _hiding(monkeypatch, "past the bound")
+    world.by_id = {25: ShadowSet(25, ("r6#0",)), 26: ShadowSet(26, ("r5#0", "r3#0"))}
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        if name == "r6":
+            request_work.note_platform_access(org, name)
+        return name in {"r1", "r5", "r6"}
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    removed = Removal("c", "r5", 0, "default_label").entry
+    cited = {**_head(25, removed), "input_namespaces": ["r6#0"]}
+    hidden = {**_head(26), "input_namespaces": ["r5#0", "r3#0"]}
+
+    async def left(*heads: dict[str, Any]) -> tuple[list[tuple[str, str]], dict[str, set[int]]]:
+        bag = request_work.RequestWork()
+        with request_work.bind(bag), request_work.collect_served() as served:
+            async with namespace_labels.citing(ORG, "c", list(heads)):
+                await label_scope.scope(ORG, ["c"])
+            return request_work.take_platform_access(), served.admitted
+
+    assert await left(cited, hidden) == await left(cited) == ([], {SHADOW: {24}})
+
+
+@pytest.mark.parametrize("granted", ["loaded set", "removal holder"])
+async def test_a_hidden_cited_head_records_the_grants_a_missing_one_does(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch, granted: str
+) -> None:
+    """A platform grant admits the writer to `r1`, which the shadow's loaded sets name, or
+    to `s`, the holder of a lapsed removal of `c`, whose read the request keeps
+    (`_caller_reads`). A cited head of 26, which names `r3`, is hidden. Its citation's first
+    build, over no cited set, checks the loaded sets and the removals and records their
+    grants for the call; the scope the block yields makes the same checks. Fails when
+    citing the hidden head, alone or beside a head the writer reads, records a grant
+    citing no head or that head alone does not, or leaves out one it records: the writer
+    would learn the hidden head exists."""
+    world.by_id = {26: ShadowSet(26, ("r3#0",))}
+    if granted == "loaded set":
+
+        async def row_reach(org: str, name: str, role: Any = None) -> bool:
+            if name == "r1":
+                request_work.note_platform_access(org, name)
+            return name == "r1"
+
+        monkeypatch.setattr(authz, "row_reach", row_reach)
+    else:
+        _removals(monkeypatch, (Removal("c", "s", 0, "default_label"),))
+
+        async def primitives(org: str, names: Any) -> Primitives:
+            return Primitives(default_label={"c": ()})
+
+        async def claims_reach(auth: Any, org: str, namespace: str) -> bool:
+            request_work.note_platform_access(org, namespace)
+            return True
+
+        monkeypatch.setattr(namespace_labels, "primitives", primitives)
+        monkeypatch.setattr(authz, "claims_reach", claims_reach)
+
+    async def recorded(*heads: dict[str, Any]) -> list[tuple[str, str]]:
+        namespace_labels.reads_memo.set((world.principal, {}))
+        with request_work.bind(request_work.RequestWork()):
+            scope = await _cited(*heads)
+            assert 26 not in scope.shadows.get(SHADOW, ())
+            return request_work.take_platform_access()
+
+    expected = [(ORG, "r1" if granted == "loaded set" else "s")]
+    assert await recorded(_head(26)) == await recorded() == expected
+    # Beside a head of 24, which the writer reads, the scope the block yields is built over
+    # 24 and takes the removal holder's read from the request's memo: only the first build
+    # records its grant.
+    assert await recorded(_head(24), _head(26)) == await recorded(_head(24)) == expected
 
 
 @pytest.mark.parametrize("memo", ["creator grants", "caller reads", "login handles"])

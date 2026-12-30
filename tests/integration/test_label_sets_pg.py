@@ -4,19 +4,19 @@ target's shadow and each removal entry once, the loader reads the set back, an i
 signed range included, and an entry a count cleared is made live again by the next write
 that relies on it. A citation's read by id finds the live sets of its ids with their item
 sets, unsigned, and its read of the cited heads finds each live labelled head of a cited
-key once, within its bound of rows. The kept count finds the live sets that hold a person's kept entry and
-counts the live heads stored under them. A user erasure
+key once, within its bound of rows. The kept count finds the live sets that hold a
+person's kept entry and counts the live heads stored under them. A user erasure
 (`server/erasure/store/steps_pg.py`) takes the label sets that hold a person entry of the
 user, plain (`user:<p>`) or in a bot's form (`user:<p>/<bot>`), in any case and under any
-of the user's spellings, with the run reads
-of such an entry; a rerun's count of what was written since finds the same sets, the
-census counts none of them left, and the sets of another person or of namespaces alone
-stay. Whether an org holds any set, removed ones included, is read from the same table and
-from the org's generation of sets, which outlives the sets a user erasure takes.
-The first boot's copies (`label_state_boot`) store each set ClickHouse holds as it
-is, whatever its entry count, and each removal entry, a cleared one with its estimate; a
-second copy keeps each row already stored. Runs in a database of its own; needs
-LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label state a write reads."""
+of the user's spellings, with the run reads of such an entry; a rerun's count of what was
+written since finds the same sets, the census counts none of them left, and the sets of
+another person or of namespaces alone stay. Whether an org holds any set, removed ones
+included, is read from the same table and from the org's generation of sets, which
+outlives the sets a user erasure takes. The first boot's copies (`label_state_boot`) store
+each set ClickHouse holds as it is, whatever its entry count, and each removal entry, a
+cleared one with its estimate; a second copy keeps each row already stored. Runs in a
+database of its own; needs LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label state a
+write reads."""
 
 from __future__ import annotations
 

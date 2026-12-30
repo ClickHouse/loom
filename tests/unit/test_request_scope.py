@@ -377,7 +377,8 @@ def _bound_memos() -> list[Any]:
 def test_a_block_apart_reads_its_own_copy_of_every_memo_a_request_binds() -> None:
     """Fails when a memo `set_current_auth` binds is the request's inside
     `context.request_memos_apart`, so an answer read inside would serve a later read of
-    the request, or is not the request's again once the block ends."""
+    the request, or is not the request's again once the block ends, a block that raised
+    included."""
     auth = AuthInfo(
         subject="w", org=ORG, namespaces=("t",), roles=(), is_service_account=True, creator="c"
     )
@@ -396,6 +397,9 @@ def test_a_block_apart_reads_its_own_copy_of_every_memo_a_request_binds() -> Non
         for memo in memos:
             inside = memo.get()
             assert inside is not None and held(inside) is not held(request[memo]), memo.name
+    assert all(memo.get() is request[memo] for memo in memos)
+    with pytest.raises(RuntimeError), context.request_memos_apart():
+        raise RuntimeError("a read inside failed")
     assert all(memo.get() is request[memo] for memo in memos)
 
 
