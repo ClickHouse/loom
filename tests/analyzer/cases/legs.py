@@ -620,6 +620,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         as_of = past_time_search.as_of_set(
             search,
             record_ns,
+            world=None if served else datetime(2023, 11, 1, tzinfo=UTC),
             scope=scope,
             label=label_for([NS]),
             since_s=1_700_000_000,

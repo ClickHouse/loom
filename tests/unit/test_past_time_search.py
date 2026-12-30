@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -371,10 +371,17 @@ async def test_the_query_vector_is_none_when_the_embedder_fails_or_words_are_ask
 _LABEL = LabelScope(targets=("n",))
 
 
-def _as_of(**fields: Any) -> store.AsOfSet:
+# A world time a search is asked about.
+_WORLD = datetime(2030, 3, 1, tzinfo=UTC)
+
+
+def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
+    """The as-of set of a search of the whole namespace under `label`, about the record
+    alone, or about `_WORLD` when `served` is None."""
+    served = fields.pop("served", ("active", "conflicted"))
     search = SearchSet(
         query=ScopeQuery(org="o", namespace="n", agent="*", user_id="*", session_id="*"),
-        served=fields.pop("served", ("active", "conflicted")),
+        served=served,
         memory_type=None,
         excluded_types=("episodic",),
         tag_filter=fields.pop("tag_filter", None),
@@ -386,8 +393,9 @@ def _as_of(**fields: Any) -> store.AsOfSet:
     return store.as_of_set(
         search,
         1_900_000_000_000_000_000,
+        world=_WORLD if served is None else None,
         scope=WHOLE_NAMESPACE,
-        label=_LABEL,
+        label=label,
         since_s=0,
         margin_s=0,
     )
@@ -432,6 +440,29 @@ def test_the_as_of_set_reads_a_head_as_two_values_ordered_by_one_number(
     assert "AS head_sha" in sql and "AS head_passes" in sql
     assert "(head_differs OR head_passes)" in sql
     assert "(version, cityHash64(" not in sql and "(version, bitNot(" not in sql
+
+
+@pytest.mark.parametrize("served", [("active", "conflicted"), None])
+def test_the_as_of_set_of_a_scope_with_nothing_to_leave_out_tests_no_label(
+    served: tuple[str, ...] | None,
+) -> None:
+    """Under a label scope that reads no label column every row the set reads is one the
+    condition admits, so it tests no version by label, reads no start for a world time
+    and binds no world time; under one that reads label columns it picks the head from
+    the versions the condition admits and tests whether one of them decides, comparing
+    numbers alone. Fails when the set renders the label test whatever the scope: each
+    search reads the label columns, and about a world time the start columns, of every
+    version for nothing; or when the test of the deciding version aggregates a pair,
+    which holds several times the memory over a namespace's range."""
+    plain = _as_of(served=served)
+    assert "admitted" not in plain.sql and "temporal_anchor" not in plain.sql
+    assert "w_s" not in plain.params
+    labelled = _as_of(
+        LabelScope(targets=("n",), unheld={"n": ("hr#3:default_label",)}), served=served
+    )
+    assert "AS admitted" in labelled.sql and "AND admitted" in labelled.sql
+    assert ("w_s" in labelled.params) == (served is None)
+    assert "maxIf((" not in labelled.sql and "tupleElement(" not in labelled.sql
 
 
 def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:

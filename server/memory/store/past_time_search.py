@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from server.core import label_scope
@@ -44,9 +45,11 @@ from server.memory.domain.search_types import SHARED_AGENT, SearchQuery
 from server.memory.store.past_time import (
     _COUNTED,
     _KEY_COLS,
+    _READABLE,
     _UNFENCED,
     KeyId,
     ScopeQuery,
+    _admitted,
     _key_filters,
     _key_id,
     _reduction_params,
@@ -107,13 +110,15 @@ def as_of_set(
     search: SearchSet,
     record_ns: int,
     *,
+    world: datetime | None,
     scope: ReadFilters,
     label: LabelScope,
     since_s: int,
     margin_s: int,
 ) -> AsOfSet:
     """The keys of `search` held at `record_ns` that a search may return by meaning,
-    each with its head version then and that version's content hash.
+    each with its head version then and that version's content hash; `world` is the
+    world time the search is asked about, None about the record alone.
 
     The head test is the rule about the record alone with the search's served set and
     with expiry and validity ends applied (`domain.past_time.decide`), written in SQL:
@@ -130,8 +135,20 @@ def as_of_set(
     The keys of a user under an unfinished erasure are left out as a list leaves them
     out. As in the list's reduction, a key whose head version holds rows that differ
     passes the head test untested, and the caller judges it over the versions it reads
-    with `FINAL`. The namespace is read by the names of `label` alone: each leg reads
-    the head version it ranks under the whole condition."""
+    with `FINAL`.
+
+    The namespace is read by the names of `label`. Under a scope that reads label
+    columns the head, its rows, whether they differ and the key's newest delete are
+    those of the versions the condition admits (`past_time._READABLE`), as the bounds a
+    read by key judges a key by and the statement that names a list's keys take them: a
+    hidden row of the head version, or a hidden delete of that version or after the
+    bound, changes neither the version a leg ranks nor whether the key is in the set.
+    What errs on leaving a key out is judged over every version, hidden ones too:
+    whether a version the condition admits decides at the bound (`past_time._admitted`),
+    as a read by key answers a key whose deciding version is hidden as one that never
+    existed, whether any version is `high` or carried `consolidated`, and the newest
+    anonymizing expiry. Each leg reads the head version it ranks under the whole
+    condition."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     where = _key_filters(search.query, scope, params)
@@ -170,21 +187,27 @@ def as_of_set(
         params["run"] = search.run_id
     state = _state(tested)
     head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
+    # A scope with nothing to leave out admits every row the statement reads, so it
+    # renders the statement with no label test.
+    among = _READABLE if label.reads_labels else ""
+    counted = f"{_COUNTED}{among}"
+    selected = f",\n               {_admitted(world, params)} AS admitted" if among else ""
+    kept = " AND admitted" if among else ""
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM (
             SELECT {_KEY_COLS},
-               maxIf(version, {_COUNTED}) AS head_version,
-               argMaxIf(toStringCutToZero(content_sha256), {head}, {_COUNTED}) AS head_sha,
-               argMaxIf({" AND ".join(passes)}, {head}, {_COUNTED}) AS head_passes,
-               bitXor(maxIf({head}, {_COUNTED}), maxIf({lowest}, {_COUNTED})) != {_ONE_STATE}
+               maxIf(version, {counted}) AS head_version,
+               argMaxIf(toStringCutToZero(content_sha256), {head}, {counted}) AS head_sha,
+               argMaxIf({" AND ".join(passes)}, {head}, {counted}) AS head_passes,
+               bitXor(maxIf({head}, {counted}), maxIf({lowest}, {counted})) != {_ONE_STATE}
                    AS head_differs,
-               countIf({_COUNTED}) AS counted_rows,
-               maxIf(version, tombstoned_at IS NOT NULL) AS newest_delete,
+               countIf({counted}) AS counted_rows,
+               maxIf(version, tombstoned_at IS NOT NULL{among}) AS newest_delete,
                max(sensitivity = 'high') AS ever_high,
                max(has(tags, 'consolidated')) AS ever_consolidated,
                maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))
-                   AS anonymized_through
+                   AS anonymized_through{selected}
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND /*key*/{where}
               AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
@@ -192,7 +215,7 @@ def as_of_set(
             HAVING counted_rows > 0
                AND newest_delete < head_version AND anonymized_through < head_version
                AND NOT ever_high AND NOT ever_consolidated
-               AND (head_differs OR head_passes)
+               AND (head_differs OR head_passes){kept}
         )
         """
     return AsOfSet(label_scope.fill(sql, label, params), params)

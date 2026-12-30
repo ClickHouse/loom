@@ -705,11 +705,16 @@ def _head_of(column: str, order: str, among: str = "") -> str:
 
 
 # Whether the label condition admits a row of the key's newest counted version, its head
-# at the record bound. The condition is tested on each row read without `FINAL`: a
-# version's row changes in place only by a redaction, which keeps its label columns, and
-# where rows share the head version an admitted one counts, so a key the read may list is
-# never left out.
-_ADMITTED_HEAD = f"tupleElement(maxIf((version, /*label*/), {_COUNTED}), 2)"
+# at the record bound: the newest counted version it admits is that version. The
+# condition is tested on each row read without `FINAL`: a version's row changes in place
+# only by a redaction, which keeps its label columns, and where rows share the head
+# version an admitted one counts, so a key the read may list is never left out. maxIf
+# answers 0 where no row matched, and a version is never 0, so a key with no counted
+# version is not admitted. Each test here compares numbers, not pairs: over a
+# namespace's range an aggregate of pairs holds more memory and takes longer.
+_ADMITTED_HEAD = (
+    f"maxIf(version, {_COUNTED} AND /*label*/) = greatest(maxIf(version, {_COUNTED}), 1)"
+)
 # Whether the label condition admits a counted version that is not a delete and is not
 # below the newest counted delete: `decide` serves only a version above the last delete.
 # maxIf answers 0 where no row matched, and a version is never 0. A live row that shares
@@ -724,10 +729,13 @@ _ADMITTED_LIVE = (
 # where that one falls back past it. A bounded correction does not change this:
 # `memory.amend` writes the copy above it with a start no earlier than the span's end,
 # where `decide` would lift it to, and writes both in one microsecond, so no record time
-# holds the correction as the head.
+# holds the correction as the head. The latest start of the head version is the low 32
+# bits of the greatest counted row by version, then start: one number, the version
+# above the start's second.
 _HEAD_DECIDES = (
-    "tupleElement(maxIf((version, coalesce(valid_at, temporal_anchor, created_at)),"
-    f" {_COUNTED}), 2) <= toDateTime({{w_s:UInt32}}, 'UTC')"
+    "bitAnd(maxIf(bitOr(bitShiftLeft(toUInt128(version), 64),"
+    " toUInt128(toUnixTimestamp(coalesce(valid_at, temporal_anchor, created_at)))),"
+    f" {_COUNTED}), 4294967295) <= {{w_s:UInt32}}"
 )
 
 
@@ -778,8 +786,27 @@ class _Reduced:
     admitted: str
 
 
-# The clause `_reduced` keeps the versions the label condition admits by.
+# The clause `_reduced` and a search's set (`past_time_search.as_of_set`) keep the
+# versions the label condition admits by.
 _READABLE = " AND /*label*/"
+
+
+def _admitted(world: datetime | None, params: dict[str, Any]) -> str:
+    """The test that the label condition admits a version of the key that may decide at
+    the record bound, over every version, hidden ones too, with its parameter set in
+    `params`: about the record alone (`world` None) the head then (`_ADMITTED_HEAD`);
+    about the world time `world` the head too where every row of it starts by then
+    (`_HEAD_DECIDES`), and otherwise any live version not below the last delete
+    (`_ADMITTED_LIVE`). Before 1970 no stored start is at or before the world time, so
+    the live test answers; past the end of a DateTime column every stored start is, so
+    the head test does."""
+    if world is None:
+        return _ADMITTED_HEAD
+    world_s = math.floor(as_aware_utc(world).timestamp())
+    if not fits_datetime_column(world):
+        return _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
+    params["w_s"] = world_s
+    return f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
 
 
 def _reduced(
@@ -793,7 +820,7 @@ def _reduced(
     head's version neither turns a head the reader reads down nor flags it as differing,
     and the key is named as in a namespace without that row; whether the condition
     admits the version that decides (`admitted`) is judged over every version, hidden
-    ones too (`_ADMITTED_HEAD`, `_HEAD_DECIDES`, `_ADMITTED_LIVE`)."""
+    ones too (`_admitted`)."""
     heads = {"head_version": "version", "head_deleted": "isNotNull(tombstoned_at)"}
     having = ["NOT head_deleted"]
     # The columns a head filter tests, beside the status and the delete stamp.
@@ -820,18 +847,7 @@ def _reduced(
         if head.tag_filter is not None:
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
-    if not among:
-        admitted = ""
-    elif world is None:
-        admitted = _ADMITTED_HEAD
-    else:
-        world_s = math.floor(as_aware_utc(world).timestamp())
-        if fits_datetime_column(world):
-            params["w_s"] = world_s
-            admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
-        else:
-            # Before 1970 the live test, past the end of a DateTime column the head test.
-            admitted = _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
+    admitted = _admitted(world, params) if among else ""
     state = _state(tested.values())
     columns = [f"{_head_of(c, state, among)} AS {name}" for name, c in (heads | tested).items()]
     columns += [
