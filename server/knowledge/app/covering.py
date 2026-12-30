@@ -751,7 +751,14 @@ def _item(v: CoveringRowView) -> Key:
 
 
 def _masked_lines(masking: field_masking.PageMasking, key: Key, h: HookLines) -> HookLines:
-    return HookLines(*(masking.text(key, x) for x in (h.line, h.short_line, h.pointer, h.note)))
+    """`h` masked under the item stored at `key`: the three lines that name the section
+    as texts that spell cleaned headings, the note by whole words."""
+    return HookLines(
+        line=masking.text(key, h.line, cleaned=True),
+        short_line=masking.text(key, h.short_line, cleaned=True),
+        pointer=masking.text(key, h.pointer, cleaned=True),
+        note=masking.text(key, h.note),
+    )
 
 
 def _hook_lines(v: CoveringRowView) -> HookLines:
@@ -1284,7 +1291,7 @@ async def hook_documents(
             replaced.rows.append(masking.counts() - before)
         if text_at is not None:
             before, key = masking.counts(), _item(views[text_at])
-            text, label = masking.text(key, text), masking.text(key, label)
+            text, label = masking.text(key, text), masking.text(key, label, cleaned=True)
             replaced.text = masking.counts() - before
         if read is not None:
             for m in marks:

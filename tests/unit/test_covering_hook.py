@@ -594,6 +594,66 @@ async def test_a_value_of_a_hidden_field_class_is_masked_in_all_the_hook_prints_
 
 
 @pytest.mark.asyncio
+async def test_the_hook_lines_mask_a_value_inside_a_longer_word_of_a_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a line of the file hook that names a section (a document row's line,
+    short line or pointer, the label above a text shown in place of a nearer one, a mark
+    row's line, a section's edit line) holds a value of a field class hidden from the
+    caller inside a longer word and does not read `masked` in place of that word; when
+    a row's field differs from the line printed; or when the row's note or the section
+    text printed reads `masked` in place of a longer word that holds the value."""
+    hook_world(monkeypatch)
+    classed = classed_world(
+        monkeypatch,
+        [
+            Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol"),
+            Declaration(SESSION, "symbol", "customer_id", "facet:specs/symbol"),
+        ],
+    )
+    # `validation` and `validateToken` hold the first value, `Rounding` and `rounded` the
+    # second.
+    classed.value(AUTH, "valid", ns=TRUNK, field="symbol")
+    classed.value(BILLING, "Round", ns=SESSION, field="symbol")
+
+    got = await _hook()
+
+    nearest, shown = got.rows
+    located = f"docs/specs/auth.md › Token {MASKED}"
+    assert (nearest.line, nearest.short_line, nearest.pointer, nearest.note) == (
+        f"  - {located} (describes {MASKED})",
+        f"  - {located}",
+        f"    Read it in your checkout: {located}",
+        NOTE,
+    )
+    billing = f"[specs/billing.md] Billing spec › {MASKED}"
+    assert (shown.line, shown.substituted, shown.text) == (
+        f"  - {billing} (covers src/**)",
+        f"    (nearer sections are possibly stale; showing {billing})",
+        "    Amounts are rounded half to even, to the cent, before tax is added.",
+    )
+    assert got.rendered.splitlines()[1:7] == [
+        nearest.line,
+        nearest.pointer,
+        nearest.note,
+        shown.line,
+        shown.substituted,
+        shown.text,
+    ]
+    (sym,) = got.anchored
+    (section,) = sym.sections
+    assert section.edit_line_short == f"{located} describes {MASKED} in this file."
+    assert section.edit_line.startswith(f"{located} describes {MASKED} in this file;")
+    hook_world(monkeypatch, anchors=[])
+    marks = await _hook(path="docs/specs/auth.md")
+    (row,) = marks.marks
+    assert row.short_line == f"  - {located}"
+    assert row.line.startswith(f"  - {located}: ") and "validateToken" not in row.line
+    assert row.line == marks.rendered.splitlines()[1]
+    assert "validateToken" in row.mark.note
+
+
+@pytest.mark.asyncio
 async def test_the_hook_counts_a_masked_value_only_where_its_budget_serves_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
