@@ -316,32 +316,105 @@ def test_run_list_judges_no_key_while_its_fields_leave_every_key_list_out(
     assert (made, waits) == ([], [])
 
 
-@pytest.mark.parametrize("op", ["run.get", "run.list"])
-def test_run_reads_whose_wait_for_postgres_fails_answer_nothing(ledger, monkeypatch, op) -> None:
-    """Fails when run.get or run.list answers while the wait for Postgres before the
-    judgment of a run's stored keys fails, or refuses only a run whose stored keys are
-    hidden: either would serve keys judged by labels ClickHouse may not hold yet, or tell
-    hidden keys from none. Both refuse with the wait's 503, whatever the rows store."""
+def _behind(monkeypatch: pytest.MonkeyPatch) -> type[Exception]:
+    """The wait for Postgres refuses: ClickHouse is behind. Its error is answered."""
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
-
-    fake, _, h = ledger
-    _labels_hide(monkeypatch, HIDDEN)
 
     async def admit(*_: Any, **__: Any) -> bool:
         raise ProjectionBehindError("ClickHouse is behind")
 
     monkeypatch.setattr(pg_validation, "admit", admit)
-    hidden_only = _report_row(["secret:used"], [], ["secret:misled"], [])
-    for row in (dict(hidden_only, memories_written=["secret:wrote"]), _run_row()):
-        if op == "run.get":
-            fake.one.append(row)
-            call: Any = h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1"))
-        else:
-            _page(fake, [row])
-            call = h.handle_run_list(RunListInput(org="o", namespace="n"))
-        with pytest.raises(ProjectionBehindError):
-            asyncio.run(call)
+    return ProjectionBehindError
+
+
+# A run whose every stored key is hidden from the caller, and one storing none.
+HIDDEN_ONLY_AND_NONE = (
+    dict(
+        _report_row(["secret:used"], [], ["secret:misled"], []), memories_written=["secret:wrote"]
+    ),
+    dict(_report_row([], [], [], []), memories_written=[]),
+)
+
+
+def test_run_get_whose_wait_for_postgres_fails_answers_nothing(ledger, monkeypatch) -> None:
+    """Fails when run.get answers while the wait for Postgres before the judgment of a
+    run's stored keys fails, or refuses only a run whose stored keys are hidden: either
+    would serve keys judged by labels ClickHouse may not hold yet, or tell hidden keys
+    from none. It refuses with the wait's 503, whatever the row stores."""
+    fake, _, h = ledger
+    _labels_hide(monkeypatch, HIDDEN)
+    behind = _behind(monkeypatch)
+    for row in HIDDEN_ONLY_AND_NONE:
+        fake.one.append(row)
+        with pytest.raises(behind):
+            asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+
+
+def _listed_with_notes(h: Any, listed: RunListInput) -> tuple[Any, list[str]]:
+    """What run.list answers for `listed`, and the notes its `degraded` lists."""
+    from server.observability import degradations
+
+    async def call() -> tuple[Any, list[str]]:
+        degradations.begin()
+        out = await h.handle_run_list(listed)
+        return out.model_dump(), degradations.current()
+
+    return asyncio.run(call())
+
+
+def test_run_list_whose_wait_for_postgres_fails_answers_its_lists_unread(
+    ledger, monkeypatch
+) -> None:
+    """Fails when run.list serves a stored key while the wait for Postgres before the
+    page's judgment fails, or answers a page whose keys are hidden otherwise than one
+    storing none: the lists answer empty and `degraded` names them unread, whatever the
+    rows store, and the page still answers."""
+    fake, _, h = ledger
+    _labels_hide(monkeypatch, HIDDEN)
+    _behind(monkeypatch)
+    answers = []
+    for row in HIDDEN_ONLY_AND_NONE:
+        _page(fake, [row])
+        answers.append(_listed_with_notes(h, RunListInput(org="o", namespace="n")))
+    assert answers[0] == answers[1]
+    (run,), notes = answers[0][0]["runs"], answers[0][1]
+    assert [run[name] for name in ("memories_used", "misled", "memories_written")] == [[]] * 3
+    assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
+
+
+def test_run_list_serves_no_stored_key_its_judgment_did_not_read_within_the_budget(
+    ledger, monkeypatch
+) -> None:
+    """Fails when run.list waits past the op's latency budget for the judgment of a page's
+    stored keys, or serves a key it did not judge once the budget is spent: the read is
+    cut, every list the fields serve answers empty, readable keys too, and `degraded`
+    names them unread."""
+    from server.memory import store as memory_repo
+
+    fake, _, h = ledger
+    _labels_hide(monkeypatch, HIDDEN)
+    cut: list[bool] = []
+
+    async def slow(*_: Any, **__: Any) -> Any:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cut.append(True)
+            raise
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", slow)
+    # The op's budget is spent before the judgment starts: it is given the least time.
+    monkeypatch.setattr(h, "effective_budget_ms", lambda *_, **__: 0)
+    monkeypatch.setattr(h, "_STORED_KEYS_MIN_S", 0.05)
+    _page(fake, _listed_rows(False))
+    out, notes = _listed_with_notes(h, RunListInput(org="o", namespace="n"))
+    assert cut == [True]
+    lists = ("memories_used", "used_versions", "misled", "likely_used", "memories_written")
+    assert {name: [] for name in lists} == {
+        name: [k for run in out["runs"] for k in run[name]] for name in lists
+    }
+    assert [note.split(" (")[0] for note in notes] == ["run.list: stored_keys_unread"]
 
 
 def _page_statement(fake: _FakeCH) -> str:

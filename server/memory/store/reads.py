@@ -5,6 +5,7 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
@@ -13,6 +14,8 @@ from operator import itemgetter
 from types import MappingProxyType
 from typing import Any, NamedTuple
 from uuid import UUID
+
+from clickhouse_connect.driver.external import ExternalData
 
 from server.core import audit_label, label_scope, pg, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
@@ -2689,7 +2692,7 @@ _KEY_LABELS_SQL = """
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
-          AND memory_key IN {keys:Array(String)}/*scope*/
+          AND memory_key IN (SELECT memory_key FROM judged_keys)/*scope*/
         GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces,
                  row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
@@ -2733,9 +2736,10 @@ _ID_LABELS_SQL = """
                  row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
-# The rows read for one slice of keys, at most two per label set and state of each. More
-# than these raise, since a row left out could hide a key the caller reads, or show one it
-# does not.
+# The rows read for one slice of keys, at most two per label set and state of each, and for
+# the keys `_KEY_LABELS_SQL` takes in one table, as many for each form field's worth of them
+# (`ch_params.chunks`). More than these raise, since a row left out could hide a key the
+# caller reads, or show one it does not.
 _KEY_LABELS_MAX = 20_000  # not a setting: a scale bound
 
 
@@ -2798,6 +2802,7 @@ async def hidden_keys(
         ch=ch,
         step="hidden_keys",
         scope=WHOLE_NAMESPACE,
+        listed="judged_keys",
     )
     read = {
         k: [r for r, admitted in zip(j.rows, j.admitted, strict=True) if admitted]
@@ -2872,6 +2877,7 @@ async def keys_held_in_scope(
         ch=ch,
         step="keys_held_in_scope",
         scope=scope,
+        listed="judged_keys",
     )
     return {k for k, j in judged.items() if j.live and any(j.admitted)}
 
@@ -3024,6 +3030,27 @@ def _id_row(row: dict[str, Any]) -> tuple[str, str, str]:
     return str(row["namespace"]), str(row["mid"]), str(row["memory_key"])
 
 
+async def _listed_rows(
+    ch: _CHClient, sql: str, params: dict[str, Any], name: str, table: str
+) -> list[dict[str, Any]]:
+    """`sql` with the keys of `params[name]` sent as the external table `table` of one
+    `memory_key` column, in the request's body, rather than bound a form field at a time:
+    one statement however many keys. At most `_KEY_LABELS_MAX` rows for each form field's
+    worth of keys (`ch_params.chunks`); a read answering more raises, as a sliced one does."""
+    keys: list[str] = params.pop(name)
+    ceiling = _KEY_LABELS_MAX * max(1, sum(1 for _ in chunks(keys)))
+    data = ExternalData(
+        file_name=table,
+        data="\n".join(json.dumps({"memory_key": k}) for k in keys).encode(),
+        fmt="JSONEachRow",
+        structure=["memory_key String"],
+    )
+    rows = await ch.query_all(sql, params | {"lim": ceiling + 1}, external_data=data)
+    if len(rows) > ceiling:
+        raise RuntimeError(f"the keys of {table} answered more than {ceiling} rows")
+    return rows
+
+
 async def _judged[K](
     org: str,
     namespace: str,
@@ -3035,10 +3062,12 @@ async def _judged[K](
     ch: _CHClient | None,
     step: str,
     scope: ReadFilters,
+    listed: str = "",
 ) -> dict[K, _Judged]:
     """Each key, writer's key or memory of the label sets `sql` answers (`_KEY_LABELS_SQL`,
     `_WRITER_LABELS_SQL`, `_ID_LABELS_SQL`), as `group` names it, with `params[sliced]`
-    bound a slice at a time, judged by its live rows, else by its newest deleted one
+    bound a slice at a time, or sent whole as the table `listed` of the statement names
+    (`_listed_rows`), judged by its live rows, else by its newest deleted one
     (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
     reads every row of the namespace and its derived shadow under the plain filter, a
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
@@ -3058,9 +3087,11 @@ async def _judged[K](
     every = label_scope.every_row(namespace, shadow_of(namespace))
     sql = label_scope.fill(sql, every, params).replace("/*scope*/", scope_and(scope, params))
     with query_step_tag(step), decision_reads():
-        rows = await query_all_sliced(
-            ch or _default_client(), sql, params, sliced, ceiling=_KEY_LABELS_MAX
-        )
+        client = ch or _default_client()
+        if listed:
+            rows = await _listed_rows(client, sql, params, sliced, listed)
+        else:
+            rows = await query_all_sliced(client, sql, params, sliced, ceiling=_KEY_LABELS_MAX)
     held: dict[K, list[dict[str, Any]]] = {}
     # The shadow's rows last, as `naming.key_names` orders a key's names: of two deleted at
     # one version, the shadow's is judged.

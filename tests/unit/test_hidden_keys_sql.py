@@ -22,6 +22,7 @@ from uuid import UUID
 import pytest
 
 from server.core import label_scope, per_item_scope
+from server.core.ch_params import chunks
 from server.core.naming import shadow_of
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.store import ReadChunk, WriterKey, reads
@@ -170,6 +171,20 @@ async def test_a_key_is_hidden_when_no_row_it_is_judged_by_is_read(local: _Answe
         ("team", "redone"): True,
         (_SHADOW, "redone"): False,
     }
+
+
+async def test_keys_past_one_form_field_are_judged_in_one_statement(local: _Answers) -> None:
+    """Fails when the key read binds its keys a form field at a time, so a page of many
+    keys takes one statement per 64 KiB of them, or when the keys it takes in one table
+    answer otherwise than a short list does: the stored keys among thousands that no row
+    holds are judged as they are alone."""
+    stored = await reads.hidden_keys("acme", "team", _KEYS, ch=local)  # type: ignore[arg-type]
+    many = [*_KEYS, *(f"unheld:{n:06d}" for n in range(8_000))]
+    assert sum(1 for _ in chunks(many)) > 1
+    local.answers.clear()
+    found = await reads.hidden_keys("acme", "team", many, ch=local)  # type: ignore[arg-type]
+    assert len(local.answers) == 1
+    assert found == stored
 
 
 _ID = "00000000-0000-0000-0000-0000000000{:02d}".format

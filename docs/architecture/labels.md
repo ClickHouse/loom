@@ -2487,15 +2487,22 @@ and leaves the keys not served out of `recalled_keys`, its `recalled` count, the
 metadata and those lists, with the version beside each `memories_used` key left out; a row
 whose stored recalled keys are all hidden answers with no `recalled_keys` in its metadata,
 as one that stored none does. `run.list` leaves `recalled_keys` out of each row's metadata:
-nothing reads them from `run.list`, and up to 500 keys a run would multiply the slices of
+nothing reads them from `run.list`, and up to 500 keys a run would add up to 100,000 keys to
 the page's read. It judges the report lists and the `memories_written` its rows store by the
 same rule, those the request's `fields` serve (`memories_used` for `used_versions`), in one
-read a page, made whenever the fields serve one, so neither its statements nor its refusal
+read a page, made whenever the fields serve one, so neither its statements nor its answer
 while ClickHouse lags tells a page of hidden keys from one of none; only the page's time
 grows with the keys it reads. A projection without them reads nothing. For a scope that may
-hide a row the read judges no key and serves none; for any other, a `memory_key IN` list
-cannot use `loom.memory`'s primary key, so the read takes up to every row the namespace and
-its shadow hold, once for each 64 KiB of the page's keys, as private work. Its
+hide a row the read judges no key and serves none; for any other it is one statement, the
+page's distinct keys sent in a table of the request's body (`reads.hidden_keys`, as every
+caller of it sends them), and since a `memory_key IN` list narrows `loom.memory`'s primary
+key past `(org, namespace)` only where agent, user and session repeat across granules, it
+takes up to every row the namespace and its shadow hold, as private work. The read, with
+its wait for Postgres, runs within what is left of `run.list`'s latency budget when it
+starts, at least 100 ms. Past that, or when the wait fails, every list the fields serve
+answers empty and `degraded` names `stored_keys_unread`: no key is served unjudged, and the
+page still answers. Whether a page's read ends in time follows its keys' count and the
+namespace's rows, not which of them are hidden. Its
 memory-activity fold (`memory_activity`), its `total` and its relied-on orders read the
 lists in the statement that pages the runs: for a scope that may hide a row they read every
 run's lists as empty, as its rows answer them, so none of them follows the keys hidden from

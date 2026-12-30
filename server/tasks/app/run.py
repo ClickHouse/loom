@@ -30,8 +30,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
-from server.core import audit_label, label_scope, org_registry, turn_labels
-from server.core.ch import get_client, sequential_reads
+from server.core import audit_label, label_scope, org_registry, request_work, turn_labels
+from server.core.ch import get_client, sequential_reads, statement_timeout, stops_when_cut
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
 from server.core.diagnostics import private_work
@@ -64,10 +64,12 @@ from server.memory.domain.search_types import TraceHit
 from server.memory.domain.trust import subject_of
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
+from server.observability.budgets import effective_budget_ms
 from server.observability.invocation import call_transport
 from server.observability.run_context import claim_stamped, current_session_run, set_ledger_run
 from server.operations.read_projection import project_rows, resolve
 from server.settings import settings
+from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.api.models_run import (
     MEMORIES_USED_MAX,
     PrivateSignal,
@@ -169,6 +171,10 @@ _KEY_FIELDS: Final = ("memories_used", "memories_misled", "memories_likely_used"
 # (`_keep_served`). The caller who stored them may read rows the reader does not.
 _REPORTED_LISTS: Final = ("memories_used", "misled", "likely_used")
 _STORED_LISTS: Final = (*_REPORTED_LISTS, "memories_written")
+# The least time run.list's judgment of a page's stored keys is given when the op's budget
+# is already spent: one statement over a small page's keys on a namespace of a million rows.
+# not a setting: the op's latency budget sets the rest
+_STORED_KEYS_MIN_S: Final = 0.1
 # How long an answer waits for a person's private notes to be credited, or for the credit to
 # be taken back.
 # not a setting: only a store that is down takes longer
@@ -515,6 +521,26 @@ def _served_lists(shown: AbstractSet[str] | None) -> tuple[str, ...]:
         return _STORED_LISTS
     asked = shown | ({"memories_used"} if "used_versions" in shown else set())
     return tuple(name for name in _STORED_LISTS if name in asked)
+
+
+async def _page_served(input: RunListInput, keys: Collection[str]) -> set[str]:
+    """Of `keys`, the keys a page of run.list's rows store in the lists its fields serve,
+    those the caller is served (`_served_recalled`), judged within what is left of the
+    op's latency budget (`budgets.effective_budget_ms`), at least `_STORED_KEYS_MIN_S`.
+    Past that, or when the wait for Postgres fails, it serves none and `degraded` names
+    `stored_keys_unread`: a key is never served unjudged, and the page still answers. The
+    label scope is taken first, on the request and outside the bound, so the bound cuts
+    only the wait and the reads, which run for every page whose fields serve a list."""
+    await label_scope.scope(input.org, [input.namespace])
+    budget = effective_budget_ms("run.list", OP_BUDGETS_P99_MS["run.list"]) / 1000
+    left = max(_STORED_KEYS_MIN_S, budget - request_work.age_s())
+    try:
+        async with asyncio.timeout(left):
+            with statement_timeout(left), stops_when_cut():
+                return await _served_recalled(input.org, input.namespace, keys)
+    except (TimeoutError, *pg_validation.UNPUBLISHED_ERRORS) as e:
+        degradations.partial("run.list", "stored_keys_unread", e)
+        return set()
 
 
 async def _stored_keys_unserved(input: RunListInput) -> bool:
@@ -2714,7 +2740,13 @@ def _run_list_filters(
 
 
 async def handle_run_list(input: RunListInput) -> RunListOutput:
-    """A page of a namespace's agent runs and their match count (`total`), filtered and sorted."""
+    """A page of a namespace's agent runs and their match count (`total`), filtered and sorted.
+
+    A row's `memories_used`, `used_versions`, `misled`, `likely_used` and `memories_written`
+    hold only the keys whose every stored row you read, and none while your labels may hide
+    a row of the namespace. They are judged in one read for the page within the op's
+    latency budget; past it, or while ClickHouse lags behind Postgres, they answer empty and
+    `degraded` names `stored_keys_unread`, never unjudged."""
     # A caller served no key a run's row stores folds, orders and counts every run as one
     # whose lists are empty, as its rows answer them, so neither the page, its order nor
     # `total` follows the keys hidden from it. Any other caller's loaded label sets and
@@ -2772,12 +2804,13 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     for run in runs:
         run.metadata.pop(RECALLED, None)
     # The keys the rows' reports store and those their closes counted as written, of the
-    # lists the fields serve, take the judgment of a run's recalled keys, one for the page.
-    # It runs whenever the fields serve such a list, so neither its statements nor a
-    # refusal while ClickHouse lags tells a page whose keys are hidden from the caller from
-    # one that names none; only the page's time grows with the keys it judges.
+    # lists the fields serve, take the judgment of a run's recalled keys, one statement for
+    # the page, within the op's budget. It runs whenever the fields serve such a list, so
+    # neither its statements nor its answer while ClickHouse lags tells a page whose keys
+    # are hidden from the caller from one that names none; only the page's time grows with
+    # the keys it judges, and past the budget the lists answer as unread.
     if lists := _served_lists(shown):
-        served = await _served_recalled(input.org, input.namespace, _stored_keys(runs, lists))
+        served = await _page_served(input, _stored_keys(runs, lists))
         for run in runs:
             _keep_served(run, served, lists)
     project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)

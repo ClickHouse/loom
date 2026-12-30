@@ -1196,17 +1196,20 @@ left out whatever rows are stored at it when they may hide one. A key no row hol
 more is left out too. A run whose stored `recalled_keys` are all hidden from you answers
 with no `recalled_keys` in its `metadata`, as one that stored none does.
 `run.list` leaves `recalled_keys` out of each run's `metadata`: nothing reads them from
-`run.list`, and up to 500 keys a run would multiply the slices of the page's read.
+`run.list`, and up to 500 keys a run would add up to 100,000 keys to the page's read.
 The keys of the report a run's row stores, in `memories_used`, `misled` and `likely_used`,
 and on `run.list` the `memories_written` its close counted, name no row either, and are
 served by the same rule: none while your labels may hide a row of the namespace, and
 otherwise each key only while every row stored at it is one you read. A key left out
 answers as if the list never held it, and so does its version in `used_versions`.
 `run.get` judges them in the read that judges its recalled keys. `run.list` judges every key
-of a page in one read, made only when `fields` asks for one of those lists or for
-`used_versions`. Under the Postgres memory authority that read waits for ClickHouse as
-`run.get` does, and `run.list` answers 503 when ClickHouse lags past the wait, whatever
-keys the page stores. While your labels may hide a row of the namespace, `run.list` with
+of a page in one statement, made only when `fields` asks for one of those lists or for
+`used_versions`, within what is left of the op's latency budget (at least 100 ms). Under the
+Postgres memory authority that read waits for ClickHouse as `run.get` does. When the read
+does not end in time, or ClickHouse lags past the wait, the lists the fields ask for answer
+empty and `degraded` names `stored_keys_unread`, whatever keys the page stores; the runs are
+still listed, and a key is never served unjudged. Raising the op's budget
+(`LOOM_LATENCY_BUDGET_OVERRIDES`) gives a large namespace's pages more time. While your labels may hide a row of the namespace, `run.list` with
 `memory_activity` and its `relied_on_*` orders read every run's lists as empty, as its rows
 answer them: `with` keeps only the active runs and those off the record, `without` every
 other run, and the relied-on orders fall to start time. Otherwise they read the lists as
