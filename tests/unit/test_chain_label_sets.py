@@ -14,6 +14,7 @@ answer names no shadow.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -32,7 +33,7 @@ from server.memory.domain.decision_versions import VersionStamp
 from server.memory.domain.labels import token_run_key
 from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.record_kinds import KindHead, assesses
-from server.memory.domain.upstream import Edge, Version
+from server.memory.domain.upstream import Edge
 from server.memory.store import KindRecord, operator_edges, reads, records, upstream_reads
 from server.memory.store import run_reads as run_reads_store
 from server.memory.store.operator_edges import ChainEdgeRead
@@ -117,26 +118,6 @@ def _ns(minutes: int) -> int:
     return int((_AT + timedelta(minutes=minutes)).timestamp()) * 10**9
 
 
-def _version(
-    namespace: str, key: str, minutes: int, actor: str, sha: str, *, label_set_id: int = 0
-) -> Version:
-    """A version of the row `id-note` at `key` stored under `namespace`, under the set
-    `label_set_id` there, written by `actor` `minutes` after `_AT`, of the claim `sha`."""
-    return Version(
-        memory_key=key,
-        memory_id="id-note",
-        agent="writer",
-        user_id="-",
-        session_id="-",
-        version=_ns(minutes),
-        stamped_at=_AT + timedelta(minutes=minutes),
-        content_sha256=sha,
-        actor=actor,
-        namespace=namespace,
-        label_set_id=label_set_id,
-    )
-
-
 def _head(namespace: str, key: str, kind: str) -> KindHead:
     return KindHead(
         namespace=namespace,
@@ -195,18 +176,39 @@ def _ladder_row(
 
 
 class _LadderCH:
-    """`loom.memory_versions` holding `rows`: the ladder's statement answers those at the
-    keys it asks for, newest first by key."""
+    """`loom.memory_versions` holding `rows`, read by a reader under `scope`: the ladder's
+    statement answers the newest `per` versions of each identity under each name at the
+    keys it asks for, newest first by key, and the oldest-version read the oldest version
+    of each row `scope` admits."""
 
-    def __init__(self, rows: Iterable[dict[str, Any]]) -> None:
+    def __init__(self, rows: Iterable[dict[str, Any]], scope: LabelScope) -> None:
         self.rows = list(rows)
+        self.scope = scope
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None, **_: Any
     ) -> list[dict[str, Any]]:
-        keys = set((params or {}).get("keys", ()))
-        held = [r for r in self.rows if r["memory_key"] in keys]
-        return sorted(held, key=lambda r: (r["memory_key"], -r["version"]))
+        params = params or {}
+        keys = set(params.get("keys", ()))
+        held = sorted(
+            (r for r in self.rows if r["memory_key"] in keys),
+            key=lambda r: (r["memory_key"], -r["version"]),
+        )
+        if "min(version)" in sql:
+            oldest: dict[tuple[str, str], int] = {}
+            for r in held:
+                if label_scope.admits(r, self.scope):
+                    row = (r["namespace"], r["memory_id"])
+                    oldest[row] = min(oldest.get(row, r["version"]), r["version"])
+            return [{"namespace": n, "memory_id": m, "oldest": v} for (n, m), v in oldest.items()]
+        listed: Counter[tuple[str, ...]] = Counter()
+        out = []
+        for r in held:
+            name = (r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
+            listed[name] += 1
+            if listed[name] <= params["per"]:
+                out.append(r)
+        return out
 
 
 def _real_ladder(
@@ -218,7 +220,7 @@ def _real_ladder(
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return replace(scope, targets=targets)
 
-    client: Any = _LadderCH(rows)  # answers the ladder's statement
+    client: Any = _LadderCH(rows, scope)  # answers the ladder's statements
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(upstream_reads, "_default_client", lambda: client)
     monkeypatch.setattr(chain, "ladder_versions_by_name", upstream_reads.ladder_versions_by_name)
@@ -289,25 +291,15 @@ def _noted_keys(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return keys
 
 
-def _real_facts(
-    monkeypatch: pytest.MonkeyPatch,
-    evidence: dict[str, list[Edge]],
-    versions: Sequence[Version] = (),
-) -> None:
-    """The chain's facts as `chain._facts` reads them, over a history that holds
-    `versions` and no states or writer statements, and the evidence edges of each
-    namespace."""
+def _real_facts(monkeypatch: pytest.MonkeyPatch, evidence: dict[str, list[Edge]]) -> None:
+    """The chain's facts as `chain._facts` reads them, over a history that holds no
+    version, state or writer statement unless a case reads a real ladder (`_real_ladder`),
+    and the evidence edges of each namespace."""
 
     async def ladder(
         org: str, namespace: str, keys: Sequence[str], **_: Any
     ) -> upstream_reads.NamedLadder:
-        held = {k: [v for v in versions if v.memory_key == k] for k in keys}
-        # Every version is admitted, so each row's oldest is its oldest version read.
-        oldest: dict[tuple[str, str], int] = {}
-        for v in (v for at_key in held.values() for v in at_key):
-            row = (v.namespace, v.memory_id)
-            oldest[row] = min(oldest.get(row, v.version), v.version)
-        return upstream_reads.NamedLadder(held, set(), oldest, set())
+        return upstream_reads.NamedLadder({k: [] for k in keys}, set(), {})
 
     async def states(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
@@ -609,12 +601,13 @@ async def test_a_kept_version_and_the_shared_one_show_one_row_with_its_own_facts
     }
     # The read answers the row that is not served last.
     _Chain([shared, kept] if not kept_newer else [kept, shared], []).install(monkeypatch)
-    versions = [
-        _version(TEAM, note, 0, "ana", "a"),
-        _version(SHADOW, note, 10, "bo", "k", label_set_id=9),
-        *([_version(TEAM, note, 30, "carol", "k")] if not kept_newer else []),
+    ladder = [
+        _ladder_row(TEAM, 0, "ana", "a"),
+        _ladder_row(SHADOW, 10, "bo", "k", label_set_id=9),
+        *([_ladder_row(TEAM, 30, "carol", "k")] if not kept_newer else []),
     ]
-    _real_facts(monkeypatch, {}, versions)
+    _real_facts(monkeypatch, {})
+    _real_ladder(monkeypatch, ladder, LabelScope(targets=(TEAM,), shadows={SHADOW: (9,)}))
     with request_work.collect_served() as served:
         out = await chain.handle_memory_chain(_input(note))
     ((row,),) = [n.rows for n in out.nodes]
@@ -882,17 +875,14 @@ async def test_a_kept_version_s_redaction_moves_no_time_of_the_shared_row(
         "memory_id": "id-note",
         "version": _ns(10),
     }
-    redacted = replace(
-        _version(SHADOW, NOTE, 10, "bo", "k", label_set_id=9),
-        redacted_at=_AT + timedelta(hours=1),
-    )
-    versions = [
-        _version(TEAM, NOTE, 0, "ana", "a"),
-        redacted,
-        _version(TEAM, NOTE, 30, "carol", "c"),
-    ]
+    redacted = {
+        **_ladder_row(SHADOW, 10, "bo", "k", label_set_id=9),
+        "redacted_at": _AT + timedelta(hours=1),
+    }
+    ladder = [_ladder_row(TEAM, 0, "ana", "a"), redacted, _ladder_row(TEAM, 30, "carol", "c")]
     _Chain([shared, kept], []).install(monkeypatch)
-    _real_facts(monkeypatch, {}, versions)
+    _real_facts(monkeypatch, {})
+    _real_ladder(monkeypatch, ladder, LabelScope(targets=(TEAM,), shadows={SHADOW: (9,)}))
     out = await chain.handle_memory_chain(_input(NOTE))
     ((row,),) = [n.rows for n in out.nodes]
     assert (row.excerpt, row.written_by) == ("Shared text", "carol")
@@ -906,16 +896,13 @@ async def test_the_versions_a_row_s_facts_are_read_from_are_noted_with_their_set
     not its older version's. The row names that version's writer. Fails when the record
     notes the row's set alone and not the set of each version its facts are read from."""
     row = {**_stored(SHADOW, NOTE, "Shared now", label_set_id=41), "version": _ns(20)}
-    versions = [
-        replace(
-            _version(SHADOW, NOTE, 10, "bo", "k", label_set_id=9), memory_id="id-note:queue-41"
-        ),
-        replace(
-            _version(SHADOW, NOTE, 20, "ana", "k", label_set_id=41), memory_id="id-note:queue-41"
-        ),
+    ladder = [
+        {**_ladder_row(SHADOW, 10, "bo", "k", label_set_id=9), "memory_id": row["memory_id"]},
+        {**_ladder_row(SHADOW, 20, "ana", "k", label_set_id=41), "memory_id": row["memory_id"]},
     ]
     _Chain([row], []).install(monkeypatch)
-    _real_facts(monkeypatch, {}, versions)
+    _real_facts(monkeypatch, {})
+    _real_ladder(monkeypatch, ladder, LabelScope(targets=(TEAM,), shadows={SHADOW: (9, 41)}))
     with request_work.collect_served() as served:
         out = await chain.handle_memory_chain(_input(NOTE))
     ((shown,),) = [n.rows for n in out.nodes]
@@ -923,13 +910,32 @@ async def test_the_versions_a_row_s_facts_are_read_from_are_noted_with_their_set
     assert served.label_sets == {(SHADOW, 9), (SHADOW, 41)}
 
 
-async def test_a_row_reads_as_cut_while_the_other_name_s_list_may_hold_more() -> None:
-    """Fails when a kept row whose id's list under the target answered past the
-    statement's limit names its first writer: an older version of that id may sit past
-    the limit, so the row's claim may have started there."""
-    versions = [_version(SHADOW, NOTE, 10, "bo", "k", label_set_id=9)]
-    identity = versions[0].identity
-    by_row = {(SHADOW, "id-note"): versions}
-    crowded = upstream_reads.NamedLadder({NOTE: versions}, set(), {}, {(TEAM, identity)})
-    assert chain._cut_rows(by_row, crowded) == {(SHADOW, "id-note")}
-    assert chain._cut_rows(by_row, crowded._replace(full=set())) == set()
+@pytest.mark.parametrize("readable", [False, True], ids=["hidden", "one-readable"])
+async def test_a_row_reads_as_cut_by_an_older_version_of_its_id_the_reader_can_read(
+    monkeypatch: pytest.MonkeyPatch, readable: bool
+) -> None:
+    """The derived shadow holds more versions of the shared row's id than the ladder's
+    statement reads of that list, each older than the shared row. Fails when the shared
+    row reads as cut while the reader can read none of them: how many versions the reader
+    cannot read sit there then changes the answer. One the reader can read, past the
+    statement's limit, cuts it, since the row's claim may have started there."""
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 1)
+    shared = {**_stored(TEAM, NOTE, "Shared text"), "memory_id": "id-note", "version": _ns(20)}
+    reader = LabelScope(targets=(TEAM,), shadows={SHADOW: (41,)})
+    history = [_ladder_row(TEAM, 20, "carol", "c")]
+    kept = [_ladder_row(SHADOW, m, "bo", "k", label_set_id=9) for m in (5, 10)]
+    older = [_ladder_row(SHADOW, 0, "ana", "a", label_set_id=41)] if readable else []
+    rows = []
+    for ladder in (history, [*history, *kept, *older]):
+        _Chain([shared], []).install(monkeypatch)
+        _real_facts(monkeypatch, {})
+        _real_ladder(monkeypatch, ladder, reader)
+        out = await chain.handle_memory_chain(_input(NOTE))
+        ((row,),) = [n.rows for n in out.nodes]
+        rows.append(row)
+    alone, beside = rows
+    assert (alone.written_by, alone.written_at) == ("carol", _AT + timedelta(minutes=20))
+    if readable:
+        assert (beside.written_by, beside.written_at) == ("", None)
+    else:
+        assert beside == alone

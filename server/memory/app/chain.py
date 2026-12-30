@@ -35,14 +35,15 @@ version stored under the shared row's identity keeps that row's `memory_id`: a n
 the one of the two the reader is served (`_served_order`). A row's versions and kind states
 are read by the name it is stored under and its id, each name's list judged, cut and timed
 apart (`upstream_reads.ladder_versions_by_name`), so a version the reader cannot read under
-one name changes nothing of a row under the other. What the chain reads without label
-columns is noted as a row of the namespace it is stored in (`request_work.note_served`),
-which records what any row stored there could carry: the seed's decision, read from its
-record and its writer's row, and a version's own statement and stamp, read from the
-decision's closed record. A decision's records and its writer's row are kept in the
-namespace itself, never in its derived shadow, and carry removals alone, so each records
-its target's removal summary and no label set. A suggestion's ends are noted once its
-answer is built (`link_suggestions`).
+one name changes nothing of a row under the other. A row reads as cut, naming no first
+writer, when its own list was cut or its id holds an older version the reader can read
+under the other name (`_cut_rows`). What the chain reads without label columns is noted as
+a row of the namespace it is stored in (`request_work.note_served`), which records what any
+row stored there could carry: the seed's decision, read from its record and its writer's
+row, and a version's own statement and stamp, read from the decision's closed record. A
+decision's records and its writer's row are kept in the namespace itself, never in its
+derived shadow, and carry removals alone, so each records its target's removal summary and
+no label set. A suggestion's ends are noted once its answer is built (`link_suggestions`).
 """
 
 from __future__ import annotations
@@ -646,20 +647,15 @@ async def _facts(
 def _cut_rows(by_row: Mapping[RowId, list[Version]], ladder: NamedLadder) -> set[RowId]:
     """The rows of `by_row` whose list may miss an older version: the ladder cut their
     identity's list under their name short, or their id holds an admitted version under
-    the other name older than their own (`ladder.oldest`, read below a cut too) or may
-    hold one past the statement's limit there (`ladder.full`): a shared version a kept one
-    revised, or the row before it moved there, which is no version of the row's own name
-    and is not read as its history."""
+    the other name older than their own (`ladder.oldest`, read whole): a shared version a
+    kept one revised, or the row before it moved there, which is no version of the row's
+    own name and is not read as its history."""
     cut: set[RowId] = set()
     for (name, mid), versions in by_row.items():
-        identity, first = versions[0].identity, min(v.version for v in versions)
-        older = any(
-            other != name and version < first
-            for (other, of_id), version in ladder.oldest.items()
-            if of_id == mid
-        )
-        crowded = any(other != name and key == identity for other, key in ladder.full)
-        if (name, identity) in ladder.cut or older or crowded:
+        other = naming.target_of(name) if naming.is_shadow(name) else naming.shadow_of(name)
+        first = min(v.version for v in versions)
+        older = ladder.oldest.get((other, mid), first) < first
+        if (name, versions[0].identity) in ladder.cut or older:
             cut.add((name, mid))
     return cut
 

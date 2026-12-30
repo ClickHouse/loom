@@ -10,8 +10,10 @@ neither listed nor counted, and a key whose heads in the namespace and a shadow 
 reads are both readable is listed, counted and judged once, by the head a read by key
 serves. A wildcard read widens to an identity whose version at the bound the reader may
 read. The upstream rule's ladder ends
-an identity's list above a hidden version and reads it as cut there. None of them lets a
-hidden version give its time to the version below it (docs/architecture/labels.md).
+an identity's list above a hidden version and reads it as cut there; the chain's ladder
+limits and cuts each name's list apart, and reads each row's oldest version the reader may
+read past that limit. None of them lets a hidden version give its time to the version
+below it (docs/architecture/labels.md).
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import pytest
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app import chain
 from server.memory.app.past_time import Window, head_verdict
 from server.memory.store import past_time, upstream_reads
 from server.memory.store.past_time import ChangeQuery, Head
@@ -205,23 +208,35 @@ SHADOW_SET = 7
 
 
 def _held(
-    namespace: str, version: int, value: str, *, deleted: bool = False, expires: str = "NULL"
+    namespace: str,
+    version: int,
+    value: str,
+    *,
+    deleted: bool = False,
+    expires: str = "NULL",
+    kind: str = "semantic",
+    label_set: int | None = None,
+    row: int | None = None,
 ) -> str:
-    """A version of `KEY` in `namespace`, carrying the shadow's label set there."""
-    label_set = SHADOW_SET if namespace == SHADOW else 0
+    """A version of `KEY` in `namespace`, carrying the shadow's label set there unless
+    `label_set` names another, of the row its set names unless `row` does; a hypothesis
+    refuted when `kind` is one."""
+    if label_set is None:
+        label_set = SHADOW_SET if namespace == SHADOW else 0
     deleted_at = "'2026-01-02 00:00:00'" if deleted else "NULL"
+    tags = "['kind-status:refuted']" if kind == "hypothesis" else "[]"
     return (
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}',"
-        f" '00000000-0000-0000-0000-00000000000{label_set}', 'semantic', '{value}',"
-        f" '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', {deleted_at}, [],"
-        f" {label_set}, {expires})"
+        f" '00000000-0000-0000-0000-00000000000{label_set if row is None else row}', '{kind}',"
+        f" '{value}', '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', {deleted_at},"
+        f" [], {label_set}, {expires}, {tags})"
     )
 
 
 def _shadowed(history: tuple[str, ...], heads: tuple[str, ...]) -> LocalCH:
     """`history` in `loom.memory_versions` and `heads` in `loom.memory`, which `FINAL`
     reduces to the newest of each namespace."""
-    columns = f"{_COLUMNS}, label_set_id, expires_at"
+    columns = f"{_COLUMNS}, label_set_id, expires_at, tags"
     return LocalCH(
         ddl("memory_versions"),
         ddl("memory"),
@@ -375,73 +390,56 @@ async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> 
     assert [v.version for v in versions[KEY]] == [V3, V2, V1] and cut == set()
 
 
-SHADOW = naming.shadow_of(NS)
-# A reader of the namespace who holds set 41 of its derived shadow.
-READS_SET = LabelScope(targets=(NS,), shadows={SHADOW: (41,)})
-
-
-def _named(namespace: str, version: int, value: str, *, kind: str = "semantic") -> str:
-    """A version of the one identity at `KEY` under `namespace`, a shadow's under set 41,
-    a hypothesis refuted when `kind` is one."""
-    mid = "0b" if naming.is_shadow(namespace) else "0a"
-    tags = "['kind-status:refuted']" if kind == "hypothesis" else "[]"
-    label = 41 if naming.is_shadow(namespace) else 0
-    return (
-        f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}',"
-        f" '00000000-0000-0000-0000-0000000000{mid}', '{kind}', '{value}',"
-        f" '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', NULL, [], {label}, {tags})"
-    )
-
-
-def _named_history(*versions: str) -> LocalCH:
-    """`_history` of versions under the target and its derived shadow."""
-    columns = f"{_COLUMNS}, label_set_id, tags"
-    values = ", ".join(versions)
-    return LocalCH(
-        ddl("memory_versions"),
-        ddl("memory"),
-        f"INSERT INTO loom.memory_versions ({columns}) VALUES {values}",
-        f"INSERT INTO loom.memory ({columns}) VALUES {values}",
-    )
-
-
-@pytest.fixture
-def reads_set(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """A loader whose scope of the namespace reads set 41 of its shadow, and a ladder that
-    lists one version of each list."""
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return replace(READS_SET, targets=targets)
-
-    monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 1)
-    yield
-
-
 @pytest.mark.parametrize("kind", ["semantic", "hypothesis"])
-async def test_the_chain_ladder_limits_each_name_s_list_apart(reads_set: None, kind: str) -> None:
+async def test_the_chain_ladder_limits_each_name_s_list_apart(
+    kind: str, shadow_read: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Two versions under the shadow are newer than the one under the target, all of one
-    identity. Fails when the statement limits an identity's versions under both names
-    together, so the shadow's crowd the target's out: the ladder lists the target's
-    version and cuts the shadow's list alone, and the states read holds a state of each
-    name's newest kind version. The shadow's list answered past the limit, so it may hold
-    more."""
-    ch: Any = _named_history(  # answers as the read's client does
-        _named(NS, V1, "A", kind=kind),
-        _named(SHADOW, V2, "B", kind=kind),
-        _named(SHADOW, V3, "C", kind=kind),
+    identity, and the ladder lists one version of each list. Fails when the statement
+    limits an identity's versions under both names together, so the shadow's crowd the
+    target's out: the ladder lists the target's version and cuts the shadow's list alone,
+    and the states read holds a state of each name's newest kind version."""
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 1)
+    rows = (
+        _held(NS, V1, "A", kind=kind),
+        _held(SHADOW, V2, "B", kind=kind),
+        _held(SHADOW, V3, "C", kind=kind),
     )
+    ch: Any = _shadowed(rows, rows)  # answers as the read's client does
     key = ("a", "-", "-", KEY)
     read = await upstream_reads.ladder_versions_by_name(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
     )
     assert [(v.namespace, v.version) for v in read.versions[KEY]] == [(SHADOW, V3), (NS, V1)]
-    assert read.cut == {(SHADOW, key)} and read.full == {(SHADOW, key)}
+    assert read.cut == {(SHADOW, key)}
     # The oldest admitted version of each row, the one below the shadow's cut included.
-    assert {(ns, mid[-2:]): v for (ns, mid), v in read.oldest.items()} == {
-        (NS, "0a"): V1,
-        (SHADOW, "0b"): V2,
+    assert {(ns, mid[-1]): v for (ns, mid), v in read.oldest.items()} == {
+        (NS, "0"): V1,
+        (SHADOW, str(SHADOW_SET)): V2,
     }
     if kind == "hypothesis":
         states = await upstream_reads.version_states(ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch)
-        assert sorted((mid[-2:], v) for mid, v in states) == [("0a", V1), ("0b", V3)]
+        assert sorted((mid[-1], v) for mid, v in states) == [("0", V1), (str(SHADOW_SET), V3)]
+
+
+async def test_a_row_reads_as_cut_by_an_older_version_of_its_id_the_reader_can_read(
+    shadow_read: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shadow holds two versions of the target row's id under a set the reader does
+    not hold, more than the ladder's statement reads of that list. Fails when the target
+    row reads as cut: how many versions the reader cannot read sit there would change its
+    answer. An older version of the id the reader can read under the shadow, past the
+    statement's limit, cuts it: the row's claim may have started there."""
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 1)
+    before = V1 - 3_600_000_000_000
+    target = _held(NS, V3, "C")
+    hidden = [_held(SHADOW, v, "K", label_set=9, row=0) for v in (V1, V2)]
+    for older in ([], [_held(SHADOW, before, "A", row=0)]):
+        ch: Any = _shadowed((target, *hidden, *older), (target,))  # as the read's client
+        read = await upstream_reads.ladder_versions_by_name(
+            ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
+        )
+        ((row, versions),) = [((v.namespace, v.memory_id), [v]) for v in read.versions[KEY]]
+        assert row == (NS, "00000000-0000-0000-0000-000000000000")
+        assert read.oldest == {row: V3, **({(SHADOW, row[1]): before} if older else {})}
+        assert chain._cut_rows({row: versions}, read) == ({row} if older else set())

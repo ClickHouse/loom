@@ -2494,13 +2494,15 @@ one after `governance.declassify`, so the record notes each version the row's fa
 read from with its own label columns. Each name's list of an identity is judged, cut and
 timed apart, so a version the reader cannot read under one name, such as another person's
 kept version or its redaction, changes nothing of a row under the other. A version of the
-id under the other name is none of the row's, and a row whose id holds an admitted version
-there older than its own, read below that list's cut too, or a list that may hold more past
-the statement's limit, reads as cut short, naming no writer of a claim that may have
-started before it. The seed's decision and a version's own statement and stamp are read
-without those columns from a decision's records and its writer's row, which are kept in the
-namespace itself and carry removals alone ([decisions](#decisions-and-user-corrections)),
-so each records that target's removal summary. Each such fallback is counted once per
+id under the other name is none of the row's, and a row reads as cut short, naming no
+writer of a claim that may have started before it, when its own list was cut or its id
+holds an older version the reader can read under the other name. That oldest version comes
+from a read of every version of the identities, so it holds past the ladder's limit, and
+how many versions the reader cannot read sit under that name changes nothing. The seed's
+decision and a version's own statement and stamp are read without those columns from a
+decision's records and its writer's row, which are kept in the namespace itself and carry
+removals alone ([decisions](#decisions-and-user-corrections)), so each records that
+target's removal summary. Each such fallback is counted once per
 namespace and reply (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a
 read path that does not select the columns shows there
 ([monitoring](../operations/monitoring.md#watch)). A set or summary that cannot be read
