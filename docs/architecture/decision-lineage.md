@@ -2117,24 +2117,36 @@ what an earlier one left.
   stores' stamps say nothing of which write came last. Any other head is a write made
   there since the copy, which keeps its rows; where it finds only the copy's edges, the
   removal writes those `deleted` and purges nothing, since the purge would take that
-  write's rows. A key with no head, not even a tombstone, that holds only other decisions'
-  history, records or edges is purged whole, every edge there written `deleted` with the
-  copy's. A decision's edges are written only after its rows (by the extractor, a move or
-  a split's copy), so such leftovers are no live decision's: a removal not confirmed
+  write's rows. A key that holds other decisions' history, records or edges with no row of
+  theirs is purged whole instead (`decision_moves.purge_left`), with what the decision's
+  own earlier move left there, and only while it holds no head but the copy that move
+  made: under the review lease of every memory id the key's versions and edges carry, so a
+  removal of theirs that runs keeps the key; the rows those ids name in every table a
+  delete by id takes go too, all but those of an id a row of the namespace at another key
+  holds, whose decision keeps them, and the purge is confirmed only once none is left;
+  each link another decision holds to the key is dropped, and the key stays `busy` while
+  one still names it or its holders cannot be read, since the decision moved there next
+  would be named by it. Such leftovers are no live decision's: a removal not confirmed
   leaves them, so does a memory retention window, which deletes a key's rows and versions
   but no record or edge, and so does an edge a document's new copy repointed after a
-  removal confirmed. A copy stopped partway, whose newest row is an earlier incarnation's
-  since the versions copy oldest first, is the copy's, removed, and a repeat of the move
-  goes on over it. A link another decision holds to the copy names the decision at its
-  mirror address again, where it stays. The removal is purged again while it is not
-  confirmed, as the mirror's purge is. A widening also looks for such a copy of a decision
-  that stays in the mirror (one about to retire, one a person deleted, one another source
-  also supports, one whose items all left) and removes it under the decision's review
-  lease, so no copy a move is still writing is taken for one. A decision whose copy is not
-  removed by the end of the widening (its removal unconfirmed, or its lease busy) does not
-  retire yet, since the retire drops the edges by which the next widening finds the copy,
-  and is named `purging`. A key with no row in the mirror whose namespace edges have no
-  head beside them is such a removal, finished there, never a landed move.
+  removal confirmed. A decision's records with no version beside them could also be a move
+  still copying there, since a move copies a decision's records before its versions and
+  its edges last, and a decision's record names no memory id whose lease would hold it;
+  but a move writes at that key only for a decision of the same base key, which a run
+  narrows one after another (below), and every other writer of the mirror writes a
+  decision's row before its record. A copy stopped partway, whose newest row is an earlier
+  incarnation's since the versions copy oldest first, is the copy's, removed, and a repeat
+  of the move goes on over it. A link another decision holds to the copy names the
+  decision at its mirror address again, where it stays. The removal is purged again while
+  it is not confirmed, as the mirror's purge is. A widening also looks for such a copy of
+  a decision that stays in the mirror (one about to retire, one a person deleted, one
+  another source also supports, one whose items all left) and removes it under the
+  decision's review lease, so no copy a move is still writing is taken for one. A decision
+  whose copy is not removed by the end of the widening (its removal unconfirmed, or its
+  lease busy) does not retire yet, since the retire drops the edges by which the next
+  widening finds the copy, and is named `purging`. A key with no row in the mirror whose
+  namespace edges have no head beside them is such a removal, finished there, never a
+  landed move.
 - **Budget.** A widening starts retires and moves for 20 seconds (`SWITCH_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.
@@ -2279,16 +2291,16 @@ reader still reads, so it is split by version rather than moved whole.
   copy there would share those edges' sort key at a document both cite. No decision is
   moved beside another decision's row: it is left `refused` while that decision's row
   stands at the key, a tombstone too, read as the move itself reads the key. Where only
-  other decisions' history, records or live or kept edges are there, with no row, the move
-  purges them first (`decision_moves.purge_left`), under the review leases of the memory
-  ids they carry and only while the key still holds no head, and the decision is left
-  `busy` until that purge is confirmed: nothing else may ever remove them once the removal
-  that left them is gone, or once a memory retention window took the rows and versions and
-  left the records and edges. What the decision's own move left elsewhere is removed
-  before any of this. A run narrows the decisions of one base key one after another: they
-  derive the same mirror keys for a part of one list origin, and a move judges the key it
-  writes at under its own decision's review lease alone, so two at once could both find
-  the key free.
+  other decisions' history, records or live or kept edges are there, with no row, the key
+  is purged whole first (`decision_moves.purge_left`, as above), whatever else of the
+  decision's own is there, and the decision is left `busy` until that purge is confirmed
+  and no link names the key: nothing else may ever remove those leftovers once the removal
+  that left them is gone, or once a memory retention window took the rows and versions and left the
+  records and edges. What the decision's own move left elsewhere is removed before any of
+  this. A run narrows the decisions of one base key one after another: they derive the
+  same mirror keys for a part of one list origin, and a move judges the key it writes at
+  under its own decision's review lease alone, so two at once could both find the key
+  free.
   Every memory version, a writer's own edit among them, every record, review record and
   edge, and every row the decision's memory id or key names (`decision_moves.MOVE_TABLES`:
   a change request, a code link, an event or instruction reference, a belief source, its

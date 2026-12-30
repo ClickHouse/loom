@@ -88,6 +88,16 @@ class _World:
         self.live_heads: set[str] = set()
         self.prunes: list[dict[str, Any]] = []
         self.prune_fails = False
+        # The ids a row of the namespace at another key holds, in ClickHouse and as the
+        # authority's live heads (id -> key); the ids each lightweight row delete took; the
+        # ids with rows left in the tables a delete by id takes; and each residue read's
+        # `by_id`.
+        self.elsewhere: set[str] = set()
+        self.pg_heads_at: dict[str, str] = {}
+        self.row_ids: list[dict[str, Any]] = []
+        self.after_graph_ids: list[dict[str, Any]] = []
+        self.by_id_left: set[str] = set()
+        self.by_id: list[bool] = []
 
 
 @pytest.fixture
@@ -149,6 +159,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         org: str, ns: str, keys: list[str], ids: dict, records: list, **kw: Any
     ) -> int:
         note("rows")
+        w.row_ids.append({k: sorted(v) for k, v in ids.items()})
         w.deleted_records.append(list(records))
         w.identities.append(("rows", kw["identity"], kw["derived"]))
         w.kept.append(list(kw["kept"]))
@@ -168,6 +179,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def delete_after_graph(org: str, ns: str, keys: list[str], ids: dict, **kw: Any) -> int:
         note("after_graph")
+        w.after_graph_ids.append({k: sorted(v) for k, v in ids.items()})
         return 1
 
     async def delete_derived(org: str, ns: str, keys: list[str], **kw: Any) -> int:
@@ -216,12 +228,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def residue(org: str, ns: str, keys: list[str], ids: dict, **kw: Any) -> dict[str, int]:
         note("residue")
+        w.by_id.append(kw.get("by_id", False))
         owner = {i: k for k, v in ids.items() for i in v}
         left = {k: 1 for k in keys if k in w.versions_left}
-        for i in w.entity_rows:
+        for i in w.entity_rows | (w.by_id_left if kw.get("by_id") else set()):
             if i in owner:
                 left[owner[i]] = left.get(owner[i], 0) + 1
         return left
+
+    async def ids_at_other_keys(org: str, ns: str, keys: list[str], ids: Any) -> set[str]:
+        note("ids_elsewhere")
+        return set(ids) & w.elsewhere
 
     async def edges_of_decisions(org: str, keys: list) -> dict:
         note("edges")
@@ -295,7 +312,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def heads_by_ids(org: str, ns: str, ids: list[str]) -> dict[str, Any]:
         note("heads_by_ids")
-        return {i: {} for i in ids if i in w.live_heads}
+        at = {i: {"memory_key": k} for i, k in w.pg_heads_at.items() if i in ids}
+        return {**{i: {} for i in ids if i in w.live_heads}, **at}
 
     async def prune_names(org: str, candidates: set, *, others: str, params: dict) -> int:
         note("prune")
@@ -322,6 +340,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "send_mutations": send_mutations,
         "delete_heads": delete_heads,
         "residue": residue,
+        "ids_at_other_keys": ids_at_other_keys,
         "names_held": names_held,
         "links_without_rows": links_without_rows,
     }.items():
@@ -378,6 +397,63 @@ def _head(memory_id: str) -> Any:
         session_id="-",
         memory_key="decision:a",
     )
+
+
+@pytest.mark.parametrize(
+    "held_by",
+    ["clickhouse", "postgres"],
+    ids=["a row at another key", "the authority's head at another key"],
+)
+async def test_an_id_a_decision_at_another_key_holds_keeps_its_rows_by_id(
+    world: _World, held_by: str
+) -> None:
+    """A purge of what other decisions left at a key, the ids it carries named by the
+    caller (`with_ids`): one of them, `m-twin`, is also the id of a decision living at
+    another key of the namespace, as a twin's live copy beside the kept edges its stopped
+    move left. Every step by id (the lightweight row deletes, the deletes after the graph,
+    the review records, the authority's rows by id and the mutations) skips that id, and
+    the residue check counts the rows by id of the ids it took (`by_id`). Fails when the
+    shared id is deleted with the key: the live decision loses its reviews, change
+    requests and every row its id names."""
+    world.instant = True
+    world.heads = {}
+    # The key's history carries the twin's id too, as a copy it stopped there left it.
+    world.incarnations = {"decision:a": {"m-twin"}}
+    if held_by == "clickhouse":
+        world.elsewhere = {"m-twin"}
+    else:
+        world.pg_heads_at = {"m-twin": "decision:b", "m-left": "decision:a"}
+    done = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={},
+        with_ids={"decision:a": {"m-twin", "m-left"}},
+    )
+    assert done == [_key("team", "decision:a")]
+    assert world.row_ids == world.after_graph_ids == [{"decision:a": ["m-left"]}]
+    assert world.review_ids == [["m-left"]]
+    assert world.pg_pairs == [[("team", "m-left")]]
+    assert world.by_id == [True]
+    # The residue check counts a row by id that is left under an id the purge took.
+    world.by_id, world.row_ids, world.review_ids = [], [], []
+    world.by_id_left = {"m-left", "m-twin"}
+    again = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={},
+        with_ids={"decision:a": {"m-twin", "m-left"}},
+    )
+    assert (again, world.by_id) == ([], [True])
 
 
 async def test_mutations_behind_reads_each_table(monkeypatch: pytest.MonkeyPatch) -> None:

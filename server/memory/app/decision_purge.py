@@ -250,6 +250,7 @@ async def purge_keys(
     leased: Collection[str] = (),
     moved_to: str | None = None,
     renamed: Mapping[str, str] = NONE_MOVED,
+    with_ids: Mapping[str, Collection[str]] | None = None,
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
@@ -268,7 +269,9 @@ async def purge_keys(
     decision once its rows here are gone, where a link another decision holds to one of
     them names it again rather than being dropped (`decision_lineage_links.erase_purged`),
     at the key `renamed` names for it there (its own for none: a narrowing's move writes a
-    decision under its list origin). Answers the keys confirmed."""
+    decision under its list origin). `with_ids`: memory ids the caller found at each key
+    beyond those its versions and head hold, as records and edges keep them once a
+    retention window took the versions (`_purge_group`). Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -288,6 +291,7 @@ async def purge_keys(
                     tag=tag,
                     head_ids=head_ids,
                     held_at=held_at,
+                    with_ids=with_ids,
                 )
                 if done and lineage:
                     done = await decision_lineage_links.erase_purged(
@@ -627,6 +631,7 @@ async def _purge_group(
     tag: str = "",
     head_ids: dict[str, str] | None = None,
     held_at: Mapping[str, int] | None = None,
+    with_ids: Mapping[str, Collection[str]] | None = None,
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema
@@ -638,7 +643,11 @@ async def _purge_group(
     filled with the id of each key's newest row as read before any delete, which names its
     review lease. `held_at`: the head version of each key its caller read under the key's
     review lease, which the group checks before it prunes the names its rows hold and
-    again inside the fence before its deletes (`_unmoved`)."""
+    again inside the fence before its deletes (`_unmoved`). `with_ids`: memory ids the
+    caller found at each key beyond those its versions and head hold, taken with the key,
+    and then counted by the residue check in every table a delete by id takes
+    (`store.BY_ID_TABLES`); an id a row of the namespace at another key holds is left out
+    of every step by id, so that decision keeps what its id names."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
@@ -651,6 +660,8 @@ async def _purge_group(
     ids, records = await _held_ids(
         org, namespace, identity, group, heads, derived=derived, schemas=schemas
     )
+    if with_ids is not None:
+        ids = await _own_ids(org, namespace, group, ids, with_ids)
     shared = await store.shared_keys(org, namespace, group, identity=identity)
     rows = _rows(org, namespace, [(*identity, k) for k in group])
     # The group's keys in parts whose keys, ids and record ids each fit one form field;
@@ -722,7 +733,35 @@ async def _purge_group(
             org,
         )
         return []
-    return await _clean(org, namespace, identity, parts, ids, identities, schemas=schemas)
+    return await _clean(
+        org,
+        namespace,
+        identity,
+        parts,
+        ids,
+        identities,
+        schemas=schemas,
+        by_id=with_ids is not None,
+    )
+
+
+async def _own_ids(
+    org: str,
+    namespace: str,
+    group: list[str],
+    ids: Mapping[str, Collection[str]],
+    with_ids: Mapping[str, Collection[str]],
+) -> dict[str, set[str]]:
+    """Each key's ids (`_held_ids`) with those `with_ids` names for it, less every id a row
+    of the namespace at a key outside `group` holds (`store.ids_at_other_keys`), and under
+    Postgres every id the authority's live head at such a key holds."""
+    every = {k: set(ids.get(k, ())) | set(with_ids.get(k, ())) for k in group}
+    flat = {i for held in every.values() for i in held}
+    elsewhere = await store.ids_at_other_keys(org, namespace, group, flat)
+    if pg.enabled() and flat:
+        heads = await pg_memory.heads_by_ids(org, namespace, sorted(flat))
+        elsewhere |= {i for i, row in heads.items() if str(row.get("memory_key")) not in group}
+    return {k: held - elsewhere for k, held in every.items() if held - elsewhere}
 
 
 async def _held_ids(
@@ -997,14 +1036,18 @@ async def _clean(
     identities: Sequence[IdentityKey],
     *,
     schemas: Sequence[str] | None,
+    by_id: bool = False,
 ) -> list[str]:
     """The residue check, a part at a time as the deletes bound them: the keys with
-    nothing left. Under Postgres a memory, shared or record head the authority still
+    nothing left, with `by_id` in the tables a delete by id takes too
+    (`store.residue`). Under Postgres a memory, shared or record head the authority still
     holds counts too."""
     left: set[str] = set()
     for part in parts:
         left.update(
-            await store.residue(org, namespace, part, _ids_of(part, ids), identity=identity)
+            await store.residue(
+                org, namespace, part, _ids_of(part, ids), identity=identity, by_id=by_id
+            )
         )
     if pg.enabled():
         every = [k for p in parts for k in p]

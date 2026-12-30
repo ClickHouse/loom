@@ -28026,24 +28026,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       decision's row: it answers `refused` while that decision's row stands at the key, a
       tombstone too, as the move itself reads the key. Where only other decisions'
       history, records or live or kept edges are there, with no row, as a removal not
-      confirmed or a memory retention window leaves them, N purges them first
-      (`decision_moves.purge_left`), under the review leases of the memory ids they carry
-      and only while the key holds no head, and answers `busy` until that purge is
-      confirmed. N narrows the decisions of one base key one after another, since they
-      derive the same keys for a part of one list origin and a move judges the key it
-      writes at under its own decision's review lease alone. Before it moves the decision
-      or copies a part, N removes what a move left at each of those keys it does not go on
-      at, at one another decision holds too, and at the decision's own key, its rows or
-      the live or kept edges a removal whose rows went leaves
+      confirmed or a memory retention window leaves them, N purges the key whole first
+      (`decision_moves.purge_left`), with what the decision's own earlier move left there:
+      under the review leases of the memory ids the key's versions and edges carry, only
+      while the key holds no head but that move's copy, taking those ids' rows by id but
+      an id a row at another key holds, and dropping each link to the key; N answers
+      `busy` until that purge is confirmed and no link names the key. N narrows the
+      decisions of one base key one after another, since they derive the same keys for a
+      part of one list origin and a move judges the key it writes at under its own
+      decision's review lease alone. Before it moves the decision or copies a part, N
+      removes what a move left at each of those keys it does not go on at, at one another
+      decision holds too, and at the decision's own key, its rows or the live or kept
+      edges a removal whose rows went leaves
       (`decision_narrowing._moves_left`), and answers `busy` while any of it is left, or
       `refused` while a write made there since keeps it, the rows staying; where that
       write's row stands and the key holds only the decision's edges, N writes those edges
-      alone `deleted` (`decision_moves.remove_moved`), and a key that holds only other
-      decisions' history, records or edges, with no row, is purged whole, every edge there
-      then written `deleted`. So a split or a move begun on either side of the gate leaves
-      no second decision of a part, and no rows of the decision in the mirror under its
-      memory id while the collection holds it but those a write made there since keeps. N
-      reads no mirror when it keys a new decision of the whole collection
+      alone `deleted` (`decision_moves.remove_moved`), and a key that holds other
+      decisions' history, records or edges, with no row of theirs, is purged whole, every
+      edge there then written `deleted`. So a split or a move begun on either side of the
+      gate leaves no second decision of a part, and no rows of the decision in the mirror
+      under its memory id while the collection holds it but those a write made there since
+      keeps. N reads no mirror when it keys a new decision of the whole collection
       (`decision_scope_keys.may_be_disambiguated`, which reads only the registry of the
       collection's mirrors); N-1 reads every mirror the collection has had and gives the
       decision a `~s` key when one holds the plain key. N revises a decision of the whole

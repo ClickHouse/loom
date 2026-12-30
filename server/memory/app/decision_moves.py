@@ -1202,6 +1202,7 @@ async def _purge(
     renamed: Mapping[str, str] = NONE_MOVED,
     held: Mapping[str, int] | None = None,
     leased: Collection[str] = (),
+    with_ids: Mapping[str, Collection[str]] | None = None,
 ) -> tuple[set[str], set[str]]:
     """The decision purge of each of `memory_keys` in `namespace`, a move's source side or a
     copy's removal at its target, called again while some are not yet confirmed (its
@@ -1210,8 +1211,10 @@ async def _purge(
     none), where a link another decision holds to it names it again (None for none: the link
     is dropped). `held`: the head version of each key the caller read under the review
     leases it holds (`leased`, memory ids), at which the purge finds its head or deletes
-    nothing of it (`decision_purge.purge_keys`). The keys confirmed, and those whose head
-    moved before any of their deletes ran: a write since the read."""
+    nothing of it (`decision_purge.purge_keys`). `with_ids`: memory ids found at each key
+    beyond its versions' and head's, taken with it (`decision_purge.purge_keys`). The keys
+    confirmed, and those whose head moved before any of their deletes ran: a write since
+    the read."""
     left = sorted(memory_keys)
     confirmed: set[str] = set()
     stale: set[str] = set()
@@ -1233,6 +1236,7 @@ async def _purge(
                 leased=leased,
                 moved_to=moved_to,
                 renamed=renamed,
+                with_ids=with_ids,
             )
         except decision_purge.HeadsMoved as e:
             if not deleting:
@@ -1549,32 +1553,61 @@ async def remove_moved(
     return "busy" if memory_key in out.left else ""
 
 
-async def purge_left(org: str, namespace: str, memory_key: str, memory_ids: Collection[str]) -> str:
-    """The decision purge of `memory_key` in `namespace`, a key that holds no row, not even
-    a tombstone, only what other decisions left there: their history, records or edges, as
-    a removal not confirmed leaves them, or a memory retention window, which deletes a
-    key's rows and versions and none of its records or edges. A decision's edges are
-    written only after its rows (the extractor's, a move's, a split's copy's), so such
-    edges are no live decision's. Under the review leases of `memory_ids`, the memory ids
-    those rows and edges carry, so a removal that holds one runs on alone (`busy`); its
-    deletes run only while the key still holds no head (`held` names none), so a write
-    there since keeps every row (`busy`, for the caller to read the key again); and a link
-    another decision holds to such a decision is dropped. '' once confirmed, waiting up to
-    `PURGE_WAIT_S`; else `busy`."""
+async def purge_left(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    memory_ids: Collection[str],
+    *,
+    copy_of: tuple[str, str, str] | None = None,
+) -> str:
+    """The decision purge of `memory_key` in `namespace`, a key that holds what other
+    decisions left there with no row of theirs: their history, records or edges, as a
+    removal not confirmed leaves them, or a memory retention window, which deletes a key's
+    rows and versions and none of its records or edges. `memory_ids`: every memory id the
+    key's versions and live or kept edges carry, whose review leases the purge holds, so a
+    removal of theirs that runs, or a move whose versions landed there, keeps the key
+    (`busy`). A decision's records name no memory id: the caller judges that no move copies
+    records there meanwhile (`decision_narrowing._keeper_key`). The purge takes those ids'
+    rows by id too (`with_ids`), all but those a row of the namespace at another key holds,
+    and drops each link another decision holds to the key. It runs only while the key still
+    holds no head, or, with `copy_of` (the source store, key and memory id of a decision
+    whose move began there), the head that move copied (`_copied_head`), at the version
+    read: a head a write made since keeps the key, `refused` under one of `memory_ids` (that
+    decision, or a write over the copy, stands there), else `busy`, for the caller to read
+    the key again. '' once the purge is confirmed and no decision holds a link to the key
+    any more; `busy` while one does, its holder's set not sent, or while the holders cannot
+    be read (the key, which the caller would move a decision to, is named by no link that
+    would then name that decision), or while the purge is not confirmed, waiting up to
+    `PURGE_WAIT_S`."""
     until = time.monotonic() + PURGE_WAIT_S
     async with _leased(org, {i: i for i in memory_ids}, until=until) as missed:
         if missed:
             return "busy"
+        held: dict[str, int] = {}
+        head = (await extractor_heads(org, namespace, [memory_key])).get(memory_key)
+        if head is not None:
+            if copy_of is None or not await _copied_head(org, head, *copy_of):
+                return "refused" if str(head.memory_id) in memory_ids else "busy"
+            held[memory_key] = int(head.version)
         confirmed, _ = await _purge(
             org,
             namespace,
             [memory_key],
             until=until,
             moved_to=None,
-            held={},
+            held=held,
             leased=sorted(memory_ids),
+            with_ids={memory_key: memory_ids},
         )
-    return "" if memory_key in confirmed else "busy"
+        if memory_key not in confirmed:
+            return "busy"
+        try:
+            holders = await decision_lineage_links.link_holders(org, namespace, memory_key)
+        except Exception as e:  # noqa: BLE001 — an unread holder keeps the key: a link left would name the decision moved there
+            log.warning("decision key %s/%s: link holders not read: %s", namespace, memory_key, e)
+            return "busy"
+    return "busy" if holders else ""
 
 
 async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) -> set[str]:

@@ -2507,7 +2507,8 @@ async def _deleted_item_retraction(client: _SettingsRecorder) -> None:
 async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     """The decision purge's reads: the rows derived from a decision a provider's terms
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
-    stops it there), what its mutations take, and its residue check."""
+    stops it there), what its mutations take, the ids it skips that a row at another key
+    holds, and its residue check, by id too."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2535,6 +2536,10 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         )
     assert group == []
     await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
+    await decision_purge_store.residue(
+        "acme", "team", ["note:a"], {"note:a": {"m1"}}, by_id=True, ch=c
+    )
+    await decision_purge_store.ids_at_other_keys("acme", "team", ["note:a"], {"m1"}, ch=c)
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:

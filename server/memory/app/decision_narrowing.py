@@ -886,12 +886,13 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
     go on at is removed first (`_remove_moved`). Nothing is moved beside another decision's
     rows or edges (`_keeper_key`): its edges' sort key at a document both cite would be the
     copy's, so that one hides the other under FINAL. That is `refused` while that
-    decision's row stands at the key, a tombstone too; where only its history, records or
+    decision's row stands at the key, a tombstone too. Where only its history, records or
     edges are, what a removal not confirmed or a memory retention window left with no row,
-    those are purged first (`decision_moves.purge_left`), `busy` until that is confirmed. A
-    move `refused` at a key another decision took since `_keeper_key` read it, before the
-    move's lease, is `busy` instead, for the next run to move it to the key it reads then.
-    '' or why it stopped (`busy`, `changed`, `refused`, or the move's reason)."""
+    the key is purged whole first (`_remove_moved`), and the decision is `busy` until that
+    is confirmed. A move `refused` at a key another decision took since `_keeper_key` read
+    it, before the move's lease, is `busy` instead, for the next run to move it to the key
+    it reads then. '' or why it stopped (`busy`, `changed`, `refused`, or the move's
+    reason)."""
     theirs: list[LineageEdge] = []
     copy_address = change.copy_address(keeper)
 
@@ -900,14 +901,11 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
         theirs.extend(dropped)
         return left
 
-    to_key, left_at, why, stale = await _keeper_key(change, read, keeper)
-    if left := await _remove_moved(change, read, left_at):
+    to_key, left_at, why, at = await _keeper_key(change, read, keeper)
+    if left := await _remove_moved(change, read, left_at, at):
         return left
     if why:
         return why
-    if stale is not None and to_key not in left_at:
-        if left := await decision_moves.purge_left(change.org, change.mirror, to_key, stale):
-            return left
     moved = await decision_moves.move(
         change.org,
         read.memory_key,
@@ -930,46 +928,51 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
 
 
 class _KeeperKey(NamedTuple):
-    """Where the keeper moves (`_keeper_key`): the key, the keys holding rows or edges of
-    the decision's own to remove first, why the move may not go to the key ('' or
-    `refused`), and, where the key holds only what other decisions left with no row, the
-    memory ids those rows and edges carry, for the caller to purge first (None for none)."""
+    """Where the keeper moves (`_keeper_key`): the key, the keys to clear first
+    (`_remove_moved`), why the move may not go to the key ('' or `refused`), and what the
+    mirror holds at the keys read (`_rows_at`)."""
 
     to: str
     left: list[str]
     why: str
-    stale: frozenset[str] | None
+    at: _AtKeys
 
 
 async def _keeper_key(change: _Change, read: _Read, keeper: str) -> _KeeperKey:
     """The key the decision moves to as the part of `keeper` (`_move_keeper`), and the keys
     a move of it wrote at that the move does not go on at, holding rows of the decision's
     own (`_rows_at`), for the caller to remove first. The key is the decision's key under
-    the part's list origin (`under_origin`), the key a mining of the item's copy derives,
-    so no key of the whole collection names a decision of the mirror. That key
-    disambiguated by the part's scope (`disambiguated`) instead, as `_target` places a
-    copied part, while another decision holds the key (`_key_free`). The decision's own key
-    until every live server moves a decision under its part's list origin key
+    the part's list origin (`under_origin`), the key a mining of the item's copy derives, so
+    no key of the whole collection names a decision of the mirror. That key disambiguated by
+    the part's scope (`disambiguated`) instead, as `_target` places a copied part, while
+    another decision holds the key (`_key_free`). The decision's own key until every live
+    server moves a decision under its part's list origin key
     (`decision_gates.narrowing_keys_ready`), as an older build moves it (rolling-upgrade
-    rule 1097). A move an earlier run began goes on where it wrote, whatever the mark,
-    while no other decision holds that key: at the decision's own key, as one begun before
-    the mark, at the key under the list origin, or beside it. A key another decision holds
-    too is named for removal (`_remove_moved`): only the decision's own edges go where that
-    decision's row stands, and a key that holds only another decision's history or edges
-    is purged whole. When the key a new move would take (the decision's own before the
-    mark, else the key under the list origin while it is free, else beside it) is another
-    decision's, the answer says what stands in the way: `refused` while that decision's
-    row stands there, a tombstone too, read as the move itself reads it
-    (`decision_moves.extractor_heads`); else the memory ids of what other decisions left
-    there with no row, their history, records or live or kept edges, which nothing else
-    may ever remove: a removal not confirmed, a memory retention window, which deletes rows
-    and versions but no record or edge, or an edge a document's new copy repointed after a
-    removal confirmed. A decision's edges are written only after its rows, so none of
-    those is a live decision's."""
+    rule 1097). A move an earlier run began goes on where it wrote, whatever the mark, while
+    no other decision holds that key: at the decision's own key, as one begun before the
+    mark, at the key under the list origin, or beside it. A key another decision holds too
+    is named for removal (`_remove_moved`): only the decision's own edges go where that
+    decision's row stands, and a key that holds what another decision left with no row of
+    its own is purged whole. When the key a new move would take (the decision's own before
+    the mark, else the key under the list origin while it is free, else beside it) is
+    another decision's, the answer is `refused` while that decision's row stands there, a
+    tombstone too, read as the move itself reads it (`decision_moves.extractor_heads`). Else
+    that key is named for removal too, to be purged whole before the move: what other
+    decisions left there with no row, their history, records or live or kept edges, which
+    nothing else may ever remove, as a removal not confirmed, a memory retention window
+    (which deletes rows and versions but no record or edge) or an edge a document's new copy
+    repointed after a removal confirmed leave them. A decision's records with no version
+    beside them could also be a move still copying there (it writes a decision's records
+    before its versions and its edges last, under its review lease); but a move writes at
+    this key only for a decision of the same base key, which a run narrows one after another
+    with this one (`_split_all`) under the source's lease, and every other writer of the
+    mirror writes a decision's row before its record. The purge holds the review lease of
+    every memory id the key's versions and edges carry besides (a decision's record names
+    none), so a removal of theirs that runs keeps the key."""
     own = read.memory_key
     key, beside = _move_forms(change, own, keeper)
     forms = list(dict.fromkeys((own, key, beside)))
-    held, other, mine = await _rows_at(change, read, forms)
+    held, other, mine, every = await _rows_at(change, read, forms)
     free: list[bool] = []
 
     async def key_free() -> bool:
@@ -987,13 +990,14 @@ async def _keeper_key(change: _Change, read: _Read, keeper: str) -> _KeeperKey:
             to = own
         else:
             to = key if await key_free() else beside
+    found = _AtKeys(held, other, mine, every)
     left = [at for at in forms if at in held and (at != to or at in other)]
     if to not in other:
-        return _KeeperKey(to, left, "", None)
+        return _KeeperKey(to, left, "", found)
     there = (await decision_moves.extractor_heads(change.org, change.mirror, [to])).get(to)
     if there is not None and str(there.memory_id) not in mine:
-        return _KeeperKey(to, left, "refused", None)
-    return _KeeperKey(to, left, "", frozenset(other[to]))
+        return _KeeperKey(to, left, "refused", found)
+    return _KeeperKey(to, [*left, to] if to not in left else left, "", found)
 
 
 def _move_forms(change: _Change, memory_key: str, origin: str) -> tuple[str, str]:
@@ -1024,13 +1028,15 @@ async def _key_free(change: _Change, own: str, key: str, *, taken: bool) -> bool
 
 class _AtKeys(NamedTuple):
     """What the mirror holds at some keys (`_rows_at`): the keys holding rows or edges of
-    the decision's own, those holding another decision's (key -> the memory ids its rows
-    and edges there carry, none for its records alone), and the memory ids the
-    collection's key held, the decision's own."""
+    the decision's own, those holding another decision's (key -> the memory ids its rows and
+    edges there carry, none for its records alone: a decision's record names no memory id),
+    the memory ids the collection's key held, the decision's own, and every memory id each
+    key's versions and live or kept edges carry, whoever's."""
 
     held: set[str]
     other: dict[str, set[str]]
     mine: set[str]
+    every: dict[str, set[str]]
 
 
 async def _rows_at(change: _Change, read: _Read, keys: Collection[str]) -> _AtKeys:
@@ -1041,8 +1047,8 @@ async def _rows_at(change: _Change, read: _Read, keys: Collection[str]) -> _AtKe
     under a memory id the collection's key holds, or one it does not. Such an edge with no
     row beside it is what a removal whose rows went leaves until its edges are written
     `deleted`: another decision's keeps its key from this one, whose copied edges would
-    share their sort key at a document both cite, and one under FINAL would hide the
-    other. As `decision_moves` finds a move's strays (`_strays`)."""
+    share their sort key at a document both cite, and one under FINAL would hide the other.
+    As `decision_moves` finds a move's strays (`_strays`)."""
     org, mirror, collection = change.org, change.mirror, change.collection
     own = read.memory_key
     at = sorted(set(keys))
@@ -1064,20 +1070,38 @@ async def _rows_at(change: _Change, read: _Read, keys: Collection[str]) -> _AtKe
     }
     held = {k for k in at if ids.get(k, set()) & mine or recs.get(k, set()) & ours}
     held |= {k for k, of_key in supporting.items() if of_key & mine}
+    every = {k: ids.get(k, set()) | supporting.get(k, set()) for k in at}
     other: dict[str, set[str]] = {}
     for k in at:
-        theirs = (ids.get(k, set()) | supporting.get(k, set())) - mine
-        if theirs or recs.get(k, set()) - ours:
+        if (theirs := every[k] - mine) or recs.get(k, set()) - ours:
             other[k] = theirs
-    return _AtKeys(held, other, mine)
+    return _AtKeys(held, other, mine, every)
 
 
-async def _remove_moved(change: _Change, read: _Read, keys: Collection[str]) -> str:
-    """Remove from the mirror, at each of `keys`, what a move of the decision whole left
-    there: a move that stopped before the collection's purge, its copy's removal not
-    confirmed (`decision_moves.remove_moved`). '' once none is left; `busy` while one is,
-    or `refused` for one a write made at its key since keeps."""
+async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], found: _AtKeys) -> str:
+    """Clear each of `keys` in the mirror, `found` saying what it holds (`_rows_at`). A key
+    that holds what other decisions left with no row of theirs is purged whole
+    (`decision_moves.purge_left`), what the decision's own earlier move left there with
+    it: under the review lease of every memory id there, each link to the key dropped,
+    and only while it holds no head but the copy that move made. Any other key loses what
+    a move of the decision whole left there, a move that stopped before the collection's
+    purge, its copy's removal not confirmed (`decision_moves.remove_moved`), whose purge
+    names the decision in the collection again in each link to the key: never at a key of
+    another decision's leftovers, whose links' holders would then name this decision.
+    Where another decision's row stands, only the decision's own edges there go. '' once
+    none is left; `busy` while one is, or `refused` for one a write made at its key since
+    keeps."""
+    copy_of = (change.collection, read.memory_key, str(read.head.memory_id))
     for at in sorted(keys):
+        if at in found.other:
+            there = (await decision_moves.extractor_heads(change.org, change.mirror, [at])).get(at)
+            if there is None or str(there.memory_id) in found.mine:
+                left = await decision_moves.purge_left(
+                    change.org, change.mirror, at, found.every[at], copy_of=copy_of
+                )
+                if left:
+                    return left
+                continue
         left = await decision_moves.remove_moved(
             change.org,
             read.memory_key,
@@ -1105,7 +1129,8 @@ async def _moves_left(change: _Change, read: _Read, keeper: str | None) -> str:
             keys.update(_move_forms(change, own, part.origin))
     if not keys:
         return ""
-    return await _remove_moved(change, read, (await _rows_at(change, read, keys)).held)
+    found = await _rows_at(change, read, keys)
+    return await _remove_moved(change, read, found.held, found)
 
 
 def _asks_skipped(change: _Change, edges: Sequence[LineageEdge]) -> None:

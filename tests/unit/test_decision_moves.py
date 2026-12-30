@@ -2154,62 +2154,216 @@ def test_a_record_only_the_authority_holds_leaves_the_copy_busy(
         assert _copy_records() == 0
 
 
+@dataclass
+class _Left:
+    """What `decision_moves.purge_left` did over fakes: the review leases it took, each
+    purge it asked (`purge_keys`' keyword arguments with the keys and the leases held
+    then), and the keys whose deletes ran past the purge's fence on the key's head."""
+
+    leases: list[str] = field(default_factory=list)
+    purges: list[dict[str, Any]] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+
+
+def _purging_left(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    busy_lease: str = "",
+    head: SimpleNamespace | None = None,
+    since: str = "",
+    confirmed: bool = True,
+    holders: list[tuple[str, str]] | Exception | None = None,
+) -> _Left:
+    """Fakes for `decision_moves.purge_left` at `OTHER_KEY` of the mirror: the review
+    lease of `busy_lease` held by another; `head`, the key's newest row as read before the
+    purge; a head (`head`) or a tombstone (`tombstone`) written there `since` that read,
+    which the purge's fence finds; a purge `confirmed` or not; and the lineage read of the
+    decisions whose links name the key (`holders`, or what it raises)."""
+    out = _Left()
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, memory_id: str, **_: Any) -> AsyncIterator[None]:
+        if memory_id == busy_lease:
+            raise OverloadedError("held")
+        out.leases.append(memory_id)
+        yield
+
+    async def read_head(idents: list[Any], **_kw: Any) -> dict[Any, Any]:
+        return {} if head is None else {i: head for i in idents}
+
+    async def fence_head(idents: list[Any], **kw: Any) -> dict[Any, Any]:
+        if since == "head" or (since == "tombstone" and kw.get("include_tombstoned")):
+            return {i: SimpleNamespace(memory_id="m-new", version=1) for i in idents}
+        return {} if head is None else {i: head for i in idents}
+
+    async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
+        out.purges.append({**kw, "keys": keys, "held": sorted(out.leases)})
+        # The fence `decision_purge._purge_group` runs before its deletes.
+        await decision_purge._unmoved([(org, *k) for k in keys], kw["held_at"])
+        out.deleted.extend(k[-1] for k in keys)
+        return list(keys) if confirmed else []
+
+    async def lineage_holders(_org: str, address: str) -> list[tuple[str, str]]:
+        assert address == decision_address(MIRROR, OTHER_KEY)
+        if isinstance(holders, Exception):
+            raise holders
+        return list(holders or [])
+
+    from server.knowledge.app import item_links_read
+
+    monkeypatch.setattr(decision_moves, "review_lease", lease)
+    monkeypatch.setattr(decision_moves, "memory_rows_by_identity_keys", read_head)
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", fence_head)
+    monkeypatch.setattr(decision_purge, "purge_keys", purge_keys)
+    monkeypatch.setattr(item_links_read, "lineage_holders", lineage_holders)
+    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
+    return out
+
+
 @pytest.mark.parametrize(
-    ("lease_held", "outcome", "left"),
+    ("busy_lease", "since", "confirmed", "left"),
     [
-        (False, "confirmed", ""),
-        (False, "unconfirmed", "busy"),
-        (False, "a head since", "busy"),
-        (False, "a tombstone since", "busy"),
-        (True, "confirmed", "busy"),
+        ("", "", True, ""),
+        ("", "", False, "busy"),
+        ("", "head", True, "busy"),
+        ("", "tombstone", True, "busy"),
+        (OTHER_ID, "", True, "busy"),
     ],
     ids=["confirmed", "not confirmed", "a head written since", "a tombstone since", "a lease held"],
 )
 async def test_what_other_decisions_left_at_a_key_with_no_row_is_purged_under_their_leases(
-    monkeypatch: pytest.MonkeyPatch, lease_held: bool, outcome: str, left: str
+    monkeypatch: pytest.MonkeyPatch, busy_lease: str, since: str, confirmed: bool, left: str
 ) -> None:
     """A key that holds only what other decisions left, no row: their records, history or
     edges, as a memory retention window or a removal not confirmed leaves them. The purge
-    runs under the review lease of every memory id those carry, drops the links to them
-    (no store holds them), and deletes only while the key still holds no head, a
-    tombstone neither, as `decision_purge` judges an empty `held_at`. '' once confirmed;
-    `busy` while not, while another holds a lease (a removal running), or once a write
-    lands there since, which keeps every row. Fails when the purge runs with no fence on
-    the key's head: a decision mined there meanwhile loses its rows and edges."""
-    leases: list[str] = []
-    purges: list[tuple[Any, ...]] = []
-    deleted: list[str] = []
-
-    @contextlib.asynccontextmanager
-    async def lease(org: str, memory_id: str, **_: Any) -> AsyncIterator[None]:
-        if lease_held and memory_id == OTHER_ID:
-            raise OverloadedError("held")
-        leases.append(memory_id)
-        yield
-
-    async def rows(idents: list[Any], **kw: Any) -> dict[Any, Any]:
-        tombstone = outcome == "a tombstone since"
-        if outcome == "a head since" or (tombstone and kw.get("include_tombstoned")):
-            return {i: SimpleNamespace(memory_id="m-new", version=1) for i in idents}
-        return {}
-
-    async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
-        purges.append((keys, kw["moved_to"], sorted(kw["leased"]), sorted(leases)))
-        # The fence `decision_purge._purge_group` runs before its deletes.
-        if kw["held_at"] is not None:
-            await decision_purge._unmoved([(org, *k) for k in keys], kw["held_at"])
-        deleted.extend(k[-1] for k in keys)
-        return list(keys) if outcome == "confirmed" else []
-
-    monkeypatch.setattr(decision_moves, "review_lease", lease)
-    monkeypatch.setattr(decision_purge, "purge_keys", purge_keys)
-    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows)
-    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
+    runs under the review lease of every memory id those carry, takes those ids' rows by
+    id with the key, drops the links to them (no store holds them), and deletes only while
+    the key still holds no head, a tombstone neither, as `decision_purge` judges an empty
+    `held_at`. '' once confirmed; `busy` while not, while another holds a lease (a removal
+    running), or once a write lands there since, which keeps every row. Fails when the
+    purge runs with no fence on the key's head: a decision mined there meanwhile loses its
+    rows and edges."""
+    done = _purging_left(monkeypatch, busy_lease=busy_lease, since=since, confirmed=confirmed)
     got = await decision_moves.purge_left(ORG, MIRROR, OTHER_KEY, {ID, OTHER_ID})
     assert got == left
-    if lease_held:
-        assert purges == []
+    if busy_lease:
+        assert done.purges == []
         return
     ids = sorted({ID, OTHER_ID})
-    assert purges[0] == ([(MIRROR, EXTRACTOR_AGENT, "-", "-", OTHER_KEY)], None, ids, ids)
-    assert deleted == ([] if outcome.endswith("since") else [OTHER_KEY] * len(purges))
+    first = done.purges[0]
+    assert (first["keys"], first["moved_to"], sorted(first["leased"]), first["held"]) == (
+        [(MIRROR, EXTRACTOR_AGENT, "-", "-", OTHER_KEY)],
+        None,
+        ids,
+        ids,
+    )
+    assert (first["held_at"], first["with_ids"]) == ({}, {OTHER_KEY: {ID, OTHER_ID}})
+    assert done.deleted == ([] if since else [OTHER_KEY] * len(done.purges))
+
+
+@pytest.mark.parametrize(
+    "holders",
+    [
+        [(MIRROR, decision_address(MIRROR, "decision:holder"))],
+        OverloadedError("lineage read refused"),
+    ],
+    ids=["a holder's link left", "the holders not read"],
+)
+async def test_a_key_purged_while_a_link_may_still_name_it_is_busy(
+    monkeypatch: pytest.MonkeyPatch, holders: Any
+) -> None:
+    """The caller moves a decision to the key once its purge is done, so a link another
+    decision holds to what was purged there would then name the decision moved in. The
+    purge is confirmed, but a holder whose link to the key is left (its set not sent), or
+    holders that cannot be read, keep the key `busy`. Fails when the purge answers '' on
+    its confirmation alone."""
+    _purging_left(monkeypatch, holders=holders)
+    assert await decision_moves.purge_left(ORG, MIRROR, OTHER_KEY, {OTHER_ID}) == "busy"
+
+
+async def test_a_holder_whose_lease_stays_busy_keeps_the_purged_key_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The purge sends the set of each decision whose link names the key without that
+    link (`decision_lineage_links._relink_holders`, run here as the purge runs it), under
+    that holder's review lease. Another holds the lease past its wait, so the set is not
+    sent and the purge only logs it, confirmed all the same. Fails when the key answers ''
+    then: the decision moved there next would be named by the holder's link, which it
+    never stated."""
+    from server.memory.app import decision_lineage_links, decision_review
+
+    holder = (MIRROR, decision_address(MIRROR, "decision:holder"))
+    done = _purging_left(monkeypatch, holders=[holder])
+    purge = decision_purge.purge_keys
+    sends: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def holder_lease(_org: str, memory_id: str, **_: Any) -> AsyncIterator[None]:
+        sends.append(memory_id)
+        raise OverloadedError("held past its wait")
+        yield
+
+    async def holder_head(_org: str, _ns: str, memory_key: str) -> Any:
+        assert memory_key == "decision:holder"
+        return SimpleNamespace(memory_id="m-holder")
+
+    async def gates_open() -> bool:
+        return True
+
+    async def purge_and_relink(org: str, keys: list[Any], **kw: Any) -> list[Any]:
+        got = await purge(org, keys, **kw)
+        await decision_lineage_links._relink_holders(
+            org, MIRROR, [k[-1] for k in keys], moved_to=None, renamed={}, leased=kw["leased"]
+        )
+        return got
+
+    monkeypatch.setattr(decision_review, "review_lease", holder_lease)
+    monkeypatch.setattr(decision_lineage_links, "_head", holder_head)
+    monkeypatch.setattr(decision_lineage_links, "ready", gates_open)
+    monkeypatch.setattr(decision_purge, "purge_keys", purge_and_relink)
+    assert await decision_moves.purge_left(ORG, MIRROR, OTHER_KEY, {OTHER_ID}) == "busy"
+    assert (sends, done.deleted) == (["m-holder"], [OTHER_KEY])
+
+
+@pytest.mark.parametrize(
+    ("head_id", "copy_of", "copied", "left"),
+    [
+        (ID, True, True, ""),
+        (ID, True, False, "refused"),
+        (ID, False, False, "refused"),
+        ("m-new", True, False, "busy"),
+    ],
+    ids=[
+        "the copy a move of the decision made",
+        "a write over that copy",
+        "a decision of its ids, no move named",
+        "a decision mined there",
+    ],
+)
+async def test_a_key_with_a_head_is_purged_only_over_the_copy_a_move_made(
+    monkeypatch: pytest.MonkeyPatch, head_id: str, copy_of: bool, copied: bool, left: str
+) -> None:
+    """The key holds a head beside what other decisions left. The copy an earlier move of
+    the decision named by `copy_of` made there (`_copied_head`) is purged with the rest, at
+    the version read, which the purge's fence holds it to; any other head keeps the key:
+    `refused` under one of the memory ids the key carries (that decision stands there),
+    else `busy`, for the caller to read the key again. Fails when a head the move did not
+    copy is purged, or when the move's own copy keeps the key for good."""
+    head = SimpleNamespace(memory_id=head_id, version=7)
+    done = _purging_left(monkeypatch, head=head)
+    asked: list[tuple[Any, ...]] = []
+
+    async def copied_head(_org: str, row: Any, *of: str) -> bool:
+        asked.append((row.memory_id, *of))
+        return copied
+
+    monkeypatch.setattr(decision_moves, "_copied_head", copied_head)
+    source = (COLLECTION, "decision:0123456789abcdef", ID) if copy_of else None
+    got = await decision_moves.purge_left(ORG, MIRROR, OTHER_KEY, {ID, OTHER_ID}, copy_of=source)
+    assert got == left
+    assert asked == ([(head_id, *source)] if source else [])
+    if left:
+        assert done.purges == []
+        return
+    assert [p["held_at"] for p in done.purges] == [{OTHER_KEY: 7}]
+    assert done.deleted == [OTHER_KEY]

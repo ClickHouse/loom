@@ -471,15 +471,7 @@ async def _relink_holders(
                 "decision purge: links to %s left to their holders: %s", address, of_address
             )
             continue
-        holders.update(
-            (holder_ns, ref.memory_key)
-            for holder_ns, holder_uri in of_address
-            # A holder stored apart from its address's namespace is no namespace-scope
-            # decision: none is written yet.
-            if (ref := parse_decision_address(holder_uri)) is not None
-            and not ref.version
-            and ref.namespace == holder_ns
-        )
+        holders.update(_holder_keys(of_address))
     drop: Collection[str] = gone.keys()
     moved: Mapping[str, str] = NONE_MOVED
     if moved_to:
@@ -498,6 +490,29 @@ async def _relink_holders(
                 decision_address(holder_ns, memory_key),
                 ok,
             )
+
+
+def _holder_keys(found: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
+    """The decisions among a lineage read's holders (`item_links_read.lineage_holders`):
+    (namespace, key) of each. A holder stored apart from its address's namespace is no
+    namespace-scope decision: none is written yet."""
+    return {
+        (holder_ns, ref.memory_key)
+        for holder_ns, holder_uri in found
+        if (ref := parse_decision_address(holder_uri)) is not None
+        and not ref.version
+        and ref.namespace == holder_ns
+    }
+
+
+async def link_holders(org: str, namespace: str, memory_key: str) -> set[tuple[str, str]]:
+    """The decisions whose `restates` or `revises` link names `memory_key` of `namespace`,
+    as a purge sends their sets (`_relink_holders`): (namespace, key) of each. Raises what
+    the read raises."""
+    from server.knowledge.app import item_links_read
+
+    found = await item_links_read.lineage_holders(org, decision_address(namespace, memory_key))
+    return _holder_keys(found)
 
 
 async def erase_purged(
@@ -547,6 +562,7 @@ __all__ = [
     "assert_set",
     "erase_purged",
     "holding",
+    "link_holders",
     "link_scope",
     "link_set",
     "owner",
