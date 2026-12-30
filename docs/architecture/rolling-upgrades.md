@@ -15678,8 +15678,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      alone. Nothing else is stored, so a rollback leaves nothing behind.
      `tests/unit/test_source_items_view.py` and
      `tests/unit/test_slack_private_listing.py` check N's side, and the mixed-version gate
-     checks that N-1's list and inspect answers to a namespace admin are within N's and that neither shows a viewer the channel
-     (`private_channels_across`).
+     checks that N-1's list and inspect answers to a namespace admin are within N's and
+     that neither shows a viewer the channel (`private_channels_across`).
 
 673. **A write that keeps a document's text keeps the time of that text** (no migration,
      no stored form, no wire field). N stores the document's own `ingested_at` on the
@@ -28262,9 +28262,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a chat source whose private channels' copies their members read answers
   `knowledge.source.list` and `inspect` to the namespace's admin on the base build
   within what this build answers the same caller, channel by channel and field by field,
-  this build shows that admin the channel by name, and neither build
-  shows a viewer the channel or its id (`private_channels_across`, rule 672; skipped
-  where the base build reads no private channel);
+  this build shows that admin the channel by name, and neither build shows a viewer the
+  channel or its id (`private_channels_across`, rule 672; skipped where the base build
+  reads no private channel);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert
