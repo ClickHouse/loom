@@ -659,7 +659,6 @@ async def evaluated(
             await _propose(
                 row,
                 m.outcome,
-                copy,
                 namespace=namespace,
                 origin=origin,
                 selects=lambda src: matches(conditions, src, now),
@@ -672,7 +671,7 @@ async def evaluated(
             )
             if m.outcome.status == "would_apply"
             else m
-            for row, m, copy in zip(judged.rows, made, judged.deciding, strict=True)
+            for row, m in zip(judged.rows, made, strict=True)
         ]
     outcomes = [m.outcome for m in made]
     shown: list[Outcome] = []
@@ -973,16 +972,13 @@ def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:
     return out
 
 
-async def _propose(
-    row: Any, judged: Outcome, copy: Mapping[str, Any] | None, **write: Any
-) -> _Made:
-    """`row`, judged new beside `copy`, the copy that answers for it, None for none,
-    proposed (`copy_ops.copy_one`), and the row that decided the outcome: the one the write
-    judged the key again beside, or `copy` when its lock refused the write (423). A source
-    that changed, a refusal or a failure of the write is decided by no copy. A refusal or a
-    failure is the row's outcome and never fails the run: a 403, 409, 422 or 423 is
-    `refused` with a code, and anything else is `failed` with the error's code, for the
-    next run to try again."""
+async def _propose(row: Any, judged: Outcome, **write: Any) -> _Made:
+    """`row`, judged new, proposed (`copy_ops.copy_one`), and the row that decided the
+    outcome: the copy the write judged the key again beside, or the locked copy it would
+    replace. A source that changed, a refusal or a failure of the write is decided by no
+    copy. A refusal or a failure is the row's outcome and never fails the run: a 403, 409,
+    422 or 423 is `refused` with a code, and anything else is `failed` with the error's
+    code, for the next run to try again."""
     try:
         done = await copy_one(row, **write)
         outcome = done.outcome
@@ -1014,9 +1010,7 @@ async def _propose(
         reason = why
     else:
         reason = "held" if status == 423 else code.lower()
-    return _Made(
-        Outcome("refused", reason, judged.target_memory_id), copy if status == 423 else None
-    )
+    return _Made(Outcome("refused", reason, judged.target_memory_id), None)
 
 
 def _outcomes(

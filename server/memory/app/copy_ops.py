@@ -222,9 +222,9 @@ async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
 
 class Proposed(NamedTuple):
     """What `copy_one` did: its outcome, and, when the write judged the key again and wrote
-    nothing, the source's copy it judged beside (`deciding_copy`), with the name it is
-    stored under and its label columns, which decided the outcome unless it is a
-    collision; None for any other outcome or with no copy."""
+    nothing, the source's copy it judged beside (`deciding_copy`), or the locked copy it
+    would replace, with the name it is stored under and its label columns, which decided
+    the outcome unless it is a collision; None for any other outcome or with no copy."""
 
     outcome: Outcome
     decided_by: Mapping[str, Any] | None = None
@@ -260,9 +260,9 @@ async def copy_one(
     entries first. The heads at the copy's identity under both names are read with
     sequential consistency and judged again (`copy_outcome.outcome_with`), and the insert holds
     the key to the head under the name it is stored in, so two runs at once write one
-    copy; a live version under the other name is superseded. The destination's blacklist,
-    a label that cannot be stored, a lock on a row the copy would replace and the fences
-    of the insert funnel refuse by raising."""
+    copy; a live version under the other name is superseded. A lock on a row the copy would
+    replace answers `refused` with `held` beside that row. The destination's blacklist, a
+    label that cannot be stored and the fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -307,8 +307,11 @@ async def copy_one(
     # resets the lock columns, so it never lands over a locked row.
     live = [h for h in (head, other) if h is not None and h.tombstoned_at is None]
     replaced = live[0] if live else None
-    for held in live:
-        lock.assert_unlocked(held, "value", op="memory.copy_rule.run")
+    # A lock on the copy the write would replace decides the outcome, as the copy's state
+    # does: the write is `held`, beside that row.
+    locked = next((h for h in live if lock.refuses(h, "value")), None)
+    if locked is not None:
+        return Proposed(Outcome("refused", "held", str(locked.memory_id)), locked.model_dump())
     memory_id = str(replaced.memory_id) if replaced is not None else str(uuid.uuid4())
     if labels.carries_label(label):
         await labels.record_write(src.org, namespace, label, actor=actor)

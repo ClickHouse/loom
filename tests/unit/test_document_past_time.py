@@ -327,8 +327,9 @@ async def test_a_namespace_holds_imported_while_a_document_has_the_class(reader:
     """The statement on the real `loom.documents`: a document of class `imported` is
     found, one a later write stored under another class is not, as the purge deletes no
     more of its versions (one it deleted before stays gone, as the knowledge page says),
-    and another namespace's document is not; one stored in a derived shadow alone counts
-    for a reader of its label set, and one of a set no reader holds for nobody."""
+    a deleted one is, as the purge deletes its versions too, and another namespace's
+    document is not; one stored in a derived shadow alone counts for a reader of its label
+    set, and one of a set no reader holds for nobody."""
     insert = (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
         " source_class, label_set_id) VALUES "
@@ -342,12 +343,15 @@ async def test_a_namespace_holds_imported_while_a_document_has_the_class(reader:
         insert + f"('{ORG}', 'both', 'c.md', 'text', [], 2, 'asserted', 0)",
         insert + f"('{ORG}', 'labelled~derived', 'd.md', 'text', [], 1, 'imported', {_READ_SET})",
         insert + f"('{ORG}', 'hidden~derived', 'e.md', 'text', [], 1, 'imported', {_UNHELD_SET})",
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
+        f" source_class, superseded_at) VALUES ('{ORG}', 'gone', 'f.md', 'text', [], 2,"
+        " 'imported', '2029-01-01 00:00:00')",
     )
     if reader != "no caller":
         _reads_shadow(reader == "shadow reader")
     held = {
         ns: await past_store.holds_imported(ORG, ns, ch=ch)
-        for ns in (NS, "synced", "both", "empty", "labelled", "hidden")
+        for ns in (NS, "synced", "both", "empty", "labelled", "hidden", "gone")
     }
     assert held == {
         NS: False,
@@ -356,6 +360,7 @@ async def test_a_namespace_holds_imported_while_a_document_has_the_class(reader:
         "empty": False,
         "labelled": reader == "shadow reader",
         "hidden": False,
+        "gone": True,
     }
 
 

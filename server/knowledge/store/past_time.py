@@ -423,12 +423,10 @@ async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None
 
 
 async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether a document of class `imported`, the class whose replaced versions the
-    retired-version purge deletes, is one the request's label condition admits, under the
-    namespace or a derived shadow it may read: the selection the purge makes, the
-    document's current row and its class (`retired_purge._PURGEABLE`), judged by the
-    condition the reads at a past time take. A labelled write stores its document in the
-    shadow, and the purge deletes a retired version under whichever name it is stored."""
+    """Whether the request's label condition admits a document whose current row has class
+    `imported`, deleted or not, under the namespace or a derived shadow it reads: the class
+    whose replaced versions the retired-version purge deletes (`retired_purge._PURGEABLE`),
+    under whichever name the document is stored."""
     params: dict[str, Any] = {"org": org}
     names = await label_scope.where(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(

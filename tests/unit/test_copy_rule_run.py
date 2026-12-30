@@ -751,11 +751,13 @@ async def test_a_single_user_servers_copy_lands_in_the_destination_unlabelled(
 
 
 async def test_a_locked_head_is_not_replaced(one: Any) -> None:
+    """A lock on the copy the write would replace decides the outcome: `held`, beside that
+    row, which the run's audit row takes the label of. Fails when the locked copy is
+    written over, or the outcome names no row."""
     locked = {"lock_mode": "read_only", "lock_reason": "kept as it is"}
     one.head = _held(status="rejected", content_sha256=H2, **locked)
-    with pytest.raises(HTTPException) as refused:
-        await one.copy()
-    assert refused.value.status_code == 423
+    assert await one.copy() == Outcome("refused", "held", mid("the-copy"))
+    assert one.proposed.decided_by["memory_id"] == mid("the-copy")
     assert one.inserts == []
 
 
@@ -1038,7 +1040,6 @@ async def test_beside_a_hidden_copy_only_what_the_copy_decides_answers_as_a_coll
     raises = {
         "b": ValidationError("the label is too wide", reason="label_too_wide"),
         "c": HTTPException(422, detail={"code": "BLACKLISTED", "message": "m"}),
-        "e": HTTPException(423, detail={"code": "LOCKED", "message": "m"}),
     }
 
     async def copy_one(row: Any, **_: Any) -> Proposed:
@@ -1046,6 +1047,9 @@ async def test_beside_a_hidden_copy_only_what_the_copy_decides_answers_as_a_coll
             raise raises[row.memory_key]
         if row.memory_key == "a":
             return Proposed(Outcome("refused", "changed", ""))
+        if row.memory_key == "e":
+            # The copy the write would replace is locked.
+            return Proposed(Outcome("refused", "held", "hidden-e"), held["e"])
         # The write judged the key again: the hidden copy holds the text by now.
         return Proposed(Outcome("noop", "diverged", "hidden-d"), held["d"])
 
@@ -1169,22 +1173,23 @@ async def test_a_runs_audit_row_carries_the_label_of_a_stopped_copy_it_counts(
     assert (subject["reasons"], subject["row_labels"]) == ({"stopped_matching": 1}, [label])
 
 
+@pytest.mark.parametrize(("status", "reason"), [("noop", "pending"), ("refused", "held")])
 async def test_a_copy_written_beside_a_run_is_not_named_to_its_caller(
-    writes: Any, monkeypatch: pytest.MonkeyPatch
+    writes: Any, monkeypatch: pytest.MonkeyPatch, status: str, reason: str
 ) -> None:
     """The destination held no copy of `a` when the run evaluated it, and one of label set
     8 was written before the run's write, which judges the key again and finds it
-    undecided. The caller is not known to read that copy: the answer is a collision with
-    no id, and the audit row counts it as `pending` and carries its label. Fails when the
-    answer names a copy the evaluation did not read, or the row counts it without its
-    label."""
+    undecided, or finds it locked. The caller is not known to read that copy: the answer
+    is a collision with no id, and the audit row counts what the copy decided and carries
+    its label. Fails when the answer names a copy the evaluation did not read or tells its
+    state, or the row counts it without its label."""
     writes.read = [_memory("a")]
 
     since = _hidden_copy("a", memory_id="copy-written-since", status="proposed", tombstoned_at=None)
     since.pop("served")
 
     async def beside(row: Any, **_: Any) -> Proposed:
-        return Proposed(Outcome("noop", "pending", "copy-written-since"), since)
+        return Proposed(Outcome(status, reason, "copy-written-since"), since)
 
     monkeypatch.setattr(copy_rules, "copy_one", beside)
     out = await real()
@@ -1198,7 +1203,7 @@ async def test_a_copy_written_beside_a_run_is_not_named_to_its_caller(
     )
     # The row counts that copy and carries its label.
     assert (subject["reasons"], subject["row_labels"]) == (
-        {"pending": 1},
+        {reason: 1},
         [{**SET_8, "reach_removed": []}],
     )
 
