@@ -698,10 +698,14 @@ could not be read, a later page reads no mirror, where the rule then admits no c
 rule refuses, such as a mirrored copy whose access list leaves the caller out, takes no place: the
 answer is the one a read where it does not exist gives. A read whose first page holds no refused
 or repeated link costs one statement; each later page costs one more, beside the head reads and
-access checks of its items. Since the pages follow the links refused, every dry run that reads
-mentions holds its request's store parts out of the answer's `Server-Timing`
-(`request_work.withhold_store_parts`), refused link or none: it carries no statement count or
-bytes read, so the pages a refused link costs show nowhere in it. The readable
+access checks of its items. Each page's statement and check run as private work, so the pages a
+refused link costs count in no part of the request's work, its ledger row or its cost; only its
+time grows. A page that would start past the time one caller-shaped read may run
+(`ch_caller_shaped_max_execution_s`) refuses the call 422 `SCOPE_TOO_LARGE`, `reason`
+`mention_read_time`, naming no count. Every call that reads mentions also holds its request's
+store parts out of the answer's `Server-Timing` (`request_work.withhold_store_parts`), refused
+link or none. The commit and revoke of an entity address read the same preview before they write,
+so they follow the same pages, deadline and withholding, and a refusal writes nothing. The readable
 links resolve twice (`entity_read.preview_links`), now and with the decision assumed, its pair's
 suggestion row as the commit leaves it, settled or open again, so the preview and the read after
 the commit are one code path. The preview lists the first 50 whose
@@ -727,8 +731,10 @@ head read per namespace those items sit in, filtered by the same visibility rule
 whose three items the rule admits reads on past them, 64 rows of its arm on the first page past
 them and twice the page before on each page after, up to 1,024, until an item the caller may read
 or the end's rows run out (`entity_link_reads.mention_examples`), so a refused item never stands
-in for the example a reader of the rest would see. A page with a name-only end holds its store
-parts out of `Server-Timing` as the dry run does. An admin read
+in for the example a reader of the rest would see. Its pages run as private work within the same
+deadline, and a page with a name-only end holds its store parts out of `Server-Timing` as the dry
+run does; so does the first page of `entity.history` to an admin, whose suggestion rows name their
+ends the same way (`suggested_pairs`). An admin read
 under the caller's access, it keeps no replay of its answer.
 `entity.history` with an address pages the decision rows that name it, newest first, in the read
 (`entity_pairs.history_rows`: the left end on the sort key, the right on `idx_right`, ordered and

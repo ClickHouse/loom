@@ -1041,6 +1041,10 @@ What it refuses, each a 422 with its `reason` and `field` unless stated:
   `pair_invalid` (neither address names a record of the namespace, or both are one address) and `keep_invalid`
   (`keep` naming the mention of a mention and a record).
 - 409 `blocking_decisions` when another decision is in force on the pair: revoke it first.
+- `SCOPE_TOO_LARGE` with reason `mention_read_time` when the mention links the admin cannot read are so many that
+  reading past them would take longer than one read may run. A commit or revoke reads them too and writes nothing;
+  `entity.suggestions` and the first page of `entity.history` refuse the same way when a name-only end's example
+  read runs that long, so ask for a lower `limit`.
 - 503 `rollout_incomplete` until every Loom server runs this version.
 
 `allow_unknown` and `allow_identifier_mismatch` apply to names; sent with addresses they are listed in `warnings` as

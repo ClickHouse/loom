@@ -623,6 +623,51 @@ async def test_a_copy_the_caller_may_not_read_takes_no_place_in_the_dry_run_read
     assert refused == await answer() == ([_shown(u) for u in order[1:4]], 2, True)
 
 
+class Counted:
+    """The kept database as the request's client counts it (`ch_request_cost`): each
+    statement's summary folds into the bound request's work, and `sent` counts them all."""
+
+    def __init__(self, kept: KeptCH) -> None:
+        self.kept, self.sent = kept, 0
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        self.sent += 1
+        rows = await self.kept.query_all(sql, params, **kw)
+        summary = {"read_rows": 1000, "read_bytes": 64_000, "elapsed_ns": 2_000_000}
+        request_work.note_ch_summary(summary)
+        return rows
+
+
+async def test_the_pages_a_refused_copy_costs_count_in_no_part_of_the_request(
+    copies: Copies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the pages a dry run reads past a copy the caller may not read count in
+    the request's work: its statements, rows, bytes and time are those of the same
+    request where every copy is readable, though the read sent a page more."""
+    monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 3)
+    order = await copies.mention(PAY, 5)
+    counted = Counted(copies.kept)
+    monkeypatch.setattr(link_store, "_default_client", lambda: counted)
+
+    async def work() -> tuple[tuple[int, int, int, float], int]:
+        bag, sent = request_work.RequestWork(), counted.sent
+        with request_work.bind(bag):
+            await entity_decide.handle_entity_decide(_input())
+        noted = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, bag.ch_elapsed_ms)
+        return noted, counted.sent - sent
+
+    # The client counts a statement the request sends outside private work.
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        await counted.query_all("SELECT 1")
+    assert bag.ch_statements == 1
+    readable = await work()
+    copies.desk.hidden.add(order[0])
+    refused = await work()
+    assert (readable[1], refused[1]) == (1, 2)
+    assert refused[0] == readable[0]
+
+
 async def test_a_copy_the_caller_may_not_read_takes_no_place_among_the_examples(
     shelf: Shelf, copies: Copies
 ) -> None:
