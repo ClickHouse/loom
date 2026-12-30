@@ -24,8 +24,7 @@ knowledge_access_explain = Operation(
     retains_no_payload=True,
     replays=False,
     refused_instead=(
-        "A namespace admin explains who can read the items of the namespace's shared "
-        "sources; a platform admin explains any item."
+        "A namespace admin explains who can read the items of the namespace's shared sources."
     ),
 )
 

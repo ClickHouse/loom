@@ -257,6 +257,20 @@ export interface ConsolidationRunRow {
 
 // ===== Namespace flags =====
 
+export type MaintenanceAction = "episodic" | "preference" | "direct" | "reject_preferences" | "pin" | "rotate";
+
+export interface MaintenanceRule {
+  mode: "paused" | "preview" | "apply";
+  key_prefix: string;
+  actions: MaintenanceAction[];
+  max_changes: number;
+  expiry_days: number;
+  pin_sessions: number;
+  pin_days: number;
+  pin_cap: number;
+  convert_days: number;
+}
+
 export interface TeamPromotion {
   key_prefix: string;
   topic: string;
@@ -270,6 +284,7 @@ export interface TeamPromotion {
  *  proposal. Publication needs a separate opt-in. */
 export interface ProposalPolicy {
   promotion?: TeamPromotion | null;
+  maintenance?: MaintenanceRule | null;
   mode: "manual" | "auto";
   min_passes: number;
   max_fails: number;
@@ -1431,8 +1446,8 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   code_rows_stripped?: number | null;
   /** The upstream ids the preview matched, each as its hash. */
   matched_ids?: { kind: string; id_sha256: string; step: string }[] | null;
-  /** One line per mirror the request named; `count` and `derived` for a platform admin
-   *  only, who also gets a line for each mirror it did not name that counts a derived row. */
+  /** One line per mirror the request named; `count` and `derived` with auth off only, which
+   *  also gets a line for each mirror it did not name that counts a derived row. */
   mirror_lines?: SpeakerReceiptMirror[] | null;
   /** The source kinds whose upstream system keeps its own original. */
   upstream_holders?: string[] | null;

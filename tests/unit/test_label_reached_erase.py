@@ -103,7 +103,7 @@ def caller(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return LabelScope(targets=tuple(targets), shadows={"c~derived": (7, 11)})
 
     monkeypatch.setattr(auth_context, "current_auth", lambda: who["auth"])
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: who["org_wide"])
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: who["org_wide"])
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(label_scope, "scope", scope)
     return who

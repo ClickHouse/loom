@@ -249,7 +249,7 @@ const listedSync = (first_full_at: string) => ({ first_full_at, documents_seen: 
  *  `knowledge.source.list` entry `s`: the words the tab's Progress cell must equal. */
 function libraryProgress(s: KnowledgeSource): { row: string; coverage: string } {
   const row = sourceColumns(s).find((c) => c.key === "progress")?.text ?? "";
-  const caller = { subject: undefined, admin: false, writer: false, platformAdmin: false, closed: false };
+  const caller = { subject: undefined, admin: false, writer: false, orgAdmin: false, closed: false };
   const channels = {
     busy: null,
     expired: false,

@@ -273,7 +273,7 @@ are on `agent.account` and `agent.deployment`.
 | Weekly reminder of reviews due          | `loom curator reminders --namespace <ns> --inbox <name> --apply`, then `loom tasks list --namespace <ns> --inbox <name> kinds=namespace_reminder`                                                                                                                                                                                                                                                                                                               | `agent.client.namespace.register(...)` (`reminder_inbox`), `agent.tasks.*`                                                                                         |
 | Who can read a source's copies          | `loom knowledge source inspect --namespace <ns> --name <source>` (the `access_rule`), `loom knowledge source list`; `knowledge.source.list`, `knowledge.source.inspect`                                                                                                                                                                                                                                                                                         | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                                                                     |
 | Whether permissions are current         | `loom knowledge source inspect --namespace <ns> --name <source> --json` on a connected source, as its owner (the answer's `permission_evidence`)                                                                                                                                                                                                                                                                                                                | `agent.client.knowledge.source_inspect(...)`                                                                                                                       |
-| Source details: Explain access          | `loom call knowledge.access.explain item=<address> principal=<email>` (whether the person reads it, and why, as reason codes), as a namespace admin or a platform admin; `knowledge.access.explain`                                                                                                                                                                                                                                                             | `agent.client.knowledge.access_explain(...)`                                                                                                                       |
+| Source details: Explain access          | `loom call knowledge.access.explain item=<address> principal=<email>` (whether the person reads it, and why, as reason codes), as a namespace admin; `knowledge.access.explain`                                                                                                                                                                                                                                                                                 | `agent.client.knowledge.access_explain(...)`                                                                                                                       |
 | Source details: Unresolved references   | `loom knowledge source list --namespace <ns> --unresolved` (each source's links whose target does not resolve, in words; `--json` prints the answer), as a namespace admin; `knowledge.source.list` with `unresolved`                                                                                                                                                                                                                                           | `agent.client.knowledge.source_list(...)`                                                                                                                          |
 | Add a source to a collection            | `collection.list` (pick one you write), then `knowledge.source.add namespace=<it>` with `dry_run:=true`, then without                                                                                                                                                                                                                                                                                                                                           | `agent.client.collection.list()`, `agent.client.knowledge.source_add(...)`                                                                                         |
 | Add a Slack source                      | `loom knowledge source add --kind slack --link <channel> --credential-file <token> --dry-run` prints the notice and the command ending in `--members-notified` ([Slack channels](slack-channels.md))                                                                                                                                                                                                                                                            | `agent.client.knowledge.source_add(...)` with `dry_run`, then `members_notified`                                                                                   |
@@ -800,6 +800,41 @@ exit code and leaves the receipt available.
 
 ### Route lessons into a team
 
+Registering a shared memory namespace starts Curator in **Findings only**.
+The worker checks it daily by default. Personal capture stays private.
+An administrator can switch the mode off. The deployment setting
+`LOOM_CURATOR_ENABLED` accepts `findings` (default), `false` (off) or
+`true` (also allow Assist). A team setting alone cannot start model calls.
+
+#### Share future project lessons
+
+Open a team for the first time in the namespace picker or go to
+**Memories → Copy rules**. A signed-in writer with one personal memory
+namespace can choose **Enable automatic sharing**. **Keep private** closes the
+invitation without saving anything. The dashboard previews a fresh key prefix
+and schedules an hourly check only when the preview matches nothing. The team
+can read each full proposal. Pause the rule in **Copy rules** to stop future
+copies. Existing team copies stay.
+
+When closing work for a team the user named, a connected agent calls
+`memory.copy_rule.list` on that team without a rule id. A nonempty
+`project_rule_id` names the caller's active rule. Use its `from_namespace` for
+`memory.set`, its `key_prefix` followed by a stable key, `memory_type: semantic`,
+all of `tags_all` and the matching tag from `tags_any`. Loom checks the
+`project-team:<namespace>` tag and the rule id in the key so another team's
+rule cannot copy the lesson. The topics cover investigations,
+decisions, system limits, runbooks and recurring gotchas. Keep the text to one
+supported conclusion and its evidence. Never copy the conversation. An absent
+or empty id, an unclear destination or a recording restriction leaves the lesson
+out of the sharing flow. Sign in as the member or use their personal token.
+
+An administrator who trusts the grading process can choose **Project lessons**
+under **Automatic publication**. The preset asks for two distinct contributors,
+two passing grades and no failures. Until a trusted trial reports outcomes,
+proposals wait for review. Ordinary recall omits them.
+
+#### Advanced rules
+
 Keep your personal namespace as the default for capture. Each member can
 opt their own memory namespace into a copy rule or use a separate contribution
 namespace to keep their home out of scheduled reads. Curator only reads the team
@@ -809,8 +844,8 @@ the private workflow. Grant each contributor read access to their own source and
 write access to the team. The team reviewer only needs access to the team.
 
 1. Open **Memories → Copy rules → Share team lessons** in the
-   team namespace. Choose your source and a topic. The presets cover investigations,
-   decisions, limits and runbooks. Use **Custom topic** for a different key path and tag.
+   team namespace. Choose your source and a topic. The presets include investigations,
+   decisions, limits, recurring gotchas and runbooks. Use **Custom topic** for a different key path and tag.
 2. **Save paused and preview** lists matching keys and explains refusals. Review who
    can read the destination. Team readers can inspect proposals even though ordinary
    search omits them. **Enable and schedule** consents to that revision. Each member
@@ -876,7 +911,7 @@ for `namespace.register`. For example, this policy requires two contributors.
 }
 ```
 
-Each participating member must choose **Only contribute lessons marked for
+For a custom rule, choose **Only contribute lessons marked for
 automatic publication**. This adds `auto-publish` to `conditions.tags_all`. The
 source fact must also carry that tag. Use different member keys for independent
 contributions. A key collision leaves the existing proposal intact. Curator groups
@@ -889,6 +924,35 @@ Pause a copy rule to withdraw that member's consent for future decisions. Use
 stay live. The separate rejection rule uses `mode` and `reject_after_fails`.
 
 ### Schedule maintenance
+
+A team administrator can open **Team settings → General → Scheduled maintenance**.
+Choose a prefix and one or more actions, then select **Schedule preview**.
+Check **Curator** after the next scheduled review. To let Loom apply the rule, select
+**Allow automatic changes** and **Enable automatic maintenance**. **Pause maintenance**
+stops future changes and keeps the settings. This runs on the server even when
+the dashboard is closed.
+
+For an agent, read `namespace.get` and keep the existing proposal settings.
+A signed-in administrator saves the following object as `proposal_policy.maintenance`
+with `namespace.register`. Read the rule back to confirm it was saved.
+
+```json
+{
+  "mode": "preview",
+  "key_prefix": "alerts/",
+  "actions": ["episodic", "reject_preferences"],
+  "max_changes": 5,
+  "expiry_days": 21
+}
+```
+
+Inspect `curator.status` → `last_pass.maintenance` for the counts. Use mode `apply`
+to make changes or `paused` to stop. Keep the prefix small enough to fit
+[the scan limits](../architecture/curator.md#scheduled-team-maintenance).
+The scheduled rule can also demote personal preferences (`preference`) or direct
+facts (`direct`), pin verified facts (`pin`) and rotate agent pins (`rotate` with
+`pin`). Search-gap analysis and individually approved conversions are available
+in the CLI. Avoid running a second job with the same rule.
 
 **Build maintenance rules for a scheduled job** on the Curator tab produces a
 file for the CLI. Save it as `curator.json` and replace the example org and team.
@@ -951,8 +1015,8 @@ dashboard shows the same report on the **Review queue**'s **Curator** tab.
 
 ```console
 $ loom curator status --namespace support
-curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 2, stale 1, pin 1, primer 1, unpin 1
+curator: ok, mode findings; the next run is due 2027-01-16T07:59:00.000Z
+last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 2, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
   decided: 1 accepted, 1 rejected in the last 7 days; 8 accepted, 30 rejected in the last 30 days; 1 against the model's opinion since 2027-01-02T07:59:00.000Z
 flagged: 2
@@ -975,12 +1039,24 @@ reminders: inbox curation
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
 
-The first line is the [state](../architecture/curator.md#whether-the-pass-runs): `off`,
-`deployment_off` (an operator has not turned the curator on for the deployment),
-`waiting` for the first pass, `overdue`, `failed` or `ok`, with the time the next pass
-is due. The next is the namespace's newest pass, when it has one: its run id, its
-start, how it ended and what it counted. Against a server on a build without the state,
-neither line is printed.
+The first line tells you whether scheduled reviews can run. If a requirement blocks
+them, the command names the problem and who can fix it. For example, when an operator
+has disabled scheduling, the report starts with these lines.
+
+```text
+curator: scheduled reviews blocked, mode findings
+Scheduled reviews are disabled for this deployment. Ask a deployment operator to check LOOM_CURATOR_ENABLED.
+```
+
+Use `--json` to see the [state](../architecture/curator.md#whether-the-pass-runs) and
+`setup` together. A state of `deployment_off` can mean that scheduling is disabled
+or that Loom cannot confirm all servers are ready. Missing worker access can block
+a run even when the response includes a due date.
+
+When nothing blocks the schedule, the command shows `off`, `waiting`, `overdue`,
+`failed` or `ok`, with the next due time when applicable. The `last run` line gives
+the latest run's ID, start time, result and counts, even if a requirement now
+blocks scheduled reviews. A server that omits the state supplies neither line.
 
 Decisions the server did not count, because they carry more labels than one count reads,
 print `decided: not computed (too_large)` in place of the counts, and the proposals line
@@ -1000,11 +1076,10 @@ where it stands, its plan's state, else how it ended, else its state
 ([where a correction shows](../architecture/curator.md#where-a-correction-shows)). When
 the corrections could not be read, the line `prepared corrections: not read` follows the
 `flagged` line and no fact names one. In `assist` mode a `corrections:` line under the
-last pass counts how the pass's correction step ended each reported fact it took up,
+last run shows the result of the correction step for the reported facts it examined,
 such as `corrections: 1 A correction was prepared`.
 
-Between the state and the newest pass the command prints one line for each thing the namespace's mode needs
-that is not met, with who can change it
+Before the last run, the command lists the requirements the namespace still needs and who can meet them
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable
 question need is listed only in `assist` mode. There a questions line follows the last
@@ -1014,10 +1089,10 @@ how many the pass drafted an answer to and why not the others, and then a budget
 
 ```console
 $ loom curator status --namespace support
-curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
+curator: ok, mode assist; the next run is due 2027-01-16T07:59:00.000Z
 not met: The deployment has a model provider (needed for model opinions; an operator can change it)
 not met: The namespace has a guide (needed for model opinions; a namespace admin can change it)
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
+last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
 model: no_provider; the deployment has no model provider; 0 calls, $0.0000
 questions: 1 draftable (A shared document could answer it), 2 no_evidence (No shared document answers it)
 budget: the curator spent $0.0000 of its $1.2500 share over the current hour and the 24 before it; the namespace $0.4000 of its $5.0000 daily cost cap
@@ -1103,10 +1178,11 @@ signed in as a person ([drafted answers](../architecture/curator.md#the-review))
 `--section` computes and prints only the sections named, and repeats: `proposals`,
 `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or
 `drafts`. The lines on whether the curator runs, what it still needs and its newest pass
-are printed with every choice. `--limit` is the most findings, reported documents and
-opinions a section lists, 1 to 50, and 20 when it is not given; it does not cut the
-drafts. A list as long as the limit says that it shows the first of them and that there
-may be more:
+are printed with every choice. `--limit` sets a maximum of 1 to 50 entries per list. The default is 20.
+The limit applies separately to flagged facts and reported documents, and to current and
+withheld opinions. With `--section opinions --limit 1` you can see one of each. The limit
+does not apply to drafts. A full list can have more results. To read the first five flagged
+facts and up to five reported documents, run the following command.
 
 ```console
 $ loom curator status --namespace support --section flagged --limit 5

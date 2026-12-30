@@ -900,7 +900,9 @@ with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since t
 read) before it writes a record, a tombstone or an audit row ([storage
 authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
-naming it by `address_sha256`, never by title or upstream id.
+naming it by `address_hmac`, a hash of its address keyed by the root secret, never by
+title, address or upstream id ([audit rows and pass
+ids](source-governance.md#audit-rows-and-pass-ids)).
 
 Finished records (`purged`, `cancelled`, a `restorable` record in `removed`, and a
 `restorable` `candidate`, which only a retirement that stopped between its two inserts
@@ -1740,8 +1742,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   checked, and a `search.query` hit names the quote's read in the namespace, through its
   per-item check; and it names no `memory.get` call, which reads no mirror. The mirror's
   search runs merged into the read, so it writes no trace or exposure row of its own,
-  which would name the decisions it ranked that the caller may not read; the decisions
-  served are credited no recall and recorded in no exposure row (see Counts below). The
+  which would name the decisions it ranked that the caller may not read. A timeout
+  while checking a candidate's owner or reviewers could also identify a match. The
+  ranking keeps its warnings private and keeps a partial answer out of Loom's
+  caches. When the vector search fails, both reads report `item_decisions_dropped`
+  with the reason `vector_leg_empty`. The warning stays the same if a separate
+  lookup finds a decision, including one that the reader cannot open. Checks on
+  admitted records still report failures.
+  The decisions served are credited no recall and recorded
+  in no exposure row (see Counts below). The
   `search.query` fold runs beside the home search and reads the addressed namespace's
   mirror alone, on a first page. It takes the mirror's decisions whatever that search's
   own verdict, which weighs refused decisions too, and admitted decisions answer a
@@ -1849,9 +1858,11 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   (`decision_mirror.admitted_item_hmacs`, which reads the records of a page's decisions
   in a mirror together), so a viewer of the collection the item's list leaves out is
   served neither the row nor the decision's key or id, and a decision purged or moved out
-  of the mirror serves it to nobody. A page of `audit.list` is still paged by
-  the rows it read, such a row among them, as the paging rule of
-  [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says.
+  of the mirror serves it to nobody. A check that could not verify its answer serves the
+  row to nobody and marks the answer the server's. Such a row takes no place on a page of
+  `audit.list`: the page reads on past it, as the paging rule of
+  [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says, and the
+  answer is marked as one that read a mirror only when a row it serves names an item.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the
@@ -1877,12 +1888,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   offset pager without `mirror_cursor` folds none, so its offsets keep meaning the
   collection's rows, and its answer names `mirror_cursor` in `applied` (reason
   `per_item_not_folded`) in a collection with a mirror. A list without `include_per_item`
-  reads the same bounded leg and counts the admitted rows in `applied` as left out. The
-  two reads run side by side. The collection's live mirror comes from the lookup the
-  other single-namespace reads share, kept per process for 10 seconds
-  (`decision_mirror.item_mirror`), since most collections have none and every list asks;
-  a mirror this process registers drops the entry. Admission still binds only the live
-  mirror the request's plan reads afresh, as for precedents and search.
+  reads the same bounded leg and counts the admitted rows in `applied` as left out. A
+  row whose item's copy is past its source's recheck age, with no live answer from that
+  source, is neither admitted nor refused, so the entry then names no count
+  (`left_out: null`), as after a failed read. The two reads run side by side. The
+  collection's live mirror comes from the lookup the other single-namespace reads share,
+  kept per process for 10 seconds (`decision_mirror.item_mirror`), since most collections
+  have none and every list asks; a mirror this process registers drops the entry.
+  Admission still binds only the live mirror the request's plan reads afresh, as for
+  precedents and search.
 - **The bound a full read sets.** Admission is decided per item after the read, so the
   bounded read holds refused decisions too, and only an admitted one turns a full read
   into a bound. Two trade-offs follow from keeping each page's reads bounded. A caller
@@ -1964,9 +1978,23 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   a figure. Those checks serve and mark nothing, and every read of the mirror they make
   is private work: the edges in a statement of their own, then, once, the records the
   check and the people fields read. A check whose read failed refuses the report (503)
-  before it stores anything. No progress count tells whether a per-item item's document
-  was removed: `left` counts the namespace's own items alone
+  before it stores anything. A copy past its source's recheck age with no live answer
+  from that source (`ReadPlan.confirm` withholds it as `recheck_unavailable`) is neither
+  counted nor refused: the answer leaves out the per-item items drawn from it, the
+  sampled decisions governed from it and the items quoted by a per-item decision
+  governed from it, whose gold reads neither as found nor as missed, and counts in
+  `caller_unchecked` those a figure might count; progress counts in `precision_unread`
+  the decisions whose review it left unread for that reason and on which no review it
+  read stands. No progress count tells whether a per-item item's document was removed:
+  `left` counts the namespace's own items alone
   ([decision strata](../features/memory/decision-strata.md#per-item-items)).
+  Once a switch to collection-wide is stored, no list admits the source's per-item copies,
+  so no answer counts them or the decisions that quote them. A report whose checks
+  admitted a copy before the switch was stored can read a decision the move holds in both
+  stores ([path changes](#path-changes)); it counts at most once, as the namespace's: the
+  answer adds no per-item decision that the caller's read of the namespace keeps under its
+  key and memory id (`decision_sample.not_held`), and for a caller whose read hides the
+  namespace's copy, the mirror's copy counts.
 - **Item gone.** When the item a decision governs from leaves every read (its head in the
   mirror is deleted, a worker's copy included), the cascade hands the decision to the
   newest live item of its lineage with the same list origin, by said time, and rewrites
@@ -3022,10 +3050,21 @@ matches its statement or outcome (a deletion's or an erasure's content refusal) 
 expiry anonymized it (its memory versions at or below the key's newest anonymized one). A
 version with no text has a sentence that quotes none. The walk's nodes count against
 `MAX_CHAIN_NODES` (200) a direction; the leg's room on each side is 200 less the nodes
-both walks placed, and the leg sets `cut` when it stops at it or a node holds more links
-than one read takes. The answer notes each other namespace it serves rows from for the
-run's record. A failed read of the leg serves the walk alone and is named
-`memory.chain: decision_links_unread`.
+both walks placed, and the leg sets `cut` when it stops at it or a node holds a decision
+link past those its read kept, read past them together (`holds_more`), never for a read
+that held every link of its node. The answer notes every row it serves for the run's
+record under the namespace it is stored in, with its label columns: the walk's rows, a
+decision end's, the decision row a version is shown on, each version a row's facts are
+read from, the older version of a row's id under the other name that cuts it, each writer
+record a hypothesis's stated status is served from, each experiment an assessment counts
+and the ends of each suggestion. The seed's decision and a version's statement and stamp,
+read without them, record their namespace's removal summary ([recording the labelled rows
+a run read](labels.md#recording-the-labelled-rows-a-run-read)). Each link a side keeps
+notes the row of each item asserting it that is no decision, so a write drawn from the
+chain carries a labelled document's label set. A cut side tells that links exist past
+those it serves, so it notes those rows of every link it read and of each link found past
+a node's read, with the row of each such link's other end that is no decision. A failed
+read of the leg serves the walk alone and is named `memory.chain: decision_links_unread`.
 `decision_history.current_across` names the version said latest among the ends a reader
 reads, reading each decision end's active record for its current version's stamp.
 

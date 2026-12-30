@@ -1802,7 +1802,7 @@ A PR draft asks whether a PR like it already exists.
 
 ## `code.read`
 
-Read path:start-end or path + [[start,end]].
+Read a line range of an indexed file.
 
 `POST /v1/code.read` · MCP `loom_code_read` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -2283,7 +2283,7 @@ Change what a repository added from the page (a registry entry) says about itsel
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `forge` | `Literal['', 'forgejo', 'git'] \| None` | `None` | Applies at the next pass: the history of merged pull requests reads it then. |
 | `depends_on` | `list[str] \| None` | `None` | Applies at once (the entry is read per request); `[]` clears. |
-| `org_readable` | `bool \| None` | `None` | Applies at once; only a platform admin may set it, and a restricted index is never org-readable. |
+| `org_readable` | `bool \| None` | `None` | Applies at once; only an org admin of `org` may set it, and a restricted index is never org-readable. |
 | `access_token` | `str \| None` | `None` | A rotation of the stored token for the entry's remote. |
 | `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm'] \| None` | `None` | Refused with REMOVE_AND_ADD when named: each decides what is indexed. |
 | `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |

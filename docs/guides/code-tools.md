@@ -124,9 +124,11 @@ sources locally. If the catalog is incomplete, its commit differs from
 HEAD or the sources cannot be checked, the command stops before search.
 
 By default, the questions stay local. Add `--search-misses` to send a
-multiword question to search if the catalog has no suggestion. The search
-can embed the question. It covers the repository even when `--extension`
-limits the catalog and the files the command can print. Repeated
+multiword question to search if the catalog has no suggestion. Search
+starts across the repository. If files outside `--extension` prevent
+inspection of an unresolved behavior question, the command can search
+once more with that extension. Each request can embed the question.
+The command prints only files in the catalog. Repeated
 identical questions share one lookup. A single word or identifier such
 as `parse_record` uses only the catalog in either mode. An unchanged
 file can still carry an older indexed revision. A preview that names a
@@ -219,6 +221,22 @@ preview as a question, which goes straight to search. The host keeps
 the complete `preview` for a model or a person, including any abstention,
 partial results, source locations and revision hints. The SDK requests
 neither model reranking nor text generation. The server may embed the query.
+
+For a short behavior question with several words, `file_selection` can
+retry search once if a fresh, low-risk preview has no suggestion and
+other file types block local inspection. The retry uses the extension of
+a source catalog that covers the repository at that extension, with no
+directory prefix. Both replies must match the organization, namespace
+and catalog commit. Identifier, path, definition, test and documentation
+requests keep the first search. The SDK checks for a single operation
+or an observation followed by two related questions. A question that
+joins several tasks keeps the first search. Checking the scope does not
+read deferred sources.
+
+`choice.previews` holds the search replies in request order, including
+their trace IDs. `choice.preview` is the reply used for suggestions. If
+the retry is incomplete, stale or outside the catalog, the caller keeps
+the first preview for inspection.
 
 For triage, `shortlist` suggests the definition path or a tuple of likely files.
 A search suggestion needs a fresh, low-risk preview and a common revision.

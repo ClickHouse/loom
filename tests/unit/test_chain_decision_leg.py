@@ -12,10 +12,10 @@ from typing import Any
 
 import pytest
 
-from server.core import request_work
+from server.core import naming, request_work
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import item_links_read
-from server.knowledge.app.item_links_read import EndRef, NodeLinks, Resolved, SeedRef
+from server.knowledge.app.item_links_read import EndRef, NodeLinks, Resolved, SeedRef, ServedRow
 from server.knowledge.domain import addresses
 from server.knowledge.domain.addresses import (
     DecisionRef,
@@ -75,8 +75,10 @@ class _Store:
     the refusal policy matches (`refused`); and per namespace the key's current life as
     `memory.history` lists it: begun `began` days ago (40 by default), with the newest
     memory version an expiry anonymized (`anonymized`), `high` in some version in the
-    namespaces of `high`, a namespace absent from `marked` listing none. Records the seeds
-    of each links read, each version read and each refusal probe."""
+    namespaces of `high`, a namespace absent from `marked` listing none. A links read
+    holding more than it wants keeps the first `want + 1` in key order past each seed's
+    position in `after`, as `node_links` does. Records the seeds of each links read, each
+    version read and each refusal probe."""
 
     def __init__(
         self,
@@ -84,7 +86,6 @@ class _Store:
         titles: Mapping[str, str],
         records: Mapping[str, Sequence[tuple[str, int, bool]]] | None = None,
         *,
-        bounded: bool = False,
         refused: Collection[str] = (),
         anonymized: Mapping[str, int] | None = None,
         began: Mapping[str, int] | None = None,
@@ -94,7 +95,6 @@ class _Store:
         self.links = list(links)
         self.titles = dict(titles)
         self.records = {ns: list(of_ns) for ns, of_ns in (records or {}).items()}
-        self.bounded = bounded
         self.refused = set(refused)
         self.anonymized = dict(anonymized or {})
         self.began = dict(began or {})
@@ -151,11 +151,14 @@ class _Store:
         hub_degree: int,
         skip: Sequence[str],
         direction: str = "both",
+        after: Mapping[SeedRef, tuple[str, int, int]] | None = None,
+        **_: Any,
     ) -> dict[SeedRef, NodeLinks]:
         self.reads.append(([s.address for s in seeds], direction))
         relations = {relation for relation, _ in pairs}
         out: dict[SeedRef, NodeLinks] = {}
         for s in seeds:
+            start = (after or {}).get(s)
             links: list[LogicalLink] = []
             resolved: dict[tuple[str, int, int], Resolved] = {}
             for a, b, relation in self.links:
@@ -181,9 +184,14 @@ class _Store:
                     valid_to=None,
                     asserted_at=_AT.replace(tzinfo=None),
                 )
-                links.append(link)
-                resolved[link.link] = self._resolved(other)
-            out[s] = NodeLinks(links, len(links), self.bounded, None, resolved, {})
+                if start is None or link.link > start:
+                    links.append(link)
+                    resolved[link.link] = self._resolved(other)
+            links.sort(key=lambda x: x.link)
+            bounded = len(links) > want
+            links = links[: want + 1]
+            last = links[-1].link if bounded else None
+            out[s] = NodeLinks(links, len(links), bounded, last, resolved, {})
         return out
 
     async def resolve(
@@ -299,6 +307,98 @@ async def test_a_decision_reaches_the_decision_of_another_scope_it_revises(
         ORG, {DecisionRef(COMPANY, KEY): (0, "seed")}, depth=3, limit=200, sides=("impact",)
     )
     assert _nodes(revised) == [(TEAM, "", 1, "impact")]
+
+
+async def test_a_link_a_labelled_document_asserts_is_noted_on_the_run_s_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a chain link a labelled document asserts beside the decision that owns it
+    notes no row on the run's record of the reader's reads: the chain serves the link on
+    that document's word, and a write drawn from it carries no label. The owning decision,
+    a node of the chain its leg notes, adds nothing here. Fails too when the link the
+    chain leaves out for want of room notes nothing: the cut tells that it exists, so the
+    document of another set asserting it is noted as well, and so is a labelled document
+    that is no decision where a link the chain passes over ends."""
+    shadow = naming.shadow_of("pub")
+    adr, other = (shadow, "docs/adr.md"), (shadow, "docs/other.md")
+    owner = (TEAM, _at(TEAM))
+    store = _Store(
+        [(_at(TEAM), _at(COMPANY), "revises"), (_at(COMPANY), _at("ops"), "revises")],
+        {**_TEAM_READ, _at(COMPANY): "Use the stream", _at("ops"): "Use the queue"},
+    )
+    store.install(monkeypatch)
+    plain = store.node_links
+    rows = {
+        adr: ServedRow(shadow, 7, ()),
+        other: ServedRow(shadow, 8, ()),
+        owner: ServedRow(TEAM),
+    }
+
+    doc = Resolved("docs/doc.md", shadow, "pub", "docs/doc.md", "live", row=ServedRow(shadow, 9))
+
+    async def node_links(*a: Any, **kw: Any) -> dict[SeedRef, NodeLinks]:
+        got = await plain(*a, **kw)
+        out: dict[SeedRef, NodeLinks] = {}
+        for s, nl in got.items():
+            links = [
+                replace(x, owners=(owner, adr) if s.address == _at(TEAM) else (other,))
+                for x in nl.links
+            ]
+            resolved = dict(nl.resolved)
+            if s.address == _at(COMPANY):
+                to_doc = replace(links[0], other_key=1, other_address=doc.address, owners=())
+                links.append(to_doc)
+                resolved[to_doc.link] = doc
+            out[s] = replace(nl, links=links, resolved=resolved, owner_rows=rows)
+        return out
+
+    monkeypatch.setattr(item_links_read, "node_links", node_links)
+
+    with request_work.collect_served() as served:
+        found = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=1)
+
+    assert found.links == [ChainLink((TEAM, KEY, ""), (COMPANY, KEY, ""), "revises", _AT)]
+    assert found.cut
+    assert served.label_sets == {(shadow, 7), (shadow, 8), (shadow, 9)}
+    assert served.namespaces == {"pub"}
+
+
+async def test_the_link_past_a_bounded_read_that_cuts_the_side_is_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the link a read past a node's kept links finds, which cuts the side,
+    notes no row on the run's record of the reader's reads: a labelled document asserts
+    it, the chain serves nothing of it but the cut, and a write drawn from the chain would
+    carry no label of that document."""
+    shadow = naming.shadow_of("pub")
+    adr, other = (shadow, "docs/adr.md"), "elsewhere"
+    twice = [(_at(TEAM), _at(COMPANY), "restates"), (_at(TEAM), _at(COMPANY), "revises")]
+    titles = {**_TEAM_READ, _at(COMPANY): "Use the stream", _at(other): "Use the queue"}
+    store = _Store([*twice, (_at(TEAM), _at(other), "revises")], titles)
+    store.install(monkeypatch)
+    plain = store.node_links
+
+    async def node_links(*a: Any, **kw: Any) -> dict[SeedRef, NodeLinks]:
+        got = await plain(*a, **kw)
+        return {
+            s: replace(
+                nl,
+                links=[
+                    replace(x, owners=(adr,)) if x.other_address == _at(other) else x
+                    for x in nl.links
+                ],
+                owner_rows={adr: ServedRow(shadow, 7, ())},
+            )
+            for s, nl in got.items()
+        }
+
+    monkeypatch.setattr(item_links_read, "node_links", node_links)
+
+    with request_work.collect_served() as served:
+        found = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=1)
+
+    assert _nodes(found) == [(COMPANY, "", 1, "why")] and found.cut
+    assert served.label_sets == {(shadow, 7)}
 
 
 async def test_an_end_the_reader_cannot_resolve_is_no_end_and_no_link(
@@ -529,7 +629,7 @@ async def test_a_lone_current_version_takes_no_room(monkeypatch: pytest.MonkeyPa
 
 async def test_the_limit_and_a_full_read_cut_the_leg(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a side places more ends than its limit, or does not say it was cut past
-    it, or when a read that stopped before its rows ended does not say so."""
+    it, or when a node holding a link past those its read kept does not say so."""
     other = "elsewhere"
     links = [(_at(TEAM), _at(COMPANY), "revises"), (_at(TEAM), _at(other), "restates")]
     titles = {**_TEAM_READ, _at(COMPANY): "Use the stream", _at(other): "Use the stream"}
@@ -540,9 +640,115 @@ async def test_the_limit_and_a_full_read_cut_the_leg(monkeypatch: pytest.MonkeyP
     assert _nodes(found) == [(COMPANY, "", 1, "why")] and found.cut
     assert [x.to_node[0] for x in found.links] == [COMPANY]
 
-    _Store(links, titles, bounded=True).install(monkeypatch)
-    full = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=200)
-    assert len(full.ends) == 2 and full.cut
+    # The read wants one link and keeps the first two in key order, both to the company,
+    # which takes the one place: the link past them cuts the side.
+    twice = [(_at(TEAM), _at(COMPANY), "restates"), (_at(TEAM), _at(COMPANY), "revises")]
+    _Store([*twice, (_at(TEAM), _at(other), "revises")], titles).install(monkeypatch)
+    past = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=1)
+    assert _nodes(past) == [(COMPANY, "", 1, "why")] and len(past.links) == 2 and past.cut
+
+
+def _wide(far: int = 0) -> tuple[_Store, list[str]]:
+    """The team's decision restates five decisions, each of which revises the next two:
+    with room for six, the five take all but one place, and each of their reads, which
+    wants one link, keeps both of its links and is bounded. The first `far` of them each
+    revise a decision of their own besides, sorting past all of them. Returns the store
+    and the five decisions."""
+    names = sorted((f"s{i}" for i in range(7)), key=lambda n: addresses.key(ORG, _at(n)))
+    ds, past = names[:5], names[5:]
+    links = [(_at(TEAM), _at(d), "restates") for d in ds]
+    links += [(_at(d), _at(ds[(i + j) % 5]), "revises") for i, d in enumerate(ds) for j in (1, 2)]
+    links += [(_at(ds[i]), _at(past[i]), "revises") for i in range(far)]
+    titles = {**_TEAM_READ, **{_at(n): f"Use {n}" for n in names}}
+    return _Store(links, titles), ds
+
+
+async def test_the_reads_past_every_bounded_node_of_a_side_are_one_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the reads past the bounded nodes of a side take a statement each, which
+    a wide chain multiplies past what the shared pool holds, or when any of them is left
+    out: one read past all five, which finds no more and cuts nothing. With a decision
+    past two of them, each asserted by a labelled document, both are found, the side is
+    cut and each document is noted."""
+    store, ds = _wide()
+    store.install(monkeypatch)
+
+    found = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=6)
+
+    assert sorted(n[0] for n in _nodes(found)) == sorted(ds) and not found.cut
+    assert len(store.reads) == 3  # each hop's links, then the one read past
+    assert sorted(store.reads[-1][0]) == sorted(_at(d) for d in ds)
+
+    shadow = naming.shadow_of("pub")
+    adr, other = (shadow, "docs/adr.md"), (shadow, "docs/other.md")
+    rows = {adr: ServedRow(shadow, 7, ()), other: ServedRow(shadow, 8, ())}
+    store, ds = _wide(far=2)
+    store.install(monkeypatch)
+    plain = store.node_links
+    # The link past each of the first two, which a labelled document asserts.
+    owner_of = {_at(ds[0]): adr, _at(ds[1]): other}
+
+    async def node_links(*a: Any, **kw: Any) -> dict[SeedRef, NodeLinks]:
+        got = await plain(*a, **kw)
+        if not kw.get("after"):
+            return got
+        return {
+            s: replace(
+                nl,
+                links=[replace(x, owners=(owner_of[s.address],)) for x in nl.links],
+                owner_rows=rows,
+            )
+            if s.address in owner_of
+            else nl
+            for s, nl in got.items()
+        }
+
+    monkeypatch.setattr(item_links_read, "node_links", node_links)
+
+    with request_work.collect_served() as served:
+        cut = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=6)
+
+    assert sorted(n[0] for n in _nodes(cut)) == sorted(ds) and cut.cut
+    assert len(store.reads) == 3
+    assert served.label_sets == {(shadow, 7), (shadow, 8)}
+
+
+async def test_a_failed_read_past_the_bounded_nodes_fails_the_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read past the bounded nodes is taken as finding none: the side
+    would answer uncut. Its error escapes `chain_ends`, whose leg then serves the walk
+    alone and names it (`decision_links_unread`)."""
+    store, _ = _wide()
+    store.install(monkeypatch)
+    plain = store.node_links
+
+    async def node_links(*a: Any, **kw: Any) -> dict[SeedRef, NodeLinks]:
+        if kw.get("after"):
+            raise ConnectionError("the read past the nodes failed")
+        return await plain(*a, **kw)
+
+    monkeypatch.setattr(item_links_read, "node_links", node_links)
+
+    with pytest.raises(ConnectionError):
+        await decision_history.chain_ends(ORG, _SEED, depth=3, limit=6)
+
+
+async def test_a_read_that_kept_every_link_of_its_node_cuts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read that holds one link more than it wants says the side was cut
+    though its node holds no other: both links reach the company, which takes the one
+    place, and nothing lies past them."""
+    twice = [(_at(TEAM), _at(COMPANY), "restates"), (_at(TEAM), _at(COMPANY), "revises")]
+    store = _Store(twice, {**_TEAM_READ, _at(COMPANY): "Use the stream"})
+    store.install(monkeypatch)
+
+    found = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=1)
+
+    assert _nodes(found) == [(COMPANY, "", 1, "why")] and len(found.links) == 2
+    assert not found.cut
 
 
 async def test_no_chain_past_the_depth_or_before_the_link_tables(
@@ -717,7 +923,7 @@ class _Chain:
             return self.decided
 
         async def facts(*_: Any) -> chain._Facts:
-            return chain._Facts({}, set(), {})
+            return chain._Facts({}, set(), {}, [])
 
         async def nothing(*_: Any) -> list[Any]:
             return []

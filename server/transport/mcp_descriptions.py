@@ -798,11 +798,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'an admin wants to add someone — "add bob@example.com as writer on X". '
         "A handle that owns an active namespace or holds a live grant, or an email "
         "verified for an account, is granted at once; any other email gets "
-        "a single-use invitation link to pass on (emailed only to an address an "
-        "account of the org signs in with, when the server sends mail), or, where "
-        "sign-in is single sign-on only, a grant as typed; any other "
-        "handle is refused. A request with no token, which only auth off serves, "
-        "grants any other handle or email as typed."
+        "a single-use invitation link to pass on, which an account accepts. The "
+        "answer's signs_up says whether the link also signs a new account up (its "
+        "maker is an org admin, or self-signup is open in the org); where the server "
+        "sends mail, such a link is emailed to the address, and any other only to an "
+        "address an account signs in with. Where sign-in is single sign-on only, the "
+        "email is granted as typed instead. Any other handle is refused. A request "
+        "with no token, which only auth off serves, grants any other handle or email "
+        "as typed."
     ),
     "grants.list_invites": (
         "List a namespace's open invitations: the address, role, maker and expiry "
@@ -2095,7 +2098,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
     # the bundle is how a session reads a directory.
     "code.read": (
-        "Read path:start-end or path + [[start,end]]. Pin ranges with `expected_commit`. "
+        "Read a line range of an indexed file. Pass path:start-end or path + [[start,end]]. "
+        "Pin ranges with `expected_commit`. "
         "`prefix` reads one bundle within `token_budget`, whole files or outlines with top bodies. "
         "`count_only` sizes it."
     ),
@@ -2733,7 +2737,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "with `conflict`, and the answer names each kind (`kind`). A kind gives its "
         "total, why its rows wait, the op and role that settle them (`settle_op`, "
         "`settle_role`) and the lowest role it is listed to (`listing_role`); "
-        "`correction` counts for a caller below admin the corrections that caller opened. "
+        "`correction` counts for a writer the corrections that writer opened. "
         "`kinds` names the kinds to list (omitted: "
         "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
         "first, with who verified the row and its served reads over `window_days`, never its "
@@ -3204,11 +3208,12 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         f"`presence: true` also takes a `repo_group`{_GROUP_SOURCE}."
     ),
     "code.grep": (
+        "Find exact text in indexed code and tests. "
         "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
         "the `lead` lists callers, tests, PRs. "
         "For excerpts, set `include_body: false` and `context_lines`. "
-        "Omitted match text is in its excerpt. "
         "Use mode=files for paths only and regex=true for RE2.\n\n"
+        "Omitted match text is in its excerpt. "
         "Scope with `path_prefix` or `path_globs`. "
         "For locations, set `include_body: false`, `context_lines: 0`. "
         "Use code.search for behavior, code.edit_context for a known definition. "
@@ -3391,7 +3396,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order that starts with the conflicts; the answer names each kind (`kind`). "
-        "Corrections count for a caller below admin only those that caller opened. "
+        "A writer is counted only the corrections that writer opened. "
         "A call lists one kind at most: "
         "with no `kinds` it returns no rows and each "
         "kind's `total`, with why it waits and the role that settles it (`settle_role`) "

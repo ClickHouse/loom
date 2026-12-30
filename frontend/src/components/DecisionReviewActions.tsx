@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { DecisionCheckFlag, DecisionConfirmation, DecisionOrigin, DecisionProposedRevision } from "../api";
-import { readDecision } from "../api/decisions";
+import { readDecisionForReview } from "../api/decisions";
 import {
   previewCorrection,
   reviewDecision,
@@ -58,26 +58,27 @@ export const DECLINED = "Declined: the decision stays as it is.";
 export const ACCEPT_LINE = "Accepting makes this the current decision, confirmed as written.";
 export const DECLINE_QUESTION = "Decline this proposed revision? The decision stays as it is.";
 export const PERSON_HELP =
-  "An email a Loom account holds verified, or a person address you can read, links the person. Other text is kept as a name and is not linked.";
+  "Use a verified Loom email or an address from a profile you can see to link a person. Loom saves other entries as names.";
 export const CONFIRMS_LINE =
-  "Saving confirms this decision as written. Loom stops changing it from its sources; later changes wait as proposed revisions.";
+  "Saving confirms this version. If the source changes later, you can review the proposed changes before they take effect.";
 export const LINKED = "Linked to a person";
 export const NOT_LINKED = "Not linked to a person";
 const REASON_MAX = 500;
-export const RECORD_UNREAD = "Couldn't read this decision's record. Reload to try again.";
+export const RECORD_UNREAD =
+  "Couldn't open this version for editing. Reload the decision and check that you still have access to its source.";
 // A review's text that the person's recent reads of restricted documents may have drawn on
 // (`derived_from_mirror`): the server's sentence names API calls, so it is said here instead.
 // A decision of a namespace is shown across it, and one mined from a restricted document to
 // the people that document's list admits, whatever the lists of the documents read admit:
 // those lists may leave out some of its readers.
 export const DRAWN_FROM_ITEMS_LINE =
-  "This text may draw on restricted documents you opened recently, whose access lists may leave out some of the people this decision is shown to. Nothing was saved: add the text as a memory instead, which stays as restricted as those documents, or try again later.";
+  "Nothing was saved. This edit may include details from restricted documents you opened recently. Some readers of this decision may lack access. Save the text as a memory with the same restrictions or try again later.";
 // The same before Edit and confirm…'s save, when the correction's dry run is refused so.
 export const EDIT_DRAWN_FROM_ITEMS_NOTICE =
-  "Saving will be refused: you opened restricted documents recently whose access lists may leave out some of the people this decision is shown to, and this text may draw on them. Add the text as a memory instead, which stays as restricted as those documents, or save it later.";
+  "Loom can’t save this edit yet. It may include details from restricted documents that some readers of this decision can’t open. Save the text as a memory with the same restrictions or try again later.";
 // The same for a mark's reason, which the mark itself does not need.
 export const REASON_DRAWN_FROM_ITEMS_LINE =
-  "This reason may draw on restricted documents you opened recently, whose access lists may leave out some of the people this reason is shown to. Nothing was saved: mark it wrong without a reason, add the reason as a memory instead, which stays as restricted as those documents, or try again later.";
+  "Nothing was saved. The reason may include details from restricted documents that some readers can’t open. Mark the decision wrong without a reason, save the text as a restricted memory or try again later.";
 
 /** Whether `e` refuses a review's text as drawn from restricted documents. */
 const drawnFromItems = (e: unknown): e is ApiError =>
@@ -303,6 +304,9 @@ export function DecisionReviewActions({
       )}
       {editing && (
         <EditDialog
+          key={JSON.stringify([org, namespace, memoryId, memoryKey, contentSha256])}
+          memoryId={memoryId}
+          contentSha256={contentSha256}
           org={org}
           namespace={namespace}
           memoryKey={memoryKey}
@@ -598,6 +602,8 @@ export function linkedWords(people: ReviewedPeople, name: PersonField): string {
 function EditDialog({
   org,
   namespace,
+  memoryId,
+  contentSha256,
   memoryKey,
   busy,
   focusOn,
@@ -608,6 +614,8 @@ function EditDialog({
 }: {
   org: string;
   namespace: string;
+  memoryId: string;
+  contentSha256: string;
   memoryKey: string;
   busy: boolean;
   focusOn?: PersonField;
@@ -631,7 +639,7 @@ function EditDialog({
   useEffect(() => {
     let live = true;
     const unread = () => live && setError(RECORD_UNREAD);
-    readDecision({ org, namespace }, memoryKey).then((d) => {
+    readDecisionForReview({ org, namespace, memoryId, memoryKey, contentSha256 }).then((d) => {
       if (!live) return;
       if (!d) return unread();
       const read = {
@@ -648,7 +656,7 @@ function EditDialog({
     return () => {
       live = false;
     };
-  }, [org, namespace, memoryKey]);
+  }, [org, namespace, memoryId, memoryKey, contentSha256]);
   const loaded = draft !== null;
   useEffect(() => {
     if (loaded && focusOn) document.getElementById(`${id}${focusOn}`)?.focus();
@@ -700,7 +708,7 @@ function EditDialog({
   };
   const personField = (name: PeopleField, label: string) => {
     const person = name !== "due";
-    const help = `${id}${name}-help`;
+    const help = `${id}people-help`;
     const linked = name !== "due" && saved?.sent.includes(name) ? linkedWords(saved.people, name) : "";
     return (
       <div key={name} className="space-y-1">
@@ -739,7 +747,7 @@ function EditDialog({
             Clear
           </Button>
         </div>
-        {person && (
+        {name === "owner" && (
           <p id={help} className="m-0 text-xs text-text-muted">
             {PERSON_HELP}
           </p>

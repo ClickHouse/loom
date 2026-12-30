@@ -76,6 +76,7 @@ NOT_STORING: dict[str, str] = {
         "stores a viewer's label and note on an answer in loom.answer_feedback, which the "
         "table census lists unlabelled"
     ),
+    "audit.mirror_purges": _READS,
     "blacklist.add": "stores a pattern; the rows holding it are tombstoned with their columns",
     "blacklist.remove": "removes a pattern from loom.blacklist, no labelled table",
     "code.calibrate": _CODE,
@@ -392,8 +393,8 @@ TURNS: dict[str, str] = {
 }
 # Ops that store content in a labelled table with no label computed from the writer's
 # reads yet: each row is stored in the namespace itself. Shrinks as each one is labelled.
-# The copies, the forks and the move take no content field and write a row read from
-# another namespace, so the content check does not find them: they are listed here by name.
+# A fork and the move store a row they read, with what their content fields override in
+# it, and an override takes no label from the writer's reads.
 UNLABELLED: dict[str, str] = {
     "decision.outcome": (
         "rewrites a decision with the outcome it sends, under its row's label; an outcome "
@@ -429,7 +430,10 @@ UNLABELLED: dict[str, str] = {
     ),
     "memory.import_curated": "stores a curated file's memories in the namespace",
     "memory.import_evidence": "stores raw evidence and digests in the namespace",
-    "memory.move": "moves a memory to a new key in the namespace",
+    "memory.move": (
+        "moves a memory to a new key in the namespace under its row's label; a value, tags "
+        "or entities override is stored under that label with none from the mover's reads"
+    ),
     "memory.proposal_decide": (
         "writes each decided proposal again with every column of its row; a reject stores "
         "the reason it sends, under its row's label"

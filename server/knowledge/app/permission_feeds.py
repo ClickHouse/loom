@@ -169,9 +169,10 @@ class DriveFeed:
         return json.dumps(tokens, sort_keys=True)
 
     async def page(self, cursor: str) -> Page:
-        """Each corpus's changes from its token, an even share of the page each, with each
-        file's permissions where Drive gives them. The account's own corpus leaves out the
-        files of a shared drive an item names, which that drive's own corpus reports."""
+        """Each corpus's changes from its token, up to the request that passes its even
+        share of `limit`, at least 1, with each file's permissions where Drive gives them.
+        The account's own corpus leaves out the files of a shared drive an item names, which
+        that drive's own corpus reports."""
         tokens = _tokens(cursor)
         if tokens is None or sorted(tokens) != sorted(self.corpora):
             raise FeedGap("the feed's cursor does not hold a token of each corpus")
@@ -465,10 +466,12 @@ async def turn_feed(
 async def drain_drive(
     turn: TurnFeed, token: Credential, out_of_time: Callable[[], bool]
 ) -> DriveFeed:
-    """Drain the turn's Drive feed (`drain`) while the turn has time, a page of up to
-    `knowledge_source_feed_changes_per_page` changes at a time; the feed, for the listing's
-    cursor. A failed read or write is noted and leaves the row as it was, and the turn's
-    listing goes on; the changed files read as having no list are counted in a note too."""
+    """Drain the turn's Drive feed (`drain`) while the turn has time; the feed, for the
+    listing's cursor. A page asks each corpus for its changes, 1,000 a request, and stops
+    asking it once more than its even share of `knowledge_source_feed_changes_per_page`, at
+    least 1, are in (`gdrive.changes`): at most that share and 1,000 more for each corpus. A
+    failed read or write is noted and leaves the row as it was, and the turn's listing goes
+    on; the changed files read as having no list are counted in a note too."""
     limit = int(settings.knowledge_source_feed_changes_per_page)
     feed = DriveFeed(token, corpora(turn.src.items), limit)
     listless: set[str] = set()

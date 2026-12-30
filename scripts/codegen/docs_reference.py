@@ -195,7 +195,8 @@ def render_operations() -> str:
         "Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as "
         "the MCP tool `loom_<op>` (dots become underscores).\n",
         "Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < "
-        "`org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, "
+        "`org_admin`), or `platform_admin`, the operations role, which counts for its own "
+        "ops alone; **Kind** is `read` (idempotent, viewer, "
         "unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), "
         f"`{NO_REPLAY_KIND}` (safe to retry, and the server stores no answer of it), "
         f"`write` or `{WRITE_NO_REPLAY_KIND}` (the server stores no answer of it); an "
@@ -227,11 +228,17 @@ def render_operations() -> str:
             out.append(
                 f"| [`{op.name}`](operations/{group}.md#{_op_anchor(op.name)}) | "
                 f"{_cell(_op_summary(op, _TOOL_DESCRIPTIONS))} | "
-                f"{op.required_role.name.lower()} | {_kind(op)} | {listed} | "
+                f"{_role_words(op)} | {_kind(op)} | {listed} | "
                 f"{'yes' if op.audit else ''} |"
             )
         out.append("")
     return "\n".join(out)
+
+
+def _role_words(op: Operation) -> str:
+    """The role an op takes, and who else calls it (`Operation.own_org_admin`)."""
+    role = op.required_role.name.lower()
+    return f"{role}, or org_admin of its own org" if op.own_org_admin else role
 
 
 # --- settings -----------------------------------------------------------------
@@ -521,7 +528,9 @@ def render_group(group: str, ops: list[Operation]) -> str:
         summary = _op_summary(op, _TOOL_DESCRIPTIONS)
         if summary:
             out.append(prose(summary) + "\n")
-        role = op.required_role.name.lower()
+        role = f"`{op.required_role.name.lower()}`"
+        if op.own_org_admin:
+            role += ", or `org_admin` of its own org"
         audited = " · audited" if op.audit else ""
         # A hidden op's MCP part already says where it is served, or that it is not.
         listed = _mcp_hidden(op) or _listed_under_all(op)
@@ -529,7 +538,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         if op.name == "insights.query":
             unlisted = " · listed only with `LOOM_CH_ANALYSIS_ENABLED=true` on a full server"
         out.append(
-            f"`POST /v1/{op.name}` · {_mcp_address(op)} · role `{role}` · "
+            f"`POST /v1/{op.name}` · {_mcp_address(op)} · role {role} · "
             f"{_kind(op)}{audited}{unlisted} · {contract_words(op.contract, op.maturity)}\n"
         )
         out.append("| Input field | Type | Default | Meaning |")

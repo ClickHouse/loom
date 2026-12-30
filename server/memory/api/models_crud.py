@@ -910,6 +910,10 @@ class MemorySetInput(
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: `_label` is a stored row's label the write carries as it is
+    # (memory.move's source's), whose outcome over a version that carries items is kept
+    # as it was, or the write refused (`labels.with_revised_items`).
+    _label_carried: bool = PrivateAttr(default=False)
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)
@@ -1264,10 +1268,11 @@ class MemoryAutoRetirementsInput(ReplyResume, PerItemInput, AudienceInput):
     # Only records written at or after this time; unset, the last 30 days.
     since: datetime | None = None
     # Retired memories per page, 1 to 200 (default 50). A record's entries are never split
-    # across pages, so a page can hold more; under a narrowed read scope it can hold fewer,
-    # even none, with `next_cursor` set.
+    # across pages, so a page can hold more; it holds fewer only on the last page, or with
+    # `next_cursor` set when its read reached its bound.
     limit: int = Field(default=50, ge=1, le=200)
-    # The `next_cursor` of the previous page; unset, the newest page.
+    # The `next_cursor` of the previous page, sent with the same `since` and filters as that
+    # page, else refused 422 `CURSOR_INVALID`; unset, the newest page.
     cursor: str | None = None
 
 
@@ -1728,7 +1733,8 @@ class _MemoryListEntry(
     # The row's value is longer than the `value`
     # sent (the preview was cut), so a caller that needs the whole value
     # reads the row; the stored hash and cap ride so it need not otherwise.
-    # A high row comes with no value, no hash and no entities: read it by key.
+    # A high row comes with no value, no hash and no entities, and a high decision with
+    # no people fields and no check flags: read it by key.
     value_truncated: bool = False
     content_sha256: str = ""
     char_limit: int | None = None
@@ -1902,14 +1908,25 @@ class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
     as_of: datetime | None = Field(default=None, description=AS_OF_HELP)
     # With a time field: withhold a version whose world start its writer did not state.
     stated_dates_only: bool = False
-    # True answers a 'high' row without its value or hash, and audits no sensitive read.
+    # True answers a 'high' row without its value or hash, a 'high' decision also without
+    # its people, check flags and quoted words, and audits no sensitive read.
     omit_high_value: bool = False
     # True also answers the decision's review records, oldest first, with a correction's
     # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
     # every read carries `confirmation`, and the history is for a person reading it.
     include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # True requests the current decision's editable text if you can correct it. Off by default.
+    include_review_text: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # True also answers `entity_types`, as on memory.get. Unlisted on MCP.
     with_entity_types: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+
+class DecisionReviewText(BaseModel):
+    """The current text a reviewer can correct. The row already carries its people."""
+
+    outcome: Annotated[str, CONTENT]
+    reasoning: Annotated[str, CONTENT]
+    alternatives: Annotated[list[str], CONTENT]
 
 
 class MemoryGetByIdOutput(
@@ -1951,6 +1968,9 @@ class MemoryGetByIdOutput(
     coverage: Coverage | None = None
     # The lifecycle status of the version served; only with a time field.
     status: str | None = None
+    # With include_review_text, the active record's text when the row still states it
+    # and the caller may correct it. Omitted with a withheld value.
+    review_text: DecisionReviewText | None = Field(default=None, exclude_if=operator.not_)
     # The id asked for; '' when not found.
     memory_id: str = ""
     namespace: str = ""
@@ -2474,14 +2494,14 @@ class MemoryRedactOutput(BaseModel):
     refused_head: bool = False  # True when the target was the live head
     # UTC time of the scrub; None when nothing was redacted.
     redacted_at: datetime | None = None
-    # The cached answers (the model response cache and code.ask's) whose window or quoted
-    # memory keys held the redacted key, a profile key the redact reached or a shared
-    # copy's key, deleted with it: the stored text that quoted the value. A profile key is
-    # shared by every user's profile, so its rows are deleted across the org.
+    # The cached answers of the memory's own namespace (the model response cache's and
+    # code.ask's) that listed the redacted key, a profile key the redact reached or a
+    # shared copy's key, deleted with it. One of another namespace that listed the key is
+    # deleted too and not counted.
     cache_rows_deleted: int = 0
-    # Stored `memory.ask` precedents that quoted the redacted key, a profile key the
-    # redact reached or a shared copy's key, deleted with it, across the org for a
-    # profile key.
+    # The stored `memory.ask` precedents of the memory's own namespace that listed the
+    # redacted key, a profile key the redact reached or a shared copy's key, deleted with
+    # it. One of another namespace that listed the key is deleted too and not counted.
     precedent_rows_deleted: int = 0
     # The typed records of a decision, requirement, hypothesis or experiment deleted with the
     # redacted versions they were written with: records, not rows. 0 for any other memory

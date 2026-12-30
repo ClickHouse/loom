@@ -900,18 +900,19 @@ type AuditListInput struct {
 	DocumentDay       Optional[string]   `json:"document_day,omitempty"`
 	TermKind          Optional[string]   `json:"term_kind,omitempty"`
 	TermName          Optional[string]   `json:"term_name,omitempty"`
-	MirrorPurges      *bool              `json:"mirror_purges,omitempty"`
 }
 
 // AuditListOutput is the response from audit.list.
 type AuditListOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	Rows            []AuditListRow     `json:"rows"`
-	NextCursor      Optional[string]   `json:"next_cursor,omitempty"`
-	DocumentSha256S Optional[[]string] `json:"document_sha256s,omitempty"`
+	IgnoredArgs      *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                       `json:"mirrored,omitempty"`
+	Degraded         *[]string                   `json:"degraded,omitempty"`
+	Rows             []AuditListRow              `json:"rows"`
+	NextCursor       Optional[string]            `json:"next_cursor,omitempty"`
+	DocumentHmacs    Optional[[]string]          `json:"document_hmacs,omitempty"`
+	DocumentSha256S  Optional[[]string]          `json:"document_sha256s,omitempty"`
+	DocumentSHA256Of Optional[map[string]string] `json:"document_sha256_of,omitempty"`
 }
 
 // AuditListRow is a model used by Loom operations.
@@ -926,6 +927,25 @@ type AuditListRow struct {
 	RowHash   *string `json:"row_hash,omitempty"`
 	Mirror    *bool   `json:"mirror,omitempty"`
 }
+
+// AuditMirrorPurgesInput is the request to audit.mirror_purges.
+type AuditMirrorPurgesInput struct {
+	ReplyChars      Optional[int64]    `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]    `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]    `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string]   `json:"reply_set,omitempty"`
+	Org             string             `json:"org"`
+	Namespace       string             `json:"namespace"`
+	Since           Optional[string]   `json:"since,omitempty"`
+	Until           Optional[string]   `json:"until,omitempty"`
+	Limit           *int64             `json:"limit,omitempty"`
+	Cursor          Optional[string]   `json:"cursor,omitempty"`
+	Fields          Optional[[]string] `json:"fields,omitempty"`
+	Document        Optional[string]   `json:"document,omitempty"`
+}
+
+// AuditMirrorPurgesOutput is the response from audit.mirror_purges.
+type AuditMirrorPurgesOutput = AuditListOutput
 
 // AuditReadsInput is the request to audit.reads.
 type AuditReadsInput struct {
@@ -8112,6 +8132,7 @@ type CuratorFlagged struct {
 
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass struct {
+	Maintenance *map[string]int64         `json:"maintenance,omitempty"`
 	RunID       string                    `json:"run_id"`
 	StartedAt   string                    `json:"started_at"`
 	Status      string                    `json:"status"`
@@ -8132,6 +8153,19 @@ type CuratorLastReminder struct {
 	Week      string `json:"week"`
 	Status    string `json:"status"`
 	CreatedAt string `json:"created_at"`
+}
+
+// CuratorMaintenance is a model used by Loom operations.
+type CuratorMaintenance struct {
+	Mode        *string  `json:"mode,omitempty"`
+	KeyPrefix   string   `json:"key_prefix"`
+	Actions     []string `json:"actions"`
+	MaxChanges  *int64   `json:"max_changes,omitempty"`
+	ExpiryDays  *int64   `json:"expiry_days,omitempty"`
+	PinSessions *int64   `json:"pin_sessions,omitempty"`
+	PinDays     *int64   `json:"pin_days,omitempty"`
+	PinCap      *int64   `json:"pin_cap,omitempty"`
+	ConvertDays *int64   `json:"convert_days,omitempty"`
 }
 
 // CuratorOpinion is a model used by Loom operations.
@@ -8765,6 +8799,13 @@ type DecisionReviewQueueOutput struct {
 	NextCursor       *string            `json:"next_cursor,omitempty"`
 }
 
+// DecisionReviewText is a model used by Loom operations.
+type DecisionReviewText struct {
+	Outcome      string   `json:"outcome"`
+	Reasoning    string   `json:"reasoning"`
+	Alternatives []string `json:"alternatives"`
+}
+
 // DecisionRow is a model used by Loom operations.
 type DecisionRow struct {
 	DecisionMaker        *string            `json:"decision_maker,omitempty"`
@@ -8838,6 +8879,7 @@ type DecisionSampleOutput struct {
 	BelowGate            *[]string                  `json:"below_gate,omitempty"`
 	ReportedAt           Optional[string]           `json:"reported_at,omitempty"`
 	CallerCounted        *int64                     `json:"caller_counted,omitempty"`
+	CallerUnchecked      *int64                     `json:"caller_unchecked,omitempty"`
 	PublicDefaultOrigins *[]string                  `json:"public_default_origins,omitempty"`
 }
 
@@ -11295,6 +11337,7 @@ type GrantsInviteOutput struct {
 	URL              *string                       `json:"url,omitempty"`
 	ExpiresAt        Optional[string]              `json:"expires_at,omitempty"`
 	Emailed          *bool                         `json:"emailed,omitempty"`
+	SignsUp          *bool                         `json:"signs_up,omitempty"`
 }
 
 // GrantsListInput is the request to grants.list.
@@ -19532,6 +19575,7 @@ type MemoryCopyRuleListOutput struct {
 	Degraded              *[]string          `json:"degraded,omitempty"`
 	Rules                 *[]CopyRule        `json:"rules,omitempty"`
 	UnattendedRunsEnabled *bool              `json:"unattended_runs_enabled,omitempty"`
+	ProjectRuleID         *string            `json:"project_rule_id,omitempty"`
 }
 
 // MemoryCopyRuleRunInput is the request to memory.copy_rule.run.
@@ -20209,20 +20253,21 @@ type MemoryForFilePrintedRow struct {
 
 // MemoryGetByIDInput is the request to memory.get_by_id.
 type MemoryGetByIDInput struct {
-	Audience        Optional[string] `json:"audience,omitempty"`
-	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
-	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
-	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
-	ReplySet        Optional[string] `json:"reply_set,omitempty"`
-	Org             string           `json:"org"`
-	MemoryID        string           `json:"memory_id"`
-	KnownAsOf       Optional[string] `json:"known_as_of,omitempty"`
-	AsOf            Optional[string] `json:"as_of,omitempty"`
-	StatedDatesOnly *bool            `json:"stated_dates_only,omitempty"`
-	OmitHighValue   *bool            `json:"omit_high_value,omitempty"`
-	IncludeReviews  *bool            `json:"include_reviews,omitempty"`
-	WithEntityTypes *bool            `json:"with_entity_types,omitempty"`
-	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
+	Audience          Optional[string] `json:"audience,omitempty"`
+	ReplyChars        Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset       Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset   Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet          Optional[string] `json:"reply_set,omitempty"`
+	Org               string           `json:"org"`
+	MemoryID          string           `json:"memory_id"`
+	KnownAsOf         Optional[string] `json:"known_as_of,omitempty"`
+	AsOf              Optional[string] `json:"as_of,omitempty"`
+	StatedDatesOnly   *bool            `json:"stated_dates_only,omitempty"`
+	OmitHighValue     *bool            `json:"omit_high_value,omitempty"`
+	IncludeReviews    *bool            `json:"include_reviews,omitempty"`
+	IncludeReviewText *bool            `json:"include_review_text,omitempty"`
+	WithEntityTypes   *bool            `json:"with_entity_types,omitempty"`
+	IncludePerItem    json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryGetByIDOutput is the response from memory.get_by_id.
@@ -20261,6 +20306,7 @@ type MemoryGetByIDOutput struct {
 	Found                bool                          `json:"found"`
 	Coverage             Optional[Coverage]            `json:"coverage,omitempty"`
 	Status               Optional[string]              `json:"status,omitempty"`
+	ReviewText           Optional[DecisionReviewText]  `json:"review_text,omitempty"`
 	MemoryID             *string                       `json:"memory_id,omitempty"`
 	Namespace            *string                       `json:"namespace,omitempty"`
 	Access               *string                       `json:"access,omitempty"`
@@ -25258,6 +25304,9 @@ type Org struct {
 	SuspendedAt         Optional[string] `json:"suspended_at,omitempty"`
 	DeletingAt          Optional[string] `json:"deleting_at,omitempty"`
 	DeletedAt           Optional[string] `json:"deleted_at,omitempty"`
+	DeleteAfter         Optional[string] `json:"delete_after,omitempty"`
+	DeleteRequestedBy   *string          `json:"delete_requested_by,omitempty"`
+	DeleteReason        *string          `json:"delete_reason,omitempty"`
 }
 
 // OrgAdminAddInput is the request to org.admin.add.
@@ -25373,6 +25422,9 @@ type OrgClaimed struct {
 	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
 	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
 	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
+	DeleteAfter         Optional[string]   `json:"delete_after,omitempty"`
+	DeleteRequestedBy   *string            `json:"delete_requested_by,omitempty"`
+	DeleteReason        *string            `json:"delete_reason,omitempty"`
 	OwnerClaim          string             `json:"owner_claim"`
 	ClaimURL            string             `json:"claim_url"`
 	Emailed             *bool              `json:"emailed,omitempty"`
@@ -25390,13 +25442,60 @@ type OrgCreateOutput = OrgClaimed
 
 // OrgDeleteInput is the request to org.delete.
 type OrgDeleteInput struct {
-	Name      string  `json:"name"`
-	Immediate *bool   `json:"immediate,omitempty"`
-	Reason    *string `json:"reason,omitempty"`
+	Name           string  `json:"name"`
+	Immediate      *bool   `json:"immediate,omitempty"`
+	Reason         *string `json:"reason,omitempty"`
+	ReissueReceipt *bool   `json:"reissue_receipt,omitempty"`
 }
 
 // OrgDeleteOutput is the response from org.delete.
-type OrgDeleteOutput = OrgHTTPResponse
+type OrgDeleteOutput = OrgDeleted
+
+// OrgDeleted is a model used by Loom operations.
+type OrgDeleted struct {
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Name                string             `json:"name"`
+	State               string             `json:"state"`
+	DisplayName         string             `json:"display_name"`
+	LegacyName          bool               `json:"legacy_name"`
+	Origin              string             `json:"origin"`
+	Cell                string             `json:"cell"`
+	Version             int64              `json:"version"`
+	CreatedAt           string             `json:"created_at"`
+	UpdatedAt           string             `json:"updated_at"`
+	OwnerClaimVersion   int64              `json:"owner_claim_version"`
+	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
+	ClaimedAt           *string            `json:"claimed_at"`
+	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
+	DeleteAfter         Optional[string]   `json:"delete_after,omitempty"`
+	DeleteRequestedBy   *string            `json:"delete_requested_by,omitempty"`
+	DeleteReason        *string            `json:"delete_reason,omitempty"`
+	Receipt             string             `json:"receipt"`
+	ReceiptURL          string             `json:"receipt_url"`
+	Emailed             *bool              `json:"emailed,omitempty"`
+	LegalHolds          *[]OrgLegalHold    `json:"legal_holds"`
+}
+
+// OrgDeletion is a model used by Loom operations.
+type OrgDeletion struct {
+	Org             string                       `json:"org"`
+	State           string                       `json:"state"`
+	DeleteAfter     *string                      `json:"delete_after"`
+	DeletingAt      *string                      `json:"deleting_at"`
+	DeletedAt       *string                      `json:"deleted_at"`
+	Step            *string                      `json:"step"`
+	WaitEndsAt      *string                      `json:"wait_ends_at"`
+	UnreadableAt    *string                      `json:"unreadable_at"`
+	BackupsExpireAt *string                      `json:"backups_expire_at"`
+	Counts          *map[string]int64            `json:"counts"`
+	FinalSums       *map[string]map[string]int64 `json:"final_sums"`
+	VerifiedAt      *string                      `json:"verified_at"`
+}
 
 // OrgDomain is a model used by Loom operations.
 type OrgDomain struct {
@@ -25512,30 +25611,7 @@ type OrgGetInput struct {
 }
 
 // OrgGetOutput is the response from org.get.
-type OrgGetOutput = OrgHTTPResponse
-
-// OrgHTTPResponse is a model used by Loom operations.
-type OrgHTTPResponse struct {
-	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored            *bool              `json:"mirrored,omitempty"`
-	Degraded            *[]string          `json:"degraded,omitempty"`
-	Name                string             `json:"name"`
-	State               string             `json:"state"`
-	DisplayName         string             `json:"display_name"`
-	LegacyName          bool               `json:"legacy_name"`
-	Origin              string             `json:"origin"`
-	Cell                string             `json:"cell"`
-	Version             int64              `json:"version"`
-	CreatedAt           string             `json:"created_at"`
-	UpdatedAt           string             `json:"updated_at"`
-	OwnerClaimVersion   int64              `json:"owner_claim_version"`
-	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
-	ClaimedAt           *string            `json:"claimed_at"`
-	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
-	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
-	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
-}
+type OrgGetOutput = OrgWithDeletion
 
 // OrgIdentitySourceInput is the request to org.identity_source.
 type OrgIdentitySourceInput struct {
@@ -25614,6 +25690,12 @@ type OrgIssuersSetInput struct {
 
 // OrgIssuersSetOutput is the response from org.issuers.set.
 type OrgIssuersSetOutput = OrgIssuersOutput
+
+// OrgLegalHold is a model used by Loom operations.
+type OrgLegalHold struct {
+	Namespace string `json:"namespace"`
+	HoldID    string `json:"hold_id"`
+}
 
 // OrgListInput is the request to org.list.
 type OrgListInput struct {
@@ -26053,7 +26135,6 @@ type OrgSetModelCallsInput struct {
 	Org            string           `json:"org"`
 	Enabled        bool             `json:"enabled"`
 	Reason         *string          `json:"reason,omitempty"`
-	Locked         Optional[bool]   `json:"locked,omitempty"`
 	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -26200,6 +26281,33 @@ type OrgUpdateInput struct {
 // OrgUpdateOutput is the response from org.update.
 type OrgUpdateOutput = OrgClaimed
 
+// OrgWithDeletion is a model used by Loom operations.
+type OrgWithDeletion struct {
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Name                string             `json:"name"`
+	State               string             `json:"state"`
+	DisplayName         string             `json:"display_name"`
+	LegacyName          bool               `json:"legacy_name"`
+	Origin              string             `json:"origin"`
+	Cell                string             `json:"cell"`
+	Version             int64              `json:"version"`
+	CreatedAt           string             `json:"created_at"`
+	UpdatedAt           string             `json:"updated_at"`
+	OwnerClaimVersion   int64              `json:"owner_claim_version"`
+	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
+	ClaimedAt           *string            `json:"claimed_at"`
+	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
+	DeleteAfter         Optional[string]   `json:"delete_after,omitempty"`
+	DeleteRequestedBy   *string            `json:"delete_requested_by,omitempty"`
+	DeleteReason        *string            `json:"delete_reason,omitempty"`
+	Deletion            *OrgDeletion       `json:"deletion"`
+}
+
 // OriginFigures is a model used by Loom operations.
 type OriginFigures struct {
 	DecisionPrecision *FigureOut `json:"decision_precision,omitempty"`
@@ -26216,6 +26324,7 @@ type OriginFigures struct {
 type OriginProgress struct {
 	PrecisionDrawn    *int64 `json:"precision_drawn,omitempty"`
 	PrecisionReviewed *int64 `json:"precision_reviewed,omitempty"`
+	PrecisionUnread   *int64 `json:"precision_unread,omitempty"`
 	DocumentsDrawn    *int64 `json:"documents_drawn,omitempty"`
 	LinkedDrawn       *int64 `json:"linked_drawn,omitempty"`
 	Claimed           *int64 `json:"claimed,omitempty"`
@@ -27695,11 +27804,12 @@ type ProposalCitationCheck struct {
 
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy struct {
-	Mode             *string                 `json:"mode,omitempty"`
-	MinPasses        *int64                  `json:"min_passes,omitempty"`
-	MaxFails         *int64                  `json:"max_fails,omitempty"`
-	RejectAfterFails *int64                  `json:"reject_after_fails,omitempty"`
-	Promotion        Optional[TeamPromotion] `json:"promotion,omitempty"`
+	Mode             *string                      `json:"mode,omitempty"`
+	MinPasses        *int64                       `json:"min_passes,omitempty"`
+	MaxFails         *int64                       `json:"max_fails,omitempty"`
+	RejectAfterFails *int64                       `json:"reject_after_fails,omitempty"`
+	Maintenance      Optional[CuratorMaintenance] `json:"maintenance,omitempty"`
+	Promotion        Optional[TeamPromotion]      `json:"promotion,omitempty"`
 }
 
 // ProposalSource is a model used by Loom operations.

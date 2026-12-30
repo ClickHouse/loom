@@ -470,8 +470,8 @@ def test_a_near_duplicate_read_of_a_copy_reads_a_readable_shadows_chunks_beside_
             "docs",
             model="m-1",
             dim=8,
-            sections=[("doc://a", 0, '["S0"]')],
-            versions={"doc://a": 1},
+            sections=[("docs", "doc://a", 0, '["S0"]')],
+            versions={("docs", "doc://a"): 1},
             copy=copy,
             ch=ch,
         )
@@ -487,7 +487,8 @@ def test_a_near_duplicate_read_of_a_copy_reads_a_readable_shadows_chunks_beside_
         assert "cp.embedding" in joined and not _EMBEDDING.search(
             joined.split("FROM loom.chunks")[1].split(") AS c")[0]
         )
-        assert beside.startswith("SELECT source_uri, ") and " FROM loom.chunks WHERE " in beside
+        assert beside.startswith("SELECT namespace, source_uri, ")
+        assert " FROM loom.chunks WHERE " in beside
         assert f"AND {lexical.IN_SHADOWS} AND " in beside and "CAST(embedding AS" in beside
 
 
@@ -504,7 +505,12 @@ def test_a_near_duplicate_read_of_a_copy_with_no_readable_shadow_reads_the_copy_
 
 def _page() -> VectorPage:
     return VectorPage(
-        uris=("doc://a", "doc://b"), versions=(1, 2), doc_ords=(0, 1), rows=12, to_idx=40
+        namespaces=("docs", "docs"),
+        uris=("doc://a", "doc://b"),
+        versions=(1, 2),
+        doc_ords=(0, 1),
+        rows=12,
+        to_idx=40,
     )
 
 
@@ -522,9 +528,13 @@ def test_a_near_duplicate_page_takes_its_vectors_from_one_table(copy: bool) -> N
     ((sql, params, _),) = ch.calls
     flat = " ".join(sql.split())
     assert flat.startswith(
-        "SELECT toUInt16(indexOf({uris:Array(String)}, source_uri) - 1) AS doc_ord,"
+        "SELECT toUInt16(indexOf({versions:Array(Tuple(String, String, UInt64))}, "
+        "(namespace, source_uri, doc_version)) - 1) AS doc_ord,"
     )
-    assert flat.endswith("ORDER BY source_uri, chunk_idx LIMIT {n:UInt32} FORMAT RowBinary")
+    assert flat.endswith(
+        "ORDER BY source_uri, namespace, chunk_idx LIMIT {n:UInt32} FORMAT RowBinary"
+    )
+    assert params["versions"] == [("docs", "doc://a", 1), ("docs", "doc://b", 2)]
     assert params["dim"] == 8 and params["n"] == 12
     if copy:
         assert "cp.embedding AS v FROM (" in flat
@@ -558,8 +568,8 @@ def test_a_sections_vectors_take_their_chunks_from_one_table(copy: bool) -> None
             "docs",
             model="m-1",
             dim=8,
-            sections=[("doc://a", 0, '["S0"]'), ("doc://b", 1, "")],
-            versions={"doc://a": 1, "doc://b": 2},
+            sections=[("docs", "doc://a", 0, '["S0"]'), ("docs", "doc://b", 1, "")],
+            versions={("docs", "doc://a"): 1, ("docs", "doc://b"): 2},
             copy=copy,
             ch=ch,
         )
@@ -575,8 +585,8 @@ def test_a_sections_vectors_take_their_chunks_from_one_table(copy: bool) -> None
         assert "FROM loom.chunk_ivf" in copied and "loom.chunk_ivf" not in chunks
         joined, _outer = chunks.split(f") AS c USING ({_KEY})")
         assert joined.endswith(
-            "AND (source_uri, section_idx, path_raw) "
-            "IN {sections:Array(Tuple(String, UInt64, String))} "
+            "AND (namespace, source_uri, section_idx, path_raw) "
+            "IN {sections:Array(Tuple(String, String, UInt64, String))} "
         )
         assert not _EMBEDDING.search(joined) and "length(embedding)" not in flat
     else:

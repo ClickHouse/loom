@@ -713,6 +713,28 @@ def _with_outcome(
     return out.model_copy(update=_outcome(label))
 
 
+async def _existing_turn(
+    repo: Any, body: ConversationAppendInput, msg_id: str, writer: str, expected: TurnHome | None
+) -> TurnHome | None:
+    if expected is None:
+        home: TurnHome | None = await repo.message_home(
+            body.org, body.namespace, body.agent, body.thread_id, msg_id, writer=writer
+        )
+        return home
+    # A transfer has no reader identity. Only the exact restricted copy,
+    # including a tombstone, can satisfy its retry.
+    if await repo.message_exists(
+        body.org,
+        expected.namespace,
+        body.agent,
+        body.thread_id,
+        msg_id,
+        label_sets=expected.label_sets,
+    ):
+        return expected
+    return None
+
+
 async def _append_turn(
     input: ConversationAppendInput,
     *,
@@ -720,6 +742,9 @@ async def _append_turn(
     ts: datetime | None = None,
     source_class: str = "",
     once_per_identity: bool = False,
+    saved_at: datetime | None = None,
+    mapped_writer: str | None = None,
+    imported_label: LabelSet | None = None,
 ) -> ConversationAppendOutput:
     """Shared implementation for `conversation.append` and `conversation.import` (`op`). A
     turn is addressed by its msg_id in its thread's namespace and that namespace's derived
@@ -752,15 +777,10 @@ async def _append_turn(
         retention_days = await _conversation_retention_days(input.org, input.namespace)
         expired = retention_days > 0 and msg_ts < now - timedelta(days=retention_days)
 
+    writer = session_owner() if mapped_writer is None else mapped_writer
+    expected = _turn_home(input.namespace, imported_label) if imported_label else None
     with traced("ch.query.conversation_message_exists"):
-        found = await conversation_repo.message_home(
-            input.org,
-            input.namespace,
-            input.agent,
-            input.thread_id,
-            msg_id,
-            writer=session_owner(),
-        )
+        found = await _existing_turn(conversation_repo, input, msg_id, writer, expected)
     if found is not None:
         key = _key(input.org, found, input.agent, input.thread_id, msg_id)
         if once_per_identity:
@@ -781,13 +801,17 @@ async def _append_turn(
     if expired:
         return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted")
 
-    label, user_id = await _turn_label(
-        input.org,
-        input.namespace,
-        op,
-        user_id=input.user_id,
-        requested=input.per_item_outcome,
-    )
+    label: LabelSet | None
+    if imported_label is not None:
+        label, user_id = imported_label, input.user_id
+    else:
+        label, user_id = await _turn_label(
+            input.org,
+            input.namespace,
+            op,
+            user_id=input.user_id,
+            requested=input.per_item_outcome,
+        )
     home = _turn_home(input.namespace, label).namespace
     if ts is not None and home != input.namespace:
         # Stored in the shadow, the turn is held to the window the sweep applies there as
@@ -816,7 +840,9 @@ async def _append_turn(
         metadata=json.dumps(meta, sort_keys=True),
         tokens=input.tokens,
         ts=msg_ts,
-        writer=session_owner(),
+        writer=writer,
+        is_saved=saved_at is not None,
+        saved_at=saved_at,
         **_turn_columns(label),
     )
     out = await _store_turn(
@@ -828,6 +854,7 @@ async def _append_turn(
         retention_days=retention_days,
         now=now,
         once_per_identity=once_per_identity,
+        expected=expected,
     )
     return _with_outcome(out, label)
 
@@ -842,6 +869,7 @@ async def _store_turn(
     retention_days: int | None,
     now: datetime,
     once_per_identity: bool,
+    expected: TurnHome | None = None,
 ) -> ConversationAppendOutput:
     """`_append_turn` once its row is built for a msg_id the request found under neither
     name of its thread's namespace: `label` recorded right before the row is written
@@ -871,9 +899,7 @@ async def _store_turn(
     held = False
     async with conversation_repo.saved_message_write_lock(org, input.namespace, thread_id):
         with traced("ch.query.conversation_message_exists"):
-            found = await conversation_repo.message_home(
-                org, input.namespace, agent, thread_id, msg_id, writer=msg_row.writer
-            )
+            found = await _existing_turn(conversation_repo, input, msg_id, msg_row.writer, expected)
         if found is None:
             if not never_embedded:
                 with traced("ch.query.conversation_embedding_state"):
@@ -894,6 +920,9 @@ async def _store_turn(
                 if existing_emb.key_other_agent > 0 or existing_emb.key_other_turn > 0:
                     _raise_embedding_key_conflict(thread_id, msg_id)
                 held = existing_emb.key_held > 0
+            if expected is not None and label is not None:
+                # A transferred label names items that have not yet landed locally.
+                await labels.record_items(org, label, counted=False)
             await _record_label(org, input.namespace, label)
             await _insert_message_row(
                 conversation_repo, msg_row, input, msg_id, once_per_identity=True
@@ -1152,12 +1181,29 @@ async def handle_conversation_import(
     input: ConversationImportInput,
 ) -> ConversationAppendOutput:
     """Import one historical turn with explicit timestamp, retention check, and provenance."""
+    return await import_turn(input)
+
+
+async def import_turn(
+    input: ConversationImportInput,
+    *,
+    saved_at: datetime | None = None,
+    mapped_writer: str | None = None,
+    imported_label: LabelSet | None = None,
+) -> ConversationAppendOutput:
+    """Only a verified instance transfer supplies a saved flag and a mapped owner.
+    Apply both on the first insert. A retry must respect a later unsave."""
+    if imported_label is not None and (not imported_label.items or not imported_label.item_set_id):
+        raise ValueError("a mirrored turn needs its item set")
     return await _append_turn(
         input,
         op="conversation.import",
         ts=input.ts,
         source_class="imported",
         once_per_identity=True,
+        saved_at=saved_at,
+        mapped_writer=mapped_writer,
+        imported_label=imported_label,
     )
 
 
@@ -2105,12 +2151,9 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
     if admin is None:  # the admin check could not be read: the refusal is the server's
         note_answered_unverified()
     if verdict == "part":
-        raise await authz.scope_refusal(
+        raise AuthInsufficientError(
             f"part of session {quoted_name(session_id)} was written by another writer or "
-            f"before Loom recorded writers; an admin of {quoted_name(namespace)} can delete it",
-            Role.ADMIN,
-            org,
-            namespace,
+            f"before Loom recorded writers; an admin of {quoted_name(namespace)} can delete it"
         )
     raise NotFoundError(f"no session {session_id} of yours in {namespace}")
 

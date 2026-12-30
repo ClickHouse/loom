@@ -251,6 +251,12 @@ type AuditListOutput = wire.AuditListOutput
 // AuditListRow is a model used by Loom operations.
 type AuditListRow = wire.AuditListRow
 
+// AuditMirrorPurgesInput is the request to audit.mirror_purges.
+type AuditMirrorPurgesInput = wire.AuditMirrorPurgesInput
+
+// AuditMirrorPurgesOutput is the response from audit.mirror_purges.
+type AuditMirrorPurgesOutput = wire.AuditMirrorPurgesOutput
+
 // AuditReadsInput is the request to audit.reads.
 type AuditReadsInput = wire.AuditReadsInput
 
@@ -1733,6 +1739,9 @@ type CuratorLastPass = wire.CuratorLastPass
 // CuratorLastReminder is a model used by Loom operations.
 type CuratorLastReminder = wire.CuratorLastReminder
 
+// CuratorMaintenance is a model used by Loom operations.
+type CuratorMaintenance = wire.CuratorMaintenance
+
 // CuratorOpinion is a model used by Loom operations.
 type CuratorOpinion = wire.CuratorOpinion
 
@@ -1870,6 +1879,9 @@ type DecisionReviewQueueInput = wire.DecisionReviewQueueInput
 
 // DecisionReviewQueueOutput is the response from decision.review_queue.
 type DecisionReviewQueueOutput = wire.DecisionReviewQueueOutput
+
+// DecisionReviewText is a model used by Loom operations.
+type DecisionReviewText = wire.DecisionReviewText
 
 // DecisionRow is a model used by Loom operations.
 type DecisionRow = wire.DecisionRow
@@ -5609,6 +5621,12 @@ type OrgDeleteInput = wire.OrgDeleteInput
 // OrgDeleteOutput is the response from org.delete.
 type OrgDeleteOutput = wire.OrgDeleteOutput
 
+// OrgDeleted is a model used by Loom operations.
+type OrgDeleted = wire.OrgDeleted
+
+// OrgDeletion is a model used by Loom operations.
+type OrgDeletion = wire.OrgDeletion
+
 // OrgDomain is a model used by Loom operations.
 type OrgDomain = wire.OrgDomain
 
@@ -5654,9 +5672,6 @@ type OrgGetInput = wire.OrgGetInput
 // OrgGetOutput is the response from org.get.
 type OrgGetOutput = wire.OrgGetOutput
 
-// OrgHTTPResponse is a model used by Loom operations.
-type OrgHTTPResponse = wire.OrgHTTPResponse
-
 // OrgIdentitySourceInput is the request to org.identity_source.
 type OrgIdentitySourceInput = wire.OrgIdentitySourceInput
 
@@ -5686,6 +5701,9 @@ type OrgIssuersSetInput = wire.OrgIssuersSetInput
 
 // OrgIssuersSetOutput is the response from org.issuers.set.
 type OrgIssuersSetOutput = wire.OrgIssuersSetOutput
+
+// OrgLegalHold is a model used by Loom operations.
+type OrgLegalHold = wire.OrgLegalHold
 
 // OrgListInput is the request to org.list.
 type OrgListInput = wire.OrgListInput
@@ -5839,6 +5857,9 @@ type OrgUpdateInput = wire.OrgUpdateInput
 
 // OrgUpdateOutput is the response from org.update.
 type OrgUpdateOutput = wire.OrgUpdateOutput
+
+// OrgWithDeletion is a model used by Loom operations.
+type OrgWithDeletion = wire.OrgWithDeletion
 
 // OriginFigures is a model used by Loom operations.
 type OriginFigures = wire.OriginFigures
@@ -8556,6 +8577,19 @@ func (s AuditService) List(ctx context.Context, opts ...Option[AuditListInput]) 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[AuditListOutput](s.client, ctx, "audit.list", in)
+}
+
+// MirrorPurges calls audit.mirror_purges.
+// Use WithInput to supply additional request fields.
+func (s AuditService) MirrorPurges(ctx context.Context, opts ...Option[AuditMirrorPurgesInput]) (*AuditMirrorPurgesOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AuditMirrorPurgesOutput](s.client, ctx, "audit.mirror_purges", in)
 }
 
 // Reads calls audit.reads.
@@ -17019,6 +17053,7 @@ var operationPolicies = map[string]operationPolicy{
 	"assistant.feedback.list":                {idempotent: true, readOnly: false, replays: false},
 	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: false},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
+	"audit.mirror_purges":                    {idempotent: true, readOnly: false, replays: true},
 	"audit.reads":                            {idempotent: true, readOnly: true, replays: true},
 	"blacklist.add":                          {idempotent: true, readOnly: false, replays: true},
 	"blacklist.list":                         {idempotent: true, readOnly: true, replays: true},
@@ -17754,7 +17789,7 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
 	"assistant.ask":                          {{"live", "live"}, {"namespaces", "namespaces_read"}, {"audience", "audience"}, {"answer_chars", ""}, {"charts", ""}, {"citation_retry", ""}, {"clarify", ""}, {"effort", ""}, {"history", ""}, {"history_budget_chars", ""}, {"include_per_item", ""}, {"question", ""}, {"require_quotes", ""}, {"turn_key", ""}},
-	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"mirror_purges", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
+	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
 	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -17856,6 +17891,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"agents.connected":                       {{"reply_offset", ""}},
 	"assistant.feedback.list":                {{"audience", "audience"}},
 	"assistant.feedback.submit":              {{"label", ""}, {"note", ""}},
+	"audit.mirror_purges":                    {{"reply_offset", ""}},
 	"blacklist.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"calibration.get":                        {{"reply_offset", ""}},
 	"code.agent_sessions":                    {{"reply_offset", ""}},

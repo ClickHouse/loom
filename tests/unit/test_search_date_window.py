@@ -79,6 +79,7 @@ class _World:
             return {k: self.heads[k] for k in keys if k in self.heads}
 
         patch_handler_name(monkeypatch, "guidance_heads", _heads)
+        patch_handler_name(monkeypatch, "judged_heads", _heads)
 
         async def _dates(keys: Any) -> dict[IdentityKey, tuple[datetime | None, datetime]]:
             self.reads.append(list(keys))

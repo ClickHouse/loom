@@ -723,12 +723,18 @@ def _shown(
 ) -> list[LinkAuditSample]:
     """`samples` as the answer shows them, retaining the proof of every mirrored copy they
     rest on, their owners and ends: access to one that ends before the answer is sent
-    refuses it. `masking` holds what is hidden from the request where their ends are
-    stored."""
+    refuses it. Each end's row goes to the run's record of its reads, a labelled one's
+    with its label set (`item_links_read.note_served`). `masking` holds what is hidden
+    from the request where their ends are stored."""
     proofs: dict[tuple[str, str], Admitted] = {}
     for row, read in samples:
         proofs |= read.proofs(row)
     source_publication.retain(Proofs(cut.scope.plan, tuple(proofs.values())))
+    item_links_read.note_served(
+        read.ends[str(row[end])].row
+        for row, read in samples
+        for end in ("from_address", "to_address")
+    )
     return [_sample_of(cut, row, read, context_chars, masking) for row, read in samples]
 
 

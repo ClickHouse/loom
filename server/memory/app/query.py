@@ -29,6 +29,7 @@ from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
+from server.core.principals import subject_in
 from server.core.read_envelope import Applied, Coverage, continues
 from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
@@ -695,7 +696,8 @@ async def _handle_memory_list(
 async def _page_trust(input: MemoryListInput, pairs: list[tuple[_MemoryListEntry, Any]]) -> None:
     """Set the trust fields of a page's entries (`apply_page_trust`), with no check flags
     on a per-item decision: a list reads no quoted document, so none of its words is known
-    said in the item it governs from (`decision_mirror.withhold_words`)."""
+    said in the item it governs from (`decision_mirror.withhold_words`). A 'high' decision,
+    listed without its value, takes no people and no check flag there."""
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     for entry, _row in pairs:
         if entry.access:
@@ -1108,7 +1110,8 @@ async def _per_item_leg(
     namespace without them. None for a list of no mode, and for one that does not fold
     in a namespace with no live mirror read through its items. A list that folds none in
     never fails on the leg: a failed read leaves its count unstated
-    (`per_item_scope.note_uncounted`)."""
+    (`per_item_scope.note_uncounted`), as does a copy its check could not confirm now
+    (`decision_mirror.read_leg`)."""
     if mode is None:
         return None
     if mode == "fold":
@@ -1259,7 +1262,9 @@ def _mirror_scope(input: MemoryListInput) -> tuple[str, str, str]:
     cursors of the build before it, and they read its own."""
     auth = current_auth()
     chosen = input.model_dump(mode="json", exclude=set(_UNBOUND_FIELDS), exclude_defaults=True)
-    return ("memory.list mirror", auth.subject if auth else "", filters_digest(chosen))
+    # The caller as the org spells it: in another org an operator is `platform:<subject>`.
+    caller = subject_in(auth, input.org) if auth else ""
+    return ("memory.list mirror", caller, filters_digest(chosen))
 
 
 def _mirror_cursor(input: MemoryListInput, position: int) -> str:
@@ -1515,7 +1520,8 @@ async def _score_entries(
     code_states: bool,
 ) -> list[_MemoryListEntry]:
     """The score list's entries, each with its label (`labels.view_of`), a decision's with
-    its trust fields and, with `code_states`, each with the state of the code it is
+    its trust fields, without its people and check flags when it is 'high'
+    (`apply_page_trust`), and, with `code_states`, each with the state of the code it is
     linked to."""
     lapses: labels.Lapses = {}
     entries = [
@@ -1701,7 +1707,9 @@ async def handle_memory_aggregate(
     }
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=input.org, targets=[input.namespace]),
+        await label_scope.where(
+            params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+        ),
         "agent = {agent:String}",
         "user_id = {uid:String}",
         "tombstoned_at IS NULL",

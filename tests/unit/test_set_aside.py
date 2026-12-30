@@ -226,7 +226,7 @@ def test_not_a_kind(world: _World) -> None:
     assert _refusal(reason="scope") == (
         422,
         "not_a_kind",
-        f"{KEY} is a semantic row; only a requirement, hypothesis, experiment or decision "
+        f"'{KEY}' is a 'semantic' row; only a requirement, hypothesis, experiment or decision "
         "can be set aside",
     )
     assert world.written == []
@@ -238,7 +238,7 @@ def test_another_persons_row_is_not_permitted(world: _World) -> None:
     assert _refusal(reason="scope", user_id="u-1") == (
         403,
         "not_permitted",
-        f"{KEY} belongs to another person; ask them to set it aside",
+        f"'{KEY}' belongs to another person; ask them to set it aside",
     )
     assert world.written == [] and "write" not in world.events
     # The row's own user may.
@@ -254,6 +254,30 @@ def test_an_unreadable_row_reads_as_missing(world: _World) -> None:
         _refusal(reason="scope") == unreadable == (404, "NOT_FOUND", f"no live row under {KEY!r}")
     )
     assert world.scopes == [world.scope, world.scope] and world.written == []
+
+
+def test_a_refusal_writes_the_key_and_the_rows_type_as_quoted_names(world: _World) -> None:
+    """Fails when a refusal of `memory.set_aside` writes the caller's key, or the type of
+    the row the key holds, outside `quoted_name`: the message holds each whole between
+    single quotes, with a quote mark written as its escape."""
+    key, written = "hyp:it's", r"'hyp:it\x27s'"
+    missing = _refusal(reason="scope", memory_key=key)
+    assert missing == (404, "NOT_FOUND", f"no live row under {written}")
+    world.add("m-2", user_id="u-2", memory_key=key)
+    assert _refusal(reason="scope", user_id="u-1", memory_key=key) == (
+        403,
+        "not_permitted",
+        f"{written} belongs to another person; ask them to set it aside",
+    )
+    world.heads.clear()
+    world.add("fact", memory_type='a "b"', tags=(), memory_key=key)
+    assert _refusal(reason="scope", memory_key=key) == (
+        422,
+        "not_a_kind",
+        rf"{written} is a 'a \x22b\x22' row; only a requirement, hypothesis, experiment or "
+        "decision can be set aside",
+    )
+    assert world.written == []
 
 
 def test_a_narrowed_caller_acts_as_its_own_user(world: _World) -> None:
@@ -466,12 +490,12 @@ def test_each_refusal_answers_its_copy_row(world: _World) -> None:
         "kind": (
             422,
             "not_a_kind",
-            "fact:ledger-sla is a semantic row; only a requirement, hypothesis, experiment or "
-            "decision can be set aside",
+            "'fact:ledger-sla' is a 'semantic' row; only a requirement, hypothesis, experiment "
+            "or decision can be set aside",
         ),
         "permitted": (
             403,
             "not_permitted",
-            f"{KEY} belongs to another person; ask them to set it aside",
+            f"'{KEY}' belongs to another person; ask them to set it aside",
         ),
     }

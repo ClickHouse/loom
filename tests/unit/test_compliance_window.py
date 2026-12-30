@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from server.auth.jwt import AuthInfo
 from server.core import audit_keys
 from server.core.errors import (
     BackendUnavailableError,
@@ -28,12 +27,14 @@ from server.insights.app import audit_signing
 from server.insights.app import compliance as pack
 from server.insights.domain.compliance import (
     COMPLIANCE_EXPORTS_MIGRATION,
-    MANIFEST_SENTENCES,
+    SCOPE_STATEMENT,
     SECTIONS,
     check_window,
 )
-from server.operations.base import Role
+from tests.unit import clickhouse_local
 from tests.unit._audit_key_fake import fake_audit_key
+from tests.unit.clickhouse_local import ddl
+from tests.unit.principals import acting_as, principal
 
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SINCE = datetime(2026, 1, 1, tzinfo=UTC)
@@ -86,10 +87,40 @@ def test_an_empty_window_is_refused(since: datetime, until: datetime) -> None:
     assert refused.value.to_detail()["reason"] == "window_invalid"
 
 
-def _auth(role: Role) -> AuthInfo:
-    return AuthInfo(
-        subject="ana", org="acme", namespaces=("team",), roles=(role,), is_service_account=False
-    )
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_the_audit_estimate_depends_on_no_labelled_row(tmp_path: Path) -> None:
+    """The audit file's estimate counts only the rows whose subject carries no labels, each
+    of which every reader of its namespace is served, so labelled rows the caller may not be
+    served, however many or large, move it by nothing. An estimate that counted them would
+    tell an org admin who polls it how many such rows a window holds and how large they
+    are."""
+    import json
+
+    from server.insights.domain.compliance import Window
+    from server.insights.store.compliance import audit_estimate
+
+    ch = clickhouse_local.KeptCH(tmp_path, ddl("audit_log"))
+    day = datetime(2026, 3, 2)
+    window = Window(day.replace(tzinfo=UTC), (day + timedelta(days=1)).replace(tzinfo=UTC))
+
+    def row(minute: int, subject: dict) -> dict:
+        return {
+            "ts": (day + timedelta(minutes=minute)).isoformat(sep=" "),
+            "event_type": "memory.set",
+            "org": "acme",
+            "namespace": "team",
+            "actor": "sa:writer",
+            "subject": json.dumps(subject, sort_keys=True),
+            "request_id": f"r{minute}",
+        }
+
+    await ch.insert("loom.audit_log", [row(m, {"memory_key": f"k{m}"}) for m in (1, 5, 9)])
+    plain = await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch)
+    assert plain == 3 * (235 + len(json.dumps({"memory_key": "k1"}, sort_keys=True)))
+    label = {"namespace": "team~derived", "input_namespaces": ["r1#0"], "label_set_id": 7}
+    labelled = {"memory_key": "hidden", "pad": "x" * 900, "row_labels": [label]}
+    await ch.insert("loom.audit_log", [row(m, labelled) for m in (2, 3, 7)])
+    assert await audit_estimate("acme", "", {}, window, row_bytes=235, ch=ch) == plain
 
 
 class _Reader:
@@ -123,27 +154,25 @@ def _input(**fields) -> ComplianceExportInput:
     return ComplianceExportInput(org="acme", since=SINCE, until=NOW + timedelta(days=1), **fields)
 
 
-async def test_a_plan_estimates_each_file_and_states_the_role(ready) -> None:
-    plan = await pack.prepare(_auth(Role.ORG_ADMIN), _input(read_rows=True), now=NOW)
+async def test_a_plan_estimates_each_file(ready) -> None:
+    plan = await pack.prepare(_input(read_rows=True), now=NOW)
     assert plan.sections == SECTIONS and plan.estimates == dict.fromkeys(SECTIONS, 1024)
-    assert plan.window.until == NOW and plan.role == "org_admin"
+    assert plan.window.until == NOW
     assert plan.key_id == "ak-test0"
-    platform = await pack.prepare(_auth(Role.PLATFORM_ADMIN), _input(), now=NOW)
-    assert platform.role == "platform_admin"
+
+
+async def _no_holder(name: str) -> bool:
+    assert name == "compliance.export:acme"
+    return False
 
 
 async def test_the_plan_names_the_stream_route_and_its_body(ready, monkeypatch) -> None:
-    async def no_holder(name: str) -> bool:
-        assert name == "compliance.export:acme"
-        return False
-
-    monkeypatch.setattr(pack.leases, "has_live_holder", no_holder)
+    monkeypatch.setattr(pack.leases, "has_live_holder", _no_holder)
     monkeypatch.setattr(pack, "utc_now", lambda: NOW)
-    monkeypatch.setattr(pack, "current_auth", lambda: _auth(Role.ORG_ADMIN))
     out = await pack.handle_compliance_export(_input(sections=["erasures", "audit"]))
     assert [s.section for s in out.sections] == ["audit", "erasures"]
     assert out.estimated_bytes == 2048 and out.scope == "caller_reach"
-    assert out.scope_statement == MANIFEST_SENTENCES["org_admin"]
+    assert (out.role, out.scope_statement) == ("org_admin", SCOPE_STATEMENT)
     assert out.stream.path == PACK_PATH
     assert out.stream.body["until"] == "2026-06-01T12:00:00.000Z"
     assert out.stream.body["sections"] == ["erasures", "audit"]
@@ -160,12 +189,26 @@ async def test_the_plan_names_the_stream_route_and_its_body(ready, monkeypatch) 
     CompliancePackBody.model_validate(stamped.stream.body)
 
 
+async def test_an_org_admin_who_is_a_platform_admin_plans_an_org_admins_pack(
+    ready, monkeypatch
+) -> None:
+    """A token holding org_admin and platform_admin plans the org admin's pack: its role and
+    sentence, and no section of the deployment's own."""
+    monkeypatch.setattr(pack.leases, "has_live_holder", _no_holder)
+    both = principal(
+        "org_admin", "platform_admin", org="acme", namespaces=("*",), service_account=False
+    )
+    with acting_as(both):
+        out = await pack.handle_compliance_export(_input())
+    assert (out.role, out.scope_statement) == ("org_admin", SCOPE_STATEMENT)
+    assert [s.section for s in out.sections] == [s for s in SECTIONS if s != "reads"]
+
+
 async def test_an_export_running_refuses_the_plan(ready, monkeypatch) -> None:
     async def holder(name: str) -> bool:
         return True
 
     monkeypatch.setattr(pack.leases, "has_live_holder", holder)
-    monkeypatch.setattr(pack, "current_auth", lambda: _auth(Role.ORG_ADMIN))
     with pytest.raises(PreconditionFailedError) as running:
         await pack.handle_compliance_export(_input())
     assert running.value.to_detail()["reason"] == "export_running"
@@ -201,7 +244,7 @@ async def test_a_pack_over_max_bytes_is_refused_with_each_files_estimate(ready, 
     monkeypatch.setattr(pack.settings, "compliance_export_max_bytes", 67_108_864)
     ready["audit"].size = 80 * 1024 * 1024
     with pytest.raises(ValidationError) as large:
-        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+        await pack.prepare(_input(), now=NOW)
     detail = large.value.to_detail()
     assert detail["reason"] == "pack_too_large" and detail["max_bytes"] == 67_108_864
     assert detail["sections"]["audit"] == 80 * 1024 * 1024
@@ -213,7 +256,7 @@ async def test_a_pack_over_max_bytes_is_refused_with_each_files_estimate(ready, 
 async def test_a_section_that_cannot_be_estimated_refuses_naming_it(ready) -> None:
     ready["erasures"].fails = True
     with pytest.raises(BackendUnavailableError) as down:
-        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+        await pack.prepare(_input(), now=NOW)
     assert down.value.to_detail()["reason"] == "evidence_unavailable"
     assert down.value.to_detail()["section"] == "erasures"
     assert isinstance(down.value.__cause__, RuntimeError)
@@ -236,7 +279,7 @@ async def test_a_section_that_fails_refuses_without_waiting_for_the_others(ready
     ready["erasures"].fails = True
     with pytest.raises(BackendUnavailableError) as down:
         async with asyncio.timeout(5):
-            await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+            await pack.prepare(_input(), now=NOW)
     assert down.value.to_detail()["section"] == "erasures"
     assert cancelled.is_set()
 
@@ -247,7 +290,7 @@ async def test_no_audit_key_refuses_the_plan(ready, monkeypatch) -> None:
 
     monkeypatch.setattr(audit_keys, "active", unavailable)
     with pytest.raises(BackendUnavailableError) as down:
-        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+        await pack.prepare(_input(), now=NOW)
     assert down.value.to_detail()["reason"] == "evidence_unavailable"
     assert down.value.message == pack.KEY_TEXT
 
@@ -263,7 +306,7 @@ async def test_a_key_the_journal_history_does_not_list_refuses_the_plan_naming_i
 
     monkeypatch.setattr(audit_signing, "current_kid", unlisted)
     with pytest.raises(BackendUnavailableError) as down:
-        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+        await pack.prepare(_input(), now=NOW)
     assert down.value.to_detail()["reason"] == "evidence_unavailable"
     assert down.value.message == pack.HISTORY_TEXT
 
@@ -274,5 +317,5 @@ async def test_a_fleet_short_of_the_table_refuses_with_a_wait(ready, monkeypatch
 
     monkeypatch.setattr(pack.machines, "fleet_at", behind)
     with pytest.raises(OverloadedError) as rollout:
-        await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+        await pack.prepare(_input(), now=NOW)
     assert rollout.value.to_detail()["reason"] == "rollout_incomplete"

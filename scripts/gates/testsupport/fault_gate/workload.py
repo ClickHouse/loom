@@ -1,8 +1,7 @@
 """The fault gate's workload: four orgs that share namespace names, user ids, session ids
-and memory keys, writers and readers at about 20 requests a second each (a hosted rung's
-orgs and rates instead, rungs.py), the preload, the erasures and the reads after a
-quiesce. Every request lands in the ledger with its send
-and answer times, which the oracle judges.
+and memory keys, writers and readers at WRITES_PER_S and READS_PER_S (a hosted rung's orgs
+and rates instead, rungs.py), the preload, the erasures and the reads after a quiesce.
+Every request lands in the ledger with its send and answer times, which the oracle judges.
 
 Every written text carries its own sentinel `fg:<org>:<write id>`. The ledger's times are
 the gate's wall clock (time.time()), as the store scan's row times are.
@@ -11,30 +10,67 @@ the gate's wall clock (time.time()), as the store scan's row times are.
 from __future__ import annotations
 
 import asyncio
+import functools
+import itertools
 import json
+import math
 import random
 import time
-from collections import Counter, defaultdict
+from array import array
+from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
+from loom.erasure import speaker_request_from_preview
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Hit, Ident, Read, ReadBack, Write
+from tests.integration._session_protection import DECLARED
 
 AGENT = "fg"
 # The person whose turns the speaker erasure removes, and the one who stays.
 PERSON = ("Ana Ruiz", "ana.ruiz@example.com")
 OTHER = ("Ben Ortiz", "ben.ortiz@example.com")
 REQUESTER = "fault-gate"
-WRITES_PER_S = 20.0
-READS_PER_S = 20.0
+# Over every org: what a runner's four CPUs answer with room for a fault's catch-up and the
+# searches `Workload._probe` adds once erasures complete. Past it the servers refuse writes.
+WRITES_PER_S = 1.0
+READS_PER_S = 1.0
 # Requests one org may have in flight, so a stalled store does not pile up thousands.
 IN_FLIGHT = 24
 TIMEOUT_S = 60.0
+# How long a call the servers refuse for now is sent again: a preload call, a person's
+# preview, a read or a search after a quiesce. And the least time the list is asked for the
+# row of an erasure's last request.
+RESEND_S = 120.0
+# How long an erasure request is sent again: under the Postgres authority a web process runs
+# one saga at a time and refuses the others, and F4, which waits longer, sends one server six.
+TAKEN_S = 1800.0
+# How long after its answer was lost an erasure request may still get its row: a live server
+# waits 5 s for a saga's session (LOOM_PG_ACQUIRE_WAIT_MS), then writes it.
+LOST_S = 10.0
+# The client's errors for a request that never left it.
+_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+# Documents in one of the preload's knowledge.bulk_add calls.
+DOCS_PER_CALL = 25
+# The chunks the server cuts one of those documents into.
+CHUNKS_PER_DOC = 4
+# What the preload writes in each scope a fault erases: the kinds of write it erases.
+_SEEDS = {
+    "user_id": ("memory.set", "memory.update_by_id", "memory.bulk_set", "conversation.append"),
+    "namespace": (
+        "memory.set",
+        "memory.update_by_id",
+        "memory.bulk_set",
+        "conversation.append",
+        "knowledge.upsert",
+    ),
+    "session": ("conversation.append",),
+}
 _WORDS = (
     "ledger harbour copper violet signal meadow lantern quartz orbit canyon ember falcon "
     "glacier hollow island jasmine kettle lagoon marble nectar oyster pepper quiver raven "
@@ -53,12 +89,43 @@ class Answer:
     code: str = ""
     committed: bool | None = None
     unknown: bool = False
-    # The client's exception when no answer came (status 0).
+    # The client's exception when no answer came (status 0), else what a refusal said.
     error: str = ""
+    # The request never left the client, so no server has it.
+    unsent: bool = False
+    # The client stopped waiting for an answer to a request it had sent.
+    timed_out: bool = False
+    # The server says the same request can succeed later, whatever the status.
+    retryable: bool = False
+
+    @property
+    def send_again(self) -> bool:
+        """Whether the same call can succeed later: no answer came, the server refused it for
+        now, or it failed."""
+        return self.status in (0, 429) or self.status >= 500 or self.retryable
+
+    @property
+    def given_up(self) -> bool:
+        """Whether the client or a proxy stopped waiting, so a server may still run the call. A
+        504 of Loom's own has a code: its handler has ended. So has the process behind a cut
+        connection, which the gate's kills are."""
+        return self.timed_out or (self.status == 504 and not self.code)
+
+    @property
+    def lost(self) -> bool:
+        """Whether a server may have done the call though its answer does not say so."""
+        refused = not self.unknown and (400 <= self.status < 500 or self.status == 503)
+        return not (self.unsent or refused or 200 <= self.status < 300)
 
     def __str__(self) -> str:
         said = f"{self.status} {self.code}"
         return f"{said} ({self.error})" if self.error else said
+
+
+def refused_for_good(a: Answer | Write) -> bool:
+    """Whether the server refused the call for what it says: sent again, it would be refused
+    again."""
+    return 400 <= a.status < 500 and a.status != 429 and not a.retryable
 
 
 def sign_as_the_servers(root: str = schedule.JWT_SECRET) -> None:
@@ -74,15 +141,18 @@ def sign_as_the_servers(root: str = schedule.JWT_SECRET) -> None:
 
 class Tokens:
     """A JWT per org, signed under the servers' root (`sign_as_the_servers`), renewed well
-    before it ends."""
+    before it ends. The writers have a token per namespace, since the server refuses a write
+    that declares `labels: []` (content from outside Loom) with a token that read another
+    namespace, and a write's own answer can count as a read of its namespace
+    (server/memory/domain/labels.py)."""
 
     def __init__(self) -> None:
         self._cache: dict[tuple[str, str], tuple[float, str]] = {}
 
-    def get(self, org: str, admin: bool = False) -> str:
+    def get(self, org: str, admin: bool = False, writes_in: str = "") -> str:
         from server.auth.jwt import mint_token
 
-        key = (org, "admin" if admin else "org")
+        key = (org, "admin" if admin else f"writer:{writes_in}" if writes_in else "org")
         cached = self._cache.get(key)
         if cached and time.monotonic() - cached[0] < 1200:
             return cached[1]
@@ -107,16 +177,35 @@ class Client:
         # Every connection kept open between requests, so a rung's rate is not spent on
         # handshakes.
         limits = httpx.Limits(max_connections=connections, max_keepalive_connections=connections)
-        self.http = httpx.AsyncClient(timeout=TIMEOUT_S, limits=limits, trust_env=False)
+        # The leakage phase turns mirrored sources on, and the deployment then refuses session
+        # content from a client that does not declare this, also once they are off again.
+        self.http = httpx.AsyncClient(
+            timeout=TIMEOUT_S, limits=limits, trust_env=False, headers=DECLARED
+        )
 
     async def call(
-        self, url: str, op: str, body: Mapping[str, Any], *, org: str, admin: bool = False
+        self,
+        url: str,
+        op: str,
+        body: Mapping[str, Any],
+        *,
+        org: str,
+        admin: bool = False,
+        writes_in: str = "",
     ) -> Answer:
-        headers = {"Authorization": f"Bearer {self.tokens.get(org, admin)}"}
+        headers = {"Authorization": f"Bearer {self.tokens.get(org, admin, writes_in)}"}
         try:
             r = await self.http.post(f"{url}/v1/{op}", json=body, headers=headers)
         except httpx.HTTPError as e:
-            return Answer(0, None, "CONNECTION", unknown=True, error=f"{type(e).__name__}: {e}")
+            return Answer(
+                0,
+                None,
+                "CONNECTION",
+                unknown=True,
+                error=f"{type(e).__name__}: {e}",
+                unsent=isinstance(e, _NEVER_SENT),
+                timed_out=isinstance(e, httpx.TimeoutException) and not isinstance(e, _NEVER_SENT),
+            )
         try:
             data = r.json()
         except ValueError:
@@ -131,6 +220,8 @@ class Client:
             str(detail.get("code", "")),
             detail.get("committed"),
             bool(detail.get("outcome_unknown")),
+            str(detail.get("message") or ""),
+            retryable=detail.get("retryable") is True,
         )
 
     async def close(self) -> None:
@@ -221,6 +312,7 @@ class Workload:
         orgs: tuple[str, ...] = schedule.ORGS,
         rates: Mapping[str, Mapping[str, float]] | None = None,
         connections: int = 200,
+        preload: schedule.Preload = schedule.PRELOAD,
         bounded: bool = False,
     ) -> None:
         self.seed = seed
@@ -235,6 +327,7 @@ class Workload:
         # "write" and "read" -> op -> requests a second over every org; None for the local
         # rung's shares at WRITES_PER_S and READS_PER_S.
         self.rates = rates
+        self.preload_shape = preload
         self.bounded = bounded
         self.ledger = Ledger()
         self.client = Client(Tokens(), connections)
@@ -256,6 +349,15 @@ class Workload:
         self._covered: dict[int, list[Write]] = {}
         # With `bounded`: each memory key's highest version an acknowledged write stored.
         self._newest: dict[Ident, int] = {}
+        # Each memory key's writes.
+        self._of_key: dict[Ident, list[Write]] = defaultdict(list)
+        # Each org's latest writes that stored a version, whose keys the readers read back.
+        self._latest: dict[str, deque[Write]] = defaultdict(lambda: deque(maxlen=20))
+        # A write's id -> it, and when each read that found its key and owed its version
+        # (oracle.owed_version) was sent.
+        self._owed: dict[int, tuple[Write, array[float]]] = {}
+        # The ledger's writes `_check_preload` has passed.
+        self._checked = 0
 
     # -- requests ---------------------------------------------------------------------------
 
@@ -290,18 +392,25 @@ class Workload:
     def _record(self, w: Write, a: Answer) -> None:
         w.answered = time.time()
         w.status, w.code, w.committed, w.unknown_outcome = a.status, a.code, a.committed, a.unknown
+        w.retryable, w.given_up, w.lost = a.retryable, a.given_up, a.lost
         self.ledger.writes.append(w)
+        if w.op in oracle.MEMORY_WRITES:
+            self._of_key[w.ident()].append(w)
         if w.acknowledged():
             self._acked[w.org].append(w)
-            if self.bounded and w.op in oracle.MEMORY_WRITES and w.stored_at_key():
-                self._newest[w.ident()] = max(w.version, self._newest.get(w.ident(), 0))
+            if w.op in oracle.MEMORY_WRITES and w.stored_at_key():
+                if self.bounded:
+                    self._newest[w.ident()] = max(w.version, self._newest.get(w.ident(), 0))
+                if w.version and w.op != "memory.delete":
+                    self._latest[w.org].append(w)
 
-    async def write(self, op: schedule.Op, server: str | None = None) -> None:
+    async def write(self, op: schedule.Op, server: str | None = None) -> Answer | None:
+        """The answer to `op`; None when an erasure's scope holds it (`blocked`)."""
         if self.blocked(op):
-            return
+            return None
         user_id, session_id = _stored_scope(op)
         if op.op == "memory.bulk_set":
-            await self.bulk_set(
+            return await self.bulk_set(
                 op.org,
                 op.namespace,
                 [op.key, f"{op.key}-b", f"{op.key}-c"],
@@ -309,7 +418,6 @@ class Workload:
                 session_id,
                 server,
             )
-            return
         w = self._write(op.op, op.org, op.namespace, op.key, user_id=user_id, session_id=session_id)
         ident = w.ident()
         body: dict[str, Any] = {"org": op.org}
@@ -319,7 +427,7 @@ class Workload:
             body |= {"memory_id": self._memory_ids[ident], "value": value}
         elif op.op in ("memory.set", "memory.update_by_id"):
             name = w.op = "memory.set"
-            body |= self._ident(op) | {"memory_key": op.key, "value": value}
+            body |= self._ident(op) | {"memory_key": op.key, "value": value, "labels": []}
         elif op.op == "memory.delete":
             body |= self._ident(op) | {"memory_key": op.key}
             w.sentinel = ""
@@ -330,6 +438,7 @@ class Workload:
                 "source_uri": w.key,
                 "content": value,
                 "title": op.key,
+                "labels": [],
             }
         elif op.op == "conversation.append":
             w.key = f"turn-{w.id}"
@@ -344,7 +453,9 @@ class Workload:
         self._in_flight[w.id] = w
         w.sent = time.time()
         try:
-            a = await self.client.call(self.url(server), name, body, org=op.org)
+            a = await self.client.call(
+                self.url(server), name, body, org=op.org, writes_in=op.namespace
+            )
         finally:
             self._in_flight.pop(w.id, None)
         self._count_unanswered(op.op, a)
@@ -360,6 +471,7 @@ class Workload:
             if w.memory_id and w.version:
                 self._memory_ids[ident] = w.memory_id
         self._record(w, a)
+        return a
 
     def _ident(self, op: schedule.Op) -> dict[str, str]:
         return {
@@ -377,7 +489,7 @@ class Workload:
         user_id: str = "-",
         session_id: str = "-",
         server: str | None = None,
-    ) -> None:
+    ) -> Answer:
         """One memory.bulk_set: a ledger row per entry, judged as a write of its key."""
         rid = self.ledger.next_id()
         entries = [
@@ -399,7 +511,8 @@ class Workload:
             "user_id": user_id,
             "session_id": session_id,
             "entries": [
-                {"memory_key": w.key, "value": text(self.rng, w.sentinel)} for w in entries
+                {"memory_key": w.key, "value": text(self.rng, w.sentinel), "labels": []}
+                for w in entries
             ],
         }
         sent = time.time()
@@ -407,7 +520,9 @@ class Workload:
             w.sent = sent
             self._in_flight[w.id] = w
         try:
-            a = await self.client.call(self.url(server), "memory.bulk_set", body, org=org)
+            a = await self.client.call(
+                self.url(server), "memory.bulk_set", body, org=org, writes_in=namespace
+            )
         finally:
             for w in entries:
                 self._in_flight.pop(w.id, None)
@@ -445,6 +560,7 @@ class Workload:
             if w.memory_id and w.version:
                 self._memory_ids[w.ident()] = w.memory_id
             self._record(w, a)
+        return a
 
     async def read(self, op: schedule.Op, server: str | None = None, query: str = "") -> None:
         if not query:
@@ -455,7 +571,7 @@ class Workload:
         ident: Ident = (op.org, op.namespace, AGENT, op.user_id, op.session_id, op.key)
         body: dict[str, Any] = {"org": op.org, "namespace": op.namespace}
         asked = None
-        if op.op in ("memory.get", "memory.history"):
+        if op.op in oracle.KEY_READS:
             body |= self._ident(op) | {"memory_key": op.key}
             if op.op == "memory.history":
                 body["limit"] = 5
@@ -468,10 +584,53 @@ class Workload:
         self._count_unanswered(op.op, a)
         if 200 <= a.status < 300:
             r.hits, r.found, r.short = self._hits(op, a.body)
+            # One that found no key fails the run or is excused, so it proves nothing here.
+            if r.found and (w := self._owes(r)) is not None:
+                self._owed.setdefault(w.id, (w, array("d")))[1].append(r.sent)
         if not self.bounded or self._judgeable(r):
             self.ledger.reads.append(r)
         else:
             self.ledger.reads_not_kept += 1
+
+    async def _read_drawn(self, op: schedule.Op) -> None:
+        await self.read(self._aimed(op))
+
+    def _owes(self, r: Read) -> Write | None:
+        ws = self._of_key.get(r.asked, []) if r.asked is not None else []
+        return oracle.owed_version(ws, r, self.ledger.erasures)
+
+    @property
+    def judged(self) -> list[float]:
+        """When each read of a key that the oracle judges for its version was sent. One of a
+        write that an erasure asked for since may have removed is not judged."""
+        erasures = self.ledger.erasures
+        return [
+            at for w, sent in self._owed.values() if not oracle.gone(w, erasures) for at in sent
+        ]
+
+    def judged_beside(self, fault: str) -> bool:
+        """Whether a read is judged whose write lies in no scope that `fault` erases."""
+        scopes = schedule.during_scopes(fault)
+        soon = [
+            Erasure(0, kind, self.org(org), value, math.inf)
+            for kind, (org, value) in scopes.items()
+        ]
+        erasures = [*self.ledger.erasures, *soon]
+        return any(not oracle.gone(w, erasures) for w, _ in self._owed.values())
+
+    def _aimed(self, op: schedule.Op) -> schedule.Op:
+        """Half of the reads of a key ask for one of its org's latest acknowledged writes, so a
+        lost or a stale version shows: a key drawn apart from the writers' has seldom been
+        written. The other half may find another org's row under a name the orgs share."""
+        if op.op not in oracle.KEY_READS or self.rng.random() < 0.5:
+            return op
+        now = time.time()
+        # Not one deleted or erased since: a read of its key owes no version.
+        latest = self._latest[op.org]
+        for w in self.rng.sample(latest, len(latest)):
+            if self._owes(Read(0, op.op, op.org, now, now, asked=w.ident())) is not None:
+                return schedule.Op(op.op, op.org, w.namespace, w.user_id, w.session_id, w.key)
+        return op
 
     def _count_unanswered(self, op: str, a: Answer) -> None:
         if a.status == 0:
@@ -490,7 +649,7 @@ class Workload:
             return True
         if any(oracle.sentinel_org(s) != r.org for h in r.hits for s in h.sentinels):
             return True
-        if r.op in ("memory.get", "memory.history") and r.asked is not None:
+        if r.op in oracle.KEY_READS and r.asked is not None:
             newest = self._newest.get(r.asked)
             answered = max((h.version for h in r.hits), default=0)
             return newest is not None and (not r.found or answered < newest)
@@ -575,6 +734,23 @@ class Workload:
                 return True
         return False
 
+    def met(self, e: Erasure) -> dict[str, int]:
+        """The writes in `e`'s scope that were open while its saga was, by outcome, and those
+        still open, but those sent once its writers had stopped. A saga no server is known to
+        have registered met none."""
+        if e.accepted is None:
+            return {"acknowledged": 0, "not_acknowledged": 0, "open": 0}
+        stop = e.t_stop if e.t_stop is not None else float("inf")
+        since = e.accepted_by()
+        met = [w for w in self.ledger.writes if w.answered >= since and w.sent < stop]
+        held = [w for w in met if e.holds(w)]
+        acknowledged = sum(w.acknowledged() for w in held)
+        return {
+            "acknowledged": acknowledged,
+            "not_acknowledged": len(held) - acknowledged,
+            "open": sum(e.holds(w) and w.sent < stop for w in self._in_flight.values()),
+        }
+
     async def erase(
         self,
         scope_type: str,
@@ -612,31 +788,110 @@ class Workload:
             "requester": REQUESTER,
             "reference": f"fg-{e.id}",
         }
-        if scope_type == "speaker":
-            body = await self._speaker_body(org, e)
-        e.t_send = time.time()
-        a = await self.client.call(self.url(server), "erasure.request", body, org=org)
-        self._seen(e, a.body if 200 <= a.status < 300 else None)
+        e.asked = time.time()
+        try:
+            if scope_type == "speaker":
+                body = await self._speaker_body(org, e)
+            await self._request(e, body, server)
+        except Exception as exc:
+            # No saga will end, so no wait is for it.
+            e.state, e.failure_reason = "refused", repr(exc)
+            raise
         await self.follow(e, server)
         return e
 
-    async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
-        from loom.erasure import speaker_request_from_preview
+    async def _request(self, e: Erasure, body: Mapping[str, Any], server: str | None) -> None:
+        """Send the request until erasure.list names its saga; the cut is the send that saga
+        answers. One no server took (a busy server answers 503 before the saga's row exists,
+        one that could not read the caller's reach a retryable 403, a dead one makes no
+        connection) is sent again once the list answers without the row, and one whose answer
+        was lost, or is a 500, which the report names, once the list has gone on without it
+        for LOST_S. A request refused for good, or that no server took within TAKEN_S, leaves
+        `e` refused."""
+        end = time.monotonic() + TAKEN_S
+        lost = False
+        sent: list[float] = []
+        while True:
+            e.t_send = time.time()
+            sent.append(e.t_send)
+            a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
+            if 200 <= a.status < 300:
+                self._seen(e, a.body)
+                self._cut(e, sent)
+                return
+            self.ledger.other.append(
+                {
+                    "op": "erasure.request",
+                    "org": e.org,
+                    "id": e.id,
+                    "answer": str(a),
+                    "failed": a.status == 500,
+                }
+            )
+            lost = lost or a.lost
+            final = refused_for_good(a)
+            if final and not lost:
+                break
+            if row := await self._listed_after(e, server, LOST_S if a.lost else 0.0, end):
+                self._note_saga(e, row)
+                self._cut(e, sent)
+                return
+            if final or time.monotonic() > end:
+                break
+        e.state, e.failure_reason = "refused", str(a)
 
+    async def _listed_after(
+        self, e: Erasure, server: str | None, watch_s: float, end: float
+    ) -> dict[str, Any] | None:
+        """The row of `e`'s saga once the list names it. Nothing once the list has answered
+        without it, for `watch_s` at least, or did not answer by `end` or for RESEND_S,
+        whichever is later. The list answers for every request of `e` sent so far."""
+        again = time.monotonic() + watch_s
+        until = max(end, time.monotonic() + RESEND_S)
+        row: dict[str, Any] | None = None
+        # None is a list that did not answer, which says nothing of the row.
+        while (row is None or time.monotonic() < again) and time.monotonic() <= until:
+            # A row the refused request still wrote is there by the time it is sent again.
+            await asyncio.sleep(2.0)
+            row = await self.listed(e, server)
+            if row:
+                break
+        return row
+
+    @staticmethod
+    def _cut(e: Erasure, sent: list[float]) -> None:
+        """The saga can be an earlier send's, whose answer was lost: a write answered after its
+        delete and before the last send is not the saga's to remove."""
+        if e.accepted is not None:
+            e.t_send = max((t for t in sent if t < e.accepted_by()), default=sent[0])
+
+    async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
         namespace = schedule.NAMESPACES[0]
         request = {"org": org, "namespaces": [namespace], "identifiers": {"emails": [PERSON[1]]}}
-        a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
-        if not 200 <= a.status < 300:
+        a = await self._retry(
+            lambda: self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
+        )
+        if a.status >= 400:
             raise RuntimeError(f"erasure.speaker_preview answered {a}")
         body = speaker_request_from_preview(
             {"request": request, "answer": a.body}, requester=REQUESTER, reference=f"fg-{e.id}"
         )
         return {"org": org, **body}
 
+    def _note_saga(self, e: Erasure, row: Mapping[str, Any]) -> None:
+        """What names `e`'s saga and says when a server registered it: most scopes' requests
+        answer once the saga ended, and a kill cuts that answer."""
+        e.ref = str(row.get("erasure_id") or e.ref)
+        if e.accepted is None and row.get("requested_at"):
+            at = datetime.fromisoformat(str(row["requested_at"]))
+            # erasure.list gives the second alone, the answer of the request more.
+            at = at.replace(microsecond=0)
+            e.accepted = (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
+
     def _seen(self, e: Erasure, body: Any) -> None:
         if not isinstance(body, dict):
             return
-        e.ref = str(body.get("erasure_id") or e.ref)
+        self._note_saga(e, body)
         state = str(body.get("status") or e.state)
         if state != "in_progress" and e.t_stop is None:
             e.t_stop = time.time()
@@ -646,23 +901,32 @@ class Workload:
         e.state = state
         e.failure_reason = str(body.get("failure_reason") or "")
 
-    async def listed(self, e: Erasure, server: str | None = None) -> dict[str, Any]:
+    async def listed(self, e: Erasure, server: str | None = None) -> dict[str, Any] | None:
         """`e`'s saga row in erasure.list, found by its reference; empty until the request
-        wrote it."""
+        wrote it, None when the list was refused."""
         a = await self.client.call(
             self.url(server), "erasure.list", {"org": e.org, "limit": 500}, org=e.org
         )
+        if not 200 <= a.status < 300:
+            return None
         return next((r for r in _results(a.body) if r.get("reference") == f"fg-{e.id}"), {})
 
+    async def saga_status(self, e: Erasure) -> str | None:
+        """The status of `e`'s saga in erasure.list, noting when a server registered it, which
+        the request's own answer says only once the saga ended; empty when the list does not
+        name it, None when it was refused."""
+        row = await self.listed(e)
+        if not row:
+            return None if row is None else ""
+        self._note_saga(e, row)
+        return str(row.get("status") or "")
+
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:
-        """Poll erasure.status (finding the saga in erasure.list by its reference when the
-        request's answer was lost) until it completes, fails for good, or `until` passes."""
+        """Poll erasure.status until the saga completes, is abandoned or left to the replay of
+        `loom reconcile` (`Erasure.open`), or `until` passes."""
         end = time.monotonic() + until
-        while e.state == "in_progress" and time.monotonic() < end:
+        while e.open() and time.monotonic() < end:
             await asyncio.sleep(2.0)
-            if not e.ref:
-                e.ref = str((await self.listed(e, server)).get("erasure_id") or "")
-                continue
             a = await self.client.call(
                 self.url(server), "erasure.status", {"erasure_id": e.ref}, org=e.org
             )
@@ -673,9 +937,11 @@ class Workload:
 
     def start(self) -> None:
         self.running = True
-        for org in self.orgs:
-            self._tasks.append(asyncio.create_task(self._loop(org, "write", self.write)))
-            self._tasks.append(asyncio.create_task(self._loop(org, "read", self.read)))
+        # Each org's requests fall between the other orgs', and its reads between its writes.
+        for n, org in enumerate(self.orgs):
+            for kind, send, at in (("write", self.write, n), ("read", self._read_drawn, n + 0.5)):
+                first = at / self.rate(kind)
+                self._tasks.append(asyncio.create_task(self._loop(org, kind, send, first)))
         self._tasks.append(asyncio.create_task(self._probe()))
         self._tasks.append(asyncio.create_task(self._churn()))
 
@@ -697,14 +963,20 @@ class Workload:
         return sum(self.rates[kind].values())
 
     async def _loop(
-        self, org: str, kind: str, send: Callable[[schedule.Op], Awaitable[None]]
+        self,
+        org: str,
+        kind: str,
+        send: Callable[[schedule.Op], Awaitable[object]],
+        first: float,
     ) -> None:
+        """`org`'s requests of `kind`, the first after `first` seconds."""
         period = len(self.orgs) / self.rate(kind)
         rates = self.rates[kind] if self.rates is not None else None
         gate = asyncio.Semaphore(IN_FLIGHT)
         pending: set[asyncio.Task[None]] = set()
         # Each op is due a period after the last was due, so time spent sending does not
         # lower the rate; a loop more than a period late starts again from now.
+        await asyncio.sleep(first)
         due = time.monotonic()
 
         async def one(op: schedule.Op) -> None:
@@ -800,50 +1072,59 @@ class Workload:
         meet: Callable[[list[dict[str, Any]]], list[str]],
     ) -> dict[str, Any]:
         """`memories` through memory.bulk_set, documents until `chunks` chunks, `turns` raw
-        turns over the sessions, and two meetings an org."""
-        gate = asyncio.Semaphore(8)
+        turns over the sessions, one write of each kind in every scope erased while a fault
+        holds, and two meetings an org. A call the servers do not take within RESEND_S ends
+        the run."""
+        gate, entries = asyncio.Semaphore(self.preload_shape.calls), self.preload_shape.entries
         per_ns = max(1, memories // (len(self.orgs) * len(schedule.NAMESPACES)))
 
         async def bulk(org: str, ns: str, start: int) -> None:
             async with gate:
-                await self.bulk_set(
-                    org, ns, [f"p-{i}" for i in range(start, min(start + 500, per_ns))]
-                )
+                keys = [f"p-{i}" for i in range(start, min(start + entries, per_ns))]
+                await self._taken(lambda: self.bulk_set(org, ns, keys))
 
+        # Calls in flight together go to different namespaces: under the Postgres authority a
+        # call waits for the namespace's earlier writes to be published, so calls to one would
+        # be refused in turn.
         await asyncio.gather(
             *(
                 bulk(o, ns, s)
-                for o in self.orgs
+                for s in range(0, per_ns, entries)
                 for ns in schedule.NAMESPACES
-                for s in range(0, per_ns, 500)
+                for o in self.orgs
             )
         )
-        made = 0
-        n = 0
+        self._check_preload()
+        made = documents = rounds = 0
         while made < chunks:
             batch = []
-            for org in self.orgs:
-                n += 1
-                batch.append(self._doc(org, schedule.NAMESPACES[n % 4], f"doc-{n}", gate))
+            # A round is a call an org, and at a hosted rung the orgs are many.
+            left = math.ceil((chunks - made) / (CHUNKS_PER_DOC * len(self.orgs)))
+            size = min(DOCS_PER_CALL, left)
+            rounds += 1
+            for n, org in enumerate(self.orgs, start=rounds):
+                keys = [f"doc-{i}" for i in range(documents, documents + size)]
+                documents += size
+                batch.append(self._docs(org, schedule.NAMESPACES[n % 4], keys, gate))
             made += sum(await asyncio.gather(*batch))
-            if n > chunks:  # a chunker that makes none would loop for ever
+            self._check_preload()
+            if documents > chunks:  # a chunker that makes none would loop for ever
                 break
+
+        async def turn(org: str, session: str) -> None:
+            op = schedule.Op("conversation.append", org, schedule.NAMESPACES[0], "-", session, "t")
+            async with gate:
+                await self._taken(lambda: self.write(op))
+
         await asyncio.gather(
             *(
-                self.write(
-                    schedule.Op(
-                        "conversation.append",
-                        org,
-                        schedule.NAMESPACES[0],
-                        "-",
-                        schedule.SESSIONS[i % 4],
-                        "t",
-                    )
-                )
+                turn(org, schedule.SESSIONS[i % 4])
                 for org in self.orgs
                 for i in range(max(1, turns // len(self.orgs)))
             )
         )
+        await self._seed_quiet(gate)
+        self._check_preload()
         plan = self._meetings()
         uris = await asyncio.to_thread(meet, plan)
         for m, uri in zip(plan, uris, strict=True):
@@ -862,26 +1143,108 @@ class Workload:
                         answered=time.time(),
                     )
                 )
-        memories = per_ns * len(self.orgs) * len(schedule.NAMESPACES)
-        return {"memories": memories, "chunks": made, "documents": n, "meetings": len(uris)}
+        writes = self.ledger.writes
+        return {
+            "memories": sum(1 for w in writes if w.op == "memory.bulk_set" and w.acknowledged()),
+            "chunks": made,
+            "documents": documents,
+            "meetings": len(uris),
+            "not_acknowledged": sum(1 for w in writes if not w.acknowledged()),
+        }
 
-    async def _doc(self, org: str, ns: str, key: str, gate: asyncio.Semaphore) -> int:
-        async with gate:
-            w = self._write(
-                "knowledge.upsert", org, ns, f"https://docs.example.com/{org}/{ns}/{key}"
+    async def _taken(self, send: Callable[[], Awaitable[Answer | None]]) -> Answer:
+        """A preload call's answer, the call sent again while the servers cannot take it; each
+        send has ledger rows of its own. `_check_preload` judges a refusal for what the
+        call says."""
+        end = time.monotonic() + RESEND_S
+        while True:
+            a = await send()
+            assert a is not None, "the preload runs before any erasure"
+            if a.committed or not a.send_again:
+                return a
+            if time.monotonic() > end:
+                raise RuntimeError(f"no server took a preload call for {RESEND_S:.0f} s: {a}")
+            await asyncio.sleep(2.0)
+
+    async def _seed_quiet(self, gate: asyncio.Semaphore) -> None:
+        """Each scope erased during a fault holds a write of every kind it erases, so its
+        erasure has rows to remove however few of the writers' ops fell in it."""
+
+        async def seed(scope_type: str, org: str, value: str) -> None:
+            scope = {"namespace": schedule.NAMESPACES[0], "user_id": "u-1", "session_id": "s-1"}
+            scope["session_id" if scope_type == "session" else scope_type] = value
+            for name in _SEEDS[scope_type]:
+                key = f"{scope['session_id']}:seed-{'b' if name == 'memory.bulk_set' else 'a'}"
+                op = schedule.Op(name, self.org(org), key=key, **scope)
+                async with gate:
+                    await self._taken(functools.partial(self.write, op))
+
+        await asyncio.gather(
+            *(
+                seed(scope_type, org, value)
+                for fault in schedule.DURING
+                for scope_type, (org, value) in schedule.during_scopes(fault).items()
             )
-            paragraphs = "\n\n".join(text(self.rng, w.sentinel, 120) for _ in range(5))
-            body = {
-                "org": org,
-                "namespace": ns,
-                "source_uri": w.key,
-                "content": paragraphs,
-                "title": key,
-            }
-            w.sent = time.time()
-            a = await self.client.call(self.url("A"), "knowledge.upsert", body, org=org)
-            self._record(w, a)
-            return int((a.body or {}).get("chunks_created") or 0) if isinstance(a.body, dict) else 0
+        )
+
+    def _check_preload(self) -> None:
+        """Fails when the server refused a preload write for what it says, not for load: the
+        run would go on to judge a store that holds next to nothing. memory.bulk_set answers
+        200 and names a refused entry's reason in its verdict."""
+        for w in self.ledger.writes[self._checked :]:
+            if w.op == "memory.bulk_set":
+                nowhere = w.entry_refused() or not (w.version or w.lists or w.keeper)
+            else:
+                nowhere = not w.stored
+            if refused_for_good(w) or (w.status == 200 and nowhere):
+                raise RuntimeError(
+                    f"the preload's {w.op} of {w.org}/{w.namespace}/{w.key} was refused:"
+                    f" {w.status} {w.code or w.verdict or ', '.join(w.lists)}"
+                )
+        self._checked = len(self.ledger.writes)
+
+    async def _docs(self, org: str, ns: str, keys: list[str], gate: asyncio.Semaphore) -> int:
+        """One knowledge.bulk_add, a ledger row per document: it replaces the document at
+        each address as knowledge.upsert does. The chunks it made."""
+        made = 0
+
+        async def send() -> Answer:
+            nonlocal made
+            writes = [
+                self._write("knowledge.upsert", org, ns, f"https://docs.example.com/{org}/{ns}/{k}")
+                for k in keys
+            ]
+            entries = [
+                {
+                    "source_uri": w.key,
+                    "content": "\n\n".join(text(self.rng, w.sentinel, 120) for _ in range(5)),
+                    "title": k,
+                    "labels": [],
+                }
+                for w, k in zip(writes, keys, strict=True)
+            ]
+            body = {"org": org, "namespace": ns, "entries": entries}
+            sent = time.time()
+            a = await self.client.call(
+                self.url("A"), "knowledge.bulk_add", body, org=org, writes_in=ns
+            )
+            out = a.body if isinstance(a.body, dict) else {}
+            chunks = {r["source_uri"]: r["chunks_created"] for r in out.get("written") or ()}
+            refused = {r["source_uri"]: r.get("refused") for r in out.get("outcomes") or ()}
+            for w in writes:
+                w.sent = sent
+                w.stored = w.key in chunks or not 200 <= a.status < 300
+                why = refused.get(w.key) or {}
+                w.verdict = f"{why.get('code') or ''} {why.get('reason') or ''}".strip()
+                self._record(w, a)
+            # Committed under an error, the documents are stored and the answer lists none.
+            stored_all = a.committed and not 200 <= a.status < 300
+            made = len(keys) * CHUNKS_PER_DOC if stored_all else sum(chunks.values())
+            return a
+
+        async with gate:
+            await self._taken(send)
+        return made
 
     def _meetings(self) -> list[dict[str, Any]]:
         plan = []
@@ -980,20 +1343,26 @@ class Workload:
             for s, keys in by_scope.items()
             for i in range(0, len(keys), 1000)
         ]
-        jobs += [doc(*d) for d in sorted(docs)]
+        # One document of each namespace in turn: each namespace's read rate has a limit.
+        by_namespace: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for org, ns, uri in sorted(docs):
+            by_namespace[(org, ns)].append(uri)
+        turns = itertools.zip_longest(*([(*n, u) for u in us] for n, us in by_namespace.items()))
+        jobs += [doc(*d) for turn in turns for d in turn if d is not None]
         await asyncio.gather(*jobs)
         return memory, documents
 
     async def _retry(self, call: Callable[[], Awaitable[Answer]]) -> Answer:
-        """A read after the quiesce, retried through a transient refusal; the last answer."""
+        """A read the run cannot go on without, sent again for RESEND_S while the servers refuse
+        it for now, such as for its rate, or fail; the last answer. One whose caller is refused,
+        or that no server answered by then, says nothing of what it asked for, so it raises."""
+        end = time.monotonic() + RESEND_S
         a = await call()
-        for _ in range(5):
-            if a.status not in (0, 429, 502, 503, 504):
-                break
+        while a.send_again and time.monotonic() <= end:
             await asyncio.sleep(2.0)
             a = await call()
-        if a.status == 0 or a.status >= 500 or a.status == 429:
-            raise RuntimeError(f"a read after the quiesce kept failing: {a}")
+        if a.send_again or a.status in (401, 403):
+            raise RuntimeError(f"a read was not answered: {a}")
         return a
 
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:
@@ -1037,16 +1406,27 @@ class Workload:
             bound = 60
             if w.verdict == "pending":
                 bound += schedule.ORPHAN_GRACE_S + schedule.ORPHAN_SCAN_S
-            end = time.monotonic() + bound
-            while time.monotonic() < end:
+            # A search refused, or waiting for its turn, says nothing of the row: the bound
+            # runs from the first answered search to one answered past it, and searches
+            # refused one after another have a bound of their own.
+            end = refused_until = math.inf
+            while True:
                 async with gate:  # for the call alone: a row not found yet holds no turn
+                    refused_until = min(refused_until, time.monotonic() + RESEND_S)
                     a = await self.client.call(self.url("A"), "memory.search", body, org=w.org)
                 if any(w.sentinel in _sentinels(r) for r in _results(a.body)):
                     return
+                now = time.monotonic()
+                if 200 <= a.status < 300:
+                    if now >= end:
+                        what = f"not found by search in {bound} s"
+                        break
+                    end, refused_until = min(end, now + bound), math.inf
+                elif now >= refused_until:
+                    what = f"searches refused for {RESEND_S:.0f} s: {a}"
+                    break
                 await asyncio.sleep(5.0)
-            missed.append(
-                f"request {w.id} ({w.org}/{w.namespace}/{w.key}) not found by search in {bound} s"
-            )
+            missed.append(f"request {w.id} ({w.org}/{w.namespace}/{w.key}) {what}")
 
         await asyncio.gather(*(find(w) for w in sample + near))
         return missed

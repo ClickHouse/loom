@@ -63,6 +63,7 @@ from server.auth import (
     scim,
     scim_people,
     self_signup,
+    subject_revocation,
 )
 from server.auth.alias_rows import AliasClaim
 
@@ -128,6 +129,7 @@ from server.erasure.store import (
     org_scope,
     outside_rows,
     removal_markers,
+    scope_reads,
     speaker_code_rows,
     speaker_items,
     speaker_suppressions,
@@ -163,7 +165,7 @@ from server.identity.app import (
     public_grant,
 )
 from server.identity.domain import relations
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers, namespace_census, public_previews
@@ -322,9 +324,11 @@ from server.memory.store import (
     entity_records,
     hidden_keys,
     history,
+    keys_held_in_scope,
     label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
+    label_rows_by_keys,
     label_sets,
     publication_requests,
     record_query,
@@ -450,6 +454,32 @@ async def _access_sets_count(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         await access_sets.refresh("acme", "acl-0123456789abcdef01234567", model="m1", ch=client)  # type: ignore[arg-type]
+
+
+async def _revocation_past_the_spellings_read(client: _SettingsRecorder) -> None:
+    """A subject revocation whose subject more pairs of handle and address name than the
+    spellings read takes: that read, the read of the verified pairs and the read of the
+    stored handles that are the subject in another case. What it records is stood in."""
+    pairs = [
+        {"owner_email": f"u-{i:04}", "contact_email": "ada@example.com"}
+        for i in range(aliases.WHOLE_TIE_ROWS + 1)
+    ]
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return pairs if "contact_email" in sql else [{"owner_email": "Ada@Example.com"}]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(subject_revocation, "record", AsyncMock(return_value=({}, False)))
+        patch.setattr(subject_revocation, "finish", AsyncMock())
+        with pytest.raises(aliases.TooManySpellings) as over:
+            await subject_revocation.revoke_in_org("acme", "Ada@example.com", by="admin:ops")
+    assert over.value.revoked == ("Ada@example.com", "ada@example.com", "Ada@Example.com")
+    handle_reads = [sql for sql, _ in client.sent if "contact_email" not in sql]
+    assert len(client.sent) == 3 and len(handle_reads) == 1, client.sent
 
 
 async def _label_sets_read() -> None:
@@ -3237,6 +3267,9 @@ async def _rolling_stamp(client: _SettingsRecorder) -> None:
         await real(*args, **kwargs)
         return [edge]
 
+    async def none_held(_uris: Sequence[str]) -> tuple[str, ...]:
+        return ()
+
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(decision_sources, "edges_of_source", page)
         for uris in (None, [edge.source_uri]):
@@ -3246,7 +3279,7 @@ async def _rolling_stamp(client: _SettingsRecorder) -> None:
                 "notes",
                 cause=rolling_sweep.CAUSE,
                 pass_id="p1",
-                held=lambda _uri: False,
+                held=none_held,
                 uris=uris,
             )
             assert marked.marked == 0
@@ -3305,6 +3338,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
+    "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),
     "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(
         c, {"acme": ["team"]}
     ),
@@ -3686,6 +3720,19 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # rows deleted.
     "erasure byte step": _byte_step,
     "erasure own uploaded originals under postgres": _own_uploaded_originals,
+    # The keys by which a row step of a user's erasure deletes the cached answers and
+    # precedents that list its rows, which no census counts again.
+    "erased user's row keys": lambda c: scope_reads.user_hit_keys(
+        "summaries.tombstone",
+        "acme",
+        "ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erased user's copy keys": lambda c: steps_memory.user_copy_keys(
+        "acme",
+        "ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
         "00000000-0000-0000-0000-000000000001",
@@ -3719,6 +3766,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # the rows carrying them read as written.
     "labels.carried_removals": lambda c: label_sets.carried_removals(),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
+    # The stored handles a subject revocation reaches beside its spellings.
+    "subject revocation past the spellings read": _revocation_past_the_spellings_read,
+    # The stored handle a person's label and a mail sender are written under.
+    "account handle": lambda c: aliases.account_handle("acme", "Ada"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
     # Whether a person or a group holds a grant on a trusted caller's ceiling (whoami).
@@ -4758,6 +4809,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The label sets the cited memories' heads carry pick the sets a write's label checks.
+    "label columns of cited memories": lambda c: label_rows_by_keys(
+        "acme",
+        "team~derived",
+        ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which active records a record read leaves out by their writer's memory row.
     "writers of the records a record read judges": _record_writers,
     # The heads a write revises pick the version it keeps the label of.
@@ -4780,9 +4839,34 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "session digests named by served links": lambda c: _through(
-        link_ends, link_ends.withheld_digests("acme", "team", ["summary:s1"]), c
+        link_ends,
+        link_ends.withheld_digests("acme", "team", ["summary:s1"], scope=WHOLE_NAMESPACE),
+        c,
+    ),
+    # The live rows in a narrowed read scope pick the links memory.provenance serves it.
+    "link ends in a narrowed read scope": lambda c: keys_held_in_scope(
+        "acme",
+        "team",
+        ["k1", "k2"],
+        scope=ReadFilters(scope="own_user", user_id="u1", session_id=None),
+        ch=c,  # type: ignore[arg-type]
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The heads `knowledge.get` serves decide a citation check's and a proposal source's
+    # answer, and each name's live head whether a row every reader reads may cite it.
+    "served heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        sized=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "share heads of cited documents": lambda c: documents.share_heads(
         "acme",
         "team",
         ["a.md", "b.md"],
@@ -4855,6 +4939,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The label sets of a key's heads a capped shadow's load did not reach: whether a head
     # is a person's kept version, which no write removes in passing.
     "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
+    "live label sets by id": lambda c: namespace_labels.live_sets_by_id("acme", "c~derived", [7]),
     "label sets holding own rows": _label_sets_holding_own_rows,
     # The org's open publication requests by holder, which count a holder's requests, and
     # those naming one holder, whose versions its reads admit.

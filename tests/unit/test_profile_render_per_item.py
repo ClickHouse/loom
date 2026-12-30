@@ -323,7 +323,7 @@ async def test_a_render_that_checks_its_sections_records_no_set_it_did_not_serve
         # A pinned row of the pack's memory stack, whose statement selects no label set.
         request_work.note_served_row(SHADOW, label_set_id=None, reach_removed=[])
     assert out.labels == ["persona", "style"]
-    entries, item_sets = await run_reads.label_entries(ORG, served)
+    entries, item_sets = await run_reads.label_entries(ORG, served, op="profile.render")
     assert item_sets == set()
     assert {e.namespace for e in entries} == {"ops"}
 

@@ -1709,6 +1709,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("memory.demonstrate", true, true, &["namespace", "org"], &[]),
     ("audit.list", true, true, &["org"], &[]),
     ("audit.reads", true, true, &["org"], &[]),
+    (
+        "audit.mirror_purges",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("compliance.export", true, false, &["org"], &[]),
     ("namespace.register", true, false, &["org"], &["namespace"]),
     ("namespace.list", true, false, &["org"], &[]),
@@ -3209,7 +3216,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("document", ""),
             ("document_day", ""),
             ("document_source", ""),
-            ("mirror_purges", ""),
             ("term_kind", ""),
             ("term_name", ""),
             ("reply_offset", ""),
@@ -4160,6 +4166,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("agents.connected", &[("reply_offset", "")]),
     ("assistant.feedback.list", &[("audience", "audience")]),
     ("assistant.feedback.submit", &[("label", ""), ("note", "")]),
+    ("audit.mirror_purges", &[("reply_offset", "")]),
     (
         "blacklist.list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -5073,6 +5080,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
 ];
 
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
+    "audit.mirror_purges",
     "code.agent_sessions",
     "code.agent_use",
     "code.catch_up",
@@ -18417,8 +18425,12 @@ pub struct AuditListOutput {
     pub rows: Vec<AuditListRow>,
     #[serde(default = "default_audit_list_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_audit_list_output_document_hmacs")]
+    pub document_hmacs: Option<Vec<String>>,
     #[serde(default = "default_audit_list_output_document_sha256s")]
     pub document_sha256s: Option<Vec<String>>,
+    #[serde(default = "default_audit_list_output_document_sha256_of")]
+    pub document_sha256_of: Option<std::collections::HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18549,12 +18561,6 @@ pub struct AuditListInput {
         deserialize_with = "present_nullable"
     )]
     pub term_name: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub mirror_purges: Option<bool>,
 }
 impl Default for AuditListInput {
     fn default() -> Self {
@@ -18583,7 +18589,6 @@ impl AuditListInput {
             document_day: None,
             term_kind: None,
             term_name: None,
-            mirror_purges: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -18735,8 +18740,195 @@ impl AuditListInput {
         self.term_name = Some(None);
         self
     }
-    pub fn mirror_purges(mut self, mirror_purges: bool) -> Self {
-        self.mirror_purges = Some(mirror_purges);
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AuditListOutput>, crate::CallFailure> {
+        client.call("audit.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AuditMirrorPurgesInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document: Option<Option<String>>,
+}
+impl Default for AuditMirrorPurgesInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl AuditMirrorPurgesInput {
+    pub fn new() -> Self {
+        Self {
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
+            org: None,
+            namespace: None,
+            since: None,
+            until: None,
+            limit: None,
+            cursor: None,
+            fields: None,
+            document: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
+        self
+    }
+    pub fn document(mut self, document: impl Into<String>) -> Self {
+        self.document = Some(Some(document.into()));
+        self
+    }
+    pub fn document_null(mut self) -> Self {
+        self.document = Some(None);
         self
     }
     pub async fn send(
@@ -18744,7 +18936,7 @@ impl AuditListInput {
         client: &crate::Client,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AuditListOutput>, crate::CallFailure> {
-        client.call("audit.list", &self, options).await
+        client.call("audit.mirror_purges", &self, options).await
     }
 }
 
@@ -41784,8 +41976,6 @@ pub enum ComplianceExportInputSectionsItem {
     Governance,
     #[serde(rename = "residency")]
     Residency,
-    #[serde(rename = "canaries")]
-    Canaries,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48663,6 +48853,8 @@ pub struct CuratorCorrectionCount {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CuratorLastPass {
+    #[serde(default = "default_curator_last_pass_maintenance")]
+    pub maintenance: std::collections::HashMap<String, Integer>,
     pub run_id: String,
     pub started_at: String,
     pub status: String,
@@ -58674,6 +58866,8 @@ pub struct GrantsInviteOutput {
     pub expires_at: Option<String>,
     #[serde(default = "default_grants_invite_output_emailed")]
     pub emailed: bool,
+    #[serde(default = "default_grants_invite_output_signs_up")]
+    pub signs_up: bool,
 }
 impl std::fmt::Debug for GrantsInviteOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -58687,6 +58881,7 @@ impl std::fmt::Debug for GrantsInviteOutput {
             .field("invite_id", &self.invite_id)
             .field("expires_at", &self.expires_at)
             .field("emailed", &self.emailed)
+            .field("signs_up", &self.signs_up)
             .finish_non_exhaustive()
     }
 }
@@ -62297,8 +62492,6 @@ pub enum KnowledgeAccessExplainOutputCodesItem {
     NamespaceGrant,
     #[serde(rename = "org_admin")]
     OrgAdmin,
-    #[serde(rename = "platform_admin")]
-    PlatformAdmin,
     #[serde(rename = "no_namespace_grant")]
     NoNamespaceGrant,
     #[serde(rename = "not_a_person")]
@@ -95532,6 +95725,8 @@ pub struct OriginProgress {
     pub precision_drawn: Integer,
     #[serde(default = "default_origin_progress_precision_reviewed")]
     pub precision_reviewed: Integer,
+    #[serde(default = "default_origin_progress_precision_unread")]
+    pub precision_unread: Integer,
     #[serde(default = "default_origin_progress_documents_drawn")]
     pub documents_drawn: Integer,
     #[serde(default = "default_origin_progress_linked_drawn")]
@@ -95688,6 +95883,8 @@ pub struct DecisionSampleOutput {
     pub reported_at: Option<String>,
     #[serde(default = "default_decision_sample_output_caller_counted")]
     pub caller_counted: Integer,
+    #[serde(default = "default_decision_sample_output_caller_unchecked")]
+    pub caller_unchecked: Integer,
     #[serde(default = "default_decision_sample_output_public_default_origins")]
     pub public_default_origins: Vec<String>,
 }
@@ -110357,6 +110554,8 @@ pub struct MemoryCopyRuleListOutput {
     pub rules: Vec<CopyRule>,
     #[serde(default = "default_memory_copy_rule_list_output_unattended_runs_enabled")]
     pub unattended_runs_enabled: bool,
+    #[serde(default = "default_memory_copy_rule_list_output_project_rule_id")]
+    pub project_rule_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114519,6 +114718,14 @@ pub enum MemoryGetByIdOutputWithheld {
     Refused,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionReviewText {
+    pub outcome: String,
+    pub reasoning: String,
+    pub alternatives: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum MemoryGetByIdOutputCallerReview {
@@ -114594,6 +114801,8 @@ pub struct MemoryGetByIdOutput {
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_get_by_id_output_status")]
     pub status: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_review_text")]
+    pub review_text: Option<DecisionReviewText>,
     #[serde(default = "default_memory_get_by_id_output_memory_id")]
     pub memory_id: String,
     #[serde(default = "default_memory_get_by_id_output_namespace")]
@@ -114765,6 +114974,12 @@ pub struct MemoryGetByIdInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub include_review_text: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub with_entity_types: Option<bool>,
     #[serde(
         default,
@@ -114788,6 +115003,7 @@ impl MemoryGetByIdInput {
             stated_dates_only: None,
             omit_high_value: None,
             include_reviews: None,
+            include_review_text: None,
             with_entity_types: None,
             include_per_item: None,
         }
@@ -114862,6 +115078,10 @@ impl MemoryGetByIdInput {
     }
     pub fn include_reviews(mut self, include_reviews: bool) -> Self {
         self.include_reviews = Some(include_reviews);
+        self
+    }
+    pub fn include_review_text(mut self, include_review_text: bool) -> Self {
+        self.include_review_text = Some(include_review_text);
         self
     }
     pub fn with_entity_types(mut self, with_entity_types: bool) -> Self {
@@ -122055,6 +122275,55 @@ pub enum ProposalPolicyMode {
     Auto,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CuratorMaintenanceMode {
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(rename = "apply")]
+    Apply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CuratorMaintenanceActionsItem {
+    #[serde(rename = "episodic")]
+    Episodic,
+    #[serde(rename = "preference")]
+    Preference,
+    #[serde(rename = "direct")]
+    Direct,
+    #[serde(rename = "reject_preferences")]
+    RejectPreferences,
+    #[serde(rename = "pin")]
+    Pin,
+    #[serde(rename = "rotate")]
+    Rotate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorMaintenance {
+    #[serde(default = "default_curator_maintenance_mode")]
+    pub mode: CuratorMaintenanceMode,
+    pub key_prefix: String,
+    pub actions: Vec<CuratorMaintenanceActionsItem>,
+    #[serde(default = "default_curator_maintenance_max_changes")]
+    pub max_changes: Integer,
+    #[serde(default = "default_curator_maintenance_expiry_days")]
+    pub expiry_days: Integer,
+    #[serde(default = "default_curator_maintenance_pin_sessions")]
+    pub pin_sessions: Integer,
+    #[serde(default = "default_curator_maintenance_pin_days")]
+    pub pin_days: Integer,
+    #[serde(default = "default_curator_maintenance_pin_cap")]
+    pub pin_cap: Integer,
+    #[serde(default = "default_curator_maintenance_convert_days")]
+    pub convert_days: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TeamPromotion {
@@ -122077,6 +122346,8 @@ pub struct ProposalPolicy {
     pub max_fails: Integer,
     #[serde(default = "default_proposal_policy_reject_after_fails")]
     pub reject_after_fails: Integer,
+    #[serde(default = "default_proposal_policy_maintenance")]
+    pub maintenance: Option<CuratorMaintenance>,
     #[serde(default = "default_proposal_policy_promotion")]
     pub promotion: Option<TeamPromotion>,
 }
@@ -137699,6 +137970,129 @@ pub enum NamespaceRegisterInputProposalPolicyMode {
     Auto,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputCuratorMaintenanceMode {
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(rename = "apply")]
+    Apply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputCuratorMaintenanceActionsItem {
+    #[serde(rename = "episodic")]
+    Episodic,
+    #[serde(rename = "preference")]
+    Preference,
+    #[serde(rename = "direct")]
+    Direct,
+    #[serde(rename = "reject_preferences")]
+    RejectPreferences,
+    #[serde(rename = "pin")]
+    Pin,
+    #[serde(rename = "rotate")]
+    Rotate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceRegisterInputCuratorMaintenance {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mode: Option<NamespaceRegisterInputCuratorMaintenanceMode>,
+    pub key_prefix: String,
+    pub actions: Vec<NamespaceRegisterInputCuratorMaintenanceActionsItem>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_changes: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub expiry_days: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pin_sessions: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pin_days: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pin_cap: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub convert_days: Option<Integer>,
+}
+impl NamespaceRegisterInputCuratorMaintenance {
+    pub fn new(
+        key_prefix: impl Into<String>,
+        actions: Vec<NamespaceRegisterInputCuratorMaintenanceActionsItem>,
+    ) -> Self {
+        Self {
+            mode: None,
+            key_prefix: key_prefix.into(),
+            actions,
+            max_changes: None,
+            expiry_days: None,
+            pin_sessions: None,
+            pin_days: None,
+            pin_cap: None,
+            convert_days: None,
+        }
+    }
+    pub fn mode(mut self, mode: NamespaceRegisterInputCuratorMaintenanceMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+    pub fn max_changes(mut self, max_changes: impl Into<Integer>) -> Self {
+        self.max_changes = Some(max_changes.into());
+        self
+    }
+    pub fn expiry_days(mut self, expiry_days: impl Into<Integer>) -> Self {
+        self.expiry_days = Some(expiry_days.into());
+        self
+    }
+    pub fn pin_sessions(mut self, pin_sessions: impl Into<Integer>) -> Self {
+        self.pin_sessions = Some(pin_sessions.into());
+        self
+    }
+    pub fn pin_days(mut self, pin_days: impl Into<Integer>) -> Self {
+        self.pin_days = Some(pin_days.into());
+        self
+    }
+    pub fn pin_cap(mut self, pin_cap: impl Into<Integer>) -> Self {
+        self.pin_cap = Some(pin_cap.into());
+        self
+    }
+    pub fn convert_days(mut self, convert_days: impl Into<Integer>) -> Self {
+        self.convert_days = Some(convert_days.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterInputTeamPromotion {
@@ -137768,6 +138162,12 @@ pub struct NamespaceRegisterInputProposalPolicy {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub maintenance: Option<Option<NamespaceRegisterInputCuratorMaintenance>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub promotion: Option<Option<NamespaceRegisterInputTeamPromotion>>,
 }
 impl Default for NamespaceRegisterInputProposalPolicy {
@@ -137782,6 +138182,7 @@ impl NamespaceRegisterInputProposalPolicy {
             min_passes: None,
             max_fails: None,
             reject_after_fails: None,
+            maintenance: None,
             promotion: None,
         }
     }
@@ -137799,6 +138200,14 @@ impl NamespaceRegisterInputProposalPolicy {
     }
     pub fn reject_after_fails(mut self, reject_after_fails: impl Into<Integer>) -> Self {
         self.reject_after_fails = Some(reject_after_fails.into());
+        self
+    }
+    pub fn maintenance(mut self, maintenance: NamespaceRegisterInputCuratorMaintenance) -> Self {
+        self.maintenance = Some(Some(maintenance));
+        self
+    }
+    pub fn maintenance_null(mut self) -> Self {
+        self.maintenance = Some(None);
         self
     }
     pub fn promotion(mut self, promotion: NamespaceRegisterInputTeamPromotion) -> Self {
@@ -146483,6 +146892,12 @@ pub struct OrgClaimed {
     pub deleting_at: Option<String>,
     #[serde(default = "default_org_claimed_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_org_claimed_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_claimed_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_claimed_delete_reason")]
+    pub delete_reason: String,
     pub owner_claim: String,
     pub claim_url: String,
     #[serde(default = "default_org_claimed_emailed")]
@@ -146533,7 +146948,14 @@ impl OrgCreateInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct Org {
+pub struct OrgLegalHold {
+    pub namespace: String,
+    pub hold_id: String,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDeleted {
     pub name: String,
     pub state: String,
     pub display_name: String,
@@ -146548,12 +146970,51 @@ pub struct Org {
     pub owner_claim_expires_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub claimed_at: Option<String>,
-    #[serde(default = "default_org_suspended_at")]
+    #[serde(default = "default_org_deleted_suspended_at")]
     pub suspended_at: Option<String>,
-    #[serde(default = "default_org_deleting_at")]
+    #[serde(default = "default_org_deleted_deleting_at")]
     pub deleting_at: Option<String>,
-    #[serde(default = "default_org_deleted_at")]
+    #[serde(default = "default_org_deleted_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_org_deleted_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_deleted_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_deleted_delete_reason")]
+    pub delete_reason: String,
+    pub receipt: String,
+    pub receipt_url: String,
+    #[serde(default = "default_org_deleted_emailed")]
+    pub emailed: bool,
+    #[serde(deserialize_with = "required_nullable")]
+    pub legal_holds: Option<Vec<OrgLegalHold>>,
+}
+impl std::fmt::Debug for OrgDeleted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrgDeleted")
+            .field("name", &self.name)
+            .field("state", &self.state)
+            .field("display_name", &self.display_name)
+            .field("legacy_name", &self.legacy_name)
+            .field("origin", &self.origin)
+            .field("cell", &self.cell)
+            .field("version", &self.version)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("owner_claim_version", &self.owner_claim_version)
+            .field("owner_claim_expires_at", &self.owner_claim_expires_at)
+            .field("claimed_at", &self.claimed_at)
+            .field("suspended_at", &self.suspended_at)
+            .field("deleting_at", &self.deleting_at)
+            .field("deleted_at", &self.deleted_at)
+            .field("delete_after", &self.delete_after)
+            .field("delete_requested_by", &self.delete_requested_by)
+            .field("delete_reason", &self.delete_reason)
+            .field("receipt_url", &self.receipt_url)
+            .field("emailed", &self.emailed)
+            .field("legal_holds", &self.legal_holds)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146572,6 +147033,12 @@ pub struct OrgDeleteInput {
         deserialize_with = "present_value"
     )]
     pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reissue_receipt: Option<bool>,
 }
 impl OrgDeleteInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -146579,6 +147046,7 @@ impl OrgDeleteInput {
             name: name.into(),
             immediate: None,
             reason: None,
+            reissue_receipt: None,
         }
     }
     pub fn immediate(mut self, immediate: bool) -> Self {
@@ -146589,11 +147057,15 @@ impl OrgDeleteInput {
         self.reason = Some(reason.into());
         self
     }
+    pub fn reissue_receipt(mut self, reissue_receipt: bool) -> Self {
+        self.reissue_receipt = Some(reissue_receipt);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<OrgDeleted>, crate::CallFailure> {
         client.call("org.delete", &self, options).await
     }
 }
@@ -146919,6 +147391,67 @@ impl OrgExportOntologyInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OrgDeletion {
+    pub org: String,
+    pub state: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub delete_after: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub deleting_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub deleted_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub step: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub wait_ends_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub unreadable_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub backups_expire_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub counts: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub final_sums:
+        Option<std::collections::HashMap<String, std::collections::HashMap<String, Integer>>>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub verified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgWithDeletion {
+    pub name: String,
+    pub state: String,
+    pub display_name: String,
+    pub legacy_name: bool,
+    pub origin: String,
+    pub cell: String,
+    pub version: Integer,
+    pub created_at: String,
+    pub updated_at: String,
+    pub owner_claim_version: Integer,
+    #[serde(deserialize_with = "required_nullable")]
+    pub owner_claim_expires_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub claimed_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_suspended_at")]
+    pub suspended_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_deleting_at")]
+    pub deleting_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_deleted_at")]
+    pub deleted_at: Option<String>,
+    #[serde(default = "default_org_with_deletion_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_with_deletion_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_with_deletion_delete_reason")]
+    pub delete_reason: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub deletion: Option<OrgDeletion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OrgGetInput {
     pub name: String,
 }
@@ -146930,7 +147463,7 @@ impl OrgGetInput {
         self,
         client: &crate::Client,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<OrgWithDeletion>, crate::CallFailure> {
         client.call("org.get", &self, options).await
     }
 }
@@ -147171,7 +147704,7 @@ impl OrgIssuersSetInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct OrgListOutputOrg {
+pub struct Org {
     pub name: String,
     pub state: String,
     pub display_name: String,
@@ -147186,18 +147719,24 @@ pub struct OrgListOutputOrg {
     pub owner_claim_expires_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
     pub claimed_at: Option<String>,
-    #[serde(default = "default_org_list_output_org_suspended_at")]
+    #[serde(default = "default_org_suspended_at")]
     pub suspended_at: Option<String>,
-    #[serde(default = "default_org_list_output_org_deleting_at")]
+    #[serde(default = "default_org_deleting_at")]
     pub deleting_at: Option<String>,
-    #[serde(default = "default_org_list_output_org_deleted_at")]
+    #[serde(default = "default_org_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_org_delete_after")]
+    pub delete_after: Option<String>,
+    #[serde(default = "default_org_delete_requested_by")]
+    pub delete_requested_by: String,
+    #[serde(default = "default_org_delete_reason")]
+    pub delete_reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OrgListOutput {
-    pub orgs: Vec<OrgListOutputOrg>,
+    pub orgs: Vec<Org>,
     pub next_cursor: String,
     #[serde(default = "default_org_list_output_unregistered")]
     pub unregistered: Vec<String>,
@@ -149371,12 +149910,6 @@ pub struct OrgSetModelCallsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub locked: Option<Option<bool>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl OrgSetModelCallsInput {
@@ -149386,7 +149919,6 @@ impl OrgSetModelCallsInput {
             org: None,
             enabled,
             reason: None,
-            locked: None,
             include_per_item: None,
         }
     }
@@ -149404,14 +149936,6 @@ impl OrgSetModelCallsInput {
     }
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
-        self
-    }
-    pub fn locked(mut self, locked: bool) -> Self {
-        self.locked = Some(Some(locked));
-        self
-    }
-    pub fn locked_null(mut self) -> Self {
-        self.locked = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

@@ -107,8 +107,8 @@ from server.memory.app.decision_trust import (
     RowTrust,
     apply_row_trust,
     keep_item_words,
-    masked_revision,
     row_trust,
+    without_words,
 )
 from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
@@ -383,7 +383,9 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     }
     # A chunk carries its memory row's label columns: one the request may not read is
     # absent, as its row is.
-    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory_chunks"
+    )
     user_pred = ""
     if bound is not None:
         user_pred = "AND user_id = {uid:String}"
@@ -1438,7 +1440,8 @@ def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
     """The governance removal of `row`'s key on `path`, filed under the identity of `row`
     (a stored row, or the identity a key was looked up under) and its target, the name the
     caller asked for whichever name the key's versions are stored under; a Postgres-held
-    head writes its record in the tombstone's commit."""
+    head writes its record in the tombstone's commit, and on ClickHouse it goes before the
+    block."""
     return governance_journal.removal(
         path,
         org=row.org,
@@ -1448,7 +1451,7 @@ def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
         agent=row.agent,
         user_id=row.user_id,
         session_id=row.session_id,
-        in_pg_commit=pg.enabled(),
+        at_store_write=pg.enabled(),
     )
 
 
@@ -2849,7 +2852,7 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
         agent=scope_agent,
         user_id=scope_user,
         session_id="*",
-        in_pg_commit=pg.enabled(),
+        at_store_write=pg.enabled(),
     ):
         counts = await memory_repo.bulk_tombstone_scope(
             org=input.org,
@@ -3299,7 +3302,10 @@ async def handle_memory_get_by_id(
         known_as_of=input.known_as_of,
         as_of=input.as_of,
         stated_dates_only=input.stated_dates_only,
-        todays={"with_entity_types": input.with_entity_types},
+        todays={
+            "with_entity_types": input.with_entity_types,
+            "include_review_text": input.include_review_text,
+        },
     )
     if instants is not None:
         if in_namespace is not None:
@@ -3396,9 +3402,16 @@ async def handle_memory_get_by_id(
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
         names(),
         row_trust(
-            input.org, row, with_reviews=input.include_reviews, guidance_op="memory.get_by_id"
+            input.org,
+            row,
+            with_reviews=input.include_reviews,
+            guidance_op="memory.get_by_id",
+            review_item=item if input.include_review_text and not omit_value else None,
         ),
     )
+    if omit_value and trust.fields is not None:
+        # The decision's people, check flags, quote and proposed revision hold its words.
+        trust = trust._replace(fields=without_words(trust.fields))
     out = _by_id_output(
         row,
         sha=sha,
@@ -3408,6 +3421,11 @@ async def handle_memory_get_by_id(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
+        review_text=(
+            trust.fields.review_text
+            if input.include_review_text and not omit_value and trust.fields is not None
+            else None
+        ),
         # A per-item decision's label view would name the mirror.
         label=None if collection else await labels.view_of(input.org, row, disclosable=True),
     )
@@ -3419,9 +3437,6 @@ async def handle_memory_get_by_id(
         out.entity_types, out._entity_types_read = {}, True
     elif input.with_entity_types:
         await _read_entity_types(out, input.org, row, op="memory.get_by_id")
-    if omit_value:
-        # A proposed revision's changes and quotes hold the decision's words.
-        out.proposed_revision = masked_revision(out.proposed_revision)
     if collection:
         _as_per_item(out, collection)
         _item_words(out, trust, namespace, item)

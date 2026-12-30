@@ -40,6 +40,18 @@ def agent() -> Agent:
     return a
 
 
+async def test_get_by_id_requests_review_text_only_for_the_editor(agent: Agent) -> None:
+    t: Any = agent.transport
+    await agent.memory.get_by_id("m1")
+    assert "include_review_text" not in t.last("/v1/memory.get_by_id")
+    await agent.memory.get_by_id("m1", include_review_text=True)
+    assert t.last("/v1/memory.get_by_id") == {
+        "org": "o",
+        "memory_id": "m1",
+        "include_review_text": True,
+    }
+
+
 async def test_set_declares_source_class(agent: Agent) -> None:
     t: Any = agent.transport
     await agent.memory.set("k", "v", source_class="external")

@@ -83,6 +83,7 @@ async def test_search_and_page_project_same_exact_authorized_revision(
         return {_KEY: _head()}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     hit = _hit()
     assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
     assert hit.use_guidance is not None and hit.use_guidance.review == "human"
@@ -110,6 +111,7 @@ async def test_parked_hit_refreshes_cached_code_state(
         return [state]
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(guidance, "guidance_code_states", code_states)
     hit = _hit()
     hit.code_state = "missing"
@@ -140,6 +142,7 @@ async def test_a_parked_hit_that_names_a_file_and_shows_no_link_reads_unlinked(
         return [state]
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(guidance, "guidance_code_states", code_states)
     hit = _hit()
     hit.content_excerpt = "the deploy step is in server/deploy.py"
@@ -193,6 +196,7 @@ async def test_parked_hit_cannot_keep_guidance_after_edit_or_erasure(
         return {} if head is None else {_KEY: head}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     hit = _hit()
     hit._row_content_sha256 = ""  # no served digest to tie a newer head to this body
     fresh = await guidance.attach_search_guidance(_INPUT, [hit])
@@ -214,6 +218,7 @@ async def test_narrower_page_scope_never_reads_or_serves_another_users_evidence(
 
     monkeypatch.setattr(guidance, "request_scope", lambda: ReadFilters("own_user", "u", None))
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     mine, other = _hit(), _hit(user="other")
     assert await guidance.attach_search_guidance(_INPUT, [mine, other], parked=True) == [mine]
     assert other.use_guidance is None
@@ -227,6 +232,7 @@ async def test_unavailable_current_evidence_cannot_reuse_a_parked_approval(
         raise OSError("store unreachable")
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     hit = _hit()
     assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
     assert hit.use_guidance is not None and hit.use_guidance.review == "unknown"
@@ -254,7 +260,9 @@ async def test_postgres_guidance_projection_decodes_sparse_defaults(
     procedure_fields: str | None,
 ) -> None:
     async def fetch(query: str, *params: Any) -> list[dict[str, Any]]:
-        assert params == tuple([part] for part in _KEY)
+        # The six key arrays, then the request's condition: with no loader, the key's
+        # namespace by name (`label_scope.pg_namespaces`).
+        assert params == (*([part] for part in _KEY), [_KEY[1]])
         # the head's stored row, sparse and sealed, beside its typed columns; a head that is
         # no procedure comes without its ciphertext and its key
         row = sealed(
@@ -328,6 +336,7 @@ async def test_parked_hit_rejects_replacement_with_same_version(monkeypatch):
         return {_KEY: head}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     hit = _hit()
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
     parked = search_pages.unparked(search_pages.parked_row(hit))
@@ -343,6 +352,7 @@ async def test_a_tail_hit_keeps_its_served_digest_when_the_first_read_timed_out(
         raise TimeoutError
 
     monkeypatch.setattr(guidance, "guidance_heads", slow)
+    monkeypatch.setattr(guidance, "judged_heads", slow)
     hit = _hit()
     await guidance.attach_search_guidance(_INPUT, [hit])
     parked = search_pages.unparked(search_pages.parked_row(hit))
@@ -352,6 +362,7 @@ async def test_a_tail_hit_keeps_its_served_digest_when_the_first_read_timed_out(
         return {_KEY: head}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     head.update(content_sha256="b" * 64, verified_sha256="b" * 64)
     assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == []
 
@@ -393,6 +404,7 @@ async def test_unchanged_superseded_anchor_hit_survives_a_handle_only_continuati
         return {_KEY: head}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     served = MemorySearchInput(org="o", namespace="n", query="deploy", include_superseded=True)
     hit = _hit()
     hit.source = "anchor"
@@ -436,6 +448,7 @@ async def test_key_match_superseded_hit_survives_a_handle_only_continuation(
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     served = MemorySearchInput(
         org="o",
         namespace="n",
@@ -476,6 +489,7 @@ async def test_a_page_checks_the_parent_without_giving_its_approval_to_a_passage
 
     monkeypatch.setattr(guidance.pg, "enabled", lambda: postgres)
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(guidance, "guidance_code_states", states)
     monkeypatch.setattr(guidance, "guidance_source_states", states)
     # A passage ranked above the fact already in the pool. The fact keeps its
@@ -523,6 +537,7 @@ async def test_a_folded_passage_remembers_the_type_even_when_the_head_read_faile
         content_excerpt="the matching passage",
         chunk_sha256=sha,
         distance=0.1,
+        row_namespace="n",
     )
 
     async def found():
@@ -562,6 +577,7 @@ async def test_a_folded_passage_remembers_the_type_even_when_the_head_read_faile
         assert hit.content_excerpt == "A separate receipt"
     saved = search_pages.unparked(search_pages.parked_row(hit))
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     page = await guidance.attach_search_guidance(_INPUT, [saved], parked=True)
     assert page == ([saved] if later_type == "semantic" else [])
 
@@ -574,6 +590,7 @@ async def test_previous_build_cursor_cannot_give_folded_passage_parent_approval(
         return ["not_applicable"] * len(rows)
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(guidance, "guidance_code_states", states)
     monkeypatch.setattr(guidance, "guidance_source_states", states)
     parent = _hit()
@@ -611,6 +628,7 @@ async def test_parked_hit_keeps_review_when_a_metadata_write_advances_the_versio
         return {_KEY: head}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     hit = _hit()
     hit.source_class = source
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
@@ -739,6 +757,7 @@ async def test_a_labelled_hit_is_judged_by_its_head_in_the_derived_shadow(monkey
         return {_SHADOW_KEY: _head(label_set_id=7)} if _SHADOW_KEY in keys else {}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     _reader_holds(monkeypatch, 7)
     hit = _shadow_hit()
     assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
@@ -775,6 +794,7 @@ async def test_a_parked_labelled_row_is_served_only_to_a_reader_its_label_admits
         return {_SHADOW_KEY: _head(**head)} if head is not None and _SHADOW_KEY in keys else {}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     _reader_holds(monkeypatch, *held)
     page = search_pages.unparked(search_pages.parked_row(_shadow_hit()))
     assert page is not None
@@ -801,6 +821,7 @@ async def test_a_parked_target_row_carrying_a_removal_its_reader_lacks_is_not_se
         return {_KEY: _head(reach_removed=[_REMOVAL])} if _KEY in keys else {}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     _reader_holds(monkeypatch, unheld=() if holds_removal else (_REMOVAL,))
     page = search_pages.unparked(search_pages.parked_row(_hit()))
     assert page is not None
@@ -832,6 +853,7 @@ async def test_the_label_check_has_time_to_read_a_parked_fact(monkeypatch, left,
     _reader_holds(monkeypatch, 7)
     monkeypatch.setattr(guidance, "_read_heads", read)
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     row = search_pages.label_row(search_pages.first_page_row(_shadow_hit(), history=True))
     assert row is not None
     options = {} if limit is None else {"timeout_s": limit}
@@ -854,6 +876,7 @@ async def test_a_parked_shadow_row_whose_head_was_not_read_is_left_out(monkeypat
         raise RuntimeError("heads unreadable")
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     assert await guidance.label_withheld(_INPUT, [shadow, target]) == {0}
 
 
@@ -915,6 +938,7 @@ async def test_a_parked_hit_with_no_head_is_tested_on_its_own_label_columns(
         return {}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     _reader_holds(monkeypatch, *held, unheld=unheld)
     identity = {"identity": ("a", "u", "s")} if source != "record" else {}
     hit = _parked_leg_hit(source, stored, label, **identity)
@@ -958,6 +982,7 @@ async def test_a_parked_row_read_on_the_readers_own_rows_is_served_to_its_writer
 
     monkeypatch.setattr(label_scope, "scope", held)
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     page = search_pages.unparked(search_pages.parked_row(_shadow_hit()))
     assert page is not None
     with per_item_scope.bound(PerItemScope(Items.ADMITTED, rows, own_actor="sa:x")):
@@ -989,7 +1014,8 @@ def _folded_chunk_hit() -> _MemorySearchHit:
         chunk_sha256="b" * 64,
     )
     row = SetChunkRow((agent, user, session), 42, (), "asserted", False, "a" * 64, "semantic")
-    (folded,) = fold_set_chunks([chunk], {ChunkId(agent, user, key, 0, "b" * 64): row})
+    named = {ChunkId(agent, user, key, 0, "b" * 64, "n~derived"): row}
+    (folded,) = fold_set_chunks([chunk], named)
     assert (folded.source, folded.memory_key, folded.identity) == ("fact", key, row.identity)
     wire = _MemorySearchHit(
         memory_key=key,
@@ -1052,6 +1078,7 @@ async def test_a_shared_passage_keeps_the_whole_digest_between_promotions(
         rank_score=0.6,
         version=8,
         content_sha256=digest,
+        row_namespace="n",
     )
     chunk = SearchHit(
         memory_key=f"chunk:memory.set:{key}:0",
@@ -1063,9 +1090,10 @@ async def test_a_shared_passage_keeps_the_whole_digest_between_promotions(
         chunk_sha256="c" * 64,
         distance=0.1,
         rank_score=0.9,
+        row_namespace="n",
     )
     rows = {
-        ChunkId("a", "u", key, 0, "c" * 64): SetChunkRow(
+        ChunkId("a", "u", key, 0, "c" * 64, "n"): SetChunkRow(
             identity, 8, (), "asserted", False, digest, "semantic"
         )
     }
@@ -1171,6 +1199,7 @@ async def test_a_required_head_can_use_half_the_remaining_time(
 
     monkeypatch.setattr(guidance, "_read_heads", read)
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     hit = _hit()
     if reason == "name":
         hit.score_components["named_match"] = 1
@@ -1221,6 +1250,7 @@ async def test_a_head_read_that_fails_is_named_in_degraded(monkeypatch, parked, 
         raise OSError("store unreachable")
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     hit = _hit()
     degradations.begin()
     kept = await guidance.attach_search_guidance(_INPUT, [hit], parked=parked)
@@ -1697,6 +1727,7 @@ def _recorded_decision(
         return [record] if (namespace, keys) == (_KEY[1], [_KEY[-1]]) else []
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(decision_trust, "active_decision_records", active)
     hit = _hit()
     hit.memory_type, hit.source_class = "decision", row_class

@@ -291,7 +291,7 @@ restricted repository's too, though it serves none.
 The switch is off by default because a public grant is the one grant that reaches people
 outside the org: an org decides once, as an org, that its content may leave it before any
 collection admin can make it do so. Turning it on takes the authority a public grant
-takes (`authz.org_wide_admin`); turning it off only narrows, so any org admin may. While it
+takes (`authz.org_reach`); turning it off only narrows, so any org admin may. While it
 is off the grants are withheld rather than deleted: turning it off is then a reversible
 stop that loses no admin's decision, a deletion would need its own erasure and journal
 path, and turning it back on restores exactly the grants that were made, each with its own
@@ -301,7 +301,7 @@ says; an org's switch takes effect once no such build is live.
 `grants.create` of `public` is its own path (`server/identity/app/public_grant.py`). It is
 refused unless the collection is shared and not restricted, the role is `viewer`, the
 grant lists no field class (one would unmask its fields to anyone), and the caller is an
-admin of the collection and an org admin (`authz.org_wide_admin`). The op's gate admits an
+admin of the collection and an org admin (`authz.org_reach`). The op's gate admits an
 org admin on every shared collection, so the handler asks the gate again for the admin
 role without the access administration flag, before it reads the classification: an org
 admin with no admin grant there is answered as for a missing collection. Past every one
@@ -645,8 +645,13 @@ hidden value:
   such as a title or a tag masks only whole spellings. Spellings that overlap in a text
   read as one `masked`, as does the part masked on a cut side with a spelling it overlaps,
   and the text is counted under the class of each that does not lie inside another. A
-  person value also matches its handle, an address its key. When the item's values are
-  more than one read takes, its texts read `masked` whole;
+  person value also matches its handle, an address its key. Each spelling is looked for as
+  stored, with every run of whitespace read as one space, as a heading spells it, and in
+  the form a [citation check](../features/knowledge.md#checking-a-quote) compares text in,
+  as the passage around a quote spells it; a form shorter than three characters is not
+  looked for, and a text that holds a form longer than 1,024 characters reads `masked`
+  whole. When the item's values are more than one read takes, its texts read `masked`
+  whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -774,10 +779,17 @@ preview lists or the export serves from the preview's record, as their answers n
 documents' titles, the export their text too, and none is masked. That is each namespace
 the call searches or exports, checked before a document is read, and each other namespace
 that stores a document added from the identifier search, refused before its text is read,
-or a derived document the preview would list or the export would serve. The refusal says
-to send the call as an admin of the namespace alone, with no audience and through no bot
-or trusted caller. The erasure itself is not refused this way, and an erasure by speaker,
-which takes its preview's hash, is asked for once the preview was served.
+or a derived document the preview would list or the export would serve. An export of any
+scope (`namespace`, `user_id`, `namespace_list`, and the per-user sections of a person's
+export) refuses the same way a page of its `knowledge` section where a class is hidden
+from the request in a namespace that stores a chunk of the page, as a chunk is exported
+with its text and metadata whole. The page's chunks are read first and none is served; a
+first page reads the section right after the read receipts, before another section's rows
+are read or a high row is audited as read. The other per-user sections and the read
+receipts answer no chunk and are not refused this way. The refusal says to send the call
+as an admin of the namespace alone, with no audience and through no bot or trusted
+caller. The erasure itself is not refused this way, and an erasure by speaker, which
+takes its preview's hash, is asked for once the preview was served.
 A 403 `field_class_not_granted` names the class and the grants that may lack it (the
 caller's, that of a bot or trusted caller the read runs through and that of the audience
 it is narrowed to), never which of them does. Two answers name a document whose values
@@ -839,11 +851,12 @@ key holds the subject, the pinned end user and each party the call runs through
 
 Limits, each served as it stands:
 
-- a value the text words otherwise than the stored value, a value shorter than three
-  characters, holding a line break or of the type datetime, duration or boolean (its cell
-  is masked, its spellings in text are not), a person's handle or an address's key shorter
-  than three characters (the whole value is masked in text, the handle or key alone is
-  not), and a live leg's item hit, which names no field;
+- a value the text words otherwise than the stored value, its form with single spaces and
+  its compared form (the two forms are not looked for in a live row or an entity record),
+  a value shorter than three characters, holding a line break or of the type datetime,
+  duration or boolean (its cell is masked, its spellings in text are not), a person's
+  handle or an address's key shorter than three characters (the whole value is masked in
+  text, the handle or key alone is not), and a live leg's item hit, which names no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item
@@ -930,20 +943,21 @@ domain without a dot is refused, since no identity provider signs anyone in as i
 For a person whose tokens Loom does not mint at sign-in (an upstream gateway's,
 `loom mint-token`'s, or a trusted caller's on their behalf), a handle Loom has not seen
 yet is refused, and an email gets a link too, accepted by whoever opens it signed in.
-Only an admin through a grant makes one: an admin whose role there is only a token's
-claim is refused, as below. `grants.create` grants either as typed, for a subject the
-token's minter names. The `gateway` identity provider does not mark such a server: a
-password server with sign-up off infers it too, and there a grant by email would reach
-nobody.
+Only an admin through a grant or an org admin row makes one: an admin whose role there is
+only a token's claim is refused, as below. `grants.create` grants either as typed, for a
+subject the token's minter names. The `gateway` identity provider does not mark such a
+server: a password server with sign-up off infers it too, and there a grant by email would
+reach nobody.
 
-The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set, and
-only to an address an account of the namespace's org signs in with, whatever its domain.
-An invitation goes to a password account's address (its `contact_email`,
-`namespaces.holds_login_email`); a person granted at once by a verified email is sent a
+The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set. A link
+that admits a sign-up (below) goes to the invited address whoever holds it, since the person
+may have no account yet. Any other link goes only to an address a password account of the
+org signs in with (its `contact_email`, `namespaces.holds_login_email`), which accepts it: a
+namespace admin who is no org admin cannot have mail sent to people Loom knows nothing of,
+nor spend the org's mail on them. A person granted at once by a verified email is sent a
 notice that links to the page that shows the namespace: Documents for a collection,
-Repositories for a code namespace, the bug board for a tracker namespace, Memories for
-any other. Any other address gets no email: Loom knows no one there, and the inviter
-passes the link on.
+Repositories for a code namespace, the bug board for a tracker namespace, Memories for any
+other. With no mail, past a limit, or to any other address, the inviter passes the link on.
 
 A namespace's admins whose accounts have an email are told of a new `namespace.join`
 request there, or a member's request for a higher role, with a link to the page that
@@ -1009,9 +1023,9 @@ on the org's admins as any other does. No one is emailed about a request on a na
 with no admin: `org_admin` is a token role with no account behind it, and a platform
 admin runs the deployment for every org.
 
-A password account's address is whatever its sign-up typed, unchecked: where sign-up is
-open, anyone can make an outside address count by signing up under it, and the limits
-below, not membership, then bound the mail that address gets.
+A link that admits a sign-up goes to whatever address its admin typed, and a password
+account's address is whatever its sign-up typed, unchecked, so the limits below, not
+membership, bound the mail an address gets.
 
 The server's mail is no relay for a namespace admin or a requester, whom any sign-up can
 make: it sends at most 100 emails an hour per org, which more sign-ups do not multiply,
@@ -1050,25 +1064,55 @@ so its own second press never lands there. The op keeps no stored answer
 (`replays=False`), so a repeat sent with the first call's idempotency key is answered by
 these rules too.
 
-An invitation never outlasts its maker's admin. Its maker is the account the admin
-rests on: the caller, or a delegated token's creator, whose live grant holds the token to
-it. `grants.invite` and `grants.accept_invite` both read that account's grants as the gate
-reads them (`authz.account_grant_role`): on a collection its own, its groups' and
-everyone's, there or on a collection above; elsewhere its grant, or an inheriting service
-account's creator's. The maker's account must also be active and their subject not
-revoked, as for a token they delegated (`delegation.creator_account_active`,
-`revocation.is_revoked` at the time the link was made). Short of any of these, the link is
-not made, or admits nobody; a failed read answers 503, so the dashboard keeps the link. An
-admin whose token alone makes them one (a platform admin, an operator's token) holds no
-grant that a later read could tell from a revoked one, so they cannot make a link: an
-admin through a grant invites the person. The open invitations name each maker, and
-`grants.list_invites` marks a link whose maker does not stand now `stopped`: it admits
-nobody while they do not, and again if they come to stand again, as a delegated token
-does; only a cutoff of the maker's tokens after the link was made ends it. It stays listed
-until it is cancelled or expires.
+An invitation never outlasts its maker's admin. Its maker is the account the admin rests on:
+the caller, or a delegated token's creator, whose live grant holds the token to it.
+`grants.invite` and `grants.accept_invite` both read that account's grants as the gate reads
+them (`authz.account_grant_role`): on a collection its own, its groups' and everyone's,
+there or on a collection above; elsewhere its grant, or an inheriting service account's
+creator's. A live org admin row of the org stands too (`org_admins.is_admin`), except on a
+personal collection, which is its owner's alone. The maker's account must also be active and
+their subject not revoked, as for a token they delegated
+(`delegation.creator_account_active`, `revocation.is_revoked` at the time the link was
+made). Short of any of these, the link is not made, or admits nobody; a failed read answers
+503, so the dashboard keeps the link. An admin whose token alone makes them one (a platform
+admin, an operator's token, an org admin where no org admin rows are kept) holds nothing a
+later read could tell from a revoked one, so they cannot make a link: an admin through a
+grant or an org admin row invites the person. A Postgres deployment with no router keeps no
+org admin rows, so there an org admin grants themselves admin on the namespace first. The
+open invitations name each maker, and `grants.list_invites` marks a link whose maker does
+not stand now `stopped`: it admits nobody while they do not, and again if they come to stand
+again, as a delegated token does; only a cutoff of the maker's tokens after the link was
+made ends it. It stays listed until it is cancelled or expires.
 
-Self sign-up makes accounts in `self_signup_org` only. On a password server, a link to a
-namespace of another org is accepted by an account an operator made there.
+A person with no account signs up through an org admin's link: `POST /v1/auth/self-signup`
+with `invite` (the link's secret), `invite_namespace` and `org` from the link is admitted in
+the link's org whatever `self_signup` and `self_signup_org` say, when the link's maker holds
+a live org admin row of that org, so an org admin adds people with no operator step. A
+sign-up makes a member of the whole org, who reads what the org shares with everyone and may
+join its open namespaces, so a namespace admin who is no org admin adds no one to it: their
+link admits a sign-up only where self-signup makes accounts in its org anyway (`self_signup`
+open and `self_signup_org` the link's org), and is refused otherwise
+(`SELF_SIGNUP_DISABLED`), before it is spent, for an account to accept. `grants.invite`
+answers `signs_up` by the same test, so the inviter knows which a link is, and its mail
+tells the person to sign up. Both read the maker's org admin row with sequential
+consistency, as the check that the maker stands does, so a row just written on another
+replica counts. The dashboard's gate turns a refused sign-up to Sign in, with the refusal's
+words and the link's org in its Org field. A Postgres deployment with no router keeps no org
+admin rows, so there self-signup's settings decide every link. Single sign-on refuses it as
+it refuses any sign-up, the deployment's or the link's org's, and there the person's first
+sign-in reaches the grant. On an org host the link's org must be the host's
+(`SIGNUP_ORG_FIXED`), as a password signs in there only to that org's accounts. The request
+reads the invitation before the cell holds the org, so a made-up link records no org and
+learns nothing of where one is placed. The account's email is the invitation's: an email
+sent beside it must be the same (`INVITE_EMAIL_MISMATCH`), and one an account of the org
+holds already is refused (`EMAIL_IN_USE`). The request spends the link under its lease
+first, alone, so one link makes one account; then it makes the account under the sign-up's
+claims, and then grants the role as `grants.accept_invite` does and writes that op's audit
+row. A refused account (a name or an email in use) opens the link again. A failed grant
+whose role stands anyway (a lost reply) answers `invite_accepted: true` and leaves the link
+used; any other failed grant opens the link again, and the account, made already, is
+answered with its token and `invite_accepted: false`: the dashboard keeps the link in the
+address, for the account to accept. Without `invite`, sign-up keeps its settings.
 
 A password account's email is never verified, which is why an email reaches one only
 through an invitation: the link went to that address, and opening it proves the reader
@@ -1232,9 +1276,11 @@ other writers' documents stay: Loom deletes only what its writer asked to delete
 rows off disk) before the collection leaves the tree. A user-scope `erasure.export`
 returns the chunks and the conversation rows (transcript turns, saved messages and
 threads) that user owns in the collections its caller may read, and in the user's own
-personal collection. An org admin may erase a collection's rows without reading them; a
-platform admin sees every collection. Each section's read leaves out what the caller may
-not see before its limit, so a hidden row never takes a visible row's place on the page.
+personal collection. A page of its chunks is refused where a field class is hidden from
+the request in a namespace or a collection that stores one of them
+([field classes](#field-classes)). An org admin may erase a collection's rows without
+reading them. Each section's read leaves out what the caller may not see before its
+limit, so a hidden row never takes a visible row's place on the page.
 
 ## Namespace guides
 
@@ -1316,7 +1362,15 @@ One text serves agents and people, so there is no second copy to drift.
 - **The invitation's secret in the query string.** It would reach access logs and Referer
   headers.
 - **A list of email domains the server may mail.** It fits a company with one domain, not
-  an org whose members sign in under several; the org's accounts already say who is in it.
+  an org whose members sign in under several; the mail limits bound what any address gets.
+- **Mailing an org admin's link only to an address an account of the org holds.** A person
+  with no account would need an operator to make one before an org admin could add them.
+- **A sign-up through any open link.** Every account administers its own namespace, so any
+  member, or an agent with a token they delegated, could add people to the whole org with
+  sign-up off.
+- **Stamping a link with its maker's `org_admin` claim**, where no org admin rows are kept.
+  A later read could not tell that claim from one whose token was revoked, as for a link
+  only a token's claim makes.
 - **Binding acceptance to the invited address.** A password account has no verified email
   to compare, so only the link can prove the address was reached.
 - **Cancelling a maker's invitations when their grant is revoked.** A best-effort cascade

@@ -72,9 +72,9 @@ const KINDS = ["GitHub issues", "Notion", "Slack channels", "Linear"];
 /** What a credential field or its hint would say: no role reads any of it on the list. */
 const CREDENTIAL_TEXT = /installation id|private key|bot token|api key|client secret|stored encrypted/i;
 
-/** The roles that administer the namespace's sources: its admin, and an org or platform
- *  admin, whom the server admits past their grants. */
-const ADMINS: readonly TestRole[] = ["admin", "org_admin", "platform_admin"];
+/** The roles that administer the namespace's sources: its admin, and an org admin, whom
+ *  the server admits past their grants. A platform admin is a viewer there. */
+const ADMINS: readonly TestRole[] = ["admin", "org_admin"];
 
 /** The Library with its Sources section open, as `?sources=open` keeps it for each role. */
 function library() {
@@ -163,18 +163,27 @@ describe("Library → Sources: a Drive source's terms attestation", () => {
     terms_attested_at: "",
   };
 
-  // Fails when the control is offered to a namespace admin, whose call the server refuses,
-  // or not to an org admin; or when the details do not say the source's terms.
+  // Fails when the control is offered to a namespace or platform admin, whose call the
+  // server refuses, or not to an org admin; or when the details do not say the source's
+  // terms.
   it("offers Record terms attestation to an org admin alone and says the terms", async () => {
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [drive] });
     sources.inspectKnowledgeSource.mockResolvedValue({ ...drive, documents: [], exclusions: [] });
     await renderAsRoles(library, ["admin", "org_admin", "platform_admin"], async (role) => {
       const user = userEvent.setup();
-      await user.click(await screen.findByRole("button", { name: "Actions for acme-decks" }));
-      const menu = await screen.findByRole("menu");
-      expect(!!within(menu).queryByRole("menuitem", { name: "Record terms attestation" }), role).toBe(role !== "admin");
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await screen.findByRole("button", { name: "acme-decks" });
+      const actions = screen.queryByRole("button", { name: "Actions for acme-decks" });
+      // A platform admin is a viewer of the namespace: the row has no actions for them.
+      if (role === "platform_admin") expect(actions, role).toBeNull();
+      else {
+        await user.click(actions!);
+        const menu = await screen.findByRole("menu");
+        expect(!!within(menu).queryByRole("menuitem", { name: "Record terms attestation" }), role).toBe(
+          role === "org_admin",
+        );
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      }
       await user.click(screen.getByRole("button", { name: "acme-decks" }));
       const dialog = await screen.findByRole("dialog", { name: "acme-decks" });
       expect(await within(dialog).findByText("Derived copies kept at most 30 days")).toBeInTheDocument();

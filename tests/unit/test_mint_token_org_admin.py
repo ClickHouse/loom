@@ -1,7 +1,8 @@
-"""`loom mint-token --roles org_admin` mints the role only for a subject that already holds a
-live org admin row in the token's org, so a deployment with no sign-in can hand an org
-admin made with org.admin.add a token that acts as one. A token of `*` administers no org,
-and a deployment that keeps no org admin rows has none to mint."""
+"""`loom mint-token --roles org_admin` mints the role only for a subject that already holds
+a live org admin row in the token's org, so a deployment with no sign-in can hand an org
+admin made with org.admin.add a token that acts as one. A token of `*` administers no org. A
+deployment that keeps no org admin rows (Postgres with no router) mints it from the host for
+any subject, audited in the org, as that mode's org-wide authority."""
 
 from __future__ import annotations
 
@@ -72,13 +73,49 @@ def test_anyone_else_gets_no_token(
     assert out == "" and said in err
 
 
-def test_a_deployment_that_keeps_no_org_admins_mints_none(
+def test_a_deployment_that_keeps_no_org_admins_mints_one_audited(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    _mint_offline: list[tuple[str, str]],
+) -> None:
+    """Fails when that mode, whose only org-wide authority was a platform admin, has no way
+    to make an org admin once platform_admin reaches no content, or mints one unaudited."""
+    from server.observability import audit
+
+    rows: list[tuple[str, dict[str, Any]]] = []
+
+    async def emit(event: str, **kw: Any) -> str:
+        rows.append((event, kw))
+        return "row-hash"
+
+    monkeypatch.setattr(org_admins, "kept", lambda: False)
+    monkeypatch.setattr(audit, "emit", emit)
+    assert cli.main([*_MINT, "--org", "acme", "--roles", "org_admin"]) == 0
+    claims = pyjwt.decode(
+        json.loads(capsys.readouterr().out)["token"], options={"verify_signature": False}
+    )
+    assert claims["roles"] == ["org_admin"] and claims["org"] == "acme"
+    assert _mint_offline == []  # no row to read
+    [(event, kw)] = rows
+    assert (event, kw["org"], kw["subject"]["subject"]) == (
+        "auth.org_admin_minted",
+        "acme",
+        "oz@oth.test",
+    )
+
+
+def test_an_unrecorded_host_mint_hands_out_no_token(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.observability import audit
+
+    async def lost(event: str, **kw: Any) -> str:
+        return ""
+
     monkeypatch.setattr(org_admins, "kept", lambda: False)
-    assert cli.main([*_MINT, "--org", "oth", "--roles", "org_admin"]) == 1
-    out, err = capsys.readouterr()
-    assert out == "" and "keeps no org admins" in err
+    monkeypatch.setattr(audit, "emit", lost)
+    assert cli.main([*_MINT, "--org", "acme", "--roles", "org_admin"]) == 1
+    assert capsys.readouterr().out == ""
 
 
 def test_the_other_roles_read_no_org_admin_row(

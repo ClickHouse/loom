@@ -5,7 +5,7 @@ page = await admin.audit.list(event_type="memory.delete", limit=100)
 for row in page["rows"]:
     ...
 while page.get("next_cursor"):
-    # the cursor carries only the position: pass the filters again
+    # send the same filters with the cursor: other filters are refused 422 CURSOR_INVALID
     page = await admin.audit.list(
         event_type="memory.delete", cursor=page["next_cursor"], limit=100
     )
@@ -47,13 +47,10 @@ class AuditClient:
         document_day: date | None = None,
         term_kind: TermKind | None = None,
         term_name: str | None = None,
-        mirror_purges: bool = False,
     ) -> dict[str, Any]:
-        """One page of audit rows, newest first. `term_kind` (`entity_type`,
-        `relation_verb` or `attribute`) keeps only the rows of ontology terms of that kind,
-        and `term_name` with it only those of the term with that exact name.
-        `mirror_purges` (a platform admin's) adds the `knowledge.document.purged` rows of
-        the namespace's mirrors, each under the namespace with `mirror: true`."""
+        """One page of audit rows, newest first. `term_kind` (`entity_type`, `relation_verb`
+        or `attribute`) keeps only the rows of ontology terms of that kind, and `term_name`
+        with it only those of the term with that exact name."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -88,8 +85,6 @@ class AuditClient:
             payload["term_kind"] = term_kind
         if term_name is not None:
             payload["term_name"] = term_name
-        if mirror_purges:
-            payload["mirror_purges"] = True
         return await self._agent.transport.post("/v1/audit.list", payload)
 
     async def reads(

@@ -32,30 +32,29 @@ namespace it names (`skip_namespace_authz`), since `namespaces` is a list:
 | Request            | Admitted when                                                                                                                                                    |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | One namespace      | The caller is admin there (`authz.row_in_scope`, a grant counts), or an org admin whose org-wide view reaches it.                                                |
-| Several namespaces | An org admin (`authz.org_wide_admin`) whose org-wide view reaches each of them.                                                                                  |
+| Several namespaces | An org admin (`authz.org_reach`) whose org-wide view reaches each of them.                                                                                       |
 | `["*"]`            | An org admin. Loom searches the first 500 namespaces, by name, that hold a turn map or a discussion document, leaving out what the org-wide view does not reach. |
 | A reserved name    | Never: `acl-`, `crs-` and `~derived` names are refused by name, and the namespace list of `["*"]` leaves them out in SQL (`not_reserved_sql`).                   |
 
 The org-wide view (`server/auth/org_view.py`) is what an org admin reaches without a grant,
-on a token its principal uses itself (`authz.org_wide_admin`): every
-namespace but the restricted ones hidden from them (`restricted_namespaces_hidden_from`),
-the repositories their reach does not cover (`repositories_hidden`) and the collections
-they may not read (`sharing.readable`; a platform admin reads every collection). The
-preview answers titles, addresses and turns, so an org admin who names a namespace outside
-that view is refused with the words of a missing grant, "Previewing an erasure needs admin
-on '{namespace}'.", the same answer as for a namespace that does not exist, and `["*"]`
-leaves such namespaces out. When the restricted namespaces or the repositories cannot be
-told, the view admits nothing: a named namespace the caller is not admin of is refused,
-and `["*"]` answers "cannot preview '{org}': namespace classification unavailable". When
-a read the view needs fails without an outage, the view is cut (a sharing read that fails
-leaves only the caller's own collection): a named namespace the cut view leaves out is
-refused with the same words, `["*"]` answers "cannot preview '{org}': your view of its
-namespaces cannot be read yet", as it does when the org's namespace scope it searches is
-cut the same way, and each refusal counts as the server's failure. A named namespace the
-cut view reaches is still previewed. The erasure's own check (`erasure.request`) reads the
-view without the repositories left out: deleting what the person wrote in a repository
-reads none of it. It refuses a namespace a cut view leaves out in the same way, as the
-server's failure.
+on a token its principal uses itself (`authz.org_reach`): every namespace but the restricted
+ones hidden from them (`restricted_namespaces_hidden_from`), the repositories their reach
+does not cover (`repositories_hidden`) and the collections they may not read
+(`sharing.readable`). The preview answers titles, addresses and turns, so an org admin who
+names a namespace outside that view is refused with the words of a missing grant,
+"Previewing an erasure needs admin on '{namespace}'.", the same answer as for a namespace
+that does not exist, and `["*"]` leaves such namespaces out. When the restricted namespaces
+or the repositories cannot be told, the view admits nothing: a named namespace the caller is
+not admin of is refused, and `["*"]` answers "cannot preview '{org}': namespace
+classification unavailable". When a read the view needs fails without an outage, the view is
+cut (a sharing read that fails leaves only the caller's own collection): a named namespace
+the cut view leaves out is refused with the same words, `["*"]` answers "cannot preview
+'{org}': your view of its namespaces cannot be read yet", as it does when the org's
+namespace scope it searches is cut the same way, and each refusal counts as the server's
+failure. A named namespace the cut view reaches is still previewed. The erasure's own check
+(`erasure.request`) reads the view without the repositories left out: deleting what the
+person wrote in a repository reads none of it. It refuses a namespace a cut view leaves out
+in the same way, as the server's failure.
 
 A decision found in another namespace (a decision copied there from this namespace's
 documents) is listed only when the caller administers that namespace. Otherwise it is
@@ -357,7 +356,7 @@ Each namespace with per-item sources answers one `mirrors` line for the namespac
 mirror, where their copies live (`mirrors.live_mirrors`, one read for every such
 namespace, the first live mirror by name as the sync reads it; a source's registry row
 names none): the mirror's name and the sources whose copies it holds, and the person's
-live documents there (S1c) for a platform admin only. A per-item source is a mirrored one,
+live documents there (S1c) with auth off only. A per-item source is a mirrored one,
 or one assigned to a worker and switched to `namespace` access while the copies the switch
 left in the mirror wait to be retired: such sources' copies there are counted as their
 retirement counts them (`source_retirements.holding_at`), one read of each mirror for all
@@ -397,9 +396,9 @@ The erasure's purges in an included mirror leave their `knowledge.document.purge
 under the mirror, as its purges in a namespace leave theirs under the namespace, and the
 receipt counts the mirror's documents only on its line. A mirror's documents live only
 there, so no row under the namespace names them. A platform admin reads those rows with
-`audit.list` naming the namespace with `mirror_purges`, each answered under the
-namespace with `mirror: true`, and keeps the erasure's by their `pass_id`, the erasure
-id ([the mirror](document-sources.md#the-mirror)).
+`audit.mirror_purges` naming the namespace, each answered under the namespace with
+`mirror: true`, and keeps the erasure's by their `pass_id`, the erasure id ([the
+mirror](document-sources.md#the-mirror)).
 
 ## Statements
 
@@ -1199,9 +1198,9 @@ whom every item's list admits; any other reader learns nothing of it, not even a
   `derived_rows`, `derived_more`, `derived_outside_scope` or `truncated`. It counts on one
   mirror line, the first by code among the answered blocks' lines whose mirror holds one
   of its items, and on none when no line does. A mirror line carries that figure in
-  `derived` for a platform admin only, as it carries `count`; for anyone else the line
-  reads the same whether it hides no row or forty. The preview's hash covers no mirror
-  line figure, which moves with writes the requester cannot see.
+  `derived` with auth off only, as it carries `count`; for any caller with a token the
+  line reads the same whether it hides no row or forty. The preview's hash covers no
+  mirror line figure, which moves with writes the requester cannot see.
 
 A row can be built from one of the person's copies behind a mirror line: a file the mirror
 keeps for one of the namespace's per-item sources. The preview searches the copies only
@@ -1291,10 +1290,10 @@ flag, and a confirmation judges one per-item. A held per-item document counts as
 document does, only once its hold's release erased it and never when its writer revised
 it during the hold: its wait row carries `per_item:` and its line, so the receipt neither
 names it in `held_derived` nor counts it in `derived_erased`, and counts its release on
-its line. For a platform admin alone, each line of `erasure.status`'s `mirror_lines`
-carries its `derived` figure, and a mirror the request did not name whose line counts a
-row is answered as a `leave` line; `erasure.list` answers a platform admin the lines that
-count a row, each with the request's choice and `derived`.
+its line. With auth off alone, each line of `erasure.status`'s `mirror_lines` carries its
+`derived` figure, and a mirror the request did not name whose line counts a row is
+answered as a `leave` line; `erasure.list` answers the lines that count a row, each with
+the request's choice and `derived`, with auth off alone too.
 
 The person export serves a derived row, a decision or an added row only as the preview
 lists it to the requester: never a row stored in a mirror, a shadow row only under a label
@@ -1969,31 +1968,35 @@ held where the saga listed it and a wait row of the erasure names it, `waiting` 
 the purge reads the holds before it purges there, the census counts what it holds of the
 person, and the retitling of rule notes reads the title of its head. A held write where
 the person only attends, or only a title names them, writes its wait row too, with no
-turn counted. A sync write reads the holds of where its document lives, a mirrored
-source's in its mirror: from its gate, or once per turn for a turn the gate does not
-serve. Holds that cannot be read fail a write an entry hits, so nothing is stored
-without turns a hold may keep. A held copy in an included mirror, which holds no entry,
-waits on the entry of the namespace it mirrors, and that entry's decision reach names the
-included mirrors as the saga's does. On release the runner
-(`hold_waits.RELEASE_RUNNERS["speaker"]`, `speaker_saga.erase_released`) reads the
-entry, a mirror's from the namespace it mirrors (`mirrors.home_of`), and, for each
-document no other hold keeps, judges its head as the saga would. In an included mirror
-that is as `plan_document` judges a mirror's document: the choices made for the namespace
-it mirrors, which its entry holds by address, leave a copy at the same address alone, and
-a head that names the person by a name alone holds nothing of them. In a scope namespace
-it applies the entry's narrowing and title choices, and a match by a name alone counts,
-since the entry does not record which documents the preview listed, except in a document
-the saga recorded `erased`: a head there that names the person by a name alone stays,
-live or deleted, as the saga left it. It purges each decision whose current version
-quotes the person (or that names them, when the erasure asked), at the head and in the
-stored map of each revision below it that a served decision edge cites, where a turn is
-the person's under a label the entry keeps in a document it narrows, and otherwise only
-when tied to their email, upstream id or Slack id (in an included mirror by those ties
-alone): the entry does not record the labels the preview showed. The release judges a
-decision on that one document and changes no decision it keeps: one only an earlier
-version or a proposal quotes stays there as it is, since `speaker.decisions` changed one
-stored before the entry and the mining that stored it one stored since
-([suppression](#suppression)). The rewrite step judges a decision
+turn counted. A sync write an entry hits reads the holds of where its document lives, a
+mirrored source's in its mirror, at that write, whatever its turn's gate read, as does an
+archive import's read of the text that write would store (`discussion_writes.as_stored`):
+one keyed statement at sequential consistency for each, after one registry read in a
+mirror, and, where a hold names a source, the head tags of its address and, under the
+Postgres authority, the source names of the head committed in Postgres
+([legal holds](legal-holds.md#older-versions-and-originals)). Holds that cannot be read
+fail a write an entry hits, so nothing is stored without turns a hold may keep. A held
+copy in an included mirror, which holds no entry, waits on the entry of the namespace it
+mirrors, and that entry's decision reach names the included mirrors as the saga's does.
+On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
+`speaker_saga.erase_released`) reads the entry, a mirror's from the namespace it mirrors
+(`mirrors.home_of`), and, for each document no other hold keeps, judges its head as the
+saga would. In an included mirror that is as `plan_document` judges a mirror's document:
+the choices made for the namespace it mirrors, which its entry holds by address, leave a
+copy at the same address alone, and a head that names the person by a name alone holds
+nothing of them. In a scope namespace it applies the entry's narrowing and title choices,
+and a match by a name alone counts, since the entry does not record which documents the
+preview listed, except in a document the saga recorded `erased`: a head there that names
+the person by a name alone stays, live or deleted, as the saga left it. It purges each
+decision whose current version quotes the person (or that names them, when the erasure
+asked), at the head and in the stored map of each revision below it that a served
+decision edge cites, where a turn is the person's under a label the entry keeps in a
+document it narrows, and otherwise only when tied to their email, upstream id or Slack id
+(in an included mirror by those ties alone): the entry does not record the labels the
+preview showed. The release judges a decision on that one document and changes no
+decision it keeps: one only an earlier version or a proposal quotes stays there as it is,
+since `speaker.decisions` changed one stored before the entry and the mining that stored
+it one stored since ([suppression](#suppression)). The rewrite step judges a decision
 mined from a document's current text since `speaker.decisions` ran as that step does,
 purging or keeping and changing it. It then rewrites a live head that holds them and
 purges the versions below every live head. A deleted head that holds the person, by a
@@ -2158,7 +2161,9 @@ read the org's whole ledger, so the first page reads them and every cursor it is
 carries them. The per-user sections (`memory`, `knowledge`, `conversations`,
 `conversation_threads`, `agent_events`, `audit_log`) are in the export only for an
 org-wide admin and a person who is a Loom user, each user's rows in turn; any other export
-holds none, and its `scope.user_ids` is empty.
+holds none, and its `scope.user_ids` is empty. A page of their `knowledge` section refuses
+as any export's does where a field class is hidden from the request in a namespace that
+stores a chunk of the page ([field classes](sharing.md#field-classes)).
 
 Every section pages as any export does
 ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)),

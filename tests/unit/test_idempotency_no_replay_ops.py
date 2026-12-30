@@ -119,7 +119,7 @@ NO_REPLAY_READS = {
     "knowledge.source.worker_resources": (
         "ids and titles of a private source, kept out of every store"
     ),
-    "knowledge.vector_search_report": "other orgs' scopes",
+    "knowledge.vector_search_report": "a read under the caller's access now",
     "namespace.list": "a read under the caller's access now",
     "usage.month": "other orgs' use",
 }

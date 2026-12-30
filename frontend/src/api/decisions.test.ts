@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/errors";
-import { readDecision } from "./decisions";
+import { readDecision, readDecisionForReview } from "./decisions";
 
 const SCOPE = { org: "acme", namespace: "team" };
 const DECISION = {
@@ -36,6 +36,42 @@ function wire(...answers: Array<() => Response>) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("readDecisionForReview", () => {
+  const target = { ...SCOPE, memoryId: "m1", memoryKey: DECISION.memory_key, contentSha256: "c".repeat(64) };
+  const editable = {
+    found: true,
+    memory_type: "decision",
+    namespace: target.namespace,
+    memory_id: target.memoryId,
+    memory_key: target.memoryKey,
+    content_sha256: target.contentSha256,
+    access: "per_item",
+    review_actions: ["correct"],
+    owner: "Ana",
+    review_text: { outcome: DECISION.outcome, reasoning: DECISION.reasoning, alternatives: ["Keep both"] },
+  };
+  it("reads the private record and its people by the reviewed ID", async () => {
+    const sent = wire(() => Response.json(editable));
+    expect(await readDecisionForReview(target)).toMatchObject({ ...editable.review_text, owner: "Ana" });
+    expect(sent()).toEqual([["memory.get_by_id", { org: "acme", memory_id: "m1", include_review_text: true }]]);
+  });
+  it.each([
+    { found: false },
+    { memory_id: "other" },
+    { namespace: "elsewhere" },
+    { memory_key: "other" },
+    { memory_type: "semantic" },
+    { content_sha256: "" },
+    { content_sha256: "b".repeat(64) },
+    { review_text: undefined },
+    { review_actions: ["confirm"] },
+  ])("keeps the editor closed for a changed or unavailable decision %j", async (change) => {
+    const sent = wire(() => Response.json({ ...editable, ...change }));
+    expect(await readDecisionForReview(target)).toBeNull();
+    expect(sent()).toHaveLength(1);
+  });
 });
 
 describe("readDecision", () => {

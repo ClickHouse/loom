@@ -47,6 +47,7 @@ from typing import Any
 
 from server.core import ch, content_keys, grant_cache, leases, naming, pg, pg_generations
 from server.core.errors import BackendUnavailableError, ErasureRunningError
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_scope
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
 from server.core.ttl_cache import TtlCache
@@ -149,6 +150,15 @@ class Entry:
 
     def lease_names(self) -> list[str]:
         return writer_leases(self.org_id, self.ns_id, self.writer_buckets)
+
+    def quoted(self) -> str:
+        """The namespace as a refusal names it: `<org>/<namespace>` as one quoted name
+        (`quoted_scope`). A pair that cannot be listed is written `(name not shown)` with
+        the row's ids after it, which tell the namespace from every other."""
+        scope = quoted_scope(self.org, self.namespace)
+        if scope != NAME_NOT_SHOWN:
+            return scope
+        return f"{scope} with (org_id, ns_id) ({self.org_id}, {self.ns_id})"
 
 
 @dataclass(frozen=True)
@@ -310,6 +320,21 @@ async def warehouse_client(name: str, database: str = "default") -> ch.ContentSh
     if found is None:
         raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
     return await ch.content_shard_client(*found, database)
+
+
+async def service_clients(warehouse: Warehouse) -> list[ch.ContentShardClient]:
+    """A client of each distinct service of `warehouse`, its writer's first, on its
+    `default` database: an org deletion's reach to the services of a dedicated warehouse
+    whose databases it dropped."""
+    return [await endpoint_client(e) for e in dict.fromkeys((warehouse.writer, warehouse.search))]
+
+
+async def endpoint_client(endpoint: str) -> ch.ContentShardClient:
+    """A client of the service at `endpoint` (`host:port`) on its `default` database."""
+    found = _endpoint(endpoint)
+    if found is None:
+        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
+    return await ch.content_shard_client(*found, "default")
 
 
 async def search_client(shard_id: int) -> ch.ContentShardClient:
@@ -551,13 +576,18 @@ _INSERT_ROW = (
 
 
 async def place(
-    conn: Any, org: str, namespaces: Sequence[str], *, shard: int | None = None
+    conn: Any,
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    shard: int | None = None,
+    models: Sequence[str] = (),
 ) -> list[Entry]:
     """Make the directory row of each of `namespaces` of `org` that has none, in the
     transaction `conn` that creates them: a fresh `ns_id` (and `org_id` for an org with
-    none), on `shard` or the shard `_pick` chooses, one writer bucket, the content model
-    (`settings.content_model()`), and each bucket's lease row, released. The rows made;
-    their `placement` rows go in once the transaction commits
+    none), on `shard` or the shard `_pick` chooses, one writer bucket, `models` or else the
+    content model (`settings.content_model()`), and each bucket's lease row, released.
+    The rows made; their `placement` rows go in once the transaction commits
     (`content_placement.insert_placement`).
 
     It refuses ids the chosen shard's `placement` already holds, which a rewound sequence
@@ -576,7 +606,7 @@ async def place(
     new = [n for n in names if n not in have]
     if not new:
         return []
-    models = (settings.content_model(),)
+    models = tuple(models) or (settings.content_model(),)
     org_id, drawn = await _org_id(conn, org)
     target = await _pick(conn, org, shard)
     ns_ids = await _draw(conn, _NS_IDS, len(new))
@@ -761,7 +791,7 @@ async def start_restore(w: Writing, entry: Entry) -> Entry | None:
         return None
     state = str(row["state"])
     if state not in ("active", "restoring"):
-        raise ShardRefused(f"namespace {entry.org}/{entry.namespace} is {state}: retry after it")
+        raise ShardRefused(f"namespace {entry.quoted()} is {state}: retry after it")
     if (int(row["ns_id"]), int(row["generation"])) != (entry.ns_id, entry.generation):
         raise ShardRefused("the namespace changed while the restore read it")
     if state == "active":
@@ -785,8 +815,7 @@ async def end_restore(
     row = await _locked_row(w.conn, entry.org, entry.namespace)
     if row is None:
         raise ShardRefused(
-            f"namespace {entry.org}/{entry.namespace} was deleted while it was restored: "
-            "run the restore again"
+            f"namespace {entry.quoted()} was deleted while it was restored: run the restore again"
         )
     if (str(row["state"]), int(row["ns_id"]), int(row["generation"])) != (
         "restoring",
@@ -826,6 +855,42 @@ async def set_shard_state(w: Writing, shard_id: int, state: str) -> None:
 async def forget_leases(w: Writing, org_id: int, ns_id: int) -> None:
     """Delete every writer lease row of an `ns_id` whose rows on the shards are gone."""
     await leases.delete_rows(w.conn, f"{WRITER_LEASE}:{org_id}:{ns_id}:")
+
+
+async def forget_org(org: str, org_id: int, warehouses: Collection[str], limit: int) -> None:
+    """An org deletion's directory rows, once no shard holds a row of the org
+    (docs/architecture/content-shards.md#deleting-an-org): its writer lease rows, its
+    namespaces' rows, at most `limit` a transaction, its dedicated shards' rows, the
+    warehouses of `warehouses` no shard row names any more, then its `content_orgs` row,
+    last, so a step cut short finds the org's id again."""
+    async with writing() as w:
+        await leases.delete_rows(w.conn, f"{WRITER_LEASE}:{org_id}:")
+    while True:
+        async with writing() as w:
+            n = await w.conn.fetchval(
+                "WITH gone AS (DELETE FROM loom.content_namespaces WHERE org = $1 "
+                "AND namespace IN (SELECT namespace FROM loom.content_namespaces WHERE org = $1 "
+                "ORDER BY namespace LIMIT $2) RETURNING 1) SELECT count(*) FROM gone",
+                org,
+                limit,
+            )
+            await w.bump(org)
+        if n < limit:
+            break
+    async with writing() as w:
+        await w.conn.execute(
+            "DELETE FROM loom.content_shards WHERE org = $1 AND kind = 'dedicated'", org
+        )
+        await w.conn.execute(
+            "DELETE FROM loom.content_warehouses AS h WHERE warehouse = ANY($1::text[]) "
+            "AND NOT EXISTS (SELECT 1 FROM loom.content_shards AS s "
+            "WHERE s.warehouse = h.warehouse)",
+            sorted(warehouses),
+        )
+        await w.bump("", REGISTRY_KIND)
+    async with writing() as w:
+        await w.conn.execute("DELETE FROM loom.content_orgs WHERE org = $1", org)
+        await w.bump(org)
 
 
 # A change of model's directory writes serialise on this lock, so two processes starting

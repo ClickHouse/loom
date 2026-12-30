@@ -136,9 +136,9 @@ class Person:
 
 
 def _view(org: str, caller: AuthInfo | None) -> View:
-    if caller is None or caller.has_role(Role.PLATFORM_ADMIN):
+    if caller is None:
         return "platform_admin"
-    return "org_admin" if authz.org_wide_admin(caller, org) else "namespace_admin"
+    return "org_admin" if authz.org_reach(caller, org) else "namespace_admin"
 
 
 def _recorded_person(org: str, scope: SpeakerScope, person: HashedPerson) -> bool:
@@ -182,7 +182,7 @@ async def person(org: str, scope_value: str, caller: AuthInfo | None) -> Person:
         namespaces=tuple(sorted(held)),
         unchecked=tuple(sorted(set(scope.namespaces) - held)),
         view=_view(org, caller),
-        org_wide=caller is None or authz.org_wide_admin(caller, org),
+        org_wide=caller is None or authz.org_reach(caller, org),
         forms=record.forms,
     )
 

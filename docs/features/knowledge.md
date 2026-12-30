@@ -375,8 +375,8 @@ operation.
   through `loom_op`.
 - `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
   a namespace admin asks why a person can or cannot read one item of the namespace's
-  shared sources, and a platform admin of any item: in the dashboard, Library → Sources →
-  a source's details → Access → **Explain access**; with
+  shared sources: in the dashboard, Library → Sources → a source's details → Access →
+  **Explain access**; with
   `loom call knowledge.access.explain item=<address> principal=<email>`; over MCP, through
   `loom_op`. The answer is reason codes only, and the dashboard shows nothing else of it
   ([explaining access](../architecture/access-lists.md#explaining-access)). An item that
@@ -931,13 +931,13 @@ as these patterns.
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
 
-| Worker source                         | Caller                                                              | Items                                                                                                                                   |
-| ------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| A source worker's registration        | Its owner with the writer role, or a namespace admin                | Pause or Resume, Sync now unless the registration is `live`, Retire                                                                     |
-| A source assigned to a worker subject | The subject that assigned it                                        | Edit assignment with the admin role, Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire    |
-| A source assigned to a worker subject | Any other writer of the namespace                                   | Sync now                                                                                                                                |
-| A source assigned to a worker subject | A platform admin                                                    | Retire                                                                                                                                  |
-| A source assigned to a worker subject | Every reader, while the source holds a retirement ([turns](#turns)) | Accept the loss…, which the subject that assigned the source or a platform admin can choose; anyone else sees it listed with the reason |
+| Worker source                         | Caller                                                              | Items                                                                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| A source worker's registration        | Its owner with the writer role, or a namespace admin                | Pause or Resume, Sync now unless the registration is `live`, Retire                                                                  |
+| A source assigned to a worker subject | The subject that assigned it                                        | Edit assignment with the admin role, Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
+| A source assigned to a worker subject | Any other writer of the namespace                                   | Sync now                                                                                                                             |
+| A source assigned to a worker subject | An org admin of the org                                             | Retire                                                                                                                               |
+| A source assigned to a worker subject | Every reader, while the source holds a retirement ([turns](#turns)) | Accept the loss…, which the subject that assigned the source or an org admin can choose; anyone else sees it listed with the reason  |
 
 A namespace admin also gets **Privacy and retention…** before Retire on every worker
 source, which opens on a source assigned to a worker subject whose copies live in the
@@ -1230,14 +1230,14 @@ MCP refuses `delete_documents`. A worker source's owner, with the writer role, o
 namespace's administrator removes it the same way; it keeps its stored registration, and
 its copies are queued for retirement either way, uncounted, as for any mirrored source,
 restorably without `delete_documents`. A source assigned to a worker subject is removed only by the
-subject that assigned it or a platform admin, and its answer counts the copies still to
-retire ([removing an assigned source](#removing-an-assigned-source)). Removing a repository
-(`code.repo.remove`) retires the sources registered on its namespace the same way and names them in `sources_deactivated`; the
-purge of the repository's code index that follows deletes their sync state (it lives in
-`loom.code_index_state`) and the namespace's documents, and leaves the inactive source
-rows. An `add` that probed while the repository was being removed answers
-`NAMESPACE_INACTIVE`, or, when it lands before the namespace is deleted, is retired with
-it.
+subject that assigned it or an org admin of the org, and its answer counts the copies still
+to retire ([removing an assigned source](#removing-an-assigned-source)). Removing a
+repository (`code.repo.remove`) retires the sources registered on its namespace the same way
+and names them in `sources_deactivated`; the purge of the repository's code index that
+follows deletes their sync state (it lives in `loom.code_index_state`) and the namespace's
+documents, and leaves the inactive source rows. An `add` that probed while the repository
+was being removed answers `NAMESPACE_INACTIVE`, or, when it lands before the namespace is
+deleted, is retired with it.
 
 A source ends with its namespace: `namespace.delete`, `collection.delete` and a
 namespace erasure (`knowledge_sources.retire`, before any step that deletes a document;
@@ -1927,7 +1927,7 @@ subject that assigned it), its `sync` and its `uri_prefix`
 ([the start of its copies' addresses](#searching-one-source-and-reading-a-copy-by-its-id)).
 The dashboard lists it with "Synced by",
 "Managed by" and its status, and offers a writer of the namespace Sync now, the subject
-that assigned it Edit assignment, Pause or Resume and Retire, and a platform admin Retire
+that assigned it Edit assignment, Pause or Resume and Retire, and an org admin Retire
 ([a worker source's row menu](#document-sources)). `knowledge.source.sync_now` records a
 request, and the worker subject's next turn runs at once. The subject that assigned the
 source pauses and resumes it with `knowledge.source.update` (`paused`), and every reader
@@ -2495,11 +2495,9 @@ copies to the bound within the last seven days.
 #### Removing an assigned source
 
 `knowledge.source.remove` (`loom knowledge source remove`) takes an assigned source and
-its copies out of the namespace. Only the subject that assigned it, or a token that
-wields `platform_admin`
-([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)),
-removes it; anyone else, the namespace's administrator
-included, is answered `SOURCE_MANAGED_BY_REGISTRANT` (403).
+its copies out of the namespace. Only the subject that assigned it, or an org admin of the
+org, removes it; anyone else, the namespace's administrator included, is answered
+`SOURCE_MANAGED_BY_REGISTRANT` (403).
 
 ```bash
 loom knowledge source remove --namespace fleet-scout --name notes --confirm notes
@@ -3118,8 +3116,8 @@ it to choose where to search.
   `extraction_usd`, the model calls' share, each summed from the
   [ledger rows booked to the source](observability/cost-and-usage.md#spend-per-source).
   `includes_mirrors` is false when a mirrored source's spend on its copies is left out:
-  those rows follow items a namespace admin may not be admitted to, so only a platform
-  admin's figure counts them. Anyone else's card holds null for both, as does a card
+  those rows follow items a namespace admin may not be admitted to, so no card counts
+  them. Anyone else's card holds null for both, as does a card
   whose budget store or ledger did not answer; the answer's `degraded` list then names
   `rate_unread` or `cost_unread`. A word's `reason`, why it is unproven, is shown to a
   namespace admin and is `''` for any other reader.
@@ -3146,8 +3144,8 @@ it to choose where to search.
   `pending_notice`, never among its items, with `pending_since`, when it began to wait,
   and `age_s`. A waiting channel of a source shown to every reader of its namespace shows
   to each of them, unless the source reads private channels; one of a mirrored source,
-  or of a source that reads private channels (`private`), shows to a platform admin, and
-  to a namespace admin only where it is shown the source's items by name (below).
+  or of a source that reads private channels (`private`), shows only to a namespace admin
+  where it is shown the source's items by name (below).
   It leaves the list at the first catalogue refresh after its notice is confirmed.
 - A follow-mode chat source lists its own channel items and the followed channels a
   description names, and counts every channel it follows that the reader may see, listed
@@ -3220,17 +3218,16 @@ An item of a mirrored source shows as its copies' access lists allow:
 | Reader                                   | What it sees of the item                                    |
 | ---------------------------------------- | ----------------------------------------------------------- |
 | One a copy's access list admits          | the item, counted from the copies that reader may read      |
-| A platform admin                         | the item, every copy counted                                |
 | A namespace admin the lists do not admit | its name, confirmation, follow state and listing state      |
 | Anyone else                              | nothing: the item is not listed, nor counted in `documents` |
 
 A reader is admitted to a mirrored item through the copies counted under it, so an item
-whose copies no address names, such as a folder, admits no reader: it shows in full to a
-platform admin and by name to a namespace admin, and to nobody else, while the copies a
-reader may read still count toward the source's `documents`. A namespace admin's view by
-name holds codes of the source's listing, so for a connected source, whose codes are its
-owner's, and for a worker's source, a namespace admin sees what any reader sees. So does
-every caller on a deployment that does not require sign-in.
+whose copies no address names, such as a folder, admits no reader: it shows by name to a
+namespace admin and to nobody else, while the copies a reader may read still count toward
+the source's `documents`. A namespace admin's view by name holds codes of the source's
+listing, so for a connected source, whose codes are its owner's, and for a worker's source,
+a namespace admin sees what any reader sees. So does every caller on a deployment that does
+not require sign-in.
 
 | Clock             | Its evidence                                                                                                                                                                                                                                                                                      | Past its bound                                                                                  |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -3244,8 +3241,8 @@ a worker source's copy withhold bound when that is lower. A source shown to ever
 of its namespace, not a worker's, with no complete listing within twice its deletion bound
 is an `ops.incidents` incident of kind `source_contract` with reason `deletion_lag`; a new
 source is judged from when it was added. A mirrored source's clocks go to its admins as
-codes, with their times to a platform admin alone; anyone else sees its content clock,
-from the last sync its entry shows, or, for a source with channels, projects,
+codes, with no time; anyone else sees its content clock, from the last sync its entry
+shows, or, for a source with channels, projects,
 repositories or boards, its earliest live container's time when earlier
 ([a source's containers](../architecture/document-sources.md#a-sources-containers)).
 
@@ -3503,14 +3500,12 @@ reader of the namespace, and each pending version to its admins with **Approve**
 **Discard this version**; an approved one has **Remove**. The pending versions and these
 actions show only when both the Catalogue's read (it did not ignore `lint`) and the list's
 own answer (it did not name `include_pending` in `applied`) took the caller as the
-namespace's admin. The two differ for a platform admin who lacks the admin role on the
-namespace, such as a restricted namespace without their admin grant: the Catalogue counts
-every platform admin as the namespace's admin, while the list serves pending versions, and
-the composite ops act, only for a caller with the admin role there. The section then says
-"Changing composite reads needs the admin role on this namespace, which this read did not
-find for you." ("collection" in a collection) and shows even when the list is empty. When
-the Catalogue's own read ignored `lint`, the tab shows its notice in place of this line
-([the Catalogue tab](dashboard.md#document-sources)).
+namespace's admin. The list serves pending versions, and the composite ops act, only for a
+caller with the admin role there: where the Catalogue's read took the caller as admin and
+the list's did not, the section says "Changing composite reads needs the admin role on this
+namespace, which this read did not find for you." ("collection" in a collection) and shows
+even when the list is empty. When the Catalogue's own read ignored `lint`, the tab shows
+its notice in place of this line ([the Catalogue tab](dashboard.md#document-sources)).
 
 Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
 digest: the hash of its description and its declaration, without the name, so the same
@@ -3988,7 +3983,7 @@ which names it, and nothing is written.
   reason `rollout_incomplete`). A source worker's registration answers
   `SOURCE_WORKER_OWNED`.
 - **Who.** Whoever may remove the source: for an assigned source the subject that
-  assigned it or a token that wields `platform_admin`, anyone else being answered
+  assigned it or an org admin of the org, anyone else being answered
   `SOURCE_MANAGED_BY_REGISTRANT` (403); for a connected source its owner or a namespace
   administrator; for a crawl source a current operator; for a source added with a shared
   credential a namespace administrator.
@@ -4659,10 +4654,9 @@ person confirmed.
 An observed source stores no copy of an item that a source of the same workspace holds
 in the same collection with a shared credential, read by every reader of the
 collection: each presenter reads that collection, so they read the item there. The pass
-counts such items, retires a copy it stored before, and `knowledge.source.inspect`
-answers the count as `covered`, and the source's `overlaps`, to a platform admin alone, as
-for any source whose copies are read per item: both come from the presenters' own
-listings.
+counts such items and retires a copy it stored before. `knowledge.source.inspect` answers
+neither the count (`covered`) nor the source's `overlaps`, as for any source whose copies
+are read per item: both come from the presenters' own listings.
 
 `knowledge.source.inspect` answers `observed` to an administrator of the source's
 namespace, counts only: `presenters`, `stale` (presenting with no complete listing within
@@ -4848,7 +4842,7 @@ checks no other registration: the add stores the source and `degraded` names
 `tenant_unread`. Inspect's `overlaps` counts the items the source and each other
 registration of its workspace both hold, as its last pass counted them. A count of copies
 read per item, such as those of a chat source that reads private channels for their
-members, goes only to a platform admin, as a mirrored source's other counts do. A chat
+members, goes to no caller, as a mirrored source's other counts do. A chat
 source's add does not warn, since sources of one chat workspace each read the channels
 they name, but its overlaps are counted all the same.
 
@@ -4974,8 +4968,8 @@ loom call knowledge.source.update --namespace team-docs name=drive discover_org_
 `worker_assign` keeps the held value when a call leaves it out. An update sends it with
 no other change (`reason` `discovery_alone`), and a value the source holds writes
 nothing. A writer is refused 403 `AUTH_INSUFFICIENT` with "discover_org_wide is set by a
-namespace administrator", a crawl source changes only for an admin who also holds
-`org_admin` or `platform_admin`, as every change of one does (`CREDENTIAL_REFUSED`), a
+namespace administrator", a crawl source changes only for an admin who is also an org
+admin of the org, as every change of one does (`CREDENTIAL_REFUSED`), a
 source assigned to a worker changes only for the subject that assigned it
 (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration answers
 `SOURCE_WORKER_OWNED`. Turning it on answers 503 `OVERLOADED`
@@ -5724,8 +5718,8 @@ legal hold keeps back, as `listing` with no count or digest.
 `retirements`: the source's documents removed, purged or held back by a legal hold over
 the last 30 days, counted by mechanism and cause, each with its newest time, and its
 newest listing decision (when, the pass, the listing's item count and digest, the profile
-digest, how many documents it retired). For a source whose copies live in a mirror, only
-a platform admin is answered them. `loom knowledge source inspect` prints them as a
+digest, how many documents it retired). For a source whose copies live in a mirror, no
+caller is answered them. `loom knowledge source inspect` prints them as a
 block, each digest cut to its first 8 characters, and the dashboard's source details show
 them under **Retirements**:
 
@@ -5866,7 +5860,7 @@ not end `ok` leaves the listing as it was. `knowledge.source.list` and
 | Field                                        | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, and for any source to a platform admin whose request is not narrowed to an audience; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                   |
+| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                                                                                                        |
 | `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                                                                                                                                                                                                                                                                                                                                           |
 | `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs adds to a listing that runs as if it ended now                                                                                                                                                                                                                                                                                                                                                                                   |
 | `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -5930,20 +5924,20 @@ rows expired, 30 days after the listing. A worker source records its counts only
 address.
 
 The items of a mirrored source and of a Slack source that reads private channels are
-private entries: a platform admin sees them summed with the rest, and for such a source
-every other admin gets `private_only: true` and no counts, never a record that reads as
-nothing missed. A Slack listing, a `notion` workspace's reading and a `github` source's
-repository listings span many turns, and their counts of items kept out one by one
-(`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn that ended the
-listing kept out; when that Slack turn could not list every channel of the follow item,
-`excluded` is in `uncounted`. A summary that could not be read answers `null` and names `unread_failed` in
-`degraded`. `loom knowledge source list --unread` prints one row a source:
+private entries: for such a source an admin gets `private_only: true` and no counts,
+never a record that reads as nothing missed. A Slack listing, a `notion` workspace's reading
+and a `github` source's repository listings span many turns, and their counts of items kept
+out one by one (`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn
+that ended the listing kept out; when that Slack turn could not list every channel of the
+follow item, `excluded` is in `uncounted`. A summary that could not be read answers `null`
+and names `unread_failed` in `degraded`. `loom knowledge source list --unread` prints one
+row a source:
 
 ```text
 SOURCE       LISTING                    NOT READ
 design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1
 orders       —                          —
-shares       —                          platform admins only: every item of the source is private
+shares       —                          not shown: every item of the source is private
 ```
 
 `loom knowledge source inspect` prints the summary, the keep-out lines and the first rows
@@ -6920,7 +6914,7 @@ of an outage again at its next pass on the interval.
 
 ### Every source's health
 
-An org or platform admin reads the state of every source of the org in one place:
+An org admin reads the state of every source of the org in one place:
 `knowledge.source.list_org` answers a page of the document sources (`rows: "synced"`) or
 of the live registrations (`rows: "live"`), by namespace and name. It reads the namespaces
 the caller's org-wide reach admits: a restricted namespace only with a grant on it, no
@@ -6957,9 +6951,8 @@ A document source's row holds:
   ([Coverage: passes and backfill progress](#coverage-passes-and-backfill-progress)). The
   times are empty, and `last_good_pass` is `[]`, for a source whose `sync` that entry does
   not show the caller; a source whose counts not every reader of its namespace sees
-  answers `progress` scope `admitted` to anyone but a platform admin whose request is not
-  narrowed to an audience. A page reads the pass records of the rows it keeps, once for
-  each of their namespaces.
+  answers `progress` scope `admitted`. A page reads the pass records of the rows it keeps,
+  once for each of their namespaces.
 - `lagging_container`: the channel, project, repository or board past `lag_bound_s`
   longest, as the source's `knowledge.source.list` entry names it in
   `sync.lagging_container` (a Linear project by its id, a GitHub board by
@@ -7877,7 +7870,6 @@ copies allow ([a private container in listings](../architecture/document-sources
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | A member one of the channel's copies admits | The channel and its item in full, with `documents`, the copies that admit it                                                               |
 | A namespace admin no copy admits            | Its `id`, `name`, `status`, `follow`, `pending_since`, `confirmed_at` and `listing_state`, and the item's type and id; `documents` is null |
-| A platform admin                            | Everything, with every copy counted                                                                                                        |
 | Anyone else                                 | Nothing: neither the channel nor its id                                                                                                    |
 
 A source with member access (`members`) shows each channel this way; one whose copies
@@ -8135,8 +8127,7 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   attestation or change who reads private teams, remove the source and add a new one.
   Edit items shows the choice without a control to change it. The source's details list
   each team with its status, a private team with a lock: in full, with how its members
-  were read, to its members and to a platform admin, by its name and state to a
-  namespace admin.
+  were read, to its members, by its name and state to a namespace admin.
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
@@ -10164,28 +10155,29 @@ Search finds a passage; three other reads cover the rest of the work with a long
   (`text_owner`), one line on how to write it (`write_note`) and the document's open
   marks (`stale_sections`): see
   [reading a document with `knowledge.get`](./living-documents.md#reading-a-document-with-knowledgeget).
-- **`knowledge.synthesize`** answers a `task` over up to 50 whole documents: every
-  live chunk is read in order in windows of `window_chars` that respect section
-  boundaries, each window is noted by the LLM, and the notes are folded into one
-  answer with `citations`. `max_windows` (default 64) caps the model calls; a corpus
-  needing more sets `truncated`. The windows are noted together, and so are the batches
-  of each fold round. A synthesis ends within 240 seconds: the model calls still running
-  then are cancelled and it abstains with `abstain_reason="timed_out"`, and the answer's
-  `degraded` names `timed_out`; name fewer documents or a lower `max_windows` and ask
-  again. The Python and TypeScript SDKs wait 300 seconds for the op while their caller
-  set no timeout. A citation names chunks the passes read (`[source#idx]`,
-  `[source#a-b]`, or a list of them separated by `,` or `;`); a citation of anything
-  else (a chunk past `max_windows`, an index that does not exist, another document) is
+- **`knowledge.synthesize`** answers a `task` over up to 50 whole documents, an address
+  named twice read once: every live chunk is read in order in windows of `window_chars`
+  that respect section boundaries, each window is noted by the LLM, and the notes are
+  folded into one answer with `citations`. `max_windows` (default 64) caps the model
+  calls; a corpus needing more sets `truncated`. The windows are noted together, and so
+  are the batches of each fold round. A synthesis ends within 240 seconds: the model
+  calls still running then are cancelled and it abstains with
+  `abstain_reason="timed_out"`, and the answer's `degraded` names `timed_out`; name
+  fewer documents or a lower `max_windows` and ask again. The Python and TypeScript SDKs
+  wait 300 seconds for the op while their caller set no timeout. A citation names chunks
+  the passes read (`[source#idx]`, `[source#a-b]`, or a list of them separated by `,` or
+  `;`); a citation of anything else (a chunk past `max_windows`, an index that does not
+  exist, a range that holds an index the call did not serve, another document) is
   removed from `answer` and listed in `unsupported_citations`, since following it would
-  read something the answer did not come from.
-  Of a list, the items that name chunks read stay, and each other item is removed and
-  listed, so a kept list can be narrower than the one the model wrote; a list none of
-  whose items names a chunk read is removed and listed whole. A window holds documents
-  whose citations are kept or documents whose citations are not, never both, so the list
-  a window is cited by is kept whole or removed whole. Which documents those are is
-  decided over every document of the call, whether or not `max_windows` cuts the read. A
-  chunk's text is data in its window's prompt: it stands between markers that carry the
-  chunk's label, and each note is data in the prompt that folds it
+  read something the answer did not come from. Of a list, the items that name chunks
+  read stay, and each other item is removed and listed, so a kept list can be narrower
+  than the one the model wrote; a list none of whose items names a chunk read is removed
+  and listed whole. A window holds documents whose citations are kept or documents whose
+  citations are not, never both, so the list a window is cited by is kept whole or
+  removed whole. Which documents those are is decided over every document of the call,
+  whether or not `max_windows` cuts the read. A chunk's text is data in its window's
+  prompt: it stands between markers that carry the chunk's label, and each note is data
+  in the prompt that folds it
   ([prompt safety](../architecture/security.md#prompt-safety)). `window_chars` counts
   each chunk with its markers, and the notes of one fold the same way. The label is the
   document's address as the model reads it, then `#` and the chunk's index: a character
@@ -10197,28 +10189,58 @@ Search finds a passage; three other reads cover the rest of the work with a long
   chunk of `wiki/Refunds?rev=3`, which the model reads as `wiki/Refunds_rev_3#0`, is
   cited as `[wiki/Refunds?rev=3#0]`. An address cannot stand in a citation when it holds
   a blank, `,`, `;`, `[` or `]`, which end a citation's source, a character whose
-  compatibility form holds one of them (a full-width comma or bracket, or a spacing
-  accent such as `´`, whose form holds a blank), or a character a reader does not see
-  (such as a control or format character, the zero-width joiners among them, a variation
-  selector or a letter that renders as a blank). No citation of its chunks is kept: each
-  is removed from `answer` and listed in `unsupported_citations`, so a citation an
-  answer keeps holds the stored address of a document the call read. A document that
-  should be cited takes an address without those characters, such as a URL with each of
-  them percent-encoded, a blank as `%20`. An address that holds `#` is cited as stored,
-  and a citation's index or range is its last `#` field: `[guide#3#0]` cites chunk 0 of
-  `guide#3`. `unsupported_citations` holds each removed citation as the model wrote it.
-  `cited_chunks` lists each chunk the kept citations name by its address as stored, with
-  the document `revision` the chunk was written as and, for an ingested file, its
-  `locator`. Two documents of one call whose addresses read alike reach the model under
-  one label, so a citation of that form names neither: it is removed from `answer` and
-  listed in `unsupported_citations`, as a citation of a chunk that was not read is. A
-  bracket holding anything else, or naming a source with a blank, comma or semicolon, is
-  prose and stays as written (of nested brackets, the innermost is read). An answer that
-  is empty (no letter or digit) as written or once those citations are removed, or that
-  still changes on the eighth pass that grounds its brackets, abstains with
-  `abstain_reason="empty_answer"`. A call sent again with the same idempotency key runs
-  again and answers from the documents its caller may read at that time.
-  With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
+  compatibility form (NFKC) holds one of them (a full-width comma or bracket, or a
+  spacing accent such as `´`, whose form holds a blank), or a character a reader does
+  not see (such as a control or format character, the zero-width joiners among them, a
+  variation selector, a letter that renders as a blank or a mark that only asks for two
+  signs to be drawn as one, as the format joiners do: the Tifinagh consonant joiner and
+  the Brahmi number joiner). No citation of its chunks is kept: each is removed from
+  `answer` and listed in `unsupported_citations`, so a citation an answer keeps holds
+  the stored address of a document the call read. A document that should be cited takes
+  an address without those characters, such as a URL with each of them percent-encoded,
+  a blank as `%20`. A mark that puts the next consonant under the one before it is seen
+  and stands in a citation, as every other combining mark a reader sees does: a virama,
+  the Zanabazar Square and Soyombo subjoiners, the Kawi conjoiner. An address that holds
+  `#` is cited as stored, and a citation's index or range is its last `#` field:
+  `[guide#3#0]` cites chunk 0 of `guide#3`. `unsupported_citations` holds each removed
+  citation as the model wrote it. `cited_chunks` lists each chunk the kept citations
+  name by its address as stored, with the document `revision` the chunk was written as
+  and, for an ingested file, its `locator`. Two documents of one call whose addresses
+  read alike reach the model under one label, so a citation of that form names neither:
+  it is removed from `answer` and listed in `unsupported_citations`, as a citation of a
+  chunk that was not read is. So is a citation of either of two documents of one call
+  whose addresses, as stored or as the model reads them, are equal once text is
+  normalized (NFKC), such as `café` spelled with a composed letter and with a combining
+  accent, or `doc` in full-width letters beside `doc`. A call that names one of them
+  alone cites it by its own address. A bracket holding anything else, or naming a source
+  with a blank, comma or semicolon, is prose and stays as written (of nested brackets,
+  the innermost is read), unless it reads as a citation in one of three readings: with
+  its compatibility forms folded (such as full-width or vertical brackets, or a
+  full-width `#`, `-`, digit, comma or semicolon; a superscript or subscript character
+  stays as written, so such a digit is no index), without the characters a reader does
+  not see, and, where an item names a document of the call or the calculation, without
+  the blanks between the item's parts (`[guide #3]`). Such a bracket is judged as the
+  citation it reads as, and so is an item of a citation as written that names no chunk
+  read by the label the model was shown, such as one that names its document by the
+  address as stored. An item whose source reads as one document of the call, by its
+  address as stored or as the model reads it, and whose chunks were read is written as
+  that document's citation (`source#idx` or `source#a-b`), so the bracket is served as a
+  citation of those chunks and counts in `citations` and `cited_chunks`; every other
+  item is removed and listed as the model wrote it, and the text of the bracket whole
+  when it keeps no item. So a served answer holds no bracket that reads as a citation
+  other than a citation of chunks the call read: a citation as written keeps its
+  padding, and its separators too where every item stays as written, and a bracket that
+  only reads as one is written in the canonical form, `[`, its items joined by `, `, and
+  `]`. Any other bracket is prose: a range written with an en dash or a minus sign, an
+  item with no source (`[guide#3, #4]`, `[guide#3,4]`), an index that holds a
+  superscript or subscript digit or digits of another script, a bracket of another
+  shape; and `[PR #42]` stays unless a document of the call is `PR`. An address in
+  `source_uris` is at most 2,048 characters, and a call that names a longer one is
+  refused (422). An answer that is empty (no letter or digit) as written or once those
+  citations are removed, or that still changes on the eighth pass that grounds its
+  brackets, abstains with `abstain_reason="empty_answer"`. A call sent again with the
+  same idempotency key runs again and answers from the documents its caller may read at
+  that time. With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
   task and the datasets' schemas, their names as data, and proposes a `knowledge.query`
   plan, which the server checks and runs over every row; the result is a note the answer
@@ -10339,8 +10361,8 @@ The walk keeps each read bounded:
 - **Per-node limit.** When `limit` leaves links of a node over, the node carries
   `truncated` and a `cut` with reason `limit`, the links not yet served in `remaining`
   and the `next` call that serves the rest of that node's links. The document's links
-  past its first 20,001 are read the same way. A node marked `degree_bounded` stopped
-  counting before its links ended, and its cut has no `remaining`.
+  past its first 20,001 are read the same way. A node marked `degree_bounded` has at
+  least `degree` links, and its cut has no `remaining`.
 - **Node cap.** One answer lists at most `knowledge_links_traverse_max_nodes` nodes
   (2,500), the documents read included, and one node reached at least past them, so a
   read of more documents than the cap still walks on. Past it the graph carries `cut`
@@ -10821,8 +10843,11 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   removal the governance journal records first. A later copy of the same value in the
   same document is masked. A purge of a document a legal hold covers is refused before
   its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and 503
-  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. A release is
-  not refused, since it deletes nothing.
+  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge reads
+  the holds again after it rewrote the head and before it deletes: it answers the same
+  codes there, the decision and the rewritten head stand, no version of the document is
+  deleted, and the same call sent again after the release, or once the holds can be
+  read, deletes them. A release makes neither read, since it deletes nothing.
 
 A decision outlives every purge of the document's older versions, a purge's own, an
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
@@ -10832,9 +10857,9 @@ A release or a purge without `confirm` equal to `item_id` changes nothing and an
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
 the action; `loom sources held --release <id>` prints that, asks on a terminal, and
 otherwise prints the command that confirms. On a mirrored source that refusal names the
-document's title and address, and a purge's `LEGAL_HOLD` refusal names its address, so
-each is checked against the admin's access to the document before it is sent, as the
-list is. When another write took the document since
+document's title and address, and a `LEGAL_HOLD` refusal of a purge or a release names
+its address, so each is checked against the admin's access to the document before it is
+sent, as the list is. When another write took the document since
 the list, the answer has `rewritten: false` and the document's next write applies the
 decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one
@@ -12020,9 +12045,13 @@ object is compared as its JSON text.
 **Live.** A live citation always reads `unresolved` with `live_not_retained`.
 
 The draft check reads the request's namespace alone, since a marker names no namespace,
-and a citation of an address only another namespace holds answers `missing`. So does a
-document the caller's [labels](../architecture/labels.md#reading-labelled-rows) leave
-out, whether it is cited or carries the cited link. The lookup by source link scans the
+and a citation of an address only another namespace holds answers `missing`. A cited
+address is read as `knowledge.get` reads it, under the namespace and, when the caller's
+labels may read a row there, its derived shadow, but a link is looked up among the
+namespace's own documents alone, so a link that only a document stored in the shadow
+carries answers `missing`. So does a document the caller's
+[labels](../architecture/labels.md#reading-labelled-rows) leave out, whether it is cited
+or carries the cited link. The lookup by source link scans the
 namespace's document rows, because a source link is not part of the table's key; a
 bloom filter index on the source link skips the blocks that hold none of the links, and
 `knowledge_citation_link_rows_read` (2,000,000 by default) bounds the rows it reads
@@ -12162,7 +12191,9 @@ default 20) bounds the listed documents and every finding's samples.
   through its retired chunks. `retired_versions` counts those chunk versions: the ones a
   later write or a delete replaced, and every `knowledge.ingest` attempt that inserted
   chunks and never published (failed, cancelled, or beaten by a later write), which no
-  revision numbers.
+  revision numbers. A version counts when the caller may read its chunks, a labelled
+  document's in the namespace's derived shadow included, so a version of a label the
+  caller does not hold counts nowhere.
 - **`chunks`**: the live chunks per embedding model, how many carry a vector, and
   `searchable`, the ones under the server's model (`embedder_model`) with a vector:
   `knowledge.search` reads no others.
@@ -12191,8 +12222,13 @@ default 20) bounds the listed documents and every finding's samples.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another
-  model, distinct versions, characters per chunk) and its decisions. `listed_complete`
-  says whether the list holds every live document (under the Postgres authority, also
+  model, distinct versions, characters per chunk) and its decisions. A person's kept
+  document in the namespace's derived shadow beside the shared one at its address is
+  listed as a document of its own, with its own chunks, retired versions, `revisions` and
+  change notes. A document a write moved between the namespace and its shadow keeps the
+  retired versions and revisions it left under the other name. A kept document neither
+  takes the history of a deleted shared one nor lends its own to the shared one.
+  `listed_complete` says whether the list holds every live document (under the Postgres authority, also
   that every commit was published and the listed rows were checked). Under the Postgres
   authority the document sections read ClickHouse, which can trail what Postgres
   committed: `skipped` counts the commits whose publication has not finished, and a
