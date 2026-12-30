@@ -260,11 +260,14 @@ def shadow_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(label_scope, "_loader", load)
 
 
-async def _judged_once(ch: LocalCH) -> Head:
+async def _judged_once(
+    ch: LocalCH, change: tuple[str, int | None, int] = ("revised", V1, 2)
+) -> Head:
     """The change over the window from between `V1` and `V2` to past `V3`, as the change
     statement lists and counts it, and of the heads `bounds_and_heads` returns under each
-    name the one a read by key serves (`served_head`): the key is listed once as revised
-    from `V1` with two versions in the window, and counted once."""
+    name the one a read by key serves (`served_head`): the key is listed once with
+    `change`, its kind, its version before and its versions in the window (by default
+    revised from `V1` with two), and counted once."""
     key = ("a", "-", "-", KEY)
     window = _query(_between(V1, V2), V3 + 1)
     page = await past_time.changed_keys(
@@ -272,9 +275,10 @@ async def _judged_once(ch: LocalCH) -> Head:
     )
     assert page is not None and not page.more
     assert [(c.key, c.kind, c.version_before, c.versions_in_window) for c in page.keys] == [
-        (key, "revised", V1, 2)
+        (key, *change)
     ]
-    assert await past_time.change_counts(window, scope=WHOLE_NAMESPACE, ch=ch) == {"revised": 1}
+    counts = await past_time.change_counts(window, scope=WHOLE_NAMESPACE, ch=ch)
+    assert counts == {change[0]: 1}
     bounds, heads, _ = await past_time.bounds_and_heads(
         ORG, NS, [key], V3 + 1, scope=WHOLE_NAMESPACE, ch=ch
     )
@@ -306,12 +310,34 @@ async def test_a_served_shadow_head_is_judged_before_a_newer_one_an_erasure_stam
     (its history holds that version live), and the shadow holds an older live head. A
     read by key serves the shadow's head, a served head before a newer one
     (`reads.WILDCARD_KEY_ORDER`): the change statement lists and counts the key, and
-    `served_head` picks that head of those `bounds_and_heads` returns. Fails when the heads
-    are ordered by version alone: the stamped head then drops the key."""
+    `served_head` picks that head of those `bounds_and_heads` returns. The erasure drops
+    the key under the namespace, so a read by key at the window's start, which only the
+    namespace's `V1` held, serves nothing: the key is added, with the shadow's one version
+    in the window. Fails when the heads are ordered by version alone: the stamped head
+    then drops the key; or when the dropped name's versions count: the key then reads as
+    revised from `V1`."""
     history = (_held(NS, V1, "A"), _held(SHADOW, V2, "B"), _held(NS, V3, "C"))
     heads = (*history[:2], _held(NS, V3, "C", deleted=True))
-    head = await _judged_once(_shadowed(history, heads))
+    head = await _judged_once(_shadowed(history, heads), ("added", None, 1))
     assert (head.version, head.tombstoned_at) == (V2, None)
+
+
+async def test_a_key_whose_served_head_the_history_lacks_is_not_listed(
+    shadow_read: None,
+) -> None:
+    """The namespace's head is the key's newest version, live, and its history row has
+    not landed; the shadow holds an older head and its history. A read by key serves the
+    namespace's head, whose history is behind (`pending`), so the change statement
+    neither lists nor counts the key. Fails when a name whose history holds no row is
+    left out of the heads the statement judges: the shadow's version then lists the key
+    as added."""
+    ch = _shadowed((_held(SHADOW, V2, "B"),), (_held(SHADOW, V2, "B"), _held(NS, V3, "C")))
+    window = _query(_between(V1, V2), V3 + 1)
+    page = await past_time.changed_keys(
+        window, scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10, ch=ch
+    )
+    assert page is not None and page.keys == []
+    assert await past_time.change_counts(window, scope=WHOLE_NAMESPACE, ch=ch) == {}
 
 
 def _utc(at: object) -> datetime:
@@ -335,8 +361,8 @@ async def test_a_retention_window_judges_the_head_a_read_by_key_serves(
     statement lists and counts the key when the head check on the head a read by key
     serves (`head_verdict`) serves it, and leaves it out when that head answers
     `not_retained`. Where an erasure stamped the namespace's head deleted, as above, the
-    shadow's head is served: the key is listed when the stamped version expired, and left
-    out when the shadow's did. Where the namespace's head is live, it is served, being
+    shadow's head is served: the key is listed, as added, when the stamped version
+    expired, and left out when the shadow's did. Where the namespace's head is live, it is served, being
     the newer: past its expiry, the key is left out. Fails when the window is judged by
     the history's newest version, or below the pick of one head a key (`LIMIT 1 BY`),
     which would pass over an expired head to the shadow's."""
@@ -371,9 +397,10 @@ async def test_a_retention_window_judges_the_head_a_read_by_key_serves(
         window, scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10, ch=ch
     )
     assert page is not None
-    assert [(c.key, c.kind) for c in page.keys] == ([(key, "revised")] if listed else [])
+    # The erasure drops the key under the namespace, so the shadow's version adds it.
+    assert [(c.key, c.kind) for c in page.keys] == ([(key, "added")] if listed else [])
     counts = await past_time.change_counts(window, scope=WHOLE_NAMESPACE, ch=ch)
-    assert counts == ({"revised": 1} if listed else {})
+    assert counts == ({"added": 1} if listed else {})
 
 
 async def test_the_upstream_ladder_of_a_target_reads_the_shadow_rows_it_admits(

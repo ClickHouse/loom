@@ -966,7 +966,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.memory.store.past_time:_change_range",
-            "server.memory.store.upstream_reads:_changed_sql",
             "server.memory.store.upstream_reads:decision_changes_since",
             "server.memory.store.upstream_reads:decision_lapses_since",
         ),

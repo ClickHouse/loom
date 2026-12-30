@@ -275,7 +275,8 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
             for key in ids
         }
         heads = {
-            key: {"n": store.Head(history[key][0].version, None, None, written)} for key in ids
+            key: {"n": store.Head(history[key][0].version, None, None, written, "active")}
+            for key in ids
         }
         return bounds, heads, None
 

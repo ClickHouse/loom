@@ -3,9 +3,9 @@ check of a `memory.changes` page judge a key by (`past_time._authority_heads`, w
 `bounds_and_heads` returns) are the key's heads in the namespace and in the shadow the
 reader reads, inside its read scope, one under each name; the one a read by key serves
 (`served_head`) is a served head before a newer one. A key whose only head is in the
-shadow has that head, as the ClickHouse change statement reads it
-(`past_time._HEAD_BY_KEY`). The heads are written to a Postgres database of the test's
-own, each as a commit stores it."""
+shadow has that head, as the ClickHouse change statement reads each name's head
+(`past_time._changes`). The heads are written to a Postgres database of the test's own,
+each as a commit stores it."""
 
 from __future__ import annotations
 

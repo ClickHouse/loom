@@ -1165,44 +1165,59 @@ The other labelled tables follow the same placement:
   own versions and bounds (`app.past_time.judge_names`), so a key whose head is hidden
   under a name answers there as one that never existed at every bound, a bound where a
   readable older version decides included, and the history serves none of its versions
-  under that name. A read by key at a bound picks across the names as the live read picks
-  a head (`WILDCARD_KEY_ORDER`): a version served at the bound first, then the newest. So
-  a row the caller cannot read under one name, such as another writer's own row in the
-  shadow, neither hides the key at a bound, nor dates a version under the other name as
-  superseded, nor changes its `since`. A read at a bound reads a key's versions by the
-  names alone, with their label columns, and judges the version at the bound
+  under that name. The key is still one row across its names, and a name whose head is
+  hidden adds nothing to it. A read by key at a bound picks across the names as the live
+  read picks a head (`WILDCARD_KEY_ORDER`): a version of a served status first, then the
+  newest. The facts of the key's whole history are taken across the names whose head the
+  caller may read (`app.past_time.key_wide`): a `high` version under any of them makes
+  every version `high`, and an expiry that anonymized the key under any of them redacts
+  every earlier version under each. A version's `since` and `superseded_at` are dated
+  against the head a read by key serves today (`served_head`) and its name's bounds and
+  versions, so after a rollback that left a live head under each name, the older one
+  answers `changed`, superseded at the newer one's write. Where that head's name answers
+  `pending` or `not_retained`, the key answers so, and the history lists none of its
+  names. So a row the caller cannot read under one name, such as another writer's own row
+  in the shadow, neither hides the key at a bound, nor dates a version under the other
+  name as superseded, nor changes its `since`, its `high` or what is redacted. A read at a
+  bound reads a key's versions by the names alone, with their label columns, at most
+  `VERSIONS_PER_KEY` under each name, and judges the version at the bound
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
-  so another identity's version answers. The change feed judges the two versions a change
-  compares and counts only the versions the condition admits; the reads that end its spans
-  and name the keys it touched test each version under the whole condition, so a key that
-  holds only versions the caller cannot read sends no statement. The upstream ladder lists
-  an identity's versions under the target and its versions under the shadow apart, and
-  ends each list above its first hidden version, or past `LADDER_VERSIONS` versions; it
-  selects and judges the label columns only while the condition reads them. The rule runs
-  an identity's versions under both names as one history, so an end past
+  so another identity's version answers. The change feed reduces a key's versions under
+  each name apart, keeps a name only where its head is one the caller may read and passes
+  the head check, and takes at each bound the version a read by key picks there; the name
+  of the head a read by key serves today decides whether the key is listed. So after a
+  labelled rewrite moves a key to the other name, `memory.get`, `memory.list` and
+  `memory.changes` agree on it. The feed compares two versions the condition admits and
+  counts only those; the reads that end its spans and name the keys it touched test each
+  version under the whole condition, so a key that holds only versions the caller cannot
+  read sends no statement. The upstream ladder lists an identity's versions under the
+  target and its versions under the shadow apart, at most `LADDER_VERSIONS` under each
+  name read, and ends each list above its first hidden version, or past `LADDER_VERSIONS`
+  versions; it selects and judges the label columns only while the condition reads them.
+  The rule runs an identity's versions under both names as one history, so an end past
   `LADDER_VERSIONS`, or a hidden version with a readable one below it under its name or a
   list read to its limit, cuts the identity under both names, the versions of both at or
-  below it left out: the run of that name below it is not known. A list whose head is hidden answers as missing and leaves the
-  identity as its other list reads, so an identity's newest version under one name that a
-  reader may not read, such as another person's newer kept version beside the shared one,
-  never hides or cuts the row the reader reads under the other, nor ends its line there,
-  nor changes which statements the read sends. A hidden version with nothing readable
-  below it under its name cuts nothing: its name held no head the reader may read at its
-  time, so the live read then served the other name's head, and another writer's older own
-  row in the shadow leaves the identity's list whole. The ladder judges each version with
-  its writer and table named, so the reader's own rows of a set read on those rows alone
-  are listed, as the live read serves them. A version left out
-  under a label state the scope read short (`summary_unread`, `shadows_unread`, `capped`,
-  `items_unchecked` or `items_past_bound`) is judged as any other the condition leaves
-  out, as every read of it serves fewer rows: a hidden head answers as missing whether or
-  not it exists, and a hidden version cuts as on a whole read. A
-  write therefore acts on the key as its caller sees it, where a request that read the
-  label state whole might see more: `memory.link` into a key whose only row was left out
-  answers `upstream_unknown`, and a record op lists such a key unknown or gone
-  (`upstream_settle.key_rows`, `decision_targets.key_states`); an answer that turned on
-  the left-out row would tell the caller it exists. A re-point (`memory.link` with
-  `reaffirm` and `successor_key`) whose old key holds no live row the caller reads
-  tombstones every author's live row of the old edge, not only the caller's
+  below it left out: the run of that name below it is not known. A list whose head is
+  hidden answers as missing and leaves the identity as its other list reads, so an
+  identity's newest version under one name that a reader may not read, such as another
+  person's newer kept version beside the shared one, never hides or cuts the row the
+  reader reads under the other, nor ends its line there, nor changes which statements the
+  read sends. A hidden version with nothing readable below it under its name cuts nothing:
+  its name held no head the reader may read at its time, so the live read then served the
+  other name's head, and another writer's older own row in the shadow leaves the
+  identity's list whole. The ladder judges each version with its writer and table named,
+  so the reader's own rows of a set read on those rows alone are listed, as the live read
+  serves them. A version left out under a label state the scope read short
+  (`summary_unread`, `shadows_unread`, `capped`, `items_unchecked` or `items_past_bound`)
+  is judged as any other the condition leaves out, as every read of it serves fewer rows:
+  a hidden head answers as missing whether or not it exists, and a hidden version cuts as
+  on a whole read. A write therefore acts on the key as its caller sees it, where a
+  request that read the label state whole might see more: `memory.link` into a key whose
+  only row was left out answers `upstream_unknown`, and a record op lists such a key
+  unknown or gone (`upstream_settle.key_rows`, `decision_targets.key_states`); an answer
+  that turned on the left-out row would tell the caller it exists. A re-point
+  (`memory.link` with `reaffirm` and `successor_key`) whose old key holds no live row the
+  caller reads tombstones every author's live row of the old edge, not only the caller's
   (`upstream_settle._repoint`), under a label state read whole too; `memory.move` makes
   the opposite choice and keeps an edge while a row at the old key rests on it, one its
   caller cannot read included (`move._old_key_held`). Each name's line of a row is ended
@@ -1237,20 +1252,21 @@ The other labelled tables follow the same placement:
   caller cannot read lists no key and adds no statement. It compares a row's versions
   under each name alone and under both names together
   (`upstream_reads.changed_upstreams`), so a kept version under one name never hides a
-  change the other name's versions hold. `memory.chain`, which shows one row,
-  reads the same lists (`ladder_versions_by_name`) and selects the label columns whatever
-  the condition reads, since it notes each version, but each list is cut alone, at a
-  hidden head too: the chain times and judges a row by its own name's versions, so a
-  version hidden under one name leaves a row under the other as it reads without it. Under
-  the Postgres authority the heads the ladder is checked against are read by the names
-  alone and judged by their label fields (`upstream_reads.pg_head_versions`): a hidden
-  head, on label state read whole or short, leaves its identity no version under its name
-  and never reads as lagging, even while the history holds only an older, readable version
-  there, though a cut the ladder made under that name before the history holds the head
-  still stands. The heads it admits are kept by name and identity, so a lag of either
-  name's head reads as lagging. A statement that only names keys or versions, or reads a fact of a key's
-  whole history (its newest version, whether any version is `high`), reads the names
-  alone, and the text of a version is read again under the whole condition.
+  change the other name's versions hold. `memory.chain`, which shows one row, reads the
+  same lists (`ladder_versions_by_name`) and selects the label columns whatever the
+  condition reads, since it notes each version, but each list is cut alone, at a hidden
+  head too: the chain times and judges a row by its own name's versions, so a version
+  hidden under one name leaves a row under the other as it reads without it. Under the
+  Postgres authority the heads the ladder is checked against are read by the names alone
+  and judged by their label fields (`upstream_reads.pg_head_versions`): a hidden head, on
+  label state read whole or short, leaves its identity no version under its name and never
+  reads as lagging, even while the history holds only an older, readable version there,
+  though a cut the ladder made under that name before the history holds the head still
+  stands. The heads it admits are kept by name and identity, so a lag of either name's
+  head reads as lagging. A statement that only names keys or versions, or reads a fact of
+  a name's whole history (its newest version, whether any version is `high`), reads the
+  names alone; the key's fact is taken across the names whose head the caller may read,
+  and the text of a version is read again under the whole condition.
   The upstream notes and the marks of a replaced decision read a served shadow row under
   the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
   shadow holds none of its label sets and reads every row of it, and the row's edges are
@@ -2446,13 +2462,16 @@ its source row the same way, under the same label condition (the sets the caller
 its own rows alone and the versions a publication request lets in included), leaving out a
 row past its `expires_at` as `memory.get` does. `memory.lineage` of a memory never
 promoted names the same row of those its scope reads with no requested version, and leaves
-out a row past its `expires_at` too. `memory.changes` judges the key by that row too
-(`past_time._HEAD_BY_KEY`), so it lists and counts the key once. A past-time read by key
-and `memory.history` judge the key under each name apart, by its head, versions and bounds
-there (`pg_memory.key_heads_by_name` reads the heads under the Postgres authority), and a
-read by key picks across the names in the same order at the bound
-(`app.past_time.judge_names`); where the name of the row a read by key serves now answers
-`pending` or `not_retained`, that answer stands.
+out a row past its `expires_at` too. A past-time read by key and `memory.history` judge
+the key under each name apart, by its head, versions and bounds there
+(`pg_memory.key_heads_by_name` reads the heads under the Postgres authority), and a read
+by key picks across the names in the same order at the bound
+(`app.past_time.judge_names`); where the name of the row a read by key serves now
+(`app.past_time.served_head`) answers `pending` or `not_retained`, that answer stands, and
+`memory.history` lists none of the key's names. `memory.changes` decides each key under
+each name the same way and picks the same version at each bound (`past_time._changes`), so
+it lists and counts the key once, and a list at another time names a key when its head
+under some name passes (`past_time.scope_reduction`).
 
 A read at stored addresses builds its scope for the targets of the names it binds
 (`label_scope.where_stored`): a search page's documents (`documents.page_documents`), a

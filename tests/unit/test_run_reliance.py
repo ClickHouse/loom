@@ -652,7 +652,7 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         newest_sha256="",
         newest_status="active",
     )
-    heads = {holder: {"n": store.Head(V3, None, None, written)}}
+    heads = {holder: {"n": store.Head(V3, None, None, written, "active")}}
     fence = past_time.Fence(users=frozenset({"erased-user"})) if erasure else past_time.Fence()
     monkeypatch.setattr(past_time, "_admit", statement(None))
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
@@ -694,7 +694,7 @@ def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
 
     holder = ("writer-a", "-", "-", "k")
     at = T0.replace(tzinfo=UTC)
-    head = Head(V2, None, None, at)
+    head = Head(V2, None, None, at, "active")
 
     def today(*answers: KeyAnswer) -> tuple[bool, str]:
         asked = {(holder, V1 + n): answer for n, answer in enumerate(answers)}

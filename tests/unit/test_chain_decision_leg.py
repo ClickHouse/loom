@@ -814,11 +814,11 @@ async def test_served_lives_lists_a_key_where_the_history_lists_it(
             behind: bounds(),
         }
         heads = {
-            served: store.Head(5, None, None, born),
-            marked: store.Head(5, None, None, born),
-            labelled: store.Head(5, None, None, born),
-            stamped: store.Head(5, born, None, born),
-            behind: store.Head(6, None, None, born),
+            served: store.Head(5, None, None, born, "active"),
+            marked: store.Head(5, None, None, born, "active"),
+            labelled: store.Head(5, None, None, born, "active"),
+            stamped: store.Head(5, born, None, born, "active"),
+            behind: store.Head(6, None, None, born, "active"),
         }
         # Each key under the namespace alone (`store.ByName`).
         return (

@@ -556,7 +556,10 @@ _LEGS = """
 # of both. A kept version and the shared one beside it hold one memory id, so a shared
 # version that matches the kept one before it changed against its own, and one that
 # matches its own changed against the kept one between. Each name's list is limited apart,
-# as the ladder limits it.
+# as the ladder limits it. Only the versions the request may read are compared, each
+# judged by its own label columns and writer (`/*label*/`), so a row it may not read,
+# such as another writer's own row in the shadow, lists no key: the worklist then runs no
+# batch for it.
 _CLAIM_CHANGES_SQL = (
     """
         SELECT memory_key, max(ev) AS newest
@@ -580,6 +583,7 @@ _CLAIM_CHANGES_SQL = (
                   AND """
     + _HOLDERS
     + """
+                WHERE /*label*/
                 ORDER BY memory_key, version DESC
                 LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
             )
@@ -602,7 +606,7 @@ _CLAIM_CHANGES_SQL = (
 # holds no `set-aside:` tag for `_STATE_HOLDERS` to find, so the `reinstated` notes of
 # rows resting on it show on reads only. `{declared}` (epoch microseconds, 0 for none) is
 # parallel to `{keys}`. Each row's runs are read under each name alone and under both names
-# together (`_LEGS`), as the claim changes are.
+# together (`_LEGS`), over the versions the request may read, as the claim changes are.
 _STATE_CHANGES_SQL = (
     """
         SELECT memory_key, if(head_state != '', run_start, ended) AS newest
@@ -631,6 +635,7 @@ _STATE_CHANGES_SQL = (
                       AND """
     + _STATE_HOLDERS
     + """
+                    WHERE /*label*/
                     ORDER BY memory_key, version DESC
                     LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
                 )
@@ -704,7 +709,8 @@ async def changed_upstreams(
     compared under each name alone and under both names together (`_LEGS`), so a version
     under one name, such as a kept version a reader may not read, never hides a change
     the other name's versions hold; a change only one comparison shows lists the key all
-    the same, and the ladder then judges it."""
+    the same, and the ladder then judges it. Only the versions the request may read are
+    compared, so a row it may not read lists no key and adds no batch to the worklist."""
     params: dict[str, Any] = {"org": org, "per": LADDER_VERSIONS + 1, "limit": int(limit)}
     columns: tuple[str, ...] = ("keys", "sinces")
     rows_in: list[tuple[Any, ...]] = sorted(since.items())

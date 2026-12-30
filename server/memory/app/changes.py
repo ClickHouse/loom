@@ -94,6 +94,7 @@ from server.memory.app.past_time import (
     _fence,
     _history_start,
     _window,
+    bounds_and_heads,
     head_verdict,
     served_head,
 )
@@ -221,15 +222,16 @@ async def _served(
 ) -> list[ChangedKey]:
     """The keys of `page` a read by key would serve, by the head check `memory.history`
     applies to each key it lists (`head_verdict`), reading their heads and bounds inside
-    the request's read scope and label condition (`store.bounds_and_heads`): one
+    the request's read scope and label condition (`past_time.bounds_and_heads`): one
     statement on ClickHouse, and under the Postgres authority the bounds from
     ClickHouse's history and the heads from the authority in a second. Each key is
-    judged by the head a read by key serves (`served_head`) and its own name's bounds.
-    The statement that named the page applied the same check to the same head of
+    judged by the head a read by key serves (`served_head`) and its own name's bounds,
+    which carry the key's facts across its readable names (`past_time.key_wide`). The
+    statement that named the page applied the same check to the same head of
     ClickHouse's, so this one leaves a key out only when the two differ."""
     if not page.keys:
         return []
-    bounds, heads, _ = await store.bounds_and_heads(
+    bounds, heads, _ = await bounds_and_heads(
         input.org,
         input.namespace,
         [k.key for k in page.keys],

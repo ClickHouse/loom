@@ -512,7 +512,10 @@ async def record_history_start(
         params["users"] = list(fenced_users)
     removals = label_scope.removals_and(label, namespace, params, prefix="hw")
     if removals:
-        terms += _HIDDEN_BY_WRITER.replace("/*removals*/", removals)
+        # The writers' memory rows by the names alone, for their own table; the records'
+        # condition below renders for theirs.
+        writers = label_scope.key_sql(label, params, table="loom.memory")
+        terms += _HIDDEN_BY_WRITER.replace("/*removals*/", removals).replace("/*key*/", writers)
     final = " FINAL" if label.reads_labels else ""
     sql = (
         f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "
@@ -520,8 +523,9 @@ async def record_history_start(
     )
     if removals:
         sql += _WRITER_SETTINGS
+    filled = label_scope.fill(sql, label, params, table="loom.memory_record_versions")
     with decision_reads() if removals else nullcontext():
-        row = await ch.query_one(label_scope.fill(sql, label, params), params)
+        row = await ch.query_one(filled, params)
     return int(row["oldest"]) if row else 0
 
 

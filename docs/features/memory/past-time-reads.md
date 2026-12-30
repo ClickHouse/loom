@@ -242,15 +242,16 @@ a delete aside, only where a read of that version would serve it or answer with 
 marker. A key can hold a row today in the namespace and one in its derived shadow
 ([reading a shadow](../../architecture/labels.md#reading-a-shadow)): the rules judge the
 row a read with no time field serves, a served row before a newer one, under either
-memory authority.
+memory authority. The key is one row across the two names: a `high` version and an
+expiry that anonymized the key count under both names where the caller may read the
+row of the name that holds them, and a row it may not read under one name, such as
+another writer's own row, changes no answer.
 
 A row drawn from documents read through their own access lists ([which reads serve
 per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content))
 is served at another time as today under `include_per_item: true`, and under `false`
-never. Under `"own"`, a list at another time lists the ones the caller wrote, as today's
-list does, but a read by key and a search at another time serve none of them, the
-caller's own included: their statements judge a row by its label set alone, not by its
-writer.
+never. Under `"own"`, a list, a read by key and a search at another time serve the ones
+the caller wrote, as today's reads do: each version is judged by its own writer.
 
 `memory.get_by_id` finds the id's namespace as a read with no time field does, so it
 leaves a soft-deleted namespace out: an id only such a namespace holds answers as one
