@@ -607,9 +607,8 @@ def _no_namespace_soft_deleted() -> Iterator[None]:
     no id, and answers as for a missing id when the directory cannot be read; the
     worklist's declined publication requests make the same read. A unit test has no
     connected client: here none is soft-deleted, with no read; a test of a deleted holder
-    replaces the read with
-    `monkeypatch.setattr(id_namespace, "soft_deleted", ...)`. (Not `monkeypatch`, as
-    `_no_usage_meter_state` says.)"""
+    replaces the read with `monkeypatch.setattr(id_namespace, "soft_deleted", ...)`. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.memory.app import id_namespace
 
     async def none_deleted(org: str) -> frozenset[str]:
