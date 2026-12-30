@@ -21,7 +21,7 @@ ENTRY_FILES = (
 )
 TEST_FILES = r"(?:[.-](?:spec|test)\.[cm]?[jt]sx?|(?:^|/)test_[^/]+\.[jt]s)$"
 _SUPPORT = re.compile(
-    r"(?:^|/)(?:fixtures?|samples?|examples?|bench(?:marks)?|node_modules|dist|build)/"
+    r"(?:^|/)(?:fixtures?|samples?|examples?|bench(?:marks?)?|node_modules|dist|build)/"
 )
 Row = dict[str, Any]
 
@@ -134,19 +134,90 @@ def definitions(
 
 
 def _label(value: str) -> str:
-    return code(" ".join(value.split())[:220])
+    # Spaces inside a path or a quoted literal are significant.
+    return code(value if value.isprintable() else " ".join(value.split()))
 
 
-def _calls(rows: list[Row], targets: dict[str, Row]) -> dict[str, list[str]]:
-    calls: dict[str, list[str]] = defaultdict(list)
-    for row in sorted(rows, key=lambda r: (r["line"], r["to_symbol_id"])):
-        target = targets.get(row["to_symbol_id"])
-        if not target:
-            continue
-        calls[row["from_symbol_id"]].append(
-            f"{row['line']}→{_name(target)} ({target['path']}:{target['start_line']})"
+def _calls(rows: list[Row], targets: dict[str, Row], excerpts: Excerpts) -> dict[str, list[Row]]:
+    """Rank distinct destinations. A guard or logger can be called repeatedly
+    before the caller delegates the work to another module."""
+    outgoing: dict[str, list[Row]] = defaultdict(list)
+    for site in rows:
+        caller = targets.get(site["from_symbol_id"])
+        dest = site["to_symbol_id"]
+        if (
+            caller
+            and dest in targets
+            and dest != site["from_symbol_id"]
+            and site["path"] == caller["path"]
+            and caller["start_line"] <= site["line"] <= caller["end_line"]
+        ):
+            outgoing[site["from_symbol_id"]].append(site)
+
+    def priority(site: Row) -> tuple[bool, bool, bool, bool, int, str]:
+        dest = site["to_symbol_id"]
+        line = excerpts.get(site["path"], {}).get(site["line"], "").strip()
+        return (
+            _span(targets[dest]) <= 0,
+            not line.startswith(("return ", "await ")),
+            dest not in outgoing,
+            not line.startswith("return "),
+            site["line"],
+            dest,
         )
-    return calls
+
+    for caller_id, sites in outgoing.items():
+        distinct: dict[str, Row] = {}
+        for site in sorted(sites, key=priority):
+            distinct.setdefault(site["to_symbol_id"], site)
+        outgoing[caller_id] = list(distinct.values())
+    return outgoing
+
+
+def _route(
+    caller: str,
+    calls: dict[str, list[Row]],
+    targets: dict[str, Row],
+    expanded: set[str],
+    source: dict[int, str],
+) -> str:
+    """Follow one static path. If it ends at the first call, show a sibling."""
+
+    def step(site: Row) -> str:
+        dest = targets[site["to_symbol_id"]]
+        location = str(dest["start_line"])
+        if dest["path"] != site["path"]:
+            location = f"{dest['path']}:{location}"
+        return _label(f"{site['line']}→{_name(dest)} ({location})")
+
+    seen = {caller}
+    route: list[str] = []
+    current = caller
+    for _ in range(3):
+        # A second entry sharing a tail needs only the link to that tail.
+        if route and current in expanded:
+            break
+        site = next((r for r in calls.get(current, []) if r["to_symbol_id"] not in seen), None)
+        if not site:
+            break
+        expanded.add(current)
+        route.append(step(site))
+        current = site["to_symbol_id"]
+        seen.add(current)
+    if not route:
+        return ""
+    direct = calls[caller]
+    if len(route) == 1 and current not in expanded:
+        return ", ".join(step(r) for r in direct[:2])
+    # Show an earlier initializer alongside the path. A call edge
+    # establishes neither data flow nor the runtime receiver.
+    first = min(direct, key=lambda r: r["line"])
+    path = " then ".join(route)
+    if first["line"] < direct[0]["line"] and source.get(first["line"], "").lstrip().startswith(
+        ("const ", "let ", "var ")
+    ):
+        return f"{step(first)}, {path}"
+    return path
 
 
 def _stem(path: str) -> str:
@@ -174,12 +245,25 @@ def examples(
             shared += 1
         return len(source_dir) + len(test_dir) - 2 * shared
 
-    linked = {r["path"]: r["to_qualified_name"] for r in tests if r["to_qualified_name"] in paths}
+    # A test can import both the implementation and a shared helper. The
+    # order of the index rows says nothing about which one it exercises.
+    imports: dict[str, set[str]] = defaultdict(set)
+    for row in tests:
+        if row["to_qualified_name"] in paths:
+            imports[row["path"]].add(row["to_qualified_name"])
+
+    def partner_for(test: str, options: list[str] | set[str]) -> str:
+        named = by_name.get(_stem(test), [])
+        return min(
+            options, key=lambda target: (target not in named, distance(test, target), target)
+        )
+
+    linked = {test: partner_for(test, options) for test, options in imports.items()}
     candidates = dict(linked)
     for f in files:
         test = f["path"]
         if options := by_name.get(_stem(test)):
-            partner = min(options, key=lambda target: distance(test, target))
+            partner = partner_for(test, options)
             # Name alone cannot connect unrelated workspace packages.
             if distance(test, partner) <= 3:
                 candidates.setdefault(test, partner)
@@ -362,6 +446,10 @@ def _snippets(
             score += 4
         if _TRANSFER.search(line):
             score += 2
+        # A receiver may be dynamically dispatched. Retain the handoff
+        # even when the index cannot identify its destination.
+        if calls and line.startswith("return "):
+            score += 5
         if any(row["start_line"] <= n <= row["end_line"] for row in focus):
             score += 5
         if _TEST.match(line):
@@ -426,13 +514,15 @@ def render(
     excerpts: Excerpts,
     usage: Counter[str],
 ) -> list[str]:
-    calls = _calls(sites, targets)
+    calls = _calls(sites, targets, excerpts)
     selected = _modules(paths, entries, imports, symbols, usage, excerpts)
     lines = [
         "## Runtime tour",
         "Numbered excerpts come from indexed source. Imports include re-exports. "
-        "Call sites are static. Test examples illustrate usage without proving coverage.",
+        "Static paths show call line → target (definition line or file:line). "
+        "Tests illustrate usage without proving coverage.",
     ]
+    expanded: set[str] = set()
     for path in selected:
         links = dict.fromkeys(
             r["to_qualified_name"]
@@ -451,14 +541,14 @@ def render(
             line += " imports " + ", ".join(_label(p) for p in list(links)[:5])
         lines.append(line)
         members = [r for r in symbols if r["path"] == path]
-        for row in sorted(members[:5], key=lambda r: r["start_line"]):
+        source = excerpts.get(path, {})
+        for row in members[:5]:
             text = f"{_name(row)}:{row['start_line']}-{row['end_line']}"
             line = f"  * {_label(text)}"
-            if sites_for := calls.get(row["symbol_id"]):
-                line += " calls " + ", ".join(_label(call) for call in sites_for[:2])
+            if route := _route(row["symbol_id"], calls, targets, expanded, source):
+                line += " calls " + route
             lines.append(line)
-        source = excerpts.get(path, {})
-        for snippet in _snippets(source, usage, 12 if path in entries else 8, members):
+        for snippet in _snippets(source, usage, 8 if path in entries else 5, members):
             lines.append(f"  {_label(snippet)}")
     if tests:
         lines.append("## Test examples")

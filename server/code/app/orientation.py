@@ -137,8 +137,9 @@ async def reading_list(repo: CodeRepo, org: str, ns: str, model: str) -> list[st
         direction="callees",
         edge_kinds=["calls"],
         min_confidence=0.8,
-        per_match=6,
-        limit=500,
+        own_first=True,
+        per_match=16,
+        limit=2048,
     )
     targets = {s["symbol_id"]: s for s in symbols}
     missing = list(

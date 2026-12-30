@@ -141,8 +141,11 @@ A whole-repository question such as `where does this project start?` in
 When the root map has no summaries or caller rankings yet, Loom looks for
 TypeScript and JavaScript package entries and conventional start files.
 It follows up to three levels of imports and re-exports and shows selected
-definitions, call sites, numbered source lines and related tests. A test
-can import the module or share its name. Neither link proves coverage.
+definitions, call paths, numbered source lines and related tests.
+Each arrow links a call line to a definition. A bare line number in
+parentheses stays in the caller's file. A file and line switch to that
+file for the next step. Each path shows up to three static calls.
+A test can import the module or share its name. Neither link proves coverage.
 The map uses the indexed revision. Check local changes before editing.
 
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a

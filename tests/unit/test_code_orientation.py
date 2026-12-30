@@ -261,3 +261,159 @@ def test_imports_from_test_support_files_are_not_test_cases() -> None:
     ]
     tests = tour.examples(candidates, [], ["src/main.ts"], {})
     assert [t["path"] for t in tests] == ["test/test_start.ts"]
+
+
+def test_tour_follows_delegation_past_repeated_checks_and_stops_at_cycles() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    def symbol(name: str, path: str, line: int) -> dict[str, Any]:
+        return dict(
+            name=name,
+            symbol_id=name,
+            qualified_name="lib::" + name,
+            path=path,
+            start_line=line,
+            end_line=line + 9,
+        )
+
+    entry = "src/index.ts"
+    impl = "src/service.ts"
+    symbols = [
+        symbol("submit", entry, 1),
+        symbol("check", entry, 20),
+        symbol("send", impl, 3),
+        symbol("write", impl, 18),
+    ]
+    targets = {s["name"]: s for s in symbols}
+
+    def call(owner: str, line: int, target: str) -> dict[str, Any]:
+        return dict(
+            from_symbol_id=owner,
+            path=targets[owner]["path"],
+            to_symbol_id=target,
+            line=line,
+            confidence=1.0,
+        )
+
+    sites = [
+        call("submit", 2, "check"),
+        call("submit", 3, "check"),
+        call("submit", 5, "send"),
+        call("send", 8, "write"),
+        call("write", 19, "submit"),
+        call("send", 7, "send"),
+        call("submit", 1, "absent"),
+        call("submit", 15, "write"),
+        dict(call("submit", 4, "write"), path="other.ts"),
+    ]
+    source = {entry: {5: "return service.send(input);"}, impl: {8: "await write(input);"}}
+
+    def render(rows: list[dict[str, Any]]) -> list[str]:
+        return tour.render(
+            [entry], (), [entry, impl], [], symbols, rows, targets, [], source, Counter()
+        )
+
+    lines = render(sites)
+    assert lines == render(sites[::-1])
+    start = next(line for line in lines if "submit:1-10" in line)
+    assert "5→send" in start and "src/service.ts:3" in start and "8→write" in start
+    assert "→submit" not in start and start.count("→send") == 1
+    assert "15→" not in start and "4→" not in start
+    assert start.count("→check") <= 1
+
+
+def test_tour_preserves_whitespace_in_paths_and_source_literals() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    path = "two  spaces/main.ts"
+    text = 'return join("a  b");'
+    lines = tour.render([path], (), [path], [], [], [], {}, [], {path: {3: text}}, Counter())
+    assert any(path in line for line in lines)
+    assert any(text in line for line in lines)
+
+
+def test_test_example_prefers_the_matching_import_in_either_order() -> None:
+    from server.code.domain import orientation as tour
+
+    implementation = "src/transform.ts"
+    paths = [implementation, "src/logging.ts", "packages/other/src/transform.ts"]
+    links = [dict(path="tests/transform.spec.ts", to_qualified_name=p) for p in paths]
+    for order in (links, links[::-1]):
+        (example,) = tour.examples(order, [], paths, {})
+        assert example["to_qualified_name"] == implementation
+        assert example["relation"] == "imports"
+
+
+def test_unresolved_receiver_keeps_the_source_line_without_a_recursive_claim() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    path = "src/worker.ts"
+    worker = dict(
+        path=path,
+        name="start",
+        symbol_id="worker",
+        qualified_name="src::Worker::start",
+        start_line=1,
+        end_line=40,
+    )
+    site = dict(path=path, line=33, from_symbol_id="worker", to_symbol_id="worker")
+    source = {i: f"await step{i}();" for i in range(2, 31)}
+    source[33] = "return factory.create(Service).start();"
+    lines = tour.render(
+        [path], (), [path], [], [worker], [site], {"worker": worker}, [], {path: source}, Counter()
+    )
+    assert any(source[33] in line for line in lines)
+    assert all("→Worker::start" not in line for line in lines)
+
+
+def test_benchmark_directories_are_outside_the_runtime_tour() -> None:
+    from server.code.domain import orientation as tour
+
+    for dirname in ("bench", "benchmark", "benchmarks"):
+        assert not tour.source(f"src/{dirname}/main.ts")
+        links = [dict(path=f"test/{dirname}/write.test.ts", to_qualified_name="src/write.ts")]
+        assert not tour.examples(links, [], ["src/write.ts"], {})
+
+
+def test_a_call_path_keeps_the_factory_that_supplies_the_receiver() -> None:
+    from collections import Counter
+
+    from server.code.domain import orientation as tour
+
+    path = "src/index.ts"
+    symbols = [
+        dict(
+            path=path,
+            name=name,
+            symbol_id=name,
+            qualified_name="src::" + name,
+            start_line=start,
+            end_line=start + 6,
+        )
+        for name, start in (("run", 1), ("makeWriter", 10), ("send", 20), ("flush", 30))
+    ]
+    sites = [
+        dict(path=path, line=n, from_symbol_id=caller, to_symbol_id=dest)
+        for caller, dest, n in (("run", "makeWriter", 2), ("run", "send", 3), ("send", "flush", 22))
+    ]
+    source = {2: "const writer = makeWriter();", 3: "return writer.send();", 22: "return flush();"}
+    lines = tour.render(
+        [path],
+        (),
+        [path],
+        [],
+        symbols,
+        sites,
+        {s["symbol_id"]: s for s in symbols},
+        [],
+        {path: source},
+        Counter(),
+    )
+    start = next(line for line in lines if "run:1-7" in line)
+    assert "2→makeWriter" in start and "3→send" in start and "22→flush" in start
