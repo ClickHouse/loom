@@ -54,15 +54,15 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
 from server.auth import reach as auth_reach
-from server.auth.context import current_auth
-from server.core import instances, leases
+from server.auth.context import current_auth, org_quota_key
+from server.core import instances, leases, tenant_pool
 from server.core.background import (
     bounded_gather,
     detached_task,
     gather_or_cancel,
     register_deferred_task,
 )
-from server.core.ch import set_query_tag
+from server.core.ch import set_query_tag, set_quota_key
 from server.core.ch_errors import error_code
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
@@ -712,6 +712,10 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
 
 async def _refresh_soon(org: str, ns: str, name: str, *, catalogue: bool) -> None:
     set_query_tag("live.cards")
+    # The org's work, which no request or pass holds: its quota key and its key in the
+    # pools' tenant reserve.
+    set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
     if catalogue:
         # The source's and its operations' catalogue lines come from its head and approved
         # spec, never from its schema cards: refreshed first, whatever the run then does.
@@ -732,7 +736,8 @@ async def _refresh_soon(org: str, ns: str, name: str, *, catalogue: bool) -> Non
 def schedule_refresh(org: str, ns: str, name: str, *, catalogue: bool = False) -> None:
     """A cards run for the registration, beside the caller, which does not wait. It runs
     with an empty context: no caller's token, request or worker pass reaches it, so a run
-    a worker's re-check scheduled outlives the pass that stopped. With `catalogue`, for a
+    a worker's re-check scheduled outlives the pass that stopped. It is charged to the org
+    and counted under its key in the pools' tenant reserve. With `catalogue`, for a
     change of the registration's id or approved spec (an add, an approval), the run first
     refreshes the namespace's catalogue index, whose lines hold nothing else of it."""
     register_deferred_task(

@@ -480,6 +480,34 @@ async def test_a_refresh_publishes_the_index_first_whatever_its_run_does(
     assert world.published == [("acme", "team")]
 
 
+async def test_a_scheduled_run_reads_as_the_orgs_own_and_not_the_callers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cards run belongs to no request or pass, so its statements carry their own tag,
+    the org's quota key and the org's tenant key, and the caller keeps its own. Fails when
+    the run counts under the `-` tenant key: the runs of every org would then share the
+    slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+
+    async def run_cards(org: str, ns: str, name: str) -> bool:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return True
+
+    monkeypatch.setattr(live_cards, "run_cards", run_cards)
+
+    async def call() -> tuple[str, str, str]:
+        ch.set_query_tag("live.sources.add req-1")
+        ch.set_quota_key("acme:alice")
+        live_cards.schedule_refresh(*KEY)
+        assert await background.drain_task_sets(timeout_s=5)
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(call()) == ("live.sources.add req-1", "acme:alice", "-")
+    assert seen == [("live.cards", "acme:", "acme")]
+
+
 @pytest.mark.parametrize(
     "row",
     [None, _row(deleted=1), _row(check_state="refused")],
