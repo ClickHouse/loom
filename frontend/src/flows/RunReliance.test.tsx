@@ -91,7 +91,7 @@ const ITEMS_UNREAD =
 const ITEMS_RETRY = `${ITEMS_UNREAD} Try again in a moment.`;
 // The gap a coverage names when the memories, documents and skills were not judged, and the
 // sentence that says it.
-const UNREAD_GAP = { kind: "receipts", reason: "stored_keys_unread" } as const;
+const UNREAD_GAP = { kind: "receipts", reason: "access_unchecked" } as const;
 const UNREAD_SUMMARY =
   "Receipts as recorded now in namespace team: incomplete: memory, document and skill items are left out, as they could not be checked against access.";
 const SESSION_NOTE =

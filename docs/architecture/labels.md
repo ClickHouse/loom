@@ -2951,7 +2951,7 @@ bytes they read include those of the items left out, and whether the read of a k
 follows the receipts alone. When the wait fails, the judgment runs past its time, its key
 read answers more rows than its keys' ceiling, or the receipts and the report name more than
 5,000 keys, no memory item, document, skill or report key is listed, `degraded` names
-`stored_keys_unread` and the answer's coverage names the gap `stored_keys_unread` of the
+`stored_keys_unread` and the answer's coverage names the gap `access_unchecked` of the
 receipts, so it is never complete; the catch-up positions are still listed. A receipt read
 that answers more than 5,000 items is read again without memory items, documents and skills,
 so the catch-up positions listed and `truncated` do not follow how many of those there were.

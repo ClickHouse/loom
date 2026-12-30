@@ -6143,8 +6143,6 @@ pub enum GapReason {
     BelowPrecision,
     #[serde(rename = "todays")]
     Todays,
-    #[serde(rename = "stored_keys_unread")]
-    StoredKeysUnread,
     #[serde(rename = "access_unchecked")]
     AccessUnchecked,
     #[serde(other)]

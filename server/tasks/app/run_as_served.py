@@ -576,15 +576,15 @@ def reliance_coverage(
     the list may be incomplete. `kept` is false when the namespace holds no receipt as
     old as the run's start: its receipts may never have been kept. `unread` when the
     memory items, documents and skills and the report's keys were not judged against the
-    caller's labels and none is listed: a gap of the receipts, named as `degraded` names
-    the note (`stored_keys_unread`). An answer with no served item, or with reported items
-    the record does not hold, lists `not_recorded`, so it is never complete. With
-    `content`, the kinds read and what they left out."""
+    caller's labels and none is listed: a gap of the receipts (`access_unchecked`;
+    `degraded` names `stored_keys_unread`). An answer with no served item, or with
+    reported items the record does not hold, lists `not_recorded`, so it is never
+    complete. With `content`, the kinds read and what they left out."""
     gaps: list[Gap] = []
     if not kept:
         gaps.append(Gap(kind="receipts", reason="before_retained_history"))
     if unread:
-        gaps.append(Gap(kind="receipts", reason="stored_keys_unread"))
+        gaps.append(Gap(kind="receipts", reason="access_unchecked"))
     reported_alone = unrecorded(items)
     if reported_alone:
         gaps.append(Gap(kind="receipts", reason="not_recorded", count=reported_alone))
@@ -624,14 +624,19 @@ def reliance_coverage(
         gaps=gaps,
         todays=todays,
         retention_days=None if content is None else content.retention_days,
-        gap_phrases={"not_recorded": "a read left no receipt, or its revision is not retained"},
+        gap_phrases={
+            "not_recorded": "a read left no receipt, or its revision is not retained",
+            "access_unchecked": "memory, document and skill items are left out, as they "
+            "could not be checked against access",
+        },
     )
 
 
 def served_runs_coverage(namespace: str, *, cut: bool, unchecked: bool) -> Coverage:
     """The block of a `run.list` by served item: receipts at `identified`, `cut` when the
     item's receipts name more runs than the list keeps, and `access_unchecked` when
-    whether the caller is served the item was not judged, so no receipt was read."""
+    whether the caller is served the item was not judged, so no receipt was read and no
+    run is listed."""
     gaps = [Gap(kind="receipts", reason="cut")] if cut else []
     if unchecked:
         gaps.append(Gap(kind="receipts", reason="access_unchecked"))
@@ -642,4 +647,8 @@ def served_runs_coverage(namespace: str, *, cut: bool, unchecked: bool) -> Cover
         gaps=gaps,
         todays=["access"],
         retention_days=None,
+        gap_phrases={
+            "access_unchecked": "the runs that read the item are left out, as it could not "
+            "be checked against access"
+        },
     )

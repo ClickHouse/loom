@@ -586,10 +586,11 @@ const UNREAD_BOUNDS = ["past the bound of", "KeyRowsPastCeiling"];
 
 /** How run.reliance answered without the memories, documents and skills the run read and the
  *  memories it reported: null when it judged them against the reader's labels; else none of
- *  them is listed (`run.reliance: stored_keys_unread` in `degraded`, and a coverage gap), and
- *  catch-up positions still are. "bound" when the run named more than 5,000 items or keys or
- *  the key read passed its ceiling, which another try does not change; "retry" when the wait
- *  for ClickHouse failed or the judgment ran past the op's budget. */
+ *  them is listed (`run.reliance: stored_keys_unread` in `degraded`, and the coverage gap
+ *  `access_unchecked`), and catch-up positions still are. "bound" when the run named more
+ *  than 5,000 items or keys or the key read passed its ceiling, which another try does not
+ *  change; "retry" when the wait for ClickHouse failed or the judgment ran past the op's
+ *  budget. */
 export function relianceItemsUnread(out: RunRelianceResponse): "retry" | "bound" | null {
   const notes = (out.degraded ?? []).filter((note) => note.includes(STORED_KEYS_UNREAD));
   if (notes.length === 0) return null;
