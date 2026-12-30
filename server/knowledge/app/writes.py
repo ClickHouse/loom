@@ -1892,6 +1892,8 @@ async def _seen_under_claim(
     pair = await write_labels.pair_versions(body.org, await _claim_rows(body, head, kept), scope)
     seen = head if pair.admitted((head,)) else None
     await _holds_kept(body, head, seen)
+    # `over_other_side` reads a memory row's tombstone, not a document's `superseded_at`:
+    # without `_live_id`, a deleted shared head would refuse a kept write over it.
     if _live_id(head) and write_labels.over_other_side(pair, head, kept=kept):
         raise HeadMoved(head.source_uri)
     return seen
@@ -2239,13 +2241,14 @@ async def _rebuild(
     moved settles again (`conflict`). An unguarded write over a head that now holds other
     text is HeadMoved (409, retried): its text was never embedded, so there is nothing to
     store. `kind`: the writer's author kind, as the write settled first (`settle_text`).
-    A head the request's label `scope` does not admit is read as none (`_seen`)."""
+    A head the request's label `scope` does not admit is read as none, and one stored
+    since the write read the address that its read would have refused is HeadMoved, as
+    `commit_text` judges it (`_seen_under_claim`): no list applies to it."""
     # not served: a write's prior row; the write serves no text
     org, ns, uri = body.org, body.namespace, body.source_uri
     with own_write_reads():
-        head = await _seen(
-            await documents_repo.get_one(org, ns, uri, include_superseded=True), scope
-        )
+        row = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    head = await _seen_under_claim(body, row, scope)
     fresh = _fresh_original(body)
     verdict = await _verdict(review_route, body, stamp, head, None, links, fresh)
     settled = settle_text(body, head, stamp, fresh, kind=kind)
