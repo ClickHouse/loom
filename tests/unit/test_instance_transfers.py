@@ -892,6 +892,7 @@ async def test_a_destination_refusal_still_drops_the_map_and_warns_about_partial
     )
     assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
     assert row["id"] not in ledger.mapped
+    assert "(e1)" in row["error"]
     if phase == "apply":
         assert "request them again" in caplog.text
         assert "rows already written" in row["error"]

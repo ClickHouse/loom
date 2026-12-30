@@ -761,8 +761,9 @@ async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) 
             if refused is not None:
                 failure = await _erased(erased, row["bundle_id"])
                 failure["error"] = (
-                    "An erasure interrupted the import. Check rows already written and "
-                    "request erasure again for any the first request missed"
+                    f"An erasure interrupted the import ({', '.join(erased)}). "
+                    "Check rows already written and request erasure again for any "
+                    "the first request missed"
                 )
                 return failure
         if refused is not None:
