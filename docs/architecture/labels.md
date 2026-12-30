@@ -3461,8 +3461,12 @@ support count that `memory.search` weighs in its confidence (`evidence_support` 
 links of the memories the hits name, each counted once, and none of another row of a hit's
 key, such as another writer's row, another person's kept version, a labelled row under a
 set the caller does not read or a row that carries a removal the caller does not hold
-(`evidence_support._evidence_support_count`). It reads no turn, so where a capture stored a
-link's turn changes no count. Every other read that serves a session's turns reads the
+(`evidence_support._evidence_support_count`). A shared hit names the memory its copy's
+first `promoted_from` entry names in the copy's namespace, read under the same condition
+and the search's own filters, as a cited memory is (`named_memories.copy_source_term`). A
+link is judged by the latest row of its key and turn, the one a merge keeps, so a turn two
+memories of one key link counts for the memory of that row alone, merged or not. It reads
+no turn, so where a capture stored a link's turn changes no count. Every other read that serves a session's turns reads the
 target alone, the session read that tells
 whether a session holds evidence turns among them (`session_lexical.session_source`), so
 such a turn never shows. Who may delete a session

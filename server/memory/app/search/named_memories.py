@@ -74,12 +74,7 @@ def memory_terms(
                 agentless.add(name)
             case name:
                 rows.add(name)
-    asked: list[str] = []
-    if cited or agentless:
-        asked = _read_scope_where(search_input, params, alias="")
-        if agent := agent_filter(search_input.agent):
-            params["agent"] = agent
-            asked.append("agent = {agent:String}")
+    asked = asked_filters(search_input, params) if cited or agentless else []
     by_key: list[MemoryTerm] = []
     by_id: list[MemoryTerm] = []
     if rows:
@@ -106,6 +101,47 @@ def memory_terms(
             MemoryTerm(of_writer, _BY_IDENTITY, "[namespace, user_id, session_id, memory_key]")
         )
     return by_key, by_id, cited
+
+
+def asked_filters(search_input: MemorySearchInput, params: dict[str, Any]) -> list[str]:
+    """The search's own agent, user and session filters on `loom.memory`, which bind a read
+    of a memory a hit does not name by its own identity and key."""
+    asked = _read_scope_where(search_input, params, alias="")
+    if agent := agent_filter(search_input.agent):
+        params["agent"] = agent
+        asked.append("agent = {agent:String}")
+    return asked
+
+
+def copy_source_term(
+    copies: Sequence[tuple[str, str]], search_input: MemorySearchInput, params: dict[str, Any]
+) -> MemoryTerm:
+    """The memory each served `loom.shared` copy (`copies`, as `(namespace, memory_key)`)
+    was promoted from: the row its newest version's first `promoted_from` entry names
+    (`domain.promotion_source`), in the copy's own namespace, read like a cited memory under
+    the search's own filters (`asked_filters`). A copy whose newest version is deleted, or
+    whose entry is missing or names another organization or namespace, names none. The
+    term's `name` is the memory's namespace alone, since the entry names the memory
+    exactly."""
+    params["copies"] = sorted(set(copies))
+    source = """(namespace, agent, user_id, session_id, memory_key) IN (
+                        SELECT namespace, entry[3], entry[4], entry[5],
+                               arrayStringConcat(arraySlice(entry, 6), '/')
+                        FROM (
+                            SELECT namespace,
+                                   splitByChar('/', argMax(promoted_from, version)[1]) AS entry,
+                                   argMax(tombstoned_at, version) AS tomb
+                            FROM loom.shared
+                            WHERE org = {org:String}
+                              AND (namespace, memory_key) IN {copies:Array(Tuple(String, String))}
+                            GROUP BY namespace, memory_key
+                        )
+                        WHERE tomb IS NULL AND length(entry) >= 6
+                          AND entry[1] = {org:String} AND entry[2] = namespace
+                          AND arrayStringConcat(arraySlice(entry, 6), '/') != ''
+                    )"""
+    where = " AND ".join([source, *asked_filters(search_input, params)])
+    return MemoryTerm(where, _BY_IDENTITY, "[namespace]")
 
 
 def memories_sql(

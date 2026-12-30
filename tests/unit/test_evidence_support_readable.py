@@ -2,10 +2,11 @@
 counts the live links of the memories its hits name, read the way `memory.ask`'s deep pass
 reads them: the newest version at each hit's identity, under the name the hit's row is
 stored in, holds the id and passes the caller's label condition, and its links are read
-under that name and, for a derived shadow, the target. A key repeats across writers, and
-`loom.memory_belief_sources` has no identity or label column, so the links of another
-version at a hit's key, and their turns, change no count. Every statement runs on
-clickhouse-local."""
+under that name and, for a derived shadow, the target. A record hit names the memory it
+cites or its writer's row, and a shared copy the memory it was promoted from. A key
+repeats across writers, and `loom.memory_belief_sources` has no identity or label column,
+so the links of another version at a hit's key, and their turns, change no count. Every
+statement runs on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from server.core.label_scope import LabelScope, RequestedRow
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search import evidence_support
+from server.memory.domain.search_types import RecordParent
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -36,6 +38,8 @@ BOB_HOME = "00000000-0000-0000-0000-0000000000b1"
 CAROL_NOTE = "00000000-0000-0000-0000-0000000000c1"
 DAVE_NOTE = "00000000-0000-0000-0000-0000000000d1"
 RELABELLED = "00000000-0000-0000-0000-0000000000e1"
+ERIN_NOTE = "00000000-0000-0000-0000-0000000000e2"
+HOME_ELSEWHERE = "00000000-0000-0000-0000-0000000000f1"
 
 
 def _turn_id(n: int) -> str:
@@ -67,9 +71,17 @@ def _memory(
     )
 
 
-def _link(namespace: str, key: str, memory_id: str, turn: int, *, tombstoned: bool = False) -> str:
+def _link(
+    namespace: str,
+    key: str,
+    memory_id: str,
+    turn: int,
+    *,
+    tombstoned: bool = False,
+    created: str = "2024-10-01 08:00:00",
+) -> str:
     tomb = "'2024-10-02 08:00:00'" if tombstoned else "NULL"
-    created = "'2024-10-02 08:00:00'" if tombstoned else "'2024-10-01 08:00:00'"
+    created = "'2024-10-02 08:00:00'" if tombstoned else f"'{created}'"
     return (
         "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id,"
         " evidence_id, support_type, char_start, char_end, created_at, tombstoned_at) VALUES"
@@ -102,9 +114,9 @@ SERVED = (
 # The rows at the hits' keys the caller is not served, each with its own links and turns:
 # bob's row of `home` that carries a removal the caller does not hold; carol's labelled
 # row of `note` under a set the caller does not read, whose turn its capture stored apart
-# in the shadow; and erin's kept version of dave's shared row of `note`, stored in the
-# shadow under dave's identity and id with a link of its own. Beside them, a link of
-# alice's row whose latest row is a tombstone, which counts for nobody.
+# in the shadow; and dave's kept version of his row of `note`, stored in the shadow under
+# the row's identity and id with a link of its own. Beside them, a link of alice's row
+# whose latest row is a tombstone, which counts for nobody.
 HIDDEN = (
     _memory(NS, "bob", "home", BOB_HOME, removed=REMOVED),
     _link(NS, "home", BOB_HOME, 4),
@@ -119,7 +131,7 @@ HIDDEN = (
     _link(NS, "home", HOME, 7),
     _link(NS, "home", HOME, 7, tombstoned=True),
 )
-TABLES = (ddl("memory"), ddl("memory_belief_sources"), ddl("memory_evidence"))
+TABLES = (ddl("memory"), ddl("memory_belief_sources"), ddl("memory_evidence"), ddl("shared"))
 
 
 def _labels(monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None = None) -> None:
@@ -149,9 +161,57 @@ def _hit(key: str, user: str, stored: str = NS) -> _MemorySearchHit:
     return hit
 
 
-async def _count(monkeypatch: pytest.MonkeyPatch, ch: RecordedCH, *hits: _MemorySearchHit) -> int:
+def _wire(key: str, **fields: str) -> _MemorySearchHit:
+    return _MemorySearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt="x",
+        distance=0.2,
+        similarity=0.8,
+        rank_score=0.8,
+        **fields,
+    )
+
+
+def _chunk(parent: str, user: str) -> _MemorySearchHit:
+    """A conversation chunk hit of `user`'s capture, written under `parent`."""
+    hit = _wire("chunk:s1:0", source="chunk", parent_memory_key=parent)
+    hit._row_identity = ("a", user, "-")
+    return hit
+
+
+def _record(memory_id: str = "", user: str = "alice", agent: str = "a") -> _MemorySearchHit:
+    """A typed record hit of `home` that cites `memory_id`, or names its writer `user`
+    under `agent` ('' for a writer that named none)."""
+    hit = _wire("home", source="record")
+    hit._record_parent = RecordParent(memory_id, agent, user, "-")
+    return hit
+
+
+def _copy() -> _MemorySearchHit:
+    """A hit on the `loom.shared` copy `home_copy`."""
+    hit = _wire("home_copy", source="shared")
+    hit._row_identity = ("_shared", "-", "-")
+    return hit
+
+
+def _shared(*entries: str, tombstoned: bool = False, version: int = 1) -> str:
+    """The `loom.shared` row `home_copy`, promoted from `entries`."""
+    tomb = "'2024-10-02 08:00:00'" if tombstoned else "NULL"
+    sources = ", ".join(f"'{e}'" for e in entries)
+    return (
+        "INSERT INTO loom.shared (org, namespace, memory_key, value, memory_type, confidence,"
+        " promoted_from, promotion_event, promoted_by, reversible_until, tombstoned_at,"
+        f" version) VALUES ('o', '{NS}', 'home_copy', 'v', 'semantic', 1, [{sources}],"
+        f" '{HOME}', 'explicit', '2024-11-01 00:00:00', {tomb}, {version})"
+    )
+
+
+async def _count(
+    monkeypatch: pytest.MonkeyPatch, ch: RecordedCH, *hits: _MemorySearchHit, user: str = ""
+) -> int:
     monkeypatch.setattr(evidence_support, "get_client", lambda: ch)
-    asked = MemorySearchInput(org="o", namespace=NS, query="q")
+    asked = MemorySearchInput(org="o", namespace=NS, query="q", user_id=user or None)
     return await evidence_support._evidence_support_count(asked, list(hits))
 
 
@@ -264,7 +324,174 @@ async def test_a_memory_revised_under_a_label_counts_the_links_it_kept_in_the_na
     assert await _count(monkeypatch, ch, _hit("home", "alice", SHADOW)) == (1 if reads else 0)
 
 
-async def test_a_label_scope_that_cannot_load_counts_nothing(
+async def test_a_page_whose_hits_name_no_memory_sends_no_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A conversation chunk, keyed `chunk:<session>:<n>`, and an observation, keyed
+    `observation:<attr>`, read the identity of a row but no link is stored under their
+    keys: a page of them counts 0 and sends no statement, though the chunk's parent row
+    has links. Fails when a statement is sent for a hit that can only count 0."""
+    _labels(monkeypatch)
+    observation = _wire("observation:home", source="observation")
+    observation._row_identity = ("a", "alice", "-")
+    ch = RecordedCH(*TABLES, *SERVED)
+    assert await _count(monkeypatch, ch, observation, _chunk("home", "alice")) == 0
+    assert ch.answers == []
+
+
+SOURCE = f"o/{NS}/a/alice/-/home"
+# The `loom.shared` versions of `home_copy`, and what a hit on it counts: its source's two
+# links; nothing for a copy with no entry, one whose entry names another namespace or
+# another organization, one deleted since, and one promoted from bob's row, which carries a
+# removal the caller does not hold.
+COPIES = {
+    "promoted": ((_shared(SOURCE),), 2),
+    "unnamed": ((_shared(),), 0),
+    "elsewhere": ((_shared("o/other/a/alice/-/home"),), 0),
+    "other_org": ((_shared(f"x/{NS}/a/alice/-/home"),), 0),
+    "deleted": ((_shared(SOURCE), _shared(SOURCE, tombstoned=True, version=2)), 0),
+    "removed": ((_shared(f"o/{NS}/a/bob/-/home"),), 0),
+}
+
+
+@pytest.mark.parametrize("copy", sorted(COPIES))
+async def test_a_shared_hit_counts_the_links_of_the_memory_it_was_promoted_from(
+    monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """A `loom.shared` copy names the memory its newest version's first `promoted_from`
+    entry names, in the copy's own namespace, and counts nothing when it names none. Fails
+    when a copy is named by its own key, which no link is stored under, or when its entry
+    is followed outside the copy's organization and namespace or past a deletion."""
+    _labels(monkeypatch)
+    rows, links = COPIES[copy]
+    ch = RecordedCH(
+        *TABLES,
+        *SERVED,
+        *HIDDEN,
+        _memory("other", "alice", "home", HOME_ELSEWHERE),
+        _link("other", "home", HOME_ELSEWHERE, 9),
+        *rows,
+    )
+    assert await _count(monkeypatch, ch, _copy()) == links
+    assert len(ch.answers) == 1
+
+
+# Bob's readable row of `home` with a link of its own, beside alice's rows.
+BOB = (_memory(NS, "bob", "home", BOB_HOME), _link(NS, "home", BOB_HOME, 4))
+OWN = ReadFilters(scope="own_user", user_id="alice", session_id=None)
+
+
+async def test_a_shared_hit_counts_its_source_only_where_the_search_reads_the_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy promoted from bob's row counts its link for a token that reads bob's rows,
+    and nothing for a token that reads alice's rows alone or a search that asks for alice's
+    rows. Fails when the read scope or the search's own filters do not bind the source,
+    which the copy names apart from its own row."""
+    _labels(monkeypatch, LabelScope(targets=(NS,)))
+    ch = RecordedCH(*TABLES, *SERVED, *BOB, _shared(f"o/{NS}/a/bob/-/home"))
+    assert await _count(monkeypatch, ch, _copy()) == 1
+    assert await _count(monkeypatch, ch, _copy(), user="alice") == 0
+    with read_filters_bound(current_auth(), OWN):
+        assert await _count(monkeypatch, ch, _copy()) == 0
+
+
+async def test_a_record_hit_counts_the_memory_it_cites_only_where_the_search_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A record that cites alice's memory counts its two links. One that cites bob's memory
+    counts its link for a token that reads bob's rows, and nothing for a token that reads
+    alice's rows alone or a search that asks for alice's rows. Fails when the read scope or
+    the search's own filters do not bind a cited memory, which the record names by its id
+    alone."""
+    _labels(monkeypatch, LabelScope(targets=(NS,)))
+    ch = RecordedCH(*TABLES, *SERVED, *BOB)
+    assert await _count(monkeypatch, ch, _record(HOME)) == 2
+    assert await _count(monkeypatch, ch, _record(BOB_HOME)) == 1
+    assert await _count(monkeypatch, ch, _record(BOB_HOME), user="alice") == 0
+    with read_filters_bound(current_auth(), OWN):
+        assert await _count(monkeypatch, ch, _record(HOME)) == 2
+        assert await _count(monkeypatch, ch, _record(BOB_HOME)) == 0
+
+
+async def test_a_record_of_a_writer_that_named_no_agent_counts_that_writer_s_row_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A record whose writer named no agent names the writer's row of its key under any
+    agent: alice's counts her row's two links, and bob's counts his row's link for a token
+    that reads bob's rows and nothing for a token that reads alice's rows alone or a search
+    that asks for alice's rows. Fails when the read scope or the search's own filters do
+    not bind such a row, which the record does not name by its whole identity."""
+    _labels(monkeypatch, LabelScope(targets=(NS,)))
+    ch = RecordedCH(*TABLES, *SERVED, *BOB)
+    assert await _count(monkeypatch, ch, _record(user="alice", agent="")) == 2
+    assert await _count(monkeypatch, ch, _record(user="bob", agent="")) == 1
+    assert await _count(monkeypatch, ch, _record(user="bob", agent=""), user="alice") == 0
+    with read_filters_bound(current_auth(), OWN):
+        assert await _count(monkeypatch, ch, _record(user="alice", agent="")) == 2
+        assert await _count(monkeypatch, ch, _record(user="bob", agent="")) == 0
+
+
+@pytest.mark.parametrize("merged", [False, True])
+async def test_a_turn_two_memories_of_a_key_link_counts_alike_before_and_after_a_merge(
+    monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    """Alice's and bob's rows of `home` link the same turn, bob's link later: the link table
+    keeps one row per key and turn, so a merge leaves bob's. Alice's hit counts the link as
+    the merged table holds it, before a merge too, and bob's counts it. Fails when the
+    memory is judged before a link's rows are reduced to the latest, which counts alice's
+    link until a merge."""
+    _labels(monkeypatch, LabelScope(targets=(NS,)))
+    merge = ("OPTIMIZE TABLE loom.memory_belief_sources FINAL",) if merged else ()
+    ch = RecordedCH(
+        *TABLES,
+        _memory(NS, "alice", "home", HOME),
+        _memory(NS, "bob", "home", BOB_HOME),
+        _link(NS, "home", HOME, 9),
+        _link(NS, "home", BOB_HOME, 9, created="2024-10-01 09:00:00"),
+        *merge,
+    )
+    assert await _count(monkeypatch, ch, _hit("home", "alice")) == 0
+    assert await _count(monkeypatch, ch, _hit("home", "bob")) == 1
+
+
+# Two people keep a version of dave's row of `note`, each under a set of their own: dave's
+# own is stored in the shadow under the row's identity and keeps its id, and erin's is
+# filed under her own user, as every kept write over another user's version is, since one
+# row key holds one version. Each version has a link of its own.
+DAVE_KEPT, ERIN_KEPT = 10, 11
+KEPT_PAIR = (
+    _memory(NS, "dave", "note", DAVE_NOTE),
+    _link(NS, "note", DAVE_NOTE, 1),
+    _memory(SHADOW, "dave", "note", DAVE_NOTE, DAVE_KEPT, version=2),
+    _link(SHADOW, "note", DAVE_NOTE, 2),
+    _memory(SHADOW, "erin", "note", ERIN_NOTE, ERIN_KEPT),
+    _link(SHADOW, "note", ERIN_NOTE, 3),
+)
+# What each reader's hit on the shared row, dave's kept version and erin's counts.
+READERS = {
+    "frank": (LabelScope(targets=(NS,)), (1, 0, 0)),
+    "dave": (LabelScope(targets=(NS,), shadows={SHADOW: (DAVE_KEPT,)}), (1, 2, 0)),
+    "erin": (LabelScope(targets=(NS,), shadows={SHADOW: (ERIN_KEPT,)}), (1, 0, 1)),
+}
+
+
+@pytest.mark.parametrize("reader", sorted(READERS))
+async def test_two_people_s_kept_versions_of_one_row_count_for_their_own_readers(
+    monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """A hit on the shared row counts its own link alone for every reader. Dave's kept
+    version counts its link and the shared version's, an earlier version of the same
+    memory, for a reader of dave's set, and erin's counts its own link for a reader of hers;
+    neither counts for another reader."""
+    scope, counts = READERS[reader]
+    _labels(monkeypatch, scope)
+    ch = RecordedCH(*TABLES, *KEPT_PAIR)
+    hits = _hit("note", "dave"), _hit("note", "dave", SHADOW), _hit("note", "erin", SHADOW)
+    assert tuple([await _count(monkeypatch, ch, hit) for hit in hits]) == counts
+
+
+async def test_a_label_scope_that_cannot_load_raises_before_any_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The callers note `evidence_support_unread` for a count that raises and calibrate on

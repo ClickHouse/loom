@@ -1471,15 +1471,20 @@ async def _source_bodies(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _evidence_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The count of the links of the memories a search's hits name, beside a computed row
-    that names none."""
+    that names none: rows and records (`_memory_hits`), a shared copy alone, whose source
+    its `promoted_from` names, or all of them."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search.evidence_support import _evidence_support_count
 
     asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
     computed = SimpleNamespace(memory_key="derived_aggregate")
+    copy = SimpleNamespace(memory_key="k5", _row_identity=("_shared", "-", "-"))
+    hits = {
+        "copied": [copy],
+        "all": [*_memory_hits({"hits": "both"}), copy],
+    }.get(c["hits"]) or _memory_hits(c)
     await _evidence_support_count(
-        MemorySearchInput(org=ORG, namespace=NS, query="q", **asked),
-        [computed, *_memory_hits(c)],
+        MemorySearchInput(org=ORG, namespace=NS, query="q", **asked), [computed, *hits]
     )
 
 
@@ -2116,7 +2121,7 @@ def cases() -> list[Case]:
             "evidence_support",
             "server.memory.app.search.evidence_support",
             _evidence_support,
-            {"hits": ("named", "record", "both"), "asked": (False, True)},
+            {"hits": ("named", "record", "both", "copied", "all"), "asked": (False, True)},
         ),
         Case(
             "summary_sources.stored_session_digest",

@@ -292,9 +292,10 @@ async def _floor_and_computed_evidence(
     ctx: SearchContext, run: _SearchRun, final_hits: list[_MemorySearchHit]
 ) -> tuple[list[_MemorySearchHit], dict[str, Any] | None, int]:
     """Phase 20: the final noise floor, then the computed-evidence row
-    (date difference, else derived aggregate) pinned first, then the
-    belief-sources support count. Returns the hits, the derived aggregate
-    and the support count."""
+    (date difference, else derived aggregate) pinned first, beside the
+    belief-sources support count of the floored hits, which a computed row
+    does not change since it names no memory. Returns the hits, the derived
+    aggregate and the support count."""
     input = ctx.input
     _clock = ctx.clock
     # A parked page uses this search's scores and filters. It cannot
@@ -332,12 +333,18 @@ async def _floor_and_computed_evidence(
     # Neither runs under `reviewed_only` or a date window (`_computes`). Under a hard tag
     # filter the date difference reads the rows the filter keeps (`tag_filter`), and the
     # aggregate does not run (`aggregate_refused`).
-    temporal_diff = await _maybe_temporal_diff(ctx) if _computes(input) else None
-    derived_aggregate = (
-        await _maybe_derived_aggregate(ctx)
-        if not temporal_diff and not aggregate_refused(input)
-        else None
-    )
+    support = asyncio.create_task(_evidence_support_count(input, list(final_hits)))
+    try:
+        temporal_diff = await _maybe_temporal_diff(ctx) if _computes(input) else None
+        derived_aggregate = (
+            await _maybe_derived_aggregate(ctx)
+            if not temporal_diff and not aggregate_refused(input)
+            else None
+        )
+    except BaseException:
+        support.cancel()
+        await asyncio.gather(support, return_exceptions=True)
+        raise
     _clock.mark("computed")
     # A new list each: `final_hits` can be `ctx.final_hits` itself, whose rows recall credit
     # names, and a computed row is no memory.
@@ -355,7 +362,7 @@ async def _floor_and_computed_evidence(
         ]
     evidence_support_count = 0
     try:
-        evidence_support_count = await _evidence_support_count(input, final_hits)
+        evidence_support_count = await support
     except Exception as e:  # noqa: BLE001 — calibration reads no support: confidence may drop
         degradations.partial("memory.search", "evidence_support_unread", e)
         log.warning("evidence support lookup failed (non-fatal): %s", e)

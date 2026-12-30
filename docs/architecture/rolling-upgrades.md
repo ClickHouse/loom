@@ -28574,19 +28574,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1112. **`memory.search`'s evidence support counts the links of the memories its hits name**
       (no migration, no setting, no wire field; no stored row changes shape;
       `evidence_support._evidence_support_count`). N counts the live links of each memory
-      a hit names whose newest version the caller's label condition admits, stored under
-      the name the hit's row is stored in and, for a derived shadow, the target. N-1
-      counts every live link stored at a hit's namespace and key: those of another
-      writer's row of the key, of another person's kept version, of a labelled row under a
-      set the caller does not read and of a row that carries a removal the caller does not
-      hold, and for a conversation chunk hit those of its parent key. While both serve, a
-      search whose hits share a key with such a row reads a larger `evidence_support` in
-      `calibration_explanation` from N-1, and can read a higher `retrieval_confidence` and
-      `route_agreement`, a lower `retrieval_risk` or no abstain where N abstains. N-1 also
-      counts no link of a labelled revision's earlier versions in the target, which N
-      counts for a reader of the revision. The count writes nothing, so a rollback needs no
-      step, and no operator step is needed. `tests/unit/test_evidence_support_readable.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      a hit names whose newest version the caller's label condition and read scope admit,
+      stored under the name the hit's row is stored in and, for a derived shadow, the
+      target; a shared hit names the memory its copy was promoted from, and a link is
+      judged by the latest row of its key and turn. N-1 counts every live link stored at a
+      hit's namespace and key: those of another writer's row of the key, of another
+      person's kept version, of a labelled row under a set the caller does not read and of
+      a row that carries a removal the caller does not hold, and for a shared hit those
+      stored at the copy's own key. While both serve, a search whose hits share a key with
+      such a row reads a larger `evidence_support` in `calibration_explanation` from N-1,
+      and can read a higher `retrieval_confidence` and `route_agreement`, a lower
+      `retrieval_risk` or no abstain where N abstains. N-1 also counts no link of a
+      labelled revision's earlier versions in the target, which N counts for a reader of
+      the revision, nor of a shared hit's source stored under another key than the copy's,
+      which N counts where the caller reads the source. Both count nothing for a
+      conversation chunk or an observation. The count writes nothing, so a rollback needs
+      no step, and no operator step is needed.
+      `tests/unit/test_evidence_support_readable.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

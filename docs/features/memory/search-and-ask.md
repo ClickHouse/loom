@@ -788,7 +788,10 @@ When the best hit is not good enough, the response says `abstain=true`:
 `retrieval_risk` grades the answer `low`, `medium`, `high` or `abstain`.
 `calibration_explanation` names what `retrieval_confidence` weighs; its `evidence_support`
 counts the live links from the memories the hits name to their source turns, and no link of
-another row of the same key that the caller is not served. Treat an abstain
+another row of the same key that the caller is not served. A record hit names the memory it
+cites, a shared hit the memory its copy was promoted from, which counts only where the
+search reads that memory, and nothing for a copy that names none. A conversation chunk and
+an observation count nothing: no link is stored under their keys. Treat an abstain
 as "Loom does not know". Branch on `abstain_code`, never on the free-text
 `abstain_reason`. If `pending_extraction > 0`, a deferred `memory.set_from_messages` for
 this scope has not run yet, so a thin result is not evidence of absence.
