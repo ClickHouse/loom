@@ -294,6 +294,55 @@ async def test_forget_drops_org_entries(store: _Store) -> None:
     assert store.repo_reads == 1
 
 
+@pytest.mark.parametrize("op", ["memory.search", "context.pack", "memory.for_file"])
+async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, op: str
+) -> None:
+    """The first read of a repository's refs selects them in every namespace of the org, so
+    it runs as private work, which counts its statements in no `Server-Timing` and sends an
+    empty `log_comment`, and names its op there (`ch.op_named`), so an operator finds it in
+    `system.query_log`. The request id stays off, in `log_comment` and in `query_id`: the
+    compute meter would count the reads in the request's ledger row. What the read logs is
+    logged once it ends. Fails when the read carries the request id or is counted."""
+    import logging
+
+    from server.core import ch, request_work
+
+    store.refs = [_ref()]
+    comments: list[str] = []
+    query_ids: list[str | None] = []
+    has_refs, refs_for_repo = store._org_has_refs, store._refs_for_repo
+
+    def seen() -> None:
+        comments.append(ch.query_settings()["log_comment"])
+        query_ids.append(ch.statement_settings("SELECT 1").get("query_id"))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
+
+    async def _has_refs(org: str, **kw: Any) -> bool:
+        seen()
+        return await has_refs(org, **kw)
+
+    async def _refs(org: str, repo_id: str, **kw: Any) -> dict[Any, RefRow]:
+        seen()
+        logging.getLogger("server.memory.store.instructions").warning("refs past the cap")
+        return await refs_for_repo(org, repo_id, **kw)
+
+    monkeypatch.setattr(hide.store, "org_has_refs", _has_refs)
+    monkeypatch.setattr(hide.store, "refs_for_repo", _refs)
+    _from()
+    bag = request_work.begin()
+    try:
+        with ch.query_tag(f"{op} req-123"):
+            refs = await hide.present_refs(ORG, op=op)
+            assert ch.query_settings()["log_comment"] == f"{op} req-123"
+    finally:
+        request_work._current.set(None)
+    assert refs.masks and comments == [op, op]
+    assert query_ids and not any(q and "req-123" in q for q in query_ids)
+    assert bag.ch_statements == 0
+    assert [r.getMessage() for r in caplog.records] == ["refs past the cap"]
+
+
 def test_client_mask() -> None:
     assert hide.client_mask(()) == 0
     assert hide.client_mask(["claude-code", "claude-code"]) == 1

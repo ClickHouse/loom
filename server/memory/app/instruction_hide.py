@@ -14,7 +14,8 @@ decision: no memory is written.
 `org_has_refs_cached` answers whether an org holds any ref, so an org that never synced
 reads nothing. One cached read per (org, repository) serves both clients. A sync calls
 `forget` for its org, so this replica serves what it just wrote; another replica catches up
-within the TTL.
+within the TTL. A serving path reads both as private work (`present_refs`): they select refs
+of every namespace of the org, those its caller does not read too.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.ch import op_named
+from server.core.diagnostics import private_work
 from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.ttl_cache import TtlCache
@@ -114,14 +117,20 @@ async def _present_masks(org: str, repo_id: str) -> dict[StatedKey, int]:
 async def present_refs(org: str, *, op: str) -> Stated:
     """What the request's repository already states for the request's client. NOTHING
     without `X-Loom-Repo`, for an org with no refs, and when the read fails (noted as a
-    partial answer: the memory is served)."""
+    partial answer: the memory is served). The reads run as private work with the op alone
+    in their `log_comment` (`ch.op_named`), and what they log is logged once they end:
+    whether the org holds a ref and the repository's refs are read in every namespace of
+    the org, so counted they would make the request's statements and `Server-Timing` tell
+    refs of namespaces its caller does not read. The answer takes only the refs of the
+    hits it serves (`Stated.holds`)."""
     repo_id = current_request_repo()
     if not repo_id:
         return NOTHING
     try:
-        if not await org_has_refs_cached(org):
-            return NOTHING
-        masks = await _present_masks(org, repo_id)
+        with private_work(logs_after=True), op_named():
+            if not await org_has_refs_cached(org):
+                return NOTHING
+            masks = await _present_masks(org, repo_id)
     except Exception as e:  # noqa: BLE001 — a failed read serves the memory, never hides it
         degradations.partial(op, "instruction_refs_unread", e)
         return NOTHING

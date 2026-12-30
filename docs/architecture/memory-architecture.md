@@ -4034,7 +4034,11 @@ through `guidance_heads`, which reads Postgres heads there.
   The repository's present refs are read once a minute per replica, by key prefix under
   `FINAL`, and an org with no refs reads only the per-org probe; a sync drops its
   replica's cache at once, and another replica serves the old answer for at most a
-  minute. A failed read serves every memory and notes a partial answer. The dashboard,
+  minute. The probe and the read select refs of every namespace of the org, those the
+  caller does not read too, so both run as private work: the request counts neither in
+  its statements or `Server-Timing`, their `log_comment` names the op alone, and what
+  they log is logged once they end. A failed read serves every memory and notes a
+  partial answer. The dashboard,
   the SDKs and a plain MCP client send no header and see every memory.
   `memory.for_file`'s documents (`include_documents`) read the same `X-Loom-Client`: no
   section of a repository file the client loads by itself is offered, by the table of
