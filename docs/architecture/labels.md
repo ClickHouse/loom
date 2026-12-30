@@ -1147,7 +1147,11 @@ The other labelled tables follow the same placement:
   authority the heads the ladder is checked against are read by the names alone and judged
   by their label fields (`upstream_reads.pg_head_versions`): an identity whose head is
   hidden reads as cut with no version, never as lagging, even while the history holds only
-  an older, readable version. A statement that only names keys or versions, or reads a
+  an older, readable version. Another person's kept version is no version of the identity
+  there either: the ladder and its state read leave out the kept sets the request does not
+  read before a list is cut (`past_time.unkept_and`), and the Postgres heads leave out such
+  a head, so it neither cuts the identity, which would answer unknown for the shared run,
+  nor reads as lagging. A statement that only names keys or versions, or reads a
   fact of a key's whole history (its newest version, whether any version is `high`), reads
   the names alone, and the text of a version is read again under the whole condition.
   The upstream notes and the marks of a replaced decision read a served shadow row under
