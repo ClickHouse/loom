@@ -461,7 +461,7 @@ async def version_states(
     version of `keys` inside `scope` that holds a state, by (memory_id, version), every
     identity's newest `LADDER_VERSIONS` kind versions under each name read. The namespace
     is read by its names alone: a caller sets a state only on a version its ladder lists,
-    which `ladder_versions` judged by its label columns."""
+    which `ladder_versions` judged under the whole condition in its statement."""
     if not keys:
         return {}
     params: dict[str, Any] = {

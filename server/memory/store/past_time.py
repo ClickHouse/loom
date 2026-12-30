@@ -528,12 +528,13 @@ async def rows_today(
     read, the namespace's and each readable shadow's, whole and with its text: an
     identity can hold a row under both, and a caller picks the one a read by key serves
     (`app.past_time.rows_today`). A key that is deleted or holds no row is absent. Under
-    the Postgres authority the rows are the authority's heads."""
+    the Postgres authority the rows are the authority's heads, with no version an open
+    publication request lets in, as on ClickHouse (`heads_filled`)."""
     if not ids:
         return {}
     out: dict[KeyId, ByName[MemoryRow]] = {}
     if pg.enabled():
-        label = await label_scope.scope(org, [namespace])
+        label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
         names = [namespace, *label_scope.reads_shadows(label, [namespace], table="loom.memory")]
         found = await pg_memory.heads_by_keys([(org, name, *i) for name in names for i in ids])
         rows = [_hydrate(raw) for raw in found.values()]

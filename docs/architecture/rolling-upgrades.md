@@ -28960,13 +28960,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       under per-item `own`) by `memory.history`, the reads at another time,
       `memory.changes`, the tallies and counts of the memory rows (`reads.live_tally`,
       `reads.identity_tally`, `reads.live_row_count`), the upstream ladder, a search at
-      another time and the one-version pick of `memory.list` (`label_scope.kept_read`); N-1
-      leaves those rows out of each, and its list serves the shared version beside such a
-      kept one. While both serve, a writer's own labelled row is listed, counted and dated
-      on N and missing on N-1; neither build serves a row its caller may not read. Under
-      the Postgres authority N keeps a head by (namespace, identity). Nothing is stored in
-      a new form, so a rollback needs no step. `tests/unit/test_memory_label_table.py`,
-      `tests/unit/test_past_time_read.py`, `tests/unit/test_past_time_label_sql.py`,
+      another time, the one-version pick of `memory.list` (`label_scope.kept_read`) and the
+      reads by id and key (`reads.statuses_by_ids`, `reads.heads_at_keys`,
+      `reads.served_heads_holding`, `reads.actors_by_key`,
+      `reads.find_related_by_entities`), and the checks of a write read them too: the
+      conflict check (`conflicts.nearest_peer_rows` and its pinned peers,
+      `conflict_candidates.fill_pinned_peers`), the proposal guard
+      (`reads.key_holds_established_fact`), `bulk_set._bulk_identity_dupes`,
+      `update.live_rows_for_key` and `memory.instructions`. N-1 leaves those rows out of
+      each, and its list serves the shared version beside such a kept one. While both
+      serve, a writer's own labelled row is listed, counted and dated on N and missing on
+      N-1, and those writes decide differently on each build, as the ladder's do: N refuses
+      a proposal over the writer's own labelled fact, flags a conflict with it and keeps
+      that row against a `bulk_set` duplicate, where N-1 lets the proposal through, flags
+      nothing and stores the duplicate. Each build stores what it decides, and neither
+      serves a row its caller may not read. Under the Postgres authority N keeps a head by
+      (namespace, identity). Nothing is stored in a new form, so a rollback needs no step.
+      `tests/unit/test_memory_label_table.py`, `tests/unit/test_past_time_read.py`,
+      `tests/unit/test_past_time_label_sql.py`,
       `tests/unit/test_memory_label_table_local_ch.py`,
       `tests/unit/test_memory_changes.py`, `tests/unit/test_upstream_name_lists.py` and
       `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version gate

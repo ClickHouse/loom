@@ -4059,23 +4059,31 @@ async def test_todays_rows_under_the_postgres_authority_read_each_readable_shado
     """Under the Postgres authority today's rows are the heads of the namespace and of each
     shadow the request may read, each filed under the name it is held under: a key whose
     live row is in the shadow alone has that row, a key with a row under both names has
-    both, and a key whose shadow row is of a set the request does not read has none.
-    Fails when the shadow's heads are not asked for, when a row is filed under another
-    name than its own, when a row the scope does not admit is returned, or when a
-    ClickHouse statement is sent."""
+    both, and a key whose shadow row is of a set the request does not read has none. A
+    version an open publication request lets the reader read is no row of today, as on
+    ClickHouse: a key with it in the shadow beside the reader's row in the namespace has
+    the namespace's row alone. Fails when the shadow's heads are not asked for, when a row
+    is filed under another name than its own, when a row the scope does not admit is
+    returned, when the requested version is, or when a ClickHouse statement is sent."""
     from server.core import label_scope, naming, pg
+    from server.core.label_scope import RequestedRow
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
     from server.memory.store import pg_memory
     from tests.unit.ch_fake import RecordingCH
 
     shadow = naming.shadow_of("ns")
-    there, both, hidden = (("a", "-", "-", k) for k in ("there", "both", "hidden"))
+    keys = ("there", "both", "hidden", "requested")
+    there, both, hidden, requested = (("a", "-", "-", k) for k in keys)
+    kept = RequestedRow("00000000-0000-4000-8000-00000000000b", 9, "e" * 64, "ns")
 
-    def head(name: str, key: tuple[str, ...], label_set: int) -> dict[str, Any]:
+    def head(
+        name: str, key: tuple[str, ...], label_set: int, memory_id: str = "", sha: str = ""
+    ) -> dict[str, Any]:
         agent, user_id, session_id, memory_key = key
         return {
-            "memory_id": "00000000-0000-4000-8000-000000000001",
+            "memory_id": memory_id or "00000000-0000-4000-8000-000000000001",
+            "content_sha256": sha or "c" * 64,
             "org": "o",
             "namespace": name,
             "agent": agent,
@@ -4096,6 +4104,8 @@ async def test_todays_rows_under_the_postgres_authority_read_each_readable_shado
         ("o", "ns", *both): head("ns", both, 0),
         ("o", shadow, *both): head(shadow, both, 7),
         ("o", shadow, *hidden): head(shadow, hidden, 9),
+        ("o", "ns", *requested): head("ns", requested, 0),
+        ("o", shadow, *requested): head(shadow, requested, 9, kept.memory_id, kept.content_sha256),
     }
     asked: list[list[Any]] = []
 
@@ -4104,19 +4114,22 @@ async def test_todays_rows_under_the_postgres_authority_read_each_readable_shado
         return {k: held[k] for k in keys if k in held}
 
     async def load(org: str, targets: Any) -> LabelScope:
-        return LabelScope(targets=("ns",), org="o", shadows={shadow: (7,)})
+        return LabelScope(
+            targets=("ns",), org="o", shadows={shadow: (7,)}, requested={shadow: (kept,)}
+        )
 
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
     # Strict: a statement sent to ClickHouse fails the test.
     ch: Any = RecordingCH()
-    ids = [there, both, hidden]
+    ids = [there, both, hidden, requested]
     rows = await store.rows_today("o", "ns", ids, scope=WHOLE_NAMESPACE, ch=ch)
 
     assert {key: {name: row.value for name, row in by.items()} for key, by in rows.items()} == {
         there: {shadow: f"there in {shadow}"},
         both: {"ns": "both in ns", shadow: f"both in {shadow}"},
+        requested: {"ns": "requested in ns"},
     }
     assert asked == [[("o", name, *i) for name in ("ns", shadow) for i in ids]]
     assert ch.calls == []
