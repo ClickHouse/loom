@@ -28863,6 +28863,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1121. **`run.list` by a memory `served_key` lists runs only for a key its caller is
+      served** (no migration, no setting, no stored form, no wire field;
+      `run._runs_served`). N judges the key as a key a run's row stores, in the judgment
+      a page's stored keys take, after the request's wait for Postgres: no key for a
+      caller whose labels may hide a row of the namespace, otherwise a key only while a
+      row is stored at it and the caller reads every such row. A key not served, or one
+      whose judgment could not run (`stored_keys_unread` in `degraded`), lists no run and
+      no `cut`. N reads the receipts only for a key served, as private work, so its
+      `Server-Timing` and its ledger row carry no statement count, rows or bytes of that
+      read. N-1 reads the receipts on the request for every key and lists the runs they
+      name, so while both builds serve, a caller can be listed on N-1 the runs that read
+      a key N leaves out, until N-1 stops serving, and N-1 sends the receipts read in
+      `Server-Timing`. N lists no run for a key no row holds any more, where N-1 lists
+      its runs. A document's URI and a skill's name answer alike on both. Both builds
+      read the same rows and write nothing, so a rollback needs no step, and the upgrade
+      needs no operator step. `tests/unit/test_run_stored_keys.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
