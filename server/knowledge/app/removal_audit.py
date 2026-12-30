@@ -44,20 +44,11 @@ def address_sha256(source_uri: str) -> str:
 
 def address_hmac(org: str, namespace: str, source_uri: str) -> str:
     """The keyed hash an audit row names the document at `source_uri` in `namespace` by:
-    `sha256_hmac` of its `address_sha256`. An address can end in an upstream title's
-    words, a person's name or a slugged email address among them, and `loom.audit_log`
-    outlives the document and every erasure, so an unkeyed hash would let any reader of
-    the row confirm a guessed address. A namespace admin's document check (`audit.list`
-    `document`) and whoever may change a source's exclusion list make the server hash an
-    address they choose, so the value binds the scope the row is read in, the org and the
-    namespace the row is filed under: a guess hashed in one namespace matches no row of
-    another, and none of another org. A rotated root secret gives every address another
-    value: an address check matches no keyed row written before it, and a day's check,
-    which reads the values the day's rows hold, misses the rows written after it about a
-    document removed or deferred before it. An absorb from another installation copies
-    the team's rows as stored, keyed under the team's root secret (and its org name, under
-    `--as-org`), so no check here matches them: the team runs the checks it needs on its
-    own deployment first."""
+    `sha256_hmac` of its `address_sha256`, never a hash a reader of the log can compute
+    from a guessed address. A namespace admin's document check and whoever may change a
+    source's exclusion list make the server hash an address they choose, so the value
+    binds the org and the namespace the row is filed under: a guess hashed in one
+    namespace matches no row of another."""
     return sha256_hmac(org, namespace, address_sha256(source_uri))
 
 

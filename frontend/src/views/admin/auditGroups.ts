@@ -25,10 +25,22 @@ const RESTORE_WINDOW_MS = 89 * 24 * 3600_000;
 
 /** Source name → kind, from the namespace's source list; a name it lacks reads "the source". */
 export type SourceKinds = Readonly<Record<string, string>>;
-/** The document's own address hashes: those `audit.list` answers it matched rows on
- *  (`document_hmacs` and `document_sha256s`), or a day's transcript's. They tell which list
- *  of an exclusion row names it. */
-export type KnownHashes = ReadonlySet<string>;
+/** What a check answered about the document's own address hashes: `hashes`, those
+ *  `audit.list` matched rows on (`document_hmacs` and `document_sha256s`), or a day's
+ *  transcript's, which tell which list of an exclusion row names it; and `sha256Of`
+ *  (`document_sha256_of`), the sha256 of the address each keyed hash names. */
+export interface KnownHashes {
+  readonly hashes: ReadonlySet<string>;
+  readonly sha256Of: Readonly<Record<string, string>>;
+}
+
+export const NOTHING_KNOWN: KnownHashes = { hashes: new Set(), sha256Of: {} };
+
+/** Whether two hashes name one address: equal, or paired through `known.sha256Of`. */
+function sameAddress(a: string, b: string, known: KnownHashes): boolean {
+  const one = (h: string): string => (Object.hasOwn(known.sha256Of, h) ? known.sha256Of[h] : h);
+  return one(a) === one(b);
+}
 type Row = Pick<AuditEntry, "ts" | "event_type" | "actor" | "subject"> & { namespace?: string };
 
 /** A row's `subject` is JSON text (an already-parsed object is taken as is). Anything that
@@ -185,18 +197,16 @@ export function isZoomLink(value: string): boolean {
 }
 
 /** The subject that names the document's source, item type and time: a removal's or a
- *  deferral's own, a purge's from the same document's `.removed` row; {} otherwise. Two
- *  hashes name the same document when they are equal or both in `known`, the hashes one
- *  document's check matched: a purge row of one form and a removal row of the other. */
-function removalOf(row: Row, rows: readonly Row[], known: KnownHashes = new Set()): Record<string, unknown> {
+ *  deferral's own, a purge's from the `.removed` row of the same address (`sameAddress`,
+ *  which pairs a purge row of one form with a removal row of the other); {} otherwise. */
+function removalOf(row: Row, rows: readonly Row[], known: KnownHashes = NOTHING_KNOWN): Record<string, unknown> {
   if (row.event_type === REMOVED || row.event_type === DEFERRED) return subjectRecord(row.subject);
   if (row.event_type !== PURGED) return {};
   const address = addressOf(subjectRecord(row.subject));
   for (const other of rows) {
     const s = subjectRecord(other.subject);
     const its = addressOf(s);
-    if (other.event_type === REMOVED && address && (its === address || (known.has(address) && known.has(its))))
-      return s;
+    if (other.event_type === REMOVED && address && sameAddress(address, its, known)) return s;
   }
   return {};
 }
@@ -247,7 +257,7 @@ export function rewriteCounts(row: Row): [number, number] {
  *  check finds the row by one of its two lists. */
 function letBackIn(row: Row, known: KnownHashes): boolean {
   const back = released(subjectRecord(row.subject));
-  return [...known].some((h) => back.has(h));
+  return [...known.hashes].some((h) => back.has(h));
 }
 
 /** A preview, or a restore that restored nothing. */
@@ -408,8 +418,8 @@ export interface DayGroup<R> {
   /** The meeting's start, as the removal row holds it; "" when it holds none. */
   itemTime: string;
   rows: R[];
-  /** Every hash the group's rows name the transcript by: its `known` hashes. */
-  hashes: Set<string>;
+  /** Every hash the group's rows name the transcript by, with the day's pairs. */
+  known: KnownHashes;
 }
 
 /** One group per transcript of the day, in item-time order: the day's hashes are those of
@@ -450,7 +460,7 @@ export function dayGroups<R extends Row>(
     address,
     itemTime: started.get(address) ?? "",
     rows: groups.get(address) ?? [],
-    hashes: named.get(address) ?? new Set([address]),
+    known: { hashes: named.get(address) ?? new Set([address]), sha256Of },
   }));
 }
 

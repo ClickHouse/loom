@@ -1,5 +1,5 @@
 {
-  "_about": "Audit rows of one document, in the subject shapes their writers emit, and the verdict, timeline and day groups the dashboard (auditGroups.ts) and `loom audit document` (cli_audit.py) build from them. `{when}` stands for the verdict row's time as each surface prints it, and `{until}` for the case's `until`, the UTC day its restore window ends, as each surface prints a day; verdicts are built at `now`; a case's `matched` holds the hashes `audit.list` answers in `document_hmacs` and `document_sha256s`. A row names a document by the keyed hash of its address (`address_hmac`, `address_hmacs`, `released_hmacs`); a case named for rows of an earlier server holds them as that build wrote them, by the address's sha256 (`address_sha256`, `address_sha256s`, `released_sha256s`). `day_earlier` holds the same day with its `.removed` and `.deferred` rows as an earlier server wrote them and their later rows as this build writes them; its `sha256_of` is what `audit.list` answers in `document_sha256_of`, the sha256 of each keyed hash that names the same transcript.",
+  "_about": "Audit rows of one document, in the subject shapes their writers emit, and the verdict, timeline and day groups the dashboard (auditGroups.ts) and `loom audit document` (cli_audit.py) build from them. `{when}` stands for the verdict row's time as each surface prints it, and `{until}` for the case's `until`, the UTC day its restore window ends, as each surface prints a day; verdicts are built at `now`; a case's `matched` holds the hashes `audit.list` answers in `document_hmacs` and `document_sha256s`, and its `sha256_of` what it answers in `document_sha256_of`, the sha256 of the address each keyed hash names. A row names a document by the keyed hash of its address (`address_hmac`, `address_hmacs`, `released_hmacs`); a case named for rows of an earlier server holds them as that build wrote them, by the address's sha256 (`address_sha256`, `address_sha256s`, `released_sha256s`). `day_earlier` holds the same day with its `.removed` and `.deferred` rows as an earlier server wrote them and their later rows as this build writes them; its `sha256_of` is what `audit.list` answers in `document_sha256_of`, the sha256 of each keyed hash that names the same transcript.",
   "now": "2026-12-16T00:00:00Z",
   "kinds": {
     "board-calls": "recording",
@@ -98,6 +98,156 @@
           "cause": "deleted at Zoom",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
+        }
+      ]
+    },
+    {
+      "name": "removed by an earlier server, purged by this one",
+      "matched": [
+        "7b415bf54e2817cce96c47d7b1a1dc039bb25af115ffde3d8ec040dd2e9be087",
+        "0649730448d36acd799f03e4728aa672f263e97ea158f2d81aa39efabad2b467"
+      ],
+      "sha256_of": {
+        "7b415bf54e2817cce96c47d7b1a1dc039bb25af115ffde3d8ec040dd2e9be087": "0649730448d36acd799f03e4728aa672f263e97ea158f2d81aa39efabad2b467"
+      },
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "worker:knowledge-document-purge",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "7b415bf54e2817cce96c47d7b1a1dc039bb25af115ffde3d8ec040dd2e9be087",
+            "purge_cause": "store_deleted",
+            "pass_id": "p_9f2c41d07a3e"
+          }
+        },
+        {
+          "ts": "2026-12-02T02:00:00Z",
+          "event_type": "knowledge.document.removed",
+          "actor": "worker:knowledge-source-sync",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "0649730448d36acd799f03e4728aa672f263e97ea158f2d81aa39efabad2b467",
+            "item_time": "2026-11-04T15:00:00",
+            "item_type": "meeting_transcript",
+            "cause": "store_deleted",
+            "pass_id": "p_7d1e40b2c9f1",
+            "source": "board-calls"
+          }
+        }
+      ],
+      "sentence": "Deleted for good after deletion at Zoom on {when}, pass p_9f2c41d07a3e.",
+      "timeline": [
+        {
+          "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
+          "cause": "deleted at Zoom",
+          "item_type": "meeting_transcript",
+          "item_time": "2026-11-04T15:00:00"
+        },
+        {
+          "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
+          "cause": "deleted at Zoom",
+          "item_type": "meeting_transcript",
+          "item_time": "2026-11-04T15:00:00"
+        }
+      ]
+    },
+    {
+      "name": "a Slack link to a thread and its channel day, both removed and purged",
+      "matched": [
+        "42740b15c4383b3b26b05821ab36e99e71cdea170d03232eefbc6f482b0f01b1",
+        "fb1efc5ee53390c7404347ec7409ba53df355827a9c89fa9e9d515b8350acad7",
+        "cf4712fa6f14ca0fc913826852f959caea68524516833596c8b03fb186b89440",
+        "027a1ecf42f4e4b7ba0b6e8af9c30e8e832b87812010be9235ce600f9ad4a860"
+      ],
+      "sha256_of": {
+        "42740b15c4383b3b26b05821ab36e99e71cdea170d03232eefbc6f482b0f01b1": "cf4712fa6f14ca0fc913826852f959caea68524516833596c8b03fb186b89440",
+        "fb1efc5ee53390c7404347ec7409ba53df355827a9c89fa9e9d515b8350acad7": "027a1ecf42f4e4b7ba0b6e8af9c30e8e832b87812010be9235ce600f9ad4a860"
+      },
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "worker:knowledge-document-purge",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "42740b15c4383b3b26b05821ab36e99e71cdea170d03232eefbc6f482b0f01b1",
+            "purge_cause": "channel_change",
+            "pass_id": "p_9f2c41d07a3e"
+          }
+        },
+        {
+          "ts": "2026-12-03T14:11:00Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "worker:knowledge-document-purge",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "fb1efc5ee53390c7404347ec7409ba53df355827a9c89fa9e9d515b8350acad7",
+            "purge_cause": "channel_change",
+            "pass_id": "p_9f2c41d07a3e"
+          }
+        },
+        {
+          "ts": "2026-12-02T02:01:00Z",
+          "event_type": "knowledge.document.removed",
+          "actor": "worker:knowledge-source-sync",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "fb1efc5ee53390c7404347ec7409ba53df355827a9c89fa9e9d515b8350acad7",
+            "item_time": "2026-11-28T00:00:00",
+            "item_type": "slack_channel_day",
+            "cause": "channel_change",
+            "pass_id": "p_7d1e40b2c9f1",
+            "source": "eng-chat"
+          }
+        },
+        {
+          "ts": "2026-12-02T02:00:00Z",
+          "event_type": "knowledge.document.removed",
+          "actor": "worker:knowledge-source-sync",
+          "namespace": "legal",
+          "subject": {
+            "address_hmac": "42740b15c4383b3b26b05821ab36e99e71cdea170d03232eefbc6f482b0f01b1",
+            "item_time": "2026-11-28T10:04:00",
+            "item_type": "slack_thread",
+            "cause": "channel_change",
+            "pass_id": "p_7d1e40b2c9f1",
+            "source": "eng-chat"
+          }
+        }
+      ],
+      "sentence": "Deleted for good after a Slack channel change on {when}, pass p_9f2c41d07a3e.",
+      "timeline": [
+        {
+          "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
+          "cause": "channel changed",
+          "item_type": "slack_thread",
+          "item_time": "2026-11-28T10:04:00"
+        },
+        {
+          "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
+          "cause": "channel changed",
+          "item_type": "slack_channel_day",
+          "item_time": "2026-11-28T00:00:00"
+        },
+        {
+          "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
+          "cause": "channel changed",
+          "item_type": "slack_channel_day",
+          "item_time": "2026-11-28T00:00:00"
+        },
+        {
+          "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
+          "cause": "channel changed",
+          "item_type": "slack_thread",
+          "item_time": "2026-11-28T10:04:00"
         }
       ]
     },

@@ -172,7 +172,7 @@ async def test_a_day_reads_its_hashes_then_matches_them(
     assert ">= toDateTime64('2026-11-04 00:00:00.000', 3, 'UTC')" in sql
     assert "< toDateTime64('2026-11-05 00:00:00.000', 3, 'UTC')" in sql
     assert read.params["types"] == ["knowledge.document.removed", "knowledge.document.deferred"]
-    assert (read.params["source"], read.params["lim"]) == ("board-calls", 100)
+    assert (read.params["source"], read.params["lim"]) == ("board-calls", 200)
     [page] = fake.statements("SELECT ts")
     assert (page.params["doc_k"], page.params["doc_h"]) == (sorted(["a" * 64, keyed]), ["b" * 64])
     assert page.params["doc_u"] == []
@@ -223,6 +223,35 @@ async def test_a_source_name_is_matched_as_stored(
     assert read.params["source"] == "board-calls"
 
 
+async def test_a_day_answers_its_cap_in_documents_of_rows_in_both_forms(
+    admin: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a day's check caps the hashes it reads rather than the documents they
+    name: a transcript a sha256 row and a keyed row name takes two of the read's places
+    and makes one group, so a day past the cap answered fewer groups than the cap and no
+    client said it showed only the first ones."""
+    monkeypatch.setattr(handler, "MAX_DAY_DOCUMENTS", 2)
+    earlier = "c" * 64
+    rows = [
+        {"k": "", "h": earlier},
+        {"k": sha256_hmac(ORG, NS, earlier), "h": ""},
+        {"k": "d" * 64, "h": ""},
+        {"k": "e" * 64, "h": ""},
+    ]
+    fake = RecordingCH().on("AS h", rows).on("SELECT ts", [])
+    fake.install(monkeypatch, "server.insights.app.audit")
+    day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
+    out = await handler.handle_audit_list(_check(namespace=NS, **day))
+    [read] = fake.statements("'address_hmac') AS k")
+    assert read.params["lim"] == 4
+    kept = out.document_hmacs or []
+    assert len(kept) == 2 and set(kept) < {r["k"] or sha256_hmac(ORG, NS, r["h"]) for r in rows}
+    pairs = out.document_sha256_of or {}
+    assert set(pairs) <= set(kept) and out.document_sha256s == sorted(pairs.values())
+    [page] = fake.statements("SELECT ts")
+    assert page.params["doc_k"] == kept
+
+
 async def test_the_answer_names_the_hashes_it_matched(
     admin: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -230,7 +259,8 @@ async def test_the_answer_names_the_hashes_it_matched(
     then cannot tell which list of an exclusion call that excluded one document and let
     another back in names the one checked. The keyed hashes are computed on the server,
     in the namespace checked, from the addresses the value names; the sha256s match the
-    rows an earlier build wrote. Only a day's check pairs the two forms. A plain read
+    rows an earlier build wrote, and each keyed hash is paired with its address's sha256,
+    so a client tells one address's rows from another's the value names. A plain read
     answers null."""
     fake = RecordingCH().on("AS h", [{"k": "a" * 64, "h": ""}]).on("SELECT ts", [])
     fake.install(monkeypatch, "server.insights.app.audit")
@@ -238,7 +268,9 @@ async def test_the_answer_names_the_hashes_it_matched(
     addresses = document_addresses(DOC)
     assert checked.document_hmacs == [address_hmac(ORG, NS, a) for a in addresses]
     assert checked.document_sha256s == [address_sha256(a) for a in addresses]
-    assert checked.document_sha256_of is None
+    assert checked.document_sha256_of == {
+        address_hmac(ORG, NS, a): address_sha256(a) for a in addresses
+    }
     day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
     by_day = await handler.handle_audit_list(_check(namespace=NS, **day))
     assert (by_day.document_hmacs, by_day.document_sha256s) == (["a" * 64], [])

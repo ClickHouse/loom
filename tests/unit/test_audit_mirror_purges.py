@@ -499,3 +499,28 @@ async def test_a_day_check_reads_the_keyed_release_and_purge_of_a_document_an_ea
     verdict = cli_audit._verdict(members, {"zoom": "zoom"}, known)
     assert verdict is not None and verdict[0]["event_type"] == PURGED
     assert verdict[1].startswith("Deleted for good")
+
+
+@needs_clickhouse
+async def test_an_address_check_pairs_a_keyed_purge_with_an_earlier_removal(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an address check does not pair each keyed hash with its address's
+    sha256: a client then cannot take a keyed purge row's meeting facts from the
+    `.removed` row an earlier build wrote of the same address by its sha256."""
+    monkeypatch.setattr(authz, "row_reach", AsyncMock(return_value=True))
+    at = datetime(2026, 11, 4, 15, tzinfo=UTC)
+    uri = "zoom://acme/meeting-p"
+    await _earlier_day_row(REMOVED, uri, at)
+    row = RemovedRow(ORG, NS, uri, "meeting", at, "retention", "zoom")
+    await audit_removed([row], event_type=PURGED, pass_id="p_6", actor="sa:purge")
+    for i, written in enumerate(store.audit):
+        written["ts"] = at + timedelta(days=1, minutes=i)
+    with acting_as(PLATFORM):
+        out = await handler.handle_audit_list(AuditListInput(org=ORG, namespace=NS, document=uri))
+    assert (out.document_sha256_of or {}).get(address_hmac(ORG, NS, uri)) == address_sha256(uri)
+    rows = [r.model_dump(mode="json") for r in out.rows]
+    known = cli_audit._known(out.model_dump(mode="json"))
+    [purge, removal] = cli_audit.timeline(rows, {"zoom": "recording"}, known)
+    assert (purge["label"], removal["label"]) == ("Purged", "Deleted for good")
+    assert (purge["item_type"], purge["item_time"]) == ("meeting", removal["item_time"])

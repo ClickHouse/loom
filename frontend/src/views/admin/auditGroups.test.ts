@@ -17,6 +17,7 @@ import {
   mergeRows,
   rulesLabel,
   timeline,
+  NOTHING_KNOWN,
   type AuditItem,
   type KnownHashes,
   type SourceKinds,
@@ -30,6 +31,8 @@ type Case = {
   name: string;
   /** The hashes `audit.list` answers in `document_hmacs` and `document_sha256s`. */
   matched?: string[];
+  /** What `audit.list` answers in `document_sha256_of`. */
+  sha256_of?: Record<string, string>;
   rows: FixtureRow[];
   kinds?: SourceKinds;
   sentence: string | null;
@@ -81,7 +84,7 @@ describe("documentVerdict over the shared fixtures", () => {
     for (const c of fixture.cases) {
       const rows = wire(c.rows);
       const kinds = c.kinds ?? fixture.kinds;
-      const known = new Set(c.matched ?? []);
+      const known = { hashes: new Set(c.matched ?? []), sha256Of: c.sha256_of ?? {} };
       const verdict = documentVerdict(rows, kinds, known, WHEN, NOW);
       expect(verdict?.sentence ?? null, c.name).toBe(drawn(c));
       if (verdict) expect(verdict.row.ts, c.name).toBe(c.verdict_ts ?? rows[0].ts);
@@ -95,8 +98,8 @@ describe("documentVerdict over the shared fixtures", () => {
       const groups = dayGroups(wire(day.rows), day.sha256_of);
       expect(groups.map((g) => [g.address, g.itemTime])).toEqual(day.groups.map((g) => [g.address, g.item_time]));
       groups.forEach((g, i) => {
-        expect(documentVerdict(g.rows, fixture.kinds, g.hashes, WHEN, NOW)?.sentence).toBe(drawn(day.groups[i]));
-        expect(lines(g.rows, fixture.kinds, g.hashes)).toEqual(day.groups[i].timeline);
+        expect(documentVerdict(g.rows, fixture.kinds, g.known, WHEN, NOW)?.sentence).toBe(drawn(day.groups[i]));
+        expect(lines(g.rows, fixture.kinds, g.known)).toEqual(day.groups[i].timeline);
       });
     }
   });
@@ -287,7 +290,7 @@ describe("isPreview", () => {
 
   it("keeps a preview newer than a removal out of the verdict", () => {
     const rows = [row("knowledge.source.set_retention", { action: "preview" }), removed("retention")];
-    expect(documentVerdict(rows, {}, new Set(), WHEN)?.sentence).toBe(
+    expect(documentVerdict(rows, {}, NOTHING_KNOWN, WHEN)?.sentence).toBe(
       "Deleted for good by the source's retention on {when}, pass p_1.",
     );
   });

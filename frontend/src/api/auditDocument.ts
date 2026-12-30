@@ -7,10 +7,9 @@ import type { AuditEntry, Identity, RequestOpts } from "../api";
  *  link to it), or about a source's documents whose item time falls on one UTC day
  *  (`document_source` with `document_day`, YYYY-MM-DD), newest first; namespace admins.
  *  `document_hmacs`: the keyed address hashes the rows were matched on, and
- *  `document_sha256s` the sha256s, which rows an earlier server wrote hold; for a day,
- *  `document_sha256_of` the sha256 of each keyed hash that names a document a row of an
- *  earlier server names by it. A server a release behind names the fields in
- *  `ignored_args` and answers every row. */
+ *  `document_sha256s` the sha256s, which rows an earlier server wrote hold;
+ *  `document_sha256_of` the sha256 of the address each keyed hash names. A server a
+ *  release behind names the fields in `ignored_args` and answers every row. */
 export async function listDocumentAudit(
   id: Pick<Identity, "org" | "namespace">,
   opts: {

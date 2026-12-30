@@ -72,6 +72,42 @@ describe("CheckDocument by address", () => {
     );
   });
 
+  it("takes each purge's meeting facts from its own document's removal row", async () => {
+    // A Slack link names a thread and its channel day; both were removed, then purged.
+    const purged = (ts: string, address: string) =>
+      row(ts, "knowledge.document.purged", { address_hmac: address, purge_cause: "retention", pass_id: "p_1" });
+    const removal = (ts: string, address: string, item_type: string, item_time: string) =>
+      row(ts, "knowledge.document.removed", {
+        address_hmac: address,
+        item_time,
+        item_type,
+        cause: "retention",
+        pass_id: "p_0",
+        source: "eng-chat",
+      });
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({
+      rows: [
+        purged("2026-12-03T14:12:00Z", "kT"),
+        purged("2026-12-03T14:11:00Z", "kD"),
+        removal("2026-12-02T02:01:00Z", "kD", "slack_channel_day", "2026-11-28T00:00:00"),
+        removal("2026-12-02T02:00:00Z", "kT", "slack_thread", "2026-11-28T10:04:00"),
+      ],
+      document_hmacs: ["kT", "kD"],
+      document_sha256s: ["hT", "hD"],
+      document_sha256_of: { kT: "hT", kD: "hD" },
+    });
+    open();
+    await checkAddress("https://acme.slack.com/archives/C0123ABCD/p1764324240000100");
+    await screen.findByText(/^Deleted for good /);
+    const items = screen.getAllByRole("listitem").map((li) => li.textContent ?? "");
+    expect(items.map((t) => (t.includes("10:04 UTC") ? "thread" : t.includes("00:00 UTC") ? "day" : t))).toEqual([
+      "thread",
+      "day",
+      "day",
+      "thread",
+    ]);
+  });
+
   it("words one exclusion call by the list the matched hash is in", async () => {
     const call = {
       ...row("2026-12-03T14:12:00Z", "knowledge.source.exclude", {

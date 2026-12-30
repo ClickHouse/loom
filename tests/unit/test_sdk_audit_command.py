@@ -41,11 +41,13 @@ def _sentence(want: dict[str, Any]) -> str:
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_the_verdict_and_timeline_of_each_fixture(case: dict[str, Any]) -> None:
     """Fails when an exclusion call that excluded one document and let another back in
-    words both alike (the hashes `audit.list` matched tell them apart), or when a delete
-    past its restore window reads restorable."""
+    words both alike (the hashes `audit.list` matched tell them apart), when a purge row
+    takes the item type and time of another document the checked value names (the pairs
+    of `document_sha256_of` tell them apart), or when a delete past its restore window
+    reads restorable."""
     rows = _wire_rows(case["rows"])
     kinds = case.get("kinds", FIXTURES["kinds"])
-    known = frozenset(case.get("matched", ()))
+    known = cli_audit.Known(frozenset(case.get("matched", ())), case.get("sha256_of", {}))
     verdict = cli_audit._verdict(rows, kinds, known, when=lambda ts: "{when}", now=NOW)
     if case["sentence"] is None:
         assert verdict is None

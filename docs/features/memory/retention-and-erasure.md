@@ -2411,10 +2411,12 @@ which it computes from the forms it was given, and against the clear addresses o
 deletes, moves, restores and source retirements. A delete by a person, a move, an
 exclusion from a source and its letting back in, a restore, the delete a released hold
 lets run and an erasure that waited for a hold are found the same way. The answer's
-`document_hmacs` names the keyed hashes the rows were matched on, and `document_sha256s`
-the sha256s the rows an earlier build wrote hold (each null on a read without
-`document`), so a client tells which list of an exclusion row names the document: one
-call may exclude one document and let another back in. **Check a document**
+`document_hmacs` names the keyed hashes the rows were matched on, `document_sha256s` the
+sha256s the rows an earlier build wrote hold, and `document_sha256_of` the sha256 of the
+address each keyed hash names (each null on a read without `document`), so a client
+tells which list of an exclusion row names the document, since one call may exclude one
+document and let another back in, and which removal row a purge row follows when a Slack
+permalink names a thread and its channel day. **Check a document**
 in the dashboard's audit log and the SDK's `loom audit document` print the newest of them
 as one sentence, then each row, newest first. A move's sentence names the place the
 document went to a reader of that place, and reads "Moved to another namespace" to any

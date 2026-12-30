@@ -24,7 +24,8 @@ import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Final
+from types import MappingProxyType
+from typing import Any, Final, NamedTuple
 from urllib.parse import urlsplit
 
 from loom import cli_audit_terms, cli_output
@@ -79,10 +80,20 @@ REWRITE_LABELS: Final[Mapping[str, str]] = {
 
 Row = Mapping[str, Any]
 When = Callable[[object], str]
-# The document's own address hashes: those `audit.list` answers it matched rows on
-# (`document_hmacs` and `document_sha256s`), or a day's transcript's. They tell which list
-# of an exclusion row names it.
-Known = frozenset[str]
+
+
+class Known(NamedTuple):
+    """What a check answered about the document's own address hashes: `hashes`, those
+    `audit.list` matched rows on (`document_hmacs` and `document_sha256s`), or a day's
+    transcript's, which tell which list of an exclusion row names it; and `sha256_of`
+    (`document_sha256_of`), the sha256 of the address each keyed hash names."""
+
+    hashes: frozenset[str] = frozenset()
+    sha256_of: Mapping[str, str] = MappingProxyType({})
+
+    def same(self, a: str, b: str) -> bool:
+        """Whether two hashes name one address: equal, or paired through `sha256_of`."""
+        return self.sha256_of.get(a, a) == self.sha256_of.get(b, b)
 
 
 def add_parser(sub: Any) -> None:
@@ -174,11 +185,10 @@ def _is_zoom_link(value: str) -> bool:
     return not (host == "api.zoom.us" and parts.path.startswith("/v2/meetings/"))
 
 
-def _removal_of(row: Row, rows: Sequence[Row], known: Known = frozenset()) -> dict[str, Any]:
+def _removal_of(row: Row, rows: Sequence[Row], known: Known) -> dict[str, Any]:
     """The subject that names the document's source, item type and time: a removal's or
-    a deferral's own, a purge's from the same document's `.removed` row; {} otherwise. Two
-    hashes name the same document when they are equal or both in `known`, the hashes one
-    document's check matched: a purge row of one form and a removal row of the other."""
+    a deferral's own, a purge's from the `.removed` row of the same address (`known.same`,
+    which pairs a purge row of one form with a removal row of the other); {} otherwise."""
     if row.get("event_type") in (REMOVED, DEFERRED):
         return subject_of(row)
     if row.get("event_type") != PURGED:
@@ -187,8 +197,7 @@ def _removal_of(row: Row, rows: Sequence[Row], known: Known = frozenset()) -> di
     for other in rows:
         s = subject_of(other)
         its = _address_of(s)
-        same = its == address or (address in known and its in known)
-        if other.get("event_type") == REMOVED and address and same:
+        if other.get("event_type") == REMOVED and address and known.same(address, its):
             return s
     return {}
 
@@ -211,9 +220,7 @@ def _older_versions_purge(row: Row) -> bool:
     return subject_of(row).get("older_versions") is True or _cause_of(row) == "attribution_opt_out"
 
 
-def _kind_of(
-    row: Row, rows: Sequence[Row], kinds: Mapping[str, str], known: Known = frozenset()
-) -> str:
+def _kind_of(row: Row, rows: Sequence[Row], kinds: Mapping[str, str], known: Known) -> str:
     """The kind of the row's source, from the name -> kind map; '' for a name the map
     lacks (a removed source) or no source."""
     return kinds.get(_text(_removal_of(row, rows, known).get("source")), "")
@@ -235,7 +242,7 @@ def _let_back_in(row: Row, known: Known) -> bool:
     `released_hmacs` (`released_sha256s` on a row of an earlier server) holds one of the
     document's hashes. One call may exclude one document and let another back in, and a
     check finds the row by one of its two lists."""
-    return bool(known & _released(subject_of(row)))
+    return bool(known.hashes & _released(subject_of(row)))
 
 
 def _changed_nothing(row: Row) -> bool:
@@ -393,13 +400,13 @@ def _timeline_line(entry: Mapping[str, str]) -> str:
 def _day_groups(
     rows: Sequence[Row], sha256_of: Mapping[str, str] | None = None
 ) -> list[tuple[str, str, list[Row], Known]]:
-    """(address hash, item time, rows, every hash they name it by) per transcript of the
-    day, in item-time order: the day's hashes are those of the `.removed` and `.deferred`
-    rows; a row joins the group of the hash it names its document by (`_address_of`), or
-    of each of the day's hashes its lists name. `sha256_of` (`audit.list`'s
-    `document_sha256_of`) maps a keyed hash to the sha256 a row of an earlier server names
-    the same transcript by, so a transcript's rows of both forms make one group, under the
-    sha256."""
+    """(address hash, item time, rows, its `Known`: every hash they name it by) per
+    transcript of the day, in item-time order: the day's hashes are those of the `.removed`
+    and `.deferred` rows; a row joins the group of the hash it names its document by
+    (`_address_of`), or of each of the day's hashes its lists name. `sha256_of`
+    (`audit.list`'s `document_sha256_of`) maps a keyed hash to the sha256 a row of an
+    earlier server names the same transcript by, so a transcript's rows of both forms make
+    one group, under the sha256."""
     same = dict(sha256_of or {})
     shown = [r for r in rows if not is_preview(r)]
     started: dict[str, str] = {}
@@ -416,7 +423,8 @@ def _day_groups(
             groups[address].append(row)
     hashes = {h: {h} | {k for k, of in same.items() if of == h} for h in started}
     order = sorted(started, key=lambda h: (not started[h], started[h], h))
-    return [(h, started[h], groups[h], frozenset(hashes[h])) for h in order]
+    pairs = MappingProxyType(same)
+    return [(h, started[h], groups[h], Known(frozenset(hashes[h]), pairs)) for h in order]
 
 
 # ---------------------------------------------------------------- the command
@@ -454,7 +462,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if isinstance(body, str):
         return _usage(body)
     try:
-        kinds, rows, known, sha256_of, notes = asyncio.run(_read(args, base_url, body))
+        kinds, rows, known, notes = asyncio.run(_read(args, base_url, body))
     except NotAppliedError:
         # A server a release behind answers every row unfiltered: no verdict from them.
         print(NOT_YET, file=sys.stderr)
@@ -469,7 +477,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if len(rows) >= MAX_ROWS:
         print(f"Only the newest {MAX_ROWS} matching rows are listed.", file=sys.stderr)
     if args.value is None:
-        lines = _by_day(args, rows, kinds, sha256_of)
+        lines = _by_day(args, rows, kinds, known)
     else:
         lines = _of_document(args, rows, kinds, known)
     print("\n".join(lines))
@@ -479,12 +487,11 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 async def _read(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
-) -> tuple[dict[str, str], list[dict[str, Any]], Known, dict[str, str], list[str]]:
-    """(the name -> kind map, the matching rows newest first, the hashes the server matched
-    them on, for a day the sha256 of each keyed hash that names a transcript a row of an
-    earlier server names by it, the notes of the pages): one source list, then up to five
-    pages of the audit log. The SDK raises `NotAppliedError` on a page that ignored the
-    document fields."""
+) -> tuple[dict[str, str], list[dict[str, Any]], Known, list[str]]:
+    """(the name -> kind map, the matching rows newest first, what the server answered
+    about the hashes it matched them on, the notes of the pages): one source list, then
+    up to five pages of the audit log. The SDK raises `NotAppliedError` on a page that
+    ignored the document fields."""
     async with _session(args, base_url) as agent:
         kinds = await _kinds(agent)
         rows: list[dict[str, Any]] = []
@@ -498,17 +505,24 @@ async def _read(
             notes += cli_output.notes(page)
             cursor = page.get("next_cursor")
             if not cursor or len(rows) >= MAX_ROWS:
-                known = frozenset(
-                    h
-                    for field in ("document_hmacs", "document_sha256s")
-                    for h in page.get(field) or ()
-                    if isinstance(h, str)
-                )
-                pairs = page.get("document_sha256_of") or {}
-                sha256_of = {
-                    k: v for k, v in pairs.items() if isinstance(k, str) and isinstance(v, str)
-                }
-                return kinds, rows[:MAX_ROWS], known, sha256_of, notes
+                return kinds, rows[:MAX_ROWS], _known(page), notes
+
+
+def _known(page: Mapping[str, Any]) -> Known:
+    """What a page answered about the hashes the check matched rows on."""
+    hashes = frozenset(
+        h
+        for field in ("document_hmacs", "document_sha256s")
+        for h in page.get(field) or ()
+        if isinstance(h, str)
+    )
+    pairs = page.get("document_sha256_of")
+    sha256_of = {
+        k: v
+        for k, v in (pairs.items() if isinstance(pairs, dict) else ())
+        if isinstance(k, str) and isinstance(v, str)
+    }
+    return Known(hashes, MappingProxyType(sha256_of))
 
 
 async def _kinds(agent: Any) -> dict[str, str]:
@@ -540,12 +554,9 @@ def _of_document(
 
 
 def _by_day(
-    args: argparse.Namespace,
-    rows: Sequence[Row],
-    kinds: Mapping[str, str],
-    sha256_of: Mapping[str, str],
+    args: argparse.Namespace, rows: Sequence[Row], kinds: Mapping[str, str], known: Known
 ) -> list[str]:
-    groups = _day_groups(rows, sha256_of)
+    groups = _day_groups(rows, known.sha256_of)
     lines: list[str] = []
     for _, started, members, known in groups:
         verdict = _verdict(members, kinds, known)

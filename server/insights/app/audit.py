@@ -23,12 +23,7 @@ from server.insights.api.models_audit import AuditListInput, AuditListOutput, Au
 from server.insights.app import audit_pages
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, sources
-from server.knowledge.app.removal_audit import (
-    PURGED,
-    address_hmac,
-    address_sha256,
-    sha256_hmac,
-)
+from server.knowledge.app.removal_audit import PURGED, address_sha256, sha256_hmac
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
 from server.knowledge.domain.sources import normalize_name
 from server.memory.app.copy_rule_audit import audit_names, readable_names
@@ -192,36 +187,38 @@ async def _document_match(
     """What the document check of namespace `ns`, admitted by `_document_check`, matches
     rows on. `document` takes each address the value may name, by its keyed hash in `ns`
     and in each mirror of `mirrors_read`, by its sha256 and by itself. A day takes the
-    hashes its `.removed` and `.deferred` rows name, with the keyed hash of each sha256
-    one of them names (`sha256_hmac`)."""
+    hashes its `.removed` and `.deferred` rows name, MAX_DAY_DOCUMENTS documents at most,
+    with the keyed hash this computes from each sha256 among them (`sha256_hmac`). Both
+    pair each keyed hash with its address's sha256."""
     if input.document is not None:
         slack = is_slack_message_link(input.document)
         teams = await sources.slack_team_ids(input.org, ns) if slack else ()
         addresses = document_addresses(input.document, slack_team_ids=teams)
-        keyed = [address_hmac(input.org, n, a) for n in (ns, *mirrors_read) for a in addresses]
-        return audit_repo.DocumentMatch(keyed, [address_sha256(a) for a in addresses], addresses)
+        sha256s = [address_sha256(a) for a in addresses]
+        pairs = {sha256_hmac(input.org, n, h): h for n in (ns, *mirrors_read) for h in sha256s}
+        return audit_repo.DocumentMatch(list(pairs), sha256s, addresses, pairs)
     assert input.document_source is not None and input.document_day is not None
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
-    day = await audit_repo.removed_on_day(
-        input.org, ns, source, input.document_day, limit=MAX_DAY_DOCUMENTS
+    # A document's rows name it in two forms at most, so twice the cap in hashes holds the
+    # cap in documents whenever the day has that many.
+    hmacs, sha256s = await audit_repo.removed_on_day(
+        input.org, ns, source, input.document_day, limit=2 * MAX_DAY_DOCUMENTS
     )
-    pairs = {sha256_hmac(input.org, ns, h): h for h in day.sha256s}
-    return audit_repo.DocumentMatch(
-        sorted({*day.hmacs, *pairs}), day.sha256s, [], tuple(sorted(pairs.items()))
-    )
+    pairs = {sha256_hmac(input.org, ns, h): h for h in sha256s}
+    kept = sorted({*hmacs, *pairs})[:MAX_DAY_DOCUMENTS]
+    sha256_of = {k: pairs[k] for k in kept if k in pairs}
+    return audit_repo.DocumentMatch(kept, sorted(sha256_of.values()), [], sha256_of)
 
 
-def _matched(input: AuditListInput, document: audit_repo.DocumentMatch) -> dict[str, Any]:
-    """The output fields that say what a document check matched rows on; a day's check
-    also pairs each keyed hash with the sha256 of the same document."""
-    matched: dict[str, Any] = {
+def _matched(document: audit_repo.DocumentMatch) -> dict[str, Any]:
+    """The output fields that say what a document check matched rows on, with each keyed
+    hash's sha256, so a client pairs a document's rows of the two forms."""
+    return {
         "document_hmacs": document.hmacs,
         "document_sha256s": document.sha256s,
+        "document_sha256_of": dict(document.sha256_of),
     }
-    if input.document is None:
-        matched["document_sha256_of"] = dict(document.same)
-    return matched
 
 
 async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
@@ -500,7 +497,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     document = await _document_match(input, checked, held) if checked is not None else None
     matched: dict[str, Any] = {}
     if document is not None:
-        matched = _matched(input, document)
+        matched = _matched(document)
         if document.empty():
             # No document the day names; after the scope gate, which notes the read.
             return AuditListOutput(rows=[], next_cursor=None, **matched)

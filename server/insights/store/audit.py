@@ -132,13 +132,13 @@ class DocumentMatch(NamedTuple):
     """What a document check matches the DOCUMENT_EVENTS rows on: the keyed hashes rows of
     this build name the document by (`removal_audit.address_hmac`), the sha256s rows of
     an earlier build name it by, and the addresses a person's deletes, moves and restores
-    name. `same`: the (keyed hash, sha256) pairs of a day check that name one document, so
-    a client groups the two forms as one."""
+    name. `sha256_of` pairs each keyed hash with the sha256 of the same address, as
+    `audit.list` answers it in `document_sha256_of`."""
 
     hmacs: list[str]
     sha256s: list[str]
     addresses: list[str]
-    same: tuple[tuple[str, str], ...] = ()
+    sha256_of: dict[str, str]
 
     def empty(self) -> bool:
         return not (self.hmacs or self.sha256s or self.addresses)
@@ -180,14 +180,15 @@ _ITEM_TIME = "parseDateTime64BestEffortOrNull(JSONExtractString(subject, 'item_t
 
 async def removed_on_day(
     org: str, namespace: str, source: str, day: date, *, limit: int, ch: _CHClient | None = None
-) -> DocumentMatch:
-    """The address hashes, each list sorted, `limit` at most in all, of the `source`
-    documents whose item time (a meeting's start) falls on the UTC `day` and that a
-    `.removed` or `.deferred` row names: the keyed hash a row of this build holds, the
-    sha256 a row of an earlier build holds. Such a row is written after the document, so
-    after its item time: the `ts` bound an hour before the day (a store's clock ahead of
-    the server's) drops none of them and lets the primary key skip every older
-    granule."""
+) -> tuple[list[str], list[str]]:
+    """(keyed hashes, sha256s), each sorted, of the `source` documents whose item time (a
+    meeting's start) falls on the UTC `day` and that a `.removed` or `.deferred` row
+    names: the keyed hash a row of this build holds, the sha256 a row of an earlier build
+    holds. `limit` hashes at most in all, every sha256 before any keyed hash, so a keyed
+    hash read is never one whose sha256 was cut. Such a row is written after the
+    document, so after its item time: the `ts` bound an hour before the day (a store's
+    clock ahead of the server's) drops none of them and lets the primary key skip every
+    older granule."""
     start = datetime.combine(day, time(), UTC)
     rows = await (ch or _default_client()).query_all(
         f"""
@@ -214,7 +215,7 @@ async def removed_on_day(
         },
     )
     keyed = sorted(str(r["k"]) for r in rows if r["k"])
-    return DocumentMatch(keyed, sorted(str(r["h"]) for r in rows if not r["k"]), [])
+    return keyed, sorted(str(r["h"]) for r in rows if not r["k"])
 
 
 async def list_page(

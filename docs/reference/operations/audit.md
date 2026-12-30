@@ -43,7 +43,7 @@ Query the audit log (tamper-evident per-row hashes).
 | `next_cursor` | `str \| None` | Pass back as `cursor` for the next, older page; None when this page is the last. |
 | `document_hmacs` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the keyed hash of each address the rows were matched on, as a row names it, so a client tells which list of an exclusion row (`address_hmacs` or `released_hmacs`) names the… |
 | `document_sha256s` | `list[str] \| None` | As `document_hmacs`, for the rows an earlier build wrote, which name an address by its sha256 (`address_sha256`, `address_sha256s` or `released_sha256s`); null otherwise. |
-| `document_sha256_of` | `dict[str, str] \| None` | With `document_source` and `document_day`: for each keyed hash in `document_hmacs` of a document a row of an earlier build names by its sha256, that sha256, so a client groups a document's rows of both forms as one; null otherwise. |
+| `document_sha256_of` | `dict[str, str] \| None` | With either document check: for each keyed hash in `document_hmacs` whose address's sha256 is known, that sha256, so a client pairs one document's rows of both forms and tells the documents one check value names apart; null otherwise. |
 
 ## `audit.reads`
 

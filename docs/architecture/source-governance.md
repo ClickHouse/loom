@@ -1246,8 +1246,11 @@ the namespace is the one the row is filed under, keyed by the HMAC-SHA-256 of
 `document-audit` under the root secret (`audit.keyed`). An operator who holds the root
 secret computes it offline over the sha256 hex with that derived key. An address can end
 in an upstream title's words, a person's name or a slugged email address among them, and
-`loom.audit_log` outlives every erasure, so a reader of the log cannot confirm a guessed
-address without the secret. A namespace admin's document check and whoever may change a
+`loom.audit_log` outlives every erasure, so a reader of these rows cannot confirm a
+guessed address without the secret. Two other rows still name an address by its unkeyed
+sha256 (`address_sha256`): a source worker's `knowledge.source.worker.put` and
+`knowledge.source.worker.put_batch` row of each copy it stored, and an
+`erasure.suppressions_remove` row that names one document. A namespace admin's document check and whoever may change a
 source's exclusion list make the server hash an address they choose, so the value binds
 the org and the namespace: a guess hashed in one namespace matches no row of another. An
 exclusion keys only the addresses it adds and those it lets back in that the list held,
@@ -1264,7 +1267,8 @@ earlier build wrote names the address by its sha256 (`address_sha256`,
 `address_sha256s`, `released_sha256s`), and the check and the dashboard still read it. A
 day's check computes the keyed hash of each such sha256 too, with no other read, so the
 purge and the released hold's delete this build wrote join the earlier build's removal or
-deferral row; it answers the pairs in `document_sha256_of` ([rolling
+deferral row. Both checks answer each keyed hash's sha256 in `document_sha256_of`, which
+the clients pair a document's rows of the two forms by ([rolling
 upgrades](rolling-upgrades.md), rule 1091).
 
 The Events tab of the audit log draws the rows of one pass as one line, grouped by
