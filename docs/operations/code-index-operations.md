@@ -659,9 +659,10 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   stopped before clearing still runs it. A run that finds the pass part done, as the
   ingest worker leaves it, records it from its start. A file
   whose parse ran and failed in the pass, including one that ran past its limit, is
-  skipped and keeps its edges, as the index phase kept it. So is a C++ source with a
-  header whose parse ran past its limit, or whose headers spent one limit together
-  before the last it needs. Any other file that fails in
+  skipped and keeps its edges, as the index phase kept it. So is a file that
+  needs a C++ header, an imported Java class, a Go sibling or a Rust module whose parse
+  ran past its limit, and a C++ source whose headers spent one limit together before
+  the last it needs. Any other file that fails in
   the pass, or in that second resolution, is named on stderr and counted in `errors`,
   once for each of the index phase, the pass and the rounds of the second resolution it
   fails in: a parse that could not run, an extraction that failed, a read that timed

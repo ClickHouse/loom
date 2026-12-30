@@ -306,8 +306,9 @@ async def _derive_edges(
     """This parse's edges and declined sites against the current name table, the class's
     header consulted first (one a full ingest fails to read leaves what the file alone
     binds). A failing extraction is an index error on the file, never a lost chunk or symbol.
-    An edges-only file is `skipped` when the parse of a header it needs ran past the
-    limits: the same sources fail the same way again."""
+    An edges-only file is `skipped` when the parse of another file it needs (a C++ header,
+    an imported Java class, a Go sibling, a Rust module) ran past its limits: the same
+    sources fail the same way again."""
     if path.endswith(HEADER_EXTS):
         # this header's chunks were just rewritten above (or are about to be
         # read again): the text a source file cached from them is stale
@@ -376,12 +377,8 @@ async def _derive_edges(
         logger.warning("code ingest: edge extraction failed for %s: %s", path, edge_exc)
         stats.error = "; ".join(x for x in (stats.error, error_text("edges", edge_exc)) if x)
         if stats.edges_only:
-            stats.skipped = _past_limits(edge_exc)
+            stats.skipped = isinstance(edge_exc, ParseTimeout) and ran_here(edge_exc)
         return [], []
-
-
-def _past_limits(e: Exception) -> bool:
-    return isinstance(e, ParseTimeout) and ran_here(e)
 
 
 async def _language_pass_edges(
@@ -412,7 +409,7 @@ async def _language_pass_edges(
         try:
             edges = await _rust_edges(repo, org, ns, pf, edges, names.calls)
         except Exception as exc:  # spares the edges on a full ingest; fails an edges-only file
-            if stats.edges_only and not _past_limits(exc):
+            if stats.edges_only:
                 raise
             logger.warning("code ingest: Rust module calls failed for %s: %s", pf.path, exc)
     if pf.lang == "go" and edges:

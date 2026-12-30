@@ -31,7 +31,13 @@ from server.cli.code_run import (
     _repo_cfg,
     code_command,
 )
-from server.code.app.index.edge_pass import EDGES_OWED_KEY, FIRST_INDEX, edge_source, owed_reason
+from server.code.app.index.edge_pass import (
+    EDGES_OWED_KEY,
+    FIRST_INDEX,
+    edge_source,
+    owed_reason,
+    restart_edge_pass,
+)
 from server.code.store.index.repair_evidence import capture_repair
 from server.core import leases
 from server.core.background import gather_or_cancel
@@ -568,10 +574,12 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     cursor_key = f"backfill_cursor:index{suffix}"
     owed_key = f"{EDGES_OWED_KEY}{suffix}"
     mode = "repair" if repair else "twin" if suffix else "backfill"
+    if paths:
+        await restart_edge_pass(repo, org, ns)
     with sequential_reads():  # as the worker reads them: never a replica's older copy
         done_upto = "" if repair else await repo.get_state(org, ns, cursor_key)
-        on_record = await repo.get_state(org, ns, owed_key)
-    recorded = "" if repair else owed_reason(on_record)
+        on_record = "" if repair else await repo.get_state(org, ns, owed_key)
+    recorded = owed_reason(on_record)
     owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
     # A chunk with a live row under the run's label is not embedded again.
     indexed = not suffix and await repo.get_state(org, ns, "git_head")
@@ -591,7 +599,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     batches = _cursor_batches(paths, start_idx, size=size)
     side_by_side = args.workers > 1 and code_backfill_workers.side_by_side(batches)
     owed = _edge_pass(args, done_upto, recorded, side_by_side=side_by_side)
-    if (record := _owed_record(args, owed, on_record, done_upto)) is not None:
+    if not repair and (record := _owed_record(args, owed, on_record, done_upto)) is not None:
         # Before the first batch: files indexed next can define what a resolved one uses.
         await repo.set_state(org, ns, owed_key, record)
     started = time.monotonic()
@@ -997,13 +1005,9 @@ def _owed_record(args: argparse.Namespace, owed: str, on_record: str, done_upto:
     worker's cursor can stand at the end of the tree, so a full run after it indexes
     nothing and only the owed pass resolves the files the sample left out. A sample that
     declines its own pass and starts the cursor records the whole tree's pass, which a
-    full run resuming that cursor owes. No run keeps the worker's position in the pass:
-    the files it indexes can define what an already resolved one uses. A repair records
-    nothing else."""
-    if _is_repair(args):
-        owed = owed_reason(on_record)
-    elif args.limit and not owed:
-        owed = owed_reason(on_record) or ("" if done_upto else "first-backfill")
+    full run resuming that cursor owes."""
+    if args.limit and not owed:
+        return None if on_record or done_upto else "first-backfill"
     return None if owed == on_record else owed
 
 

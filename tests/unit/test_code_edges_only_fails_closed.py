@@ -129,22 +129,6 @@ def _rust_calls(monkeypatch: pytest.MonkeyPatch) -> Run:
     return run
 
 
-async def test_a_rust_module_parse_past_its_limits_keeps_the_parser_edges(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The step only confirms calls the parser bound: a retry would stop the same way."""
-
-    async def stopped(*_a: object) -> list[Any]:
-        raise ParseTimeout("ran past its limits")
-
-    monkeypatch.setattr(ingest_edges, "_rust_edges", stopped)
-    pf = SimpleNamespace(lang="rust", includes=["src/b.rs"], path="src/a.rs", symbols=[])
-    names = ingest_edges._EdgeNames({"f": [("id", "f", "function")]}, {}, [], {})
-    stats = FileIngestStats(path=pf.path, edges_only=True)
-    edges: list[Any] = [object()]
-    assert await ingest_edges._language_pass_edges(None, "o", "n", pf, edges, names, stats) == edges  # type: ignore[arg-type]
-
-
 def _python_reads(monkeypatch: pytest.MonkeyPatch) -> Run:
     monkeypatch.setattr(py_member_reads, "receiver_targets", lambda *_a: {("x", 1): "id"})
 
@@ -292,3 +276,37 @@ async def test_a_header_parse_that_could_not_run_is_not_kept_for_an_edges_only_f
     assert await context(False) is None
     with pytest.raises(ParseTimeout):
         await context(True)
+
+
+@pytest.mark.parametrize("ran", [True, False], ids=["past-its-limits", "could-not-run"])
+@pytest.mark.parametrize(
+    ("path", "source", "step"),
+    [
+        ("src/A.java", b"class A { void f() { g(); } void g() {} }\n", "_java_edges"),
+        ("src/a.rs", b"mod b;\nfn g() {}\nfn f() { g(); }\n", "_rust_edges"),
+        ("a/a.go", b"package a\nfunc g() {}\nfunc f() { g() }\n", "_go_lane_context"),
+    ],
+    ids=["java", "rust", "go"],
+)
+async def test_a_sibling_parse_past_its_limits_skips_an_edges_only_file(
+    monkeypatch: pytest.MonkeyPatch, path: str, source: bytes, step: str, ran: bool
+) -> None:
+    """Its live edges stay either way; only a parse that could not run is tried again."""
+
+    async def stopped(*_a: object, **_k: object) -> None:
+        raise ParseTimeout("stopped", ran=ran)
+
+    async def names(*_a: object) -> ingest_edges._EdgeNames:
+        return ingest_edges._EdgeNames({"g": [("id", "g", "function")]}, {}, [], {})
+
+    async def nothing(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(ingest_edges, step, stopped)
+    monkeypatch.setattr(ingest_edges, "_edge_names", names)
+    monkeypatch.setattr(ingest_edges, "_resolve_lane_includes", nothing)
+    stats = FileIngestStats(path=path, edges_only=True)
+    pf = parse_file(path, source)
+    pf.includes = pf.includes or ["src/b.rs"]
+    assert await ingest_edges._derive_edges(None, "o", "n", pf, path, stats) == ([], [])  # type: ignore[arg-type]
+    assert stats.error == "edges: ParseTimeout" and stats.skipped is ran

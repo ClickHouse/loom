@@ -145,6 +145,15 @@ async def owe_edge_pass(repo: Any, org: str, ns: str) -> None:
         await repo.set_state(org, ns, EDGES_OWED_KEY, owed_reason(owed) or FIRST_INDEX)
 
 
+async def restart_edge_pass(repo: Any, org: str, ns: str) -> None:
+    """Before a `loom code backfill` run indexes files: a pass the worker left part done
+    starts over, as those files can define what an already resolved one uses."""
+    with sequential_reads():
+        owed = await repo.get_state(org, ns, EDGES_OWED_KEY)
+    if ":" in owed:
+        await repo.set_state(org, ns, EDGES_OWED_KEY, owed_reason(owed))
+
+
 @dataclass(frozen=True)
 class EdgeSlice:
     """What one slice did: `done` of the paths resolved so far, `resolved` files by this

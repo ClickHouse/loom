@@ -896,19 +896,33 @@ def test_a_sample_starts_the_worker_s_owed_edge_pass_over(
     assert store.state["backfill_edges_owed:index"] == "first-index"
 
 
-def test_a_repair_starts_the_worker_s_owed_edge_pass_over(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+@pytest.mark.parametrize(
+    ("run", "paths", "owed"),
+    [
+        ({"paths_file": "paths.txt"}, ["b.py"], "first-index"),
+        ({"embedding_model_suffix": "-twin", "limit": 1}, ["b.py"], "first-index"),
+        ({"paths_file": "paths.txt"}, [], "first-index:1:5:0:0:"),
+    ],
+    ids=["repair", "twin-label", "repair-of-no-file"],
+)
+def test_a_run_beside_the_worker_s_index_starts_its_owed_edge_pass_over(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    run: dict[str, Any],
+    paths: list[str],
+    owed: str,
 ) -> None:
-    """The worker resolved `a.py` against an index that lacked the repaired `b.py`."""
-    store, plan = _harness(monkeypatch, tmp_path, ["b.py"])
+    """The worker resolved `a.py` against an index that lacked what the run wrote of
+    `b.py`: symbols and edges are shared by every embedding label."""
+    store, plan = _harness(monkeypatch, tmp_path, paths)
     store.state |= {
         "backfill_cursor:index": "2",
         "backfill_head:index": "f" * 40,
         "backfill_edges_owed:index": "first-index:1:5:0:0:",
     }
-    assert _backfill(paths_file="paths.txt") == 0
-    assert plan["batches"] == ["b.py"] and plan["edges"] == 0
-    assert store.state["backfill_edges_owed:index"] == "first-index"
+    assert _backfill(**run) == 0
+    assert plan["batches"] == paths
+    assert store.state["backfill_edges_owed:index"] == owed
     assert store.state["backfill_cursor:index"] == "2"
 
 
