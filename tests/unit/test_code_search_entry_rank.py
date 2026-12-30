@@ -53,6 +53,9 @@ def test_orientation_queries_are_the_tour_and_the_start() -> None:
     assert is_orientation_query("walk me through this codebase")
     assert is_orientation_query("How is the project organized?")
     assert not is_orientation_query("where does the timer start?")
+    assert not is_orientation_query("where does this project start its timer?")
+    assert not is_orientation_query("how does this repo start the web server?")
+    assert not is_orientation_query("walk me through this project's parser")
     assert not is_orientation_query("where is the cache entry created?")
     assert not is_orientation_query("give me an overview of parse in this repo")
     assert not is_orientation_query("walk me through this project's benchmark suite")
@@ -205,6 +208,11 @@ def test_a_lead_injects_nothing_when_the_repository_names_no_entry() -> None:
         ("how do I run the benchmark", "src/string.bench.ts"),
         ("where are the lockfiles", "package-lock.json"),
         ("how do I use src/string.spec.ts", "src/string.spec.ts"),
+        ("how do I use src/widget.spec.jsx", "src/widget.spec.jsx"),
+        ("explain src/check.bench.mjs", "src/check.bench.mjs"),
+        ("describe src/widget.spec.cjs", "src/widget.spec.cjs"),
+        ("why did go.sum change?", "go.sum"),
+        ("explain package-lock.json", "package-lock.json"),
         ("how do I encode a frame", "src/to-wire.ts"),
     ],
 )
@@ -235,7 +243,12 @@ class _Packages(ChunkRepo):
         if "package.json" in paths:
             self.manifest_reads += 1
             return [
-                {"path": "package.json", "content": '{"exports":'},
+                {
+                    "path": "package.json",
+                    "kind": "other",
+                    "end_line": 1,
+                    "content": '{"exports":\n… continued at line 2\n',
+                },
                 {"path": "package.json", "content": f'"./src/{self.head}.ts"' + "}"},
             ]
         if self.failed:

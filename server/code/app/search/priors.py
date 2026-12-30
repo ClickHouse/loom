@@ -120,10 +120,10 @@ _BENCH_INTENT = frozenset({"bench", "benchmark", "benchmarks", "benchmarking"})
 _LOCK_INTENT = frozenset({"lock", "lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
 _PROJECT = r"(?:codebase|repository|repo|project)"
 _ORIENTATION_RE = re.compile(
-    rf"\b(?:(?:tour|overview|orientation)(?: of| to| for)?|walk me through) "
-    rf"(?:(?:this|the|our|a) )?{_PROJECT}\b"
-    rf"|\b{_PROJECT}(?:'s)? (?:tour|overview|orientation|start|starts|begin|begins|entry point|"
-    r"organized|structured|layout)\b",
+    rf"\b(?:(?:(?:tour|overview|orientation)(?: of| to| for)?|walk me through) "
+    rf"(?:(?:this|the|our|a) )?{_PROJECT}"
+    rf"|{_PROJECT}(?:'s)? (?:tour|overview|orientation|starts?|begins?|entry point|"
+    r"organized|structured|layout))\s*[.?!]*\s*$",
     re.I,
 )
 
@@ -528,7 +528,8 @@ _STRUCTURAL_KIND_TOKENS: dict[str, str] = {
 
 _FILE_MENTION_RE = re.compile(
     r"(?:^|[\s\"'`(])((?:[\w./-]*/)?[\w.-]+\."
-    r"(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|js|java|kt|kts|scala|sc|cs|swift|php|md|xml|yaml|yml))"
+    r"(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|"
+    r"java|kt|kts|scala|sc|cs|swift|php|md|xml|yaml|yml|json|lock|lockb|sum))"
     r"(?::\d+)?(?=$|[\s\"'`),;:?!])",
     re.I,
 )

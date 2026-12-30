@@ -20,6 +20,7 @@ from server.code.domain.extract.lang_typescript_imports import (
 )
 from server.code.domain.index.package_entries import ordered_lead_groups
 from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.symbol_body import CONTINUED_LINE_PREFIX, has_continuation_note
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.core.ttl_cache import TtlCache
@@ -127,7 +128,10 @@ async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
     rows = await repo.chunks_for_paths(org, ns, model, paths, per_path=8)
     parts: dict[str, list[str]] = defaultdict(list)
     for row in rows:
-        parts[row["path"]].append(row["content"])
+        text = row["content"]
+        if has_continuation_note(row, text):
+            text = text.rpartition(CONTINUED_LINE_PREFIX)[0]
+        parts[row["path"]].append(text)
     manifests = [(path, "\n".join(text)) for path, text in parts.items()]
     groups = ordered_lead_groups(manifests, preferred=preferred)
     if not groups:
