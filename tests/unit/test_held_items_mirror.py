@@ -407,7 +407,7 @@ async def test_a_purge_refused_by_a_legal_hold_keeps_the_proof_of_the_copy_its_r
         assert (sent[0]["status"], detail["code"]) == (423, "LEGAL_HOLD")
         assert (detail["namespace"], detail["held"]) == (MIRROR, [URI])
     assert world.events("holds") == [("acme", MIRROR, [URI], "delete", True)]
-    # Refused before the try: the copy is not admitted again.
+    # Refused at the first read, with the first proof kept: the copy is not admitted again.
     assert len(world.events("admitted")) == 1
     assert world.events("insert") == world.events("audit") == world.events("removal") == []
 
@@ -564,9 +564,10 @@ async def test_a_repeated_purge_refused_before_its_delete_keeps_the_proof_of_the
     assert world.events("insert") == world.events("upsert") == world.events("removal") == []
 
 
+@pytest.mark.parametrize("repeat", [False, True])
 @pytest.mark.parametrize("ended", [False, True])
 async def test_a_release_a_legal_hold_refuses_keeps_the_proof_of_the_copy_its_refusal_names(
-    world: World, ended: bool
+    world: World, ended: bool, repeat: bool
 ) -> None:
     """A confirmed release whose document write a legal hold refuses is refused naming
     the copy's address, so the call admits the copy again and retains that proof, as a
@@ -574,7 +575,7 @@ async def test_a_release_a_legal_hold_refuses_keeps_the_proof_of_the_copy_its_re
     nothing sent once the copy's access list no longer admits the caller. The handler
     reads no hold for a release, and the decision is stored and audited."""
     world.plan = _proving(world)
-    held = row(1, namespace=MIRROR)
+    held = row(1, namespace=MIRROR, state="released" if repeat else "held")
     world.rows = {held["item_id"]: held}
     world.heads = {URI: head(f"use {PLACEHOLDER} here")}
     world.upsert_error = LegalHoldError("on hold", namespace=MIRROR, held=[URI])
@@ -604,8 +605,8 @@ async def test_a_release_a_legal_hold_refuses_keeps_the_proof_of_the_copy_its_re
         assert (sent[0]["status"], detail["code"]) == (423, "LEGAL_HOLD")
         assert (detail["namespace"], detail["held"]) == (MIRROR, [URI])
     assert world.events("holds") == []
-    ((decision,),) = world.events("insert")
-    assert decision["state"] == "released" and len(world.events("upsert")) == 1
+    assert [d["state"] for (d,) in world.events("insert")] == ([] if repeat else ["released"])
+    assert len(world.events("upsert")) == 1
     assert len(world.events("admitted")) == 2
     assert len(world.events("audit")) == 1
 

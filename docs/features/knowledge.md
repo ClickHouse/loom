@@ -10825,7 +10825,7 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   the holds again after it rewrote the head and before it deletes: it answers the same
   codes there, the decision and the rewritten head stand, no version of the document is
   deleted, and the same call sent again after the release, or once the holds can be
-  read, deletes them. The handler reads no hold for a release, since it deletes nothing.
+  read, deletes them. A release makes neither read, since it deletes nothing.
 
 A decision outlives every purge of the document's older versions, a purge's own, an
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
