@@ -55,7 +55,13 @@ from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.datetimes import utc_now
 from server.core.tombstone_purge import TOMBSTONE_DAYS
 from server.knowledge.api.models_anchors import MarkRef
-from server.knowledge.app import client_channel, decision_gate, frontmatter_reads, mark_refs
+from server.knowledge.app import (
+    client_channel,
+    decision_gate,
+    frontmatter_reads,
+    link_effects,
+    mark_refs,
+)
 from server.knowledge.app.document_rules import (
     NamespaceAnchorRules,
     anchor_rules_of,
@@ -99,6 +105,7 @@ from server.knowledge.domain.marks import (
     ClientChannel,
     Close,
     CloseHow,
+    EpisodeKey,
     Mark,
     actor_kind,
     carried_open,
@@ -113,7 +120,7 @@ from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLo
 from server.knowledge.domain.sections import to_record as sections_to_record
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
-from server.knowledge.store.document_links import RESTS_ON, LinkRow
+from server.knowledge.store.document_links import RESTS_ON
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
@@ -518,7 +525,9 @@ class WaveReads:
     all the plans that name them. The marks are read whatever the record holds: a page
     built from sources holds its source mark without any anchor. The plans read every
     open mark; a wave that answers the request's caller also reads which of them that
-    caller is not served, which its reply leaves out (`unserved_of`)."""
+    caller is not served, which its reply leaves out (`unserved_of`), and a plan that
+    may raise a part at a derived shadow's address reads which of them its head does not
+    serve (`foreign`)."""
 
     def __init__(
         self,
@@ -538,6 +547,9 @@ class WaveReads:
         self.links_open = links_open
         self._targets: dict[tuple[str, tuple[str, ...]], dict[str, AnchorTarget]] = {}
         self._rules: dict[tuple[str, str], NamespaceAnchorRules] = {}
+        # org -> the episode labels of the open marks at its shadow addresses
+        self._labels: dict[str, Mapping[EpisodeKey, document_marks.EpisodeLabel]] = {}
+        self._labelling: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         # Concurrent plans of one scope or namespace wait for the first one's read.
         self._reading: defaultdict[tuple[str, str | tuple[str, ...]], asyncio.Lock] = defaultdict(
             asyncio.Lock
@@ -600,6 +612,29 @@ class WaveReads:
         """The ids of the document's open marks the request is not served, which its
         reply leaves out (`AnchorOutcome.without`)."""
         return frozenset(self._unserved.get((org, namespace, source_uri), ()))
+
+    async def foreign(self, row: DocumentRow) -> frozenset[str]:
+        """The ids of the open marks of `row`'s document whose episode `row`, its head,
+        does not serve (`document_marks.foreign_marks`); none at a target's address. The
+        first call reads the labels of every open mark at the wave's shadow addresses of
+        `row`'s org (`document_marks.episode_labels`, one decision read), which the wave's
+        plans then share."""
+        org = row.org
+        held = self.open_marks(org, row.namespace, row.source_uri)
+        if not naming.is_shadow(row.namespace) or not held:
+            return frozenset()
+        async with self._labelling[org]:
+            if org not in self._labels:
+                shadows = [
+                    m
+                    for (o, ns, _), ms in sorted(self._marks.items())
+                    if o == org and naming.is_shadow(ns)
+                    for m in ms
+                ]
+                keys = document_marks.episode_keys(org, shadows)
+                self._labels[org] = await document_marks.episode_labels(keys)
+        head = (row.label_set_id, tuple(row.reach_removed))
+        return document_marks.foreign_marks(org, head, held, self._labels[org])
 
     async def targets(self, org: str, repo_ids: Sequence[str]) -> Mapping[str, AnchorTarget]:
         key = (org, tuple(repo_ids))
@@ -671,6 +706,7 @@ async def plan_revision(
         close=close,
         text=text,
         links_open=wave.links_open,
+        foreign=await wave.foreign(row),
         anchor_at=anchor_at,
         draft_clears=draft_clears,
     )
@@ -685,7 +721,7 @@ async def _held_marks(
     address holds in turn the documents of label sets a writer may not read, whose marks
     its write plans over and its reply leaves out. A wave whose route answers none
     (`WriteContext.answers`: a move's, a restore's, the one that ends what a document its
-    writer is not served left) reads no episode."""
+    writer is not served left) reads them without their episodes."""
     targets = sorted({naming.target_of(ns) for ns, _ in docs if naming.is_shadow(ns)})
     if not targets or not answers:
         marks = await document_marks.open_of_documents(org, docs)
@@ -989,6 +1025,7 @@ async def _plan_parsed(
     close: Close,
     text: TextFacts,
     links_open: bool,
+    foreign: frozenset[str] = frozenset(),
     anchor_at: Mapping[str, str] | None = None,
     draft_clears: frozenset[tuple[str, str]] | None = None,
 ) -> RevisionPlan:
@@ -1012,7 +1049,9 @@ async def _plan_parsed(
         parsed.auto, setting.inputs.rules, setting.targets, close, switched=switched
     )
     mark_input = replace(
-        _mark_input(row, parsed, rec, merged, inp, stored.marks, close, auto_close), held=held
+        _mark_input(row, parsed, rec, merged, inp, stored.marks, close, auto_close),
+        held=held,
+        foreign=foreign,
     )
     marked = plan_marks(mark_input, at=at)
     if marked.opens and await _replaced(row):
@@ -2053,22 +2092,23 @@ def _identity(row: DocumentRow) -> DocIdentity:
 
 
 async def _carried(src: DocumentRow, held: Sequence[Mark], *, current: bool) -> list[Mark]:
-    """Those of `held`, `src`'s open marks, that its readers are served, which a move
-    carries: in a namespace, every one, since its episodes carry no label; in a derived
-    shadow, none unless the parse in force was taken from `src`'s text (`current`), and
-    then each whose episode's newest stored version is not withheld and carries `src`'s
-    label (`document_marks.episode_labels`, one decision read). The others describe a
-    version `src`'s readers may not read (carried from the document it was written over,
-    of a label an erasure took, or with no stored version), or a text before `src`'s,
-    and a copy's new episode would take the destination's label, served."""
-    if not naming.is_shadow(src.namespace) or not held:
-        return list(held)
-    if not current:
-        return []
-    keys = [(src.org, m.namespace, m.source_uri, m.cause, m.mark_id) for m in held]
-    labels = await document_marks.episode_labels(keys)
-    own = document_marks.EpisodeLabel((src.label_set_id, tuple(src.reach_removed)), withheld=False)
-    return [m for m, k in zip(held, keys, strict=True) if labels.get(k) == own]
+    """Those of `held`, `src`'s open marks, that a move carries. While the parse in force
+    was taken from `src`'s text (`current`), every one; else only its source mark, which
+    follows its derived_from edges, not its text, while its code and decision marks
+    describe a text before `src`'s, which no parse where it goes compares with. Out of a
+    derived shadow, only those its readers are served: each whose episode's newest stored
+    version is not withheld and carries `src`'s label (`document_marks.foreign_marks`,
+    one decision read). The others describe a version `src`'s readers may not read
+    (carried from the document it was written over, of a label an erasure took, or with
+    no stored version), and a copy's new episode would take the destination's label,
+    served. A namespace's episodes carry no label: it reads none."""
+    kept = [m for m in held if current or m.cause == "source"]
+    if not naming.is_shadow(src.namespace) or not kept:
+        return kept
+    labels = await document_marks.episode_labels(document_marks.episode_keys(src.org, kept))
+    head = (src.label_set_id, tuple(src.reach_removed))
+    foreign = document_marks.foreign_marks(src.org, head, kept, labels)
+    return [m for m in kept if m.mark_id not in foreign]
 
 
 def _moved_to(
@@ -2087,49 +2127,38 @@ def _moved_to(
     }
 
 
-async def carry_code_state(
-    src: DocumentRow,
-    dst: DocumentRow,
-    *,
-    actor: str,
-    at: datetime,
-    edges: Sequence[LinkRow] = (),
-    edge_ids: Mapping[str, str] | None = None,
-) -> None:
-    """A moved document's code state, carried to where it went (under both claims, after
-    the destination's publish and before its effects): each open mark its readers are
-    served as a new episode there (`_carried`), and, when its parse record was taken from
-    its text (`document_parses.is_current`), its anchor rows with their follow state and
-    baselines and the record, which the destination's parse then reads as its previous
-    one, so nothing re-anchors. A record taken from another text (the write of this one
-    failed its effects) is tombstoned where the document was with its anchor rows, and the
-    destination's parse starts afresh. The source's rows are tombstoned and its open marks
-    close `moved`; an anchor whose mark was not carried names none there. `edges` are its
-    links copied to `dst` and the ends of those `dst` held (`link_effects.carry_on_move`);
-    the carried source mark's parts take the new ids (`edge_ids`, old -> new). Out of a
-    derived shadow the carry is uncounted in the request (`ch.uncounted_in_request`): the
-    address holds the open marks of documents the caller may not read, which it reads,
-    labels and closes."""
+async def carry_code_state(src: DocumentRow, dst: DocumentRow, *, actor: str, at: datetime) -> None:
+    """A moved document's code state and edges, carried to where it went (under both
+    claims, after the destination's publish and before its effects). Its derived_from
+    edges go under new ids, with the ends of those `dst` held (`link_effects.carry_on_move`),
+    and its source mark goes as a new episode there, its parts keyed by the new ids. While
+    its parse record was taken from its text (`document_parses.is_current`), its rests_on
+    edges, its code and decision marks, its anchor rows with their follow state and
+    baselines and the record go too, which the destination's parse then reads as its
+    previous one, so nothing re-anchors. A record taken from another text (the write of
+    this one failed its effects) and its anchor rows are tombstoned where the document
+    was, its rests_on edges end there, and the destination's parse starts afresh: what
+    came from the text before is in no record there, so no parse would end or close it.
+    The source's rows are tombstoned and its open marks close `moved`; out of a derived
+    shadow only the marks its readers are served go (`_carried`), and an anchor whose
+    mark was not carried names none there. Out of a derived shadow the carry is uncounted
+    in the request (`ch.uncounted_in_request`): the address holds the open marks of
+    documents the caller may not read, which it reads, labels and closes."""
     with uncounted_in_request(naming.is_shadow(src.namespace)):
-        await _carried_state(src, dst, actor=actor, at=at, edges=edges, edge_ids=edge_ids)
+        await _carried_state(src, dst, actor=actor, at=at)
 
 
-async def _carried_state(
-    src: DocumentRow,
-    dst: DocumentRow,
-    *,
-    actor: str,
-    at: datetime,
-    edges: Sequence[LinkRow],
-    edge_ids: Mapping[str, str] | None,
-) -> None:
+async def _carried_state(src: DocumentRow, dst: DocumentRow, *, actor: str, at: datetime) -> None:
     org = src.org
     rec, rows, open_marks = await _held_state(org, src.namespace, src.source_uri)
-    if rec is None and not edges:
-        return
     current = document_parses.is_current(
         rec, content_sha256=src.content_sha256, version=src.version
     )
+    edges, edge_ids = await link_effects.carry_on_move(
+        src, dst, actor=actor, at=at, rests_on=current
+    )
+    if rec is None and not edges:
+        return
     served = {m.mark_id for m in await _carried(src, open_marks, current=current)}
     wave = WavePlan(links=list(edges))
     close = housekeeping_close(
@@ -2143,7 +2172,7 @@ async def _carried_state(
                 version=0,
             )
             if m.cause == "source":
-                carried = rekeyed(carried, edge_ids or {})
+                carried = rekeyed(carried, edge_ids)
             wave.marks.add(org, _identity(dst), before=None, after=carried, actor=actor)
             holder |= {p["key"]: carried.mark_id for p in open_parts(carried)}
         if closed := close_parts(m, {p["key"] for p in open_parts(m)}, close):
@@ -2187,7 +2216,15 @@ async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: dat
     The rests_on edges come back with the record that names them: every build reads it
     as current, and none links them again from it. A page's source mark and a decision
     mark open again in every case: the purge takes no episode, and the restore's effects
-    raise a part only on a change they observe."""
+    raise a part only on a change they observe. At a derived shadow's address the revive
+    is uncounted in the request (`ch.uncounted_in_request`): the delete closed, with the
+    document's own, the open marks of documents the caller may not read that the address
+    held, which it reads and opens again, still withheld."""
+    with uncounted_in_request(naming.is_shadow(doc.namespace)):
+        await _revived(doc, restored, actor=actor, at=at)
+
+
+async def _revived(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: datetime) -> None:
     deleted_at = doc.superseded_at
     if deleted_at is None:
         return

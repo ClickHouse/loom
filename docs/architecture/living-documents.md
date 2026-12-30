@@ -477,15 +477,19 @@ does. Each close records who wrote the change, the commit that last changed a re
 document's file and its author, and the client channel
 ([clearing and history](#clearing-and-history)).
 
-A move carries the open marks and the anchors to where the document went. From a derived
-shadow it carries only the open marks its readers are served, whose episode's newest
-version is not withheld and carries the document's label: each copy is a new episode
-there, served under the destination's label, so the others close `moved` with no copy and
-their anchors go with the document naming no mark (`anchoring.carry_code_state`). It
-carries the anchors and the parse record, and from a shadow any open mark, only while that
-parse was taken from the document's text: a write whose effects failed before its parse
-leaves those of the text before it, which the move tombstones where the document was, and
-the destination's parse starts afresh. A restore less than six days after its delete
+A move carries the open marks, the anchors, the parse record and the edges to where the
+document went. From a derived shadow it carries only the open marks its readers are
+served, whose episode's newest version is not withheld and carries the document's label:
+each copy is a new episode there, served under the destination's label, so the others
+close `moved` with no copy and their anchors go with the document naming no mark
+(`anchoring.carry_code_state`). A write whose effects failed before its parse leaves the
+parse record, the anchors, the decisions and the code and decision marks of the text
+before it, which no parse where the document goes compares with. Unless the parse in force
+was taken from the document's text, the move carries only what does not come from the
+text, the derived_from edges and the source mark (with the same check from a shadow); it
+ends the rests_on edges where the document was, closes the code and decision marks
+`moved`, in a namespace as in a shadow, and tombstones the record and the anchors there,
+and the destination's parse starts afresh. A restore less than six days after its delete
 brings back what the delete closed and tombstoned; a later one parses the text again,
 since the tombstone purge, which pages each table on its own, may have taken part of it. A
 page's source mark opens again after any restore, since the purge takes no episode

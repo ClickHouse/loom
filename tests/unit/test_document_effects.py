@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -29,7 +29,7 @@ from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_grammar import AnchorWarning
 from server.knowledge.domain.anchor_rows import anchor_row
 from server.knowledge.domain.marks import Mark
-from server.knowledge.store import document_marks
+from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity, DocRow, EpisodeLabel
 from server.knowledge.store.document_parses import ParseRow
@@ -38,6 +38,8 @@ from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, principal
+from tests.unit.test_anchoring import BILLING, GUIDE, _by_declared, _plan, _reads, install_world
+from tests.unit.test_anchoring import _doc as _text_doc
 from tests.unit.test_document_marks_reads_sql import MARK, _open_mark
 
 pytestmark = pytest.mark.document_anchors
@@ -391,7 +393,12 @@ class _Shadow(NamedTuple):
 
 
 # B's head at the shadow address, as a wave's label read finds it (`mark_label_heads`).
-HEAD_B: dict[str, Any] = {"version": 3, "superseded_at": None, "label_set_id": 7, "reach_removed": []}
+HEAD_B: dict[str, Any] = {
+    "version": 3,
+    "superseded_at": None,
+    "label_set_id": 7,
+    "reach_removed": [],
+}
 
 
 async def _at_the_shadow(
@@ -401,26 +408,7 @@ async def _at_the_shadow(
     `left`), its head B's, its scope set 7's, each statement noted on the bound work, and
     plans that settle the marks they read: a revision closes those of sections s1 and s3,
     a delete every one."""
-    ch = _unlinked(_NotedCH().on(RECORDS, []).on(OPEN_MARKS, []).install(monkeypatch))
-    tables = ("document_open_marks", "document_marks", "document_mark_events")
-    kept = _KeptReads(path, *(ddl(t) for t in tables))
-    monkeypatch.setattr(document_marks, "_default_client", lambda: kept)
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={SHADOW: (7,)})
-
-    async def newest_rows(org: str, ns: str, uris: list[str], *_: Any) -> dict[str, Any]:
-        found = {u: {"source_uri": u, **HEAD_B} for u in uris if ns == SHADOW}
-        _noted(len(found))
-        return found
-
-    async def body_marks_of(org: str, repo_ids: Any) -> dict[str, Any]:
-        _noted(len(repo_ids))  # the repositories' options (`code.index_states`)
-        return {}
-
-    monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(documents_repo, "_newest_rows", newest_rows)
-    monkeypatch.setattr(mark_writes, "body_marks_of", body_marks_of)
+    ch, kept = _shadow_store(monkeypatch, path)
     await _held_at_the_shadow(left=left)
     kept.reads.clear()
     planned: list[list[str]] = []
@@ -444,6 +432,39 @@ async def _at_the_shadow(
     monkeypatch.setattr(anchoring, "plan_revision", revision)
     monkeypatch.setattr(anchoring, "delete_plan", deleted)
     return _Shadow(ch, kept, planned)
+
+
+def _shadow_store(
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    *,
+    strict: bool = True,
+    head: Mapping[str, Any] = HEAD_B,
+) -> tuple[RecordingCH, _KeptReads]:
+    """The shadow address's mark tables on clickhouse-local, its head B's (`head`), its
+    scope set 7's, and every other statement on a fake, which answers a read it has no
+    route for with no row unless `strict`; each statement noted on the bound work."""
+    ch = _unlinked(_NotedCH(strict=strict).on(RECORDS, []).on(OPEN_MARKS, []).install(monkeypatch))
+    tables = ("document_open_marks", "document_marks", "document_mark_events")
+    kept = _KeptReads(path, *(ddl(t) for t in tables))
+    monkeypatch.setattr(document_marks, "_default_client", lambda: kept)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (7,)})
+
+    async def newest_rows(org: str, ns: str, uris: list[str], *_: Any) -> dict[str, Any]:
+        found = {u: {"source_uri": u, **head} for u in uris if ns == SHADOW}
+        _noted(len(found))
+        return found
+
+    async def body_marks_of(org: str, repo_ids: Any) -> dict[str, Any]:
+        _noted(len(repo_ids))  # the repositories' options (`code.index_states`)
+        return {}
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(documents_repo, "_newest_rows", newest_rows)
+    monkeypatch.setattr(mark_writes, "body_marks_of", body_marks_of)
+    return ch, kept
 
 
 def _set_7_writer() -> AbstractContextManager[Any]:
@@ -615,6 +636,166 @@ async def test_the_open_marks_a_write_that_changed_no_text_answers_are_those_its
             refs = await anchoring.marks_open("acme", SHADOW, "doc://a.md")
         assert sorted(r.mark_id for r in refs) == [MARK.format(3), MARK.format(4)]
         runs.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
+    assert runs[0] == runs[1]
+
+
+# B of set 7 at the shadow address: its text before anchored `charge` in its Billing
+# section (anchor J); the index then lost `charge`, and B's new text edits that section
+# and still cites it, as the writer of set 7 stores it.
+B_URI = "doc://guide.md"
+B_EDITED = GUIDE.replace("Call `charge`", "Charge with `charge`")
+
+
+def _b(text: str, version: int) -> DocumentRow:
+    row = _text_doc(text, namespace=SHADOW, version=version)
+    return row.model_copy(update={"label_set_id": 7})
+
+
+def _mark_1(section_key: str, key: str) -> Mark:
+    """B''s code mark 1 in `section_key`, one open part keyed `key`."""
+    change = marks.PartChange(
+        key=key,
+        kind="symbol",
+        channel="inline",
+        declared="src/billing.py#charge",
+        state="changed",
+        change_kind="body",
+        commit="c" * 40,
+        author="ada",
+        place=None,
+        was=None,
+        repo_id=BILLING.repo_id,
+        code_namespace=BILLING.code_namespace,
+    )
+    out = marks.raise_parts(
+        None,
+        [change],
+        namespace=SHADOW,
+        source_uri=B_URI,
+        cause="code",
+        section_key=section_key,
+        section_path=("Guide", "Billing"),
+        section_sha256="h-before",
+        at=T0,
+        mark_id=MARK.format(1),
+    )
+    assert out is not None
+    return out
+
+
+async def _cited_after_its_loss(
+    monkeypatch: pytest.MonkeyPatch, path: Path, mark_1: str | None
+) -> WriteContext:
+    """B's write of the edited text, over the real plan and the anchoring fakes of
+    `test_anchoring`, each of their reads noted on the bound work. With `mark_1`, B''s
+    mark 1 is open in J's section, carried through B's parse withheld with set 9,
+    holding J's part (`holding`) or another one (`beside`)."""
+    edited = _b(B_EDITED, 3)
+    _shadow_store(
+        monkeypatch, path, strict=False, head=HEAD_B | {"content_sha256": edited.content_sha256}
+    )
+    world = install_world(monkeypatch)
+    monkeypatch.setattr(code_readers, "request_reads", lambda org: _reads(BILLING.code_namespace))
+    before = _b(GUIDE, 2)
+    first = await _plan(before)
+    world.store(first)
+    j = _by_declared(first)["src/billing.py#charge"]
+    world.defs = [d for d in world.defs if d.name != "charge"]
+    for name in ("records", "for_documents", "replaced"):
+        _noting(monkeypatch, name)
+    if mark_1 is not None:
+        held = _mark_1(j["section_key"], j["anchor_key"] if mark_1 == "holding" else "k-other")
+        label = EpisodeLabel((9, ()), withheld=True)
+        row = DocRow("acme", DocIdentity("-", "-", "-"), "human:ada", {}, 1, label)
+        await document_marks.insert(document_marks.EPISODES, [document_marks.mark_row(held, row)])
+        await document_marks.insert(document_marks.OPEN, [document_marks.open_row(held, row)])
+    return WriteContext("acme", SHADOW, B_URI, "knowledge.upsert", "ada", before, edited)
+
+
+def _noting(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """The world's fake of `name` (a parse record, anchor row or replaced read), noting
+    each of its reads on the bound work."""
+    owner = {"records": document_parses, "for_documents": document_anchors}.get(
+        name, document_links
+    )
+    read = getattr(owner, name)
+
+    async def noted(*a: Any, **kw: Any) -> Any:
+        found = await read(*a, **kw)
+        _noted(len(found))
+        return found
+
+    monkeypatch.setattr(owner, name, noted)
+
+
+async def _b_marks() -> list[tuple[str, str, list[str], EpisodeLabel | None]]:
+    """B's open marks after the write: id, section, open part keys and episode label."""
+    rows = await document_marks.open_rows_of_documents("acme", [(SHADOW, B_URI)])
+    held = [document_marks.mark_of(r) for r in rows]
+    keys = [("acme", m.namespace, m.source_uri, m.cause, m.mark_id) for m in held]
+    labels = await document_marks.episode_labels(keys)
+    return [
+        (m.mark_id, m.section_key, [p["key"] for p in marks.open_parts(m)], labels.get(k))
+        for m, k in zip(held, keys, strict=True)
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("mark_1", ["holding", "beside"])
+async def test_a_part_the_heads_text_raises_goes_into_no_mark_its_readers_are_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mark_1: str
+) -> None:
+    """The writer of set 7 edits B's section that still cites `charge`, which the index
+    lost, over the address alone and again with B''s mark 1 open there, withheld with set
+    9, which holds J's part or another one. The write answers the same open mark either
+    way, a new episode holding J's part under B's label, served, and leaves that mark
+    alone open: mark 1 closes. Fails when J's part stays in mark 1 or goes into it, which
+    no reader is served, and the answer, with no open mark, tells the caller a mark it
+    cannot read stands there."""
+    runs: list[tuple[Any, ...]] = []
+    for left in (None, mark_1):
+        ctx = await _cited_after_its_loss(monkeypatch, tmp_path / f"left-{left}", left)
+        with _set_7_writer():
+            out = await document_effects.after_publish(ctx)
+        assert not out.deferred
+        answered = (_refs_of(out.marks_open), _refs_of(out.marks_cleared))
+        runs.append((answered, await _b_marks()))
+    assert runs[0] == runs[1]
+    answered, ((mark_id, _, parts, label),) = runs[0]
+    assert answered == ([mark_id], []) and len(parts) == 1
+    assert label == EpisodeLabel((7, ()), withheld=False)
+
+
+def _refs_of(refs: Sequence[MarkRef]) -> list[str]:
+    return sorted(r.mark_id for r in refs)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_writes_counted_work_over_its_real_plan_is_the_same_whatever_marks_it_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The writer of set 7 edits B's section that still cites `charge`, which the index
+    lost, in an HTTP request, through the real plan: over the address alone, and again
+    with B''s mark 1 open there, withheld with set 9 and holding J's part. The request
+    counts the same work either way: the same statements, rows and bytes, and the same
+    `ch` part of `Server-Timing`. Fails when the plan's reads count on the request: the
+    read of whether a live document replaces B runs only when the plan opens a part, and
+    a plan that takes J's part as open in mark 1 opens none."""
+    runs: list[tuple[Any, ...]] = []
+    for left in (None, "holding"):
+        ctx = await _cited_after_its_loss(monkeypatch, tmp_path / f"left-{left}", left)
+        bag = request_work.RequestWork()
+        with (
+            request_work.http_owner({}),
+            request_work.bind(bag),
+            ch_client.query_tag("knowledge.upsert req-1"),
+            _set_7_writer(),
+        ):
+            out = await document_effects.after_publish(ctx)
+            timing = server_timing_header(5, narrowed=False)
+        assert not out.deferred
+        work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, bag.pg_statements)
+        runs.append((work, [p for p in timing.split(", ") if p.startswith("ch;")]))
     assert runs[0] == runs[1]
 
 

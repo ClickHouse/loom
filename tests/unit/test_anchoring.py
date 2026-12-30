@@ -105,6 +105,11 @@ class _World:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    return install_world(monkeypatch)
+
+
+def install_world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    """A `_World` whose fakes answer the registry, the code index and the stores' reads."""
     w = _World()
 
     def resolve(org: str, ref: str) -> Repository | None:

@@ -57,7 +57,6 @@ from server.knowledge.app import (
     ingest_jobs,
     item_links_write,
     legal_holds,
-    link_effects,
     protection,
     screening,
     source_claims,
@@ -900,11 +899,7 @@ async def _delete_source(doc: DocumentRow) -> bool:
 
 async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
     """`doc`'s code state and edges, carried to `dst` where it moved."""
-    at = naive_utc_now_ms()
-    edges, ids = await link_effects.carry_on_move(doc, dst, actor=writer_actor(), at=at)
-    await anchoring.carry_code_state(
-        doc, dst, actor=writer_actor(), at=at, edges=edges, edge_ids=ids
-    )
+    await anchoring.carry_code_state(doc, dst, actor=writer_actor(), at=naive_utc_now_ms())
 
 
 async def _delete_and_record(

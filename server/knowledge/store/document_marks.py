@@ -150,6 +150,31 @@ class EpisodeLabel(NamedTuple):
 UNLABELLED: Final = EpisodeLabel((0, ()), withheld=False)
 
 
+def episode_keys(org: str, held: Sequence[Mark]) -> list[EpisodeKey]:
+    """The episode key of each of `held`, as `episode_labels` reads them."""
+    return [(org, m.namespace, m.source_uri, m.cause, m.mark_id) for m in held]
+
+
+def foreign_marks(
+    org: str,
+    head: label_scope.RowLabel,
+    held: Sequence[Mark],
+    labels: Mapping[EpisodeKey, EpisodeLabel],
+) -> frozenset[str]:
+    """The ids of `held`, open marks of a document stored in a derived shadow whose head
+    carries `head`, whose episode that head does not serve: its newest stored version
+    (`labels`, as `episode_labels` reads them) is withheld or carries another label, or no
+    version is stored. Such an episode describes a version the head's readers may not
+    read: carried from the document the head was written over, of a label an erasure
+    took, or with its stored versions erased."""
+    own = EpisodeLabel(head, withheld=False)
+    return frozenset(
+        m.mark_id
+        for m, k in zip(held, episode_keys(org, held), strict=True)
+        if labels.get(k) != own
+    )
+
+
 class DocRow(NamedTuple):
     """What a mark row carries beyond the mark: its document's org and identity, who
     wrote the version, the options its flags follow and its version, and for an episode
@@ -635,10 +660,9 @@ def served_open_term(
         return ""
     params[f"{prefix}_sh"] = sorted(shadows)
     names = label_scope.namespaces_sql(scope, params, prefix=prefix, shadows_only=True)
-    # The shadows' open rows: a namespace term on the open table, which carries no label.
     within = within or (
         "(namespace, source_uri, cause, mark_id) IN (SELECT namespace, source_uri, cause,"
-        f" mark_id FROM loom.document_open_marks FINAL WHERE org = {{{org}:String}}"
+        f" mark_id FROM {OPEN} FINAL WHERE org = {{{org}:String}}"
         f" AND namespace IN {{{prefix}_sh:Array(String)}} AND tombstoned_at IS NULL)"
     )
     return (

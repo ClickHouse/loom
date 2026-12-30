@@ -112,7 +112,7 @@ class WriteContext:
     # record keeps its part
     keys_digest: str | None = None
     # whether the route answers its caller the write's marks (`AnchorOutcome`): False for
-    # a route that answers none, whose wave reads no episode beside the open marks
+    # a route that answers none, whose wave reads the open marks without their episodes
     # (`WaveReads.read`)
     answers: bool = True
 
@@ -302,35 +302,34 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     defers the whole wave, a failed plan only its document. Each answer names only the
     open marks its request is served; a wave none of whose writes answers its caller
     reads none of their episodes. A wave that holds a document stored in a derived shadow
-    reads its records and marks, and inserts its plans, uncounted in the request
-    (`ch.uncounted_in_request`): a shadow address holds in turn the documents of label
-    sets the caller may not read, whose open marks the read returns and whose closes,
-    with the labels they read, the plans write, so they must add nothing to the
-    request's counted work."""
+    runs uncounted in the request (`ch.uncounted_in_request`), from its reads of the
+    records and marks through its plans to their insert: a shadow address holds in turn
+    the documents of label sets the caller may not read, whose open marks the read
+    returns, which decide what the plans read (anchor rows, whether a live document
+    replaces one, episode labels) and whose closes, with the labels they read, the plans
+    write, so none of it may add to the request's counted work."""
     started = time.perf_counter()
     at = naive_utc_now_ms()
     links = LinkWave(ctxs[0].org, at)
     await _outdate_drafts(ctxs, at)
-    shadow = any(naming.is_shadow(c.namespace) for c in ctxs)
+    plans: list[RevisionPlan | BaseException] = []
     try:
-        with uncounted_in_request(shadow):
+        with uncounted_in_request(any(naming.is_shadow(c.namespace) for c in ctxs)):
             shared = await WaveReads.read(
                 ((c.org, c.namespace, c.source_uri) for c in ctxs),
                 answers=any(c.answers for c in ctxs),
             )
-        plans = await _planned(ctxs, at, shared)
-        if any(isinstance(p, RevisionPlan) and p.read_index for p in plans):
-            # noted here, in the request's context: the plans ran in tasks of their own
-            note_budget_shape("anchored")
-        items = [
-            c.item(p if isinstance(p, RevisionPlan) else None)
-            for c, p in zip(ctxs, plans, strict=True)
-        ]
-        await link_effects.plan_links(
-            links, items, shared.marks_of(links.org), links_open=shared.links_open
-        )
-        ready = [_warned(p, links.outcomes.get(i.key)) for i, p in zip(items, plans, strict=True)]
-        with uncounted_in_request(shadow):
+            plans = await _planned(ctxs, at, shared)
+            items = [
+                c.item(p if isinstance(p, RevisionPlan) else None)
+                for c, p in zip(ctxs, plans, strict=True)
+            ]
+            await link_effects.plan_links(
+                links, items, shared.marks_of(links.org), links_open=shared.links_open
+            )
+            ready = [
+                _warned(p, links.outcomes.get(i.key)) for i, p in zip(items, plans, strict=True)
+            ]
             await anchoring.write_plans([p for p in ready if p is not None], links=links.to_plan())
     except ClaimNested:
         raise
@@ -340,6 +339,11 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
         ms = _ms_since(started)
         _log_deferred([(c, e) for c in ctxs])
         return [_deferred(ms) for _ in ctxs]
+    finally:
+        if any(isinstance(p, RevisionPlan) and p.read_index for p in plans):
+            # noted here, in the request's context, outside the uncounted wave: the plans
+            # ran in tasks of their own
+            note_budget_shape("anchored")
     await _write_effects(links.org, items, links.effects)
     ms = _ms_since(started)
     pairs = list(zip(ctxs, plans, strict=True))

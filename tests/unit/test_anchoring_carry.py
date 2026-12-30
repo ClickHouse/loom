@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 from server.core import naming, request_work
-from server.knowledge.app import anchoring, document_effects
+from server.knowledge.app import anchoring, document_effects, move
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import marks
@@ -178,7 +178,7 @@ def _decision_mark() -> Mark:
     return replace(m, version=7)
 
 
-def _rests_on(edge_id: str, tombstoned_at: datetime) -> LinkRow:
+def _rests_on(edge_id: str, tombstoned_at: datetime | None) -> LinkRow:
     ns, _, key = DECISION.partition("/")
     return document_links.link_row(
         org=ORG,
@@ -391,25 +391,29 @@ async def test_a_move_carries_the_source_mark_of_a_page_without_anchors(
     async def no_rows(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("a record without anchors holds no anchor row")
 
+    async def of_documents(org: str, docs: Sequence[tuple[str, str]], **_: Any) -> list[LinkRow]:
+        return [edge] if (NS, URI) in docs else []
+
     monkeypatch.setattr(document_parses, "records", records)
     monkeypatch.setattr(document_marks, "open_of_documents", open_of)
     monkeypatch.setattr(document_anchors, "for_documents", no_rows)
+    monkeypatch.setattr(document_links, "of_documents", of_documents)
     edge = document_links.link_row(
-        org=ORG, namespace="notes", source_uri=URI, kind="derived_from", edge_id="e9"
+        org=ORG, namespace=NS, source_uri=URI, kind="derived_from", edge_id="e1"
     )
     dst = _doc(namespace="notes", version=20)
-    await anchoring.carry_code_state(
-        _doc(), dst, actor="human:ada", at=RESTORED_AT, edges=[edge], edge_ids={"e1": "e9"}
-    )
+    await anchoring.carry_code_state(_doc(), dst, actor="human:ada", at=RESTORED_AT)
     (wave,) = waves
-    assert wave.links == [edge] and wave.anchors == []
+    (copy,) = wave.links
+    assert (copy["namespace"], copy["kind"]) == ("notes", "derived_from")
+    assert copy["edge_id"] != "e1" and wave.anchors == []
     carried, closed = wave.marks.transitions
     assert (carried.before, carried.after.namespace, carried.after.cause) == (
         None,
         "notes",
         "source",
     )
-    assert [(p["key"], p["closed_at"]) for p in carried.after.parts] == [("e9", None)]
+    assert [(p["key"], p["closed_at"]) for p in carried.after.parts] == [(copy["edge_id"], None)]
     assert (closed.before, closed.after.closed_how) == (open_mark, "moved")
     assert [p["key"] for p in closed.after.parts] == ["e1"]
     (moved,) = wave.parses
@@ -604,6 +608,143 @@ async def test_a_carry_after_a_failed_parse_copies_none_of_the_text_before(
     assert (tomb["anchor_key"], tomb["tombstoned_at"]) == ("k1", RESTORED_AT)
     (gone,) = wave.parses
     assert (gone["source_uri"], gone["tombstoned_at"]) == (URI, RESTORED_AT)
+
+
+def _moved_at(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The move's clock reads RESTORED_AT."""
+    monkeypatch.setattr(move, "naive_utc_now_ms", lambda: RESTORED_AT)
+
+
+async def test_a_namespace_move_after_a_failed_parse_carries_no_code_mark_of_the_text_before(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    """The text before anchored k1 and opened code mark e1 over it; the moved text drops
+    the anchor, and its write's effects failed before its parse, so the record, k1 and e1
+    in force are the earlier text's. Moved to another namespace, whose episodes carry no
+    label, it carries none of them: e1 closes `moved` where it was, and the arrival's
+    parse starts afresh. Fails when e1 is carried, whose part no parse there closes: no
+    anchor row went with it."""
+    open_mark = _mark("k1", "e1")
+    rec = _record(None) | {"content_sha256": "h-before"}
+    _held(monkeypatch, rec, [_row("k1", None, mark_id="e1")], open_marks=[open_mark])
+    _moved_at(monkeypatch)
+    await move._carry(_doc(), _doc(namespace="notes", version=20))
+    (wave,) = waves
+    (closed,) = wave.marks.transitions
+    assert (closed.before, closed.after.closed_how) == (open_mark, "moved")
+    assert [(r["namespace"], r["tombstoned_at"]) for r in wave.anchors] == [(NS, RESTORED_AT)]
+    (gone,) = wave.parses
+    assert (gone["namespace"], gone["tombstoned_at"]) == (NS, RESTORED_AT)
+
+
+async def test_a_move_after_a_failed_parse_ends_the_rests_on_edges_of_the_text_before(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    """The text before named a decision: rests_on edge d1 and the decision mark are live.
+    The moved text names none, and its write's effects failed before its parse. The move
+    ends d1 where the document was, copies no rests_on edge, and closes the decision mark
+    `moved` with no copy. Fails when the destination rests on the decision: no record went
+    with the text to say the one before named decisions, so no parse there ends it."""
+    rec = _record(None) | {"content_sha256": "h-before", "repo_ids": [], "explicit_anchors": 0}
+    decided = _decision_mark()
+    _held(monkeypatch, rec, [], open_marks=[decided], edges=[_rests_on("d1", None)])
+    _moved_at(monkeypatch)
+    await move._carry(_doc(), _doc(namespace="notes", version=20))
+    (wave,) = waves
+    (ended,) = wave.links
+    assert (ended["namespace"], ended["edge_id"], ended["tombstoned_at"]) == (NS, "d1", RESTORED_AT)
+    (closed,) = wave.marks.transitions
+    assert (closed.before, closed.after.closed_how) == (decided, "moved")
+
+
+@pytest.mark.parametrize(
+    ("label", "carried"),
+    [(OWN_LABEL, True), (EpisodeLabel((9, ()), withheld=True), False)],
+    ids=["own", "withheld"],
+)
+async def test_a_move_after_a_failed_parse_carries_a_shadow_pages_source_mark_its_readers_are_served(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan], label: EpisodeLabel, carried: bool
+) -> None:
+    """Page B of set 7 in the derived shadow, built from a source through edge e1, holds
+    its source mark s1 over it; its last write's effects failed before its parse. B is
+    declassified to its target (`move.relabel`): e1 goes under a new id, which comes from
+    no text, and s1 with it, its part keyed by the new id, when its episode is B's own; a
+    withheld one closes `moved` with no copy. Fails when B's source mark is dropped, which
+    nothing raises again until the source changes."""
+    held = replace(_source_mark("e1"), namespace=SHADOW)
+    rec = _record(None) | {
+        "namespace": SHADOW,
+        "content_sha256": "h-before",
+        "repo_ids": [],
+        "explicit_anchors": 0,
+    }
+    edge = document_links.link_row(
+        org=ORG, namespace=SHADOW, source_uri=URI, kind="derived_from", edge_id="e1"
+    )
+    _held(monkeypatch, rec, [], open_marks=[held], edges=[edge])
+
+    async def episode_labels(keys: Sequence[EpisodeKey], **_: Any) -> dict[EpisodeKey, Any]:
+        return dict.fromkeys(keys, label)
+
+    monkeypatch.setattr(document_marks, "episode_labels", episode_labels)
+    _moved_at(monkeypatch)
+    await move._carry(_doc(namespace=SHADOW, label_set_id=7), _doc(version=20))
+    (wave,) = waves
+    (copy,) = wave.links
+    assert (copy["namespace"], copy["kind"], copy["tombstoned_at"]) == (NS, "derived_from", None)
+    assert copy["edge_id"] != "e1"
+    there = [t.after for t in wave.marks.transitions if t.after.namespace == NS]
+    if carried:
+        (mark,) = there
+        assert (mark.cause, [p["key"] for p in mark.parts]) == ("source", [copy["edge_id"]])
+    else:
+        assert there == []
+    (closed,) = [t for t in wave.marks.transitions if t.after.namespace == SHADOW]
+    assert (closed.before, closed.after.closed_how) == (held, "moved")
+
+
+async def test_a_restore_at_a_shadow_counts_the_same_work_whatever_episodes_its_caller_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    """B of set 7 is restored at the shadow address, whose delete closed B's code mark e1
+    alone, and again one that also closed e2, carried from the document B was written over
+    and withheld with set 9, which the restore reads and reopens still withheld. The
+    request counts the same work either way. Fails when the episodes the restore reads, or
+    the marks it reopens, count on the request."""
+    own = replace(_closed(_mark("k1", "e1"), "document_deleted", EFFECTS), namespace=SHADOW)
+    other = replace(_closed(_mark("k2", "e2"), "document_deleted", EFFECTS), namespace=SHADOW)
+    row = anchor_row(_row("k1", EFFECTS, mark_id="e1"), version=100, namespace=SHADOW)
+
+    async def write_wave(plan: WavePlan, *, at: datetime | None = None) -> None:
+        waves.append(plan)
+        for written in (plan.marks.transitions, plan.anchors, plan.parses):
+            if written:
+                _noted(0)
+
+    runs: list[tuple[int, int, int]] = []
+    for history in ([own], [own, other]):
+        _held(monkeypatch, _record(EFFECTS) | {"namespace": SHADOW}, [row], history=history)
+        closed_by_delete = document_marks.closed_by_delete
+
+        async def read(*a: Any, by: Any = closed_by_delete, **kw: Any) -> list[Mark]:
+            found = await by(*a, **kw)
+            _noted(len(found))
+            return list(found)
+
+        monkeypatch.setattr(document_marks, "closed_by_delete", read)
+        monkeypatch.setattr(anchoring, "write_wave", write_wave)
+        tomb = _doc(namespace=SHADOW, label_set_id=7, superseded_at=DELETED.replace(microsecond=0))
+        bag = request_work.RequestWork()
+        with request_work.http_owner({}), request_work.bind(bag):
+            await anchoring.revive(
+                tomb,
+                _doc(namespace=SHADOW, label_set_id=7, version=12),
+                actor="ada",
+                at=RESTORED_AT,
+            )
+        runs.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
+    assert [len(w.marks.transitions) for w in waves] == [1, 2]
+    assert runs[0] == runs[1]
 
 
 async def test_a_restore_reopens_the_source_mark_its_delete_closed_without_anchors(

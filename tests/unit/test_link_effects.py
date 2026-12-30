@@ -364,6 +364,57 @@ async def test_an_older_revision_links_with_its_part_open(store: _Store) -> None
     assert plan.marks.raised == 1
 
 
+SHADOW_PAGE = (naming.shadow_of(NS), PAGE[1])  # a labelled page's address
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "label", [EpisodeLabel((9, ()), withheld=True), None], ids=["withheld", "no-episode"]
+)
+async def test_a_part_a_shadow_pages_rebuild_raises_goes_into_no_source_mark_its_head_does_not_serve(
+    store: _Store, label: EpisodeLabel | None
+) -> None:
+    """Page B of set 7 in the derived shadow, built from A through edge e1, is rebuilt
+    from A's revision 3 while A stands at 4, so e1's part is open. Over the page alone the
+    rebuild opens it in a new source episode; with the open source mark m1 there, holding
+    e1's part, whose episode B does not serve (withheld with set 9, or with no stored
+    version), m1 closes `rebuilt` and the part opens the same new episode, which the
+    outcome answers open. Fails when the part stays in m1 or goes into it, which no reader
+    of B is served."""
+    edge = _edge("e1", A, page=SHADOW_PAGE)
+    head = TargetHead(4, "h4", "-", False)
+    held = _source_mark(edge, page=SHADOW_PAGE)
+    if label is not None:
+        store.episodes[(ORG, *SHADOW_PAGE, "source", held.mark_id)] = (1, label)
+    runs: list[tuple[Any, ...]] = []
+    for marks_there in ([], [held]):
+        store.edges = [edge]
+        store.marks = {SHADOW_PAGE: list(marks_there)}
+        item = LinkItem(
+            key=SHADOW_PAGE,
+            prior=_doc(namespace=SHADOW_PAGE[0], label_set_id=7),
+            row=_doc(revision=3, sha="p3", namespace=SHADOW_PAGE[0], label_set_id=7),
+            links=LinkPlan((_source(A, 3, head),)),
+            actor="human:ada",
+            channel="cli",
+        )
+        wave = LinkWave(ORG, AT)
+        await link_effects.plan_links(wave, [item], store.marks, links_open=False)
+        changes = wave.to_plan().marks.transitions
+        opened = [(t.before, t.after) for t in changes if t.after.open]
+        closed = [(t.before, t.after) for t in changes if not t.after.open]
+        if marks_there:
+            ((before, after),) = closed
+            assert (before, [p["how"] for p in after.parts]) == (held, ["rebuilt"])
+        else:
+            assert closed == []
+        runs.append((opened, [r.mark_id for r in wave.outcomes[SHADOW_PAGE].marks_open]))
+    assert runs[0] == runs[1]
+    (((before, after),), answered) = runs[0]
+    assert before is None and answered == [after.mark_id]
+    assert [(p["key"], p["state"]) for p in after.parts] == [("e1", "revised")]
+
+
 class _Waves:
     """`for_each_claimed_wave` holding every document but `busy`, each wave's plan kept."""
 
@@ -567,7 +618,9 @@ async def test_a_moved_page_carries_its_edges_under_new_ids_and_its_new_identity
 ) -> None:
     store.edges = [_edge("e1", A), _edge("e2", B)]
     dst = _doc("kb/moved.md", namespace="team", user_id="-", agent="bot")
-    rows, ids = await link_effects.carry_on_move(_doc(), dst, actor="human:ada", at=AT)
+    rows, ids = await link_effects.carry_on_move(
+        _doc(), dst, actor="human:ada", at=AT, rests_on=True
+    )
     assert store.sequential == [True]  # a replica behind would carry a stale version
     assert sorted(ids) == ["e1", "e2"] and len(set(ids.values())) == 2
     for row in rows:
@@ -586,7 +639,9 @@ async def test_a_page_moved_away_and_back_holds_one_edge_per_source(store: _Stor
     store.edges = [_edge("e1", A), _edge("e2", B)]
     away = _doc(namespace="team")
     for src, dst in ((_doc(), away), (away, _doc())):
-        rows, _ = await link_effects.carry_on_move(src, dst, actor="human:ada", at=AT)
+        rows, _ = await link_effects.carry_on_move(
+            src, dst, actor="human:ada", at=AT, rests_on=True
+        )
         await document_links.insert(rows)
     live = [e for e in store.edges if e["tombstoned_at"] is None]
     back = [e for e in live if (e["namespace"], e["source_uri"]) == PAGE]
@@ -1111,7 +1166,9 @@ async def test_a_moved_document_carries_its_rests_on_edges(store: _Store) -> Non
     dst = _doc("kb/moved.md", namespace="team", user_id="-", agent="bot")
     left = document_links.link_row(_rests_on_edge("d0"), namespace="team", source_uri="kb/moved.md")
     store.edges = [_edge("e1", A), _rests_on_edge(), _replaces_edge("r1", PAGE, OLD), left]
-    rows, ids = await link_effects.carry_on_move(_doc(), dst, actor="human:ada", at=AT)
+    rows, ids = await link_effects.carry_on_move(
+        _doc(), dst, actor="human:ada", at=AT, rests_on=True
+    )
     assert sorted(ids) == ["d1", "e1"]  # the arrival's frontmatter plans its replaces again
     (copy,) = [r for r in rows if r["edge_id"] == ids["d1"]]
     assert (copy["namespace"], copy["source_uri"], copy["kind"]) == (

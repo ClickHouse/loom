@@ -29014,32 +29014,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       for another and leaves it open. N's move carries out of a shadow only the open marks
       whose episode is served on its newest version under the document's label, and closes
       the others `moved` with no copy, where N-1 carries every one; and N's move, out of a
-      shadow or a namespace, carries the parse record and the anchor rows only while the
-      parse in force was taken from the document's text, and otherwise tombstones them
-      where the document was and carries no open mark out of a shadow, so the
-      destination's parse starts afresh, where N-1 carries the record and anchors of the
-      text before. Inside a request N reads and writes a shadow document's wave, a carry
-      out of a shadow and the open marks a write that changed no text answers uncounted in
-      it, where N-1 counts them, so N's `ch` part of `Server-Timing` and its statement
-      totals for such a request are smaller. N runs a stale list's page and filter under
-      the caller-shaped ceilings, so an open set past them fails N's list where N-1
-      answers it. N-1 writes no label column, so an episode version it writes in a shadow
-      (an open, a close, a scrub, a reopen) carries 0, which no label set is, and every
-      version N writes of it after carries 0 too, withheld: N serves it to no reader, as
-      N-1 serves no closed shadow episode, and a reach erasure finds it only through a
-      labelled version a merge has not taken. So an open mark N-1 opens in a shadow is
-      served by N-1, and by N to no reader until it closes, nor counted in N's stale list,
-      and while both serve the builds also answer differently for an open mark carried
-      through or raised from another text's parse, or one whose episode lost its stored
-      versions, which N serves to no reader. No pass labels an episode written before the
-      rollout or by N-1. A target's episodes carry 0 on both builds and N's condition
-      admits each to every reader of the target, so both builds serve them alike. On N the
-      label upkeep and `loom reconcile` read the removals the table carries. N's reach
-      erasure takes, in a derived shadow after its documents, the open row and every
-      version of each episode with a reached version its plan admits whose label no
-      version left at its address carries (`label_reach._erase_episodes`), and its
-      release, before the versions it takes go and again after, those of a taken version's
-      label (`label_reach.release_reached`); an address a hold covers keeps its episodes,
+      shadow or a namespace, carries the parse record, the anchor rows, the rests_on edges
+      and the code and decision marks only while the parse in force was taken from the
+      document's text, and otherwise carries the derived_from edges and the source mark
+      alone, tombstones the record and the anchors and ends the rests_on edges where the
+      document was, and closes the code and decision marks `moved`, so the destination's
+      parse starts afresh, where N-1 carries the record, anchors, edges and marks of the
+      text before. A part N's own plan for a shadow document opens goes into no open mark
+      whose episode the head does not serve: that mark closes and the part opens a new
+      episode under the head's label, where N-1 raises it into that mark. Inside a request
+      N runs a shadow document's whole wave, from its reads through its plans to their
+      insert, a carry out of a shadow, a restore's revive at one and the open marks a
+      write that changed no text answers uncounted in it, where N-1 counts them, so N's
+      `ch` part of `Server-Timing` and its statement totals for such a request are
+      smaller. N runs a stale list's page and filter under the caller-shaped ceilings, so
+      an open set past them fails N's list where N-1 answers it. N-1 writes no label
+      column, so an episode version it writes in a shadow (an open, a close, a scrub, a
+      reopen) carries 0, which no label set is, and every version N writes of it after
+      carries 0 too, withheld: N serves it to no reader, as N-1 serves no closed shadow
+      episode, and a reach erasure finds it only through a labelled version a merge has
+      not taken. So an open mark N-1 opens in a shadow is served by N-1, and by N to no
+      reader until it closes, nor counted in N's stale list, and while both serve the
+      builds also answer differently for an open mark carried through or raised from
+      another text's parse, or one whose episode lost its stored versions, which N serves
+      to no reader. No pass labels an episode written before the rollout or by N-1. A
+      target's episodes carry 0 on both builds and N's condition admits each to every
+      reader of the target, so both builds serve them alike. On N the label upkeep and
+      `loom reconcile` read the removals the table carries. N's reach erasure takes, in a
+      derived shadow after its documents, the open row and every version of each episode
+      with a reached version its plan admits whose label no version left at its address
+      carries (`label_reach._erase_episodes`), and its release, before the versions it
+      takes go and again after, those of a taken version's label
+      (`label_reach.release_reached`); an address a hold covers keeps its episodes,
       uncounted. A namespace erasure whose plan reaches a row waits for every live build
       to run N (`label_reach.plan_detail`, 503 `rollout_incomplete`), since a saga N-1
       resumed would complete leaving them. A reach erasure N-1 starts and completes under
@@ -29052,7 +29058,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_document_marks_reads_sql.py`, `tests/unit/test_anchoring_carry.py`,
       `tests/unit/test_document_list_labelled_rows.py`, `tests/unit/test_links_read.py`,
       `tests/unit/test_marks_confirm.py`, `tests/unit/test_inspect_shadow_sections.py`,
-      `tests/unit/test_document_effects.py`, `tests/unit/test_update_metadata_confirm.py`,
+      `tests/unit/test_document_effects.py`, `tests/unit/test_link_effects.py`,
+      `tests/unit/test_update_metadata_confirm.py`,
       `tests/unit/test_knowledge_list_stale.py` and
       `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate does
       not check this rule.
