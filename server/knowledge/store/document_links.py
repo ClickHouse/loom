@@ -560,7 +560,9 @@ async def gone_sources(
     whose source was deleted or is gone (a scrubbed edge reads gone), after `after`
     (source_uri, edge id as text) in that order, at most `limit`. The order and the cursor
     both compare the id as text. A live document the request may not read
-    (`label_scope`) has none."""
+    (`label_scope`) has none: an edge is matched to its document by namespace and address,
+    so a document the request reads under the target or its shadow lends none of its
+    liveness to the edges of a hidden one at the same address."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     since = (
         f" AND {after_key_sql(('source_uri', 'toString(edge_id)'), ('String', 'String'))}"
@@ -580,10 +582,10 @@ async def gone_sources(
         WHERE org = {{org:String}} AND {label_scope.key_sql(scope, params)}
           AND kind = 'derived_from'
           AND (state IN ('deleted', 'gone') OR target_key = 0) AND tombstoned_at IS NULL
-          AND source_uri IN (SELECT source_uri FROM loom.documents FINAL
-                             WHERE org = {{org:String}}
-                               AND {label_scope.namespaces_sql(scope, params)}{one}
-                               AND superseded_at IS NULL){one}{since}
+          AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL
+                                          WHERE org = {{org:String}}
+                                            AND {label_scope.namespaces_sql(scope, params)}{one}
+                                            AND superseded_at IS NULL){one}{since}
         ORDER BY source_uri, toString(edge_id)
         LIMIT {{limit:UInt32}}
         """,

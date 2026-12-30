@@ -934,8 +934,13 @@ Superseded rows leave synthesis, and a sentence or line of a chunk or summary th
 restates a retired value is masked unless it also states the current one
 (`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps both as
 former values ([replaced facts](#replaced-facts)). A question whose premise no memory
-records is answered with that fact first (per request `presupposition_rule`). Cited keys
-get a `used_cited` usage event, so ranking follows use.
+records is answered with that fact first (per request `presupposition_rule`). Unless the
+ask sends `reinforce: false` or is a
+[measurement read](../observability/cost-and-usage.md#memory-usage-counters), cited keys
+get a `used_cited` usage event, so ranking follows use, and a `contradicted` consistency
+verdict gives the row it names a `contradicted` event. An ask whose knowledge read marks
+the request as reading a [mirror](../../architecture/document-sources.md#the-mirror) (it
+runs a mirror leg, or its plan could not be read) writes neither, for any row.
 
 When the retrieved memories hold a definition whose name another definition of the
 namespace also holds, the answering model is told to state each definition it is given
