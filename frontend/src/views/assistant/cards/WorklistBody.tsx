@@ -38,12 +38,14 @@ import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
   ASKED_TO_PUBLISH,
   ASKS_TO_PUBLISH,
+  CHANGES_ASKED,
   DECLINED,
   ITEMS_GONE,
   KEPT_FOR_PEOPLE_WHO_LEFT,
   keptCount,
   LIST_ALL,
   listAllName,
+  LOOM_SUGGESTED,
   NOTHING_IN_WHAT_WAS_READ,
   openSuiteName,
   PERSON_LEFT,
@@ -204,7 +206,7 @@ const KINDS: Record<string, KindSpec> = {
   // for after its state: the Review queue's Suggestions tab, where a writer accepts or
   // rejects each change. The tab has no address for one memory.
   change_request: {
-    label: "Change requests",
+    label: CHANGES_ASKED,
     link: (e) => ({
       view: "admin:review_queue",
       query: { tab: "suggestions" },
@@ -403,7 +405,7 @@ const KINDS: Record<string, KindSpec> = {
   // suggested after its state: the Review queue's Suggestions tab, where a writer accepts
   // or rejects it. The tab lists a memory's suggestions together and has no address for one.
   link_suggestion: {
-    label: "Link suggestions",
+    label: LOOM_SUGGESTED,
     link: (e) => ({
       view: "admin:review_queue",
       query: { tab: "suggestions" },

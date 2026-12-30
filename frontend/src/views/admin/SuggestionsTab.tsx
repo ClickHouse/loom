@@ -20,11 +20,12 @@ import { REASON_WORDS } from "../../lib/kinds";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { reviewDecided, useIdentity } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
+import { LOOM_SUGGESTED } from "../../lib/worklistWords";
 import { ChangeRequests } from "./ChangeRequests";
 
 export const LOADING = "Loading suggestions";
 export const THINGS = "suggestions";
-export const HEADING = "Kinds and links Loom suggested";
+export const HEADING = LOOM_SUGGESTED;
 /** The tab holds nothing. */
 export const EMPTY = "No suggestions wait for review.";
 /** This half holds nothing, while a change an agent asks for may wait above it. */

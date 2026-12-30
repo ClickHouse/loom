@@ -3269,6 +3269,11 @@ The row shows no word of the draft. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision. Writers can approve another person's draft.
 An administrator can publish it, send it back or approve it so the author can publish.
+A row under Changes agents ask for is a memory an agent asks to change: it shows the
+memory's key, the agent, "Waiting for a person" and the newest change asked for. A row under
+Kinds and links Loom suggested is a suggestion: it shows the key of the memory it is listed
+under, "Waiting for review" and what is suggested, a kind with its status or a link in the
+relation's words. Both open the Review queue's Suggestions tab.
 A row under Corrections is a correction that stopped or whose change plan waits: it
 shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied

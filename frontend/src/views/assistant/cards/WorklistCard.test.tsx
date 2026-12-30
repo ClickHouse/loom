@@ -1800,8 +1800,9 @@ describe("Assistant: the worklist card", () => {
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "entity_suggestions" } });
   });
 
-  // Fails when a suggestion or a change agents ask for is headed by its wire name, is named
-  // by anything but the memory it is about, or opens anything but the Suggestions tab.
+  // Fails when a suggestion or a change agents ask for is headed by its words, or by another
+  // name than its list has on the Suggestions tab, is named by anything but the memory it is
+  // about, or opens anything but that tab.
   it("opens a link suggestion and a change request on the Suggestions tab", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
@@ -1838,7 +1839,8 @@ describe("Assistant: the worklist card", () => {
         }),
       ],
     });
-    const [link, ofKind] = rowsOf(card, "Link suggestions");
+    // A link and a kind suggestion are rows of one list, headed as the tab heads it.
+    const [link, ofKind] = rowsOf(card, "Kinds and links Loom suggested");
     expect(link).toHaveTextContent("Waiting for review · supports hyp/cache · waiting since");
     expect(ofKind).toHaveTextContent("Waiting for review · experiment (done) · waiting since");
     // The memory is the link's text and the entry's key: it shows once.
@@ -1851,7 +1853,7 @@ describe("Assistant: the worklist card", () => {
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "suggestions" } });
 
     navigate.mockClear();
-    const [asked] = rowsOf(card, "Change requests");
+    const [asked] = rowsOf(card, "Changes agents ask for");
     expect(asked).toHaveTextContent("Waiting for a person · An agent asks to change the text · waiting since");
     expect(asked).toHaveTextContent("docs-agent");
     expect(asked.textContent?.match(/deploy\/freeze/g)).toHaveLength(1);
