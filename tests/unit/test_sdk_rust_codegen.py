@@ -325,7 +325,7 @@ def test_an_open_enum_reads_a_value_it_does_not_know_as_unknown(
 def test_an_enum_a_later_server_adds_values_to_reads_one_as_unknown(name: str) -> None:
     """A newer server adds vector search warning codes (`WarningCode`) and coverage gap
     kinds and reasons (`Coverage.gaps`): the Rust SDK reads one it does not know as
-    `Unknown` instead of failing the status, set or covered answer, as
+    `Unknown` instead of failing the status, the set, or an answer's coverage, as
     `sdk/rust/tests/compatibility.rs` reads one. Fails when the enum leaves `OPEN_ENUMS`."""
     assert name in gen.OPEN_ENUMS
     declared = re.search(rf"pub enum {name} \{{\n(.*?)\n\}}", gen.TARGET.read_text(), re.S)

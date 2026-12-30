@@ -2679,7 +2679,7 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     entries and flags of those keys are judged, as only their items are listed. After one
     wait for Postgres (`_stored_keys_published`), every run found and every request id;
     when it fails, or the keys answer unread, no memory item and no reported key is
-    listed, `degraded` names `stored_keys_unread` and the coverage's gaps
+    listed, `degraded` names `stored_keys_unread` and the coverage's gaps name
     `access_unchecked`."""
     started_s = int(time.time())
     # Each named namespace is checked as a read of its own before the run row is read,
