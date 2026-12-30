@@ -618,11 +618,16 @@ async def _copied_before(
     if wanted is None:
         return None
     target = await _target(change, read, part, wanted)
-    if not target.copies or not _copy_of(part, wanted, target):
-        return None
-    if any(c.record_id in held for c in target.copies):
+    if not target.copies or not _copy_of(part, wanted, target) or _move_left(target, held):
         return None
     return target
+
+
+def _move_left(target: _Target, held: Mapping[str, KindRecord]) -> bool:
+    """Whether `target` holds what a move of the decision whole began there
+    (`_move_keeper`): records under the ids the decision's own records hold, which a move
+    keeps and a copy of a part never takes."""
+    return any(c.record_id in held for c in target.copies)
 
 
 async def _fork(
@@ -636,13 +641,27 @@ async def _fork(
     as `target`): each version oldest first, then the decision's review records, then,
     last, the part's edges (`_copy_part`). A repeat goes on from the copy an earlier run
     left, cut off or outgrown by its part since (`_copied`), and takes a whole one
-    (`_whole`) as it is, copying only review records it lacks. ('', the key), or (why,
-    '')."""
+    (`_whole`) as it is, copying only review records it lacks. A move of the decision whole
+    that stopped at that key, its copy's removal not confirmed (`_move_left`), is removed
+    first (`decision_moves.remove_moved`) and never copied onto, so no row of the mirror
+    keeps the decision's memory id while the collection holds it; `busy` while any of it
+    is left. ('', the key), or (why, '')."""
     wanted = _wanted(part, held)
     if wanted is None:
         return "changed", ""
     if target is None:
         target = await _target(change, read, part, wanted)
+    if _move_left(target, held):
+        if await decision_moves.remove_moved(
+            change.org,
+            read.memory_key,
+            from_store=change.collection,
+            to_store=change.mirror,
+            to_key=target.key,
+        ):
+            target = await _target(change, read, part, wanted)
+        if _move_left(target, held):
+            return "busy", ""
     if target.copies and target.head is None:
         return "refused", ""
     if target.head is not None and _whole(part, wanted, target):

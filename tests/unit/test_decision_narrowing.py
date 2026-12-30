@@ -1883,6 +1883,47 @@ async def test_a_move_an_earlier_run_began_goes_on_never_taken_for_a_copy(
     assert sorted(mirror.records) == ["r1", "r2"] and mirror.edges == []
 
 
+@pytest.mark.parametrize("removed", [True, False], ids=["removal confirmed", "not confirmed"])
+@pytest.mark.parametrize("served", [False, True], ids=["its records", "its row too"])
+async def test_a_move_left_at_the_part_key_is_removed_before_a_split_copies_there(
+    mirror: _Mirror, runs: _Runs, monkeypatch: pytest.MonkeyPatch, served: bool, removed: bool
+) -> None:
+    """A move of the decision whole stopped at the key under its part's list origin, its
+    copy's removal not confirmed; by the next run a version stays, so the part is copied
+    to that key. Fails when the copy is written onto what the move left, or refused over
+    it: the mirror would keep the decision's memory id, in its row or the part's edge,
+    while the collection holds it. The move's rows are removed first, at that key, and
+    while their removal is not confirmed the decision is left `busy`, nothing copied."""
+    mirror.held = dict(HELD)
+    at = under_origin(KEY, f"drive/a#{SOURCE_ID}")
+    mirror.records = {rid: r._replace(memory_key=at) for rid, r in HELD.items()}
+    if served:
+        mirror.heads[at] = SimpleNamespace(memory_id=HEAD.memory_id, value="served:r2")
+    runs.queueing = _queued(r1=(WIDE,))
+    asked: list[tuple[Any, ...]] = []
+
+    async def remove_moved(org: str, memory_key: str, **kw: Any) -> bool:
+        asked.append((org, memory_key, kw))
+        if removed:
+            mirror.records = {r: c for r, c in mirror.records.items() if c.memory_key != at}
+            mirror.heads.pop(at, None)
+        return removed
+
+    monkeypatch.setattr(dn.decision_moves, "remove_moved", remove_moved)
+    got = await dn._narrow_one(CHANGE, _shared("r1", "r2"))
+    if removed:
+        assert [h.memory_id for h in mirror.heads.values()] == ["m-copy"]
+        assert [e.memory_id for e in mirror.edges] == ["m-copy"]
+        assert (got, runs.steps) == (("split", ""), ["settle", f"join {at}"])
+        assert {r.memory_key for r in mirror.records.values()} == {at}
+        assert not set(mirror.records) & set(HELD)
+        assert _copied(mirror) == ["We retry three times.", "We retry five times."]
+    else:
+        assert (got, runs.steps, sorted(mirror.records)) == (("none", "busy"), [], ["r1", "r2"])
+        assert mirror.edges == []
+    assert asked == [("acme", KEY, {"from_store": COLLECTION, "to_store": MIRROR, "to_key": at})]
+
+
 def _scoped_part() -> tuple[dn._Read, Part, str, str]:
     """A decision at a scope's key (`~s`) with one part, and the part's key in either form:
     under the base key (`under_origin`) and after the whole key (`after_key`)."""

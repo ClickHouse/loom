@@ -653,6 +653,30 @@ def test_a_move_under_another_key_whose_source_is_gone_finishes_at_that_key(
     assert world.log == [("undo", [NEW_KEY])]
 
 
+def test_what_a_stopped_move_left_under_another_key_is_removed_there(world: _World) -> None:
+    """A move under another key stopped after its copy, its removal not confirmed, the
+    source still holding the decision; a narrowing about to copy a part to that key asks
+    for its removal (`remove_moved`). Fails when the copy is looked for, or removed, at
+    the source's key, which leaves it at that key under the decision's memory id; when it
+    is removed without the decision's review lease; or when a link another decision holds
+    to the copy keeps naming it rather than the decision at the source."""
+    held = (MIRROR, OTHER_KEY)
+    world.target_versions, world.records_there = [3], True
+    world.links = {
+        (MIRROR, KEY): [LINK],
+        held: [ScopeLink("restates", decision_address(COLLECTION, NEW_KEY))],
+    }
+    removed = asyncio.run(
+        decision_moves.remove_moved(
+            ORG, KEY, from_store=MIRROR, to_store=COLLECTION, to_key=NEW_KEY
+        )
+    )
+    assert removed is True
+    assert world.log == [("lease", ID), ("undo", [NEW_KEY]), ("released", ID)]
+    assert world.links[held] == [ScopeLink("restates", decision_address(MIRROR, KEY))]
+    assert (world.target_versions, world.records_there) == ([], False)
+
+
 def test_a_write_since_the_copy_keeps_the_source_and_removes_the_copy(world: _World) -> None:
     """Fails when a source whose head moved after the copy read it (a pin or an outcome,
     which take no review lease) is purged, which would lose that write, when the move is

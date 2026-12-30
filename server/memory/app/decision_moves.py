@@ -818,14 +818,20 @@ async def _remove_held_strays(
 
 
 async def _remove_strays(
-    org: str, memory_keys: Collection[str], *, from_store: str, to_store: str, until: float
+    org: str,
+    memory_keys: Collection[str],
+    *,
+    from_store: str,
+    to_store: str,
+    until: float,
+    renamed: Mapping[str, str] = NONE_MOVED,
 ) -> set[str]:
-    """`_remove_held_strays` for those of `memory_keys` whose target holds a copy, under
-    their review leases, taken here: a move holds them from its first copy through its
-    purge, so no copy in progress is taken for one left behind. The keys whose copy is
-    left, a key whose lease another holds or that was not reached by `until` included,
-    for the caller to keep where its next widening finds them; on a failure, logged,
-    every key of `memory_keys`."""
+    """`_remove_held_strays` for those of `memory_keys` whose target holds a copy, at the
+    key a move writes each at (`_at`), under their review leases, taken here: a move holds
+    them from its first copy through its purge, so no copy in progress is taken for one
+    left behind. The keys whose copy is left, a key whose lease another holds or that was
+    not reached by `until` included, for the caller to keep where its next run finds them;
+    on a failure, logged, every key of `memory_keys`."""
     try:
         heads = await _heads(org, from_store, memory_keys)
         found = await _strays(
@@ -833,7 +839,7 @@ async def _remove_strays(
             {k: str(h.memory_id) for k, h in heads.items()},
             from_store=from_store,
             to_store=to_store,
-            renamed=NONE_MOVED,
+            renamed=renamed,
         )
         ids = {k: str(heads[k].memory_id) for k in found}
         if not ids:
@@ -846,7 +852,7 @@ async def _remove_strays(
                 leased=held.values(),
                 from_store=from_store,
                 to_store=to_store,
-                renamed=NONE_MOVED,
+                renamed=renamed,
                 until=until,
             )
         return left | missed.keys()
@@ -1439,6 +1445,27 @@ async def move(
     return Moved(memory_key, done[memory_key])
 
 
+async def remove_moved(
+    org: str, memory_key: str, *, from_store: str, to_store: str, to_key: str
+) -> bool:
+    """Remove from `to_store` what a move of the decision `memory_key` to `to_key` copied
+    there and left, the source still holding the decision under the same memory id: a
+    move that stopped before the source's purge, its copy's removal not confirmed
+    (`_move_keys`). Under the decision's review lease, taken here, as a widening removes
+    such a copy (`_remove_strays`); a link another decision holds to the copy names the
+    decision at the source again. Whether nothing of the copy is left, up to
+    `PURGE_WAIT_S`; False for a lease another holds or a removal not confirmed."""
+    left = await _remove_strays(
+        org,
+        [memory_key],
+        from_store=from_store,
+        to_store=to_store,
+        until=time.monotonic() + PURGE_WAIT_S,
+        renamed={memory_key: to_key},
+    )
+    return memory_key not in left
+
+
 async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) -> set[str]:
     """The decision purge of each decision of `heads` (key -> its head, read under its
     review lease, which the caller holds) in `namespace`, whose versions a narrowing
@@ -1559,6 +1586,7 @@ __all__ = [
     "narrowing_of",
     "narrowing_preview",
     "purge_moved",
+    "remove_moved",
     "require_delivered",
     "retire_shared",
     "retire_unreviewed",

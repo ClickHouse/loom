@@ -2215,7 +2215,13 @@ reader still reads, so it is split by version rather than moved whole.
   too. While the key under the part's list origin holds no copy of the part, the
   disambiguated key is the part's once it holds anything, so every later run finds the
   copy there, whatever mining did to the mined decision since: withdrew it or dropped its
-  edge. A key the mirror holds otherwise leaves the decision as it is, named `refused`.
+  edge. What a move of the decision whole left at the part's key (below), the decision's
+  own records under their ids, when the move stopped and its copy's removal was not
+  confirmed, is removed there first, under the decision's review lease
+  (`decision_moves.remove_moved`), and never copied onto, so no row of the mirror keeps
+  the decision's memory id while the collection holds it; while any of it is left, the
+  decision is left `busy`. A key the mirror holds otherwise leaves the decision as it is,
+  named `refused`.
 - **Nothing stays.** When no version stays, the part holding every version, the
   originating item's first, keeps the decision's memory id: the other parts are copied,
   then the decision moves whole ([path changes](#path-changes)) to the decision's base key
