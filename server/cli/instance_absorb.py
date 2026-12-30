@@ -1337,6 +1337,12 @@ def _preflight(
     _refuse_custom_retention(src, source.database, orgs, side)
     if request.as_org:
         _check_rename(src, source.database, orgs[0])
+        from server.cli import move_ch
+
+        try:
+            cc.check_renamed_ids(src, source, orgs[0], request.as_org)
+        except move_ch.MoveRefused as e:
+            raise AbsorbRefused(f"--as-org: {e}") from e
     _refuse_unrevoked(checked, orgs, new_org=request.as_org or "")
     found = {"ClickHouse": _bucket_objects(src, source.database, orgs, catalog=side is None)}
     if side is not None:
@@ -1364,9 +1370,6 @@ def _check_rename(src: Any, database: str, org: str) -> None:
     from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
     from server.memory.domain.fact_scope import PERSON_PREFIX
 
-    # Upload mining uses an org-derived UUIDv5 for both deduplication and spend
-    # (mining.may_be_uploads_id). Registered sources have random UUIDs.
-    upload = "substring(toString(source_id), 15, 1) = '5'"
     checks = {
         "speaker_suppressions": "1",
         "speaker_erasure_items": "1",
@@ -1381,18 +1384,10 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         # its fingerprint. The suggestion's public id uses that fingerprint too.
         "memory_suggestion_rejections": "1",
         "memory_suggestions": "1",
-        "decision_mining": upload,
-        "decision_mining_spend": upload,
         "learnings_queue": "source_kind IN {draft_kinds:Array(String)}",
         "corrections": "1",
         # Replayed turns use the org to find the user's original decision.
         "memory_user_corrections": "1",
-        # Re-registering a category computes its id from the org and name.
-        "categories": "1",
-        "memory_categories": "1",
-        "document_links": "target_key != 0",
-        "document_link_targets": "1",
-        "link_target_checks": "1",
         "org_directory": "owner_claim_sha256 != '' AND claimed_at IS NULL",
         "namespaces": (
             "attribution_opt_out NOT IN ('', '[]') OR startsWith(namespace, {personal:String})"

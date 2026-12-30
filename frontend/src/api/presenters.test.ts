@@ -17,7 +17,7 @@ function answering(body: unknown) {
 
 describe("presenter API", () => {
   it("lists presentable sources with the notice, and presents under the version it names", async () => {
-    setToken("personal-test-bearer");
+    await setToken("personal-test-bearer");
     const row = {
       id: "5d1b7c1e-8f0a-4d63-9a51-0d1f2b3c4d5e",
       name: "team-wiki",
@@ -44,7 +44,7 @@ describe("presenter API", () => {
   });
 
   it("refuses a server that ignores presentable rather than listing its namespace's sources", async () => {
-    setToken("personal-test-bearer");
+    await setToken("personal-test-bearer");
     answering({ sources: [{ name: "team-wiki" }], ignored_args: ["presentable"] });
     await expect(listPresentable("acme", "support")).rejects.toBeInstanceOf(NotAppliedError);
   });

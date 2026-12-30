@@ -815,11 +815,13 @@ class AuthSettings(BaseModel):
     workload_exchanges_per_agent: int = Field(default=300, ge=1)
 
     # Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup claims
-    # the requested namespace as a password account and starts its sign-in session).
+    # the requested namespace as a password account and starts its sign-in session). An org
+    # admin's invitation link admits a sign-up in its org either way.
     # A non-loopback bind refuses "open" unless identity_provider is "trust-network",
     # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
     self_signup: Literal["off", "open"] = "off"
-    # Default org for self-signed tokens.
+    # Default org for self-signed tokens, and the only org a sign-up without an org admin's
+    # invitation link makes accounts in.
     self_signup_org: str = "dev"
     # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
     # email, and the verified link creates the org with an owner claim. Off: its routes
@@ -4855,8 +4857,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_feed_listing_max_age_seconds: Annotated[int, LIVE] = Field(
         default=604_800, ge=3600
     )
-    # Changes one read of such a source's permission feed takes before their copies' lists
-    # are written and the feed moves past them; a turn reads on while its time lasts.
+    # One read of such a source's permission feed takes changes from each corpus the source
+    # reads (Drive: each shared drive item's, and the account's own for its other items), up
+    # to 1,000 a request, until more than an even share of this many are in: at most that
+    # share and 1,000 more from each corpus. Their copies' lists are then written and the
+    # feed moves past them; a turn reads on while its time lasts.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,

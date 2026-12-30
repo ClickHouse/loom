@@ -266,7 +266,13 @@ async def test_no_read_reads_a_chunks_vector(ch_client: Any) -> None:
                 source_uris=at,
             )
         uris = written.uris[:2]
-        page = VectorPage(uris=uris, versions=(VERSION,) * 2, doc_ords=(0, 1), rows=2)
+        page = VectorPage(
+            namespaces=(NAMESPACE,) * 2,
+            uris=uris,
+            versions=(VERSION,) * 2,
+            doc_ords=(0, 1),
+            rows=2,
+        )
         assert await nd_store.section_vectors_page(
             written.org, NAMESPACE, model=written.model, dim=written.dim, page=page, copy=True
         )
@@ -275,8 +281,8 @@ async def test_no_read_reads_a_chunks_vector(ch_client: Any) -> None:
             NAMESPACE,
             model=written.model,
             dim=written.dim,
-            sections=[(uri, 0, "") for uri in uris],
-            versions=dict.fromkeys(uris, VERSION),
+            sections=[(NAMESPACE, uri, 0, "") for uri in uris],
+            versions={(NAMESPACE, uri): VERSION for uri in uris},
             copy=True,
         )
         # No build has staged the namespace, so the check finds no neighbour: it is sent
