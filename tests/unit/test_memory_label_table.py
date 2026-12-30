@@ -135,8 +135,6 @@ NO_TABLE: frozenset[str] = frozenset(
 HELPERS_NO_TABLE: dict[str, tuple[str, ...]] = {
     # The as-of reads.
     "server.memory.store.past_time:_change_range": ("server.memory.store.past_time:_changes",),
-    # The history's aggregates the list's heads statement groups its keys by.
-    "server.memory.store.past_time:_reduced": ("server.memory.store.past_time:heads_behind",),
     "server.memory.store.past_time:scope_filled": (
         "server.memory.store.past_time:bounds_and_heads",
         "server.memory.store.past_time:rows_today",

@@ -41,7 +41,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import label_scope, pg
-from server.core.ch import sequential_reads
+from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc, fits_datetime_column
 from server.core.label_scope import LabelScope
@@ -265,10 +265,10 @@ class Head:
     tombstoned_at: datetime | None
     expires_at: datetime | None
     created_at: datetime
-    # A version of the key at or below the record bound that the request may read was
-    # written by a consolidation. Only `heads_behind`'s list form reads it, for a key whose
-    # versions its caller does not read, so the erasure fence judges them
-    # (`app.past_time.Fence.drops`); False elsewhere, where the caller reads the versions.
+    # A version of the key at or below the record bound, hidden or not, was written by a
+    # consolidation. Only `heads_behind`'s list form reads it, for a key whose versions
+    # its caller does not read, so the erasure fence judges them as it judges a read by
+    # key (`app.past_time.Fence.drops`); False elsewhere, where the caller reads them.
     consolidated: bool = False
 
 
@@ -801,7 +801,8 @@ def _key_filters(query: ScopeQuery, scope: ReadFilters, params: dict[str, Any]) 
 @dataclass(frozen=True, slots=True)
 class _Reduced:
     """How the naming statement reduces a key's versions to its head at the record bound
-    (`_reduced`), with the label condition in its places."""
+    (`_reduced`), with `/*label*/` where the label condition goes: the caller fills the
+    statement it puts them in."""
 
     # The select list after the key columns: the head's columns, `head_differs` and
     # `counted_rows`.
@@ -812,26 +813,20 @@ class _Reduced:
     # The test that the condition admits the version that decides at the bound, judged
     # over every version (`_admitted`); '' under a scope with nothing to leave out.
     admitted: str
-    # The same test judged over the versions the request may read alone, as a namespace
-    # without the others judges it; '' under a scope with nothing to leave out.
-    unhidden: str
 
 
 def _reduced(
-    query: ScopeQuery, world: datetime | None, params: dict[str, Any], label: LabelScope
+    query: ScopeQuery, world: datetime | None, params: dict[str, Any], among: str
 ) -> _Reduced:
-    """The aggregates `scope_reduction` names a key by, with the label condition of
-    `label` in their places and their parameters set in `params`: the key's newest
-    counted version is not a delete and passes `query.head`, or its rows differ
-    (`head_differs`). Under a scope that reads label columns the head and its rows are
-    those of the versions the condition admits, so a hidden row that shares the head's
-    version neither turns a head the reader reads down nor flags it as differing, and the
-    key is named as in a namespace without that row. Whether the condition admits the
-    version that decides is judged over every version, hidden ones too (`admitted`), and
-    over the readable ones alone (`unhidden`). A scope with nothing to leave out tests
-    nothing by label."""
-    readable = label.reads_labels
-    among = _READABLE if readable else ""
+    """The aggregates `scope_reduction` names a key by, with their parameters set in
+    `params`: the key's newest counted version is not a delete and passes `query.head`,
+    or its rows differ (`head_differs`). Under a scope that reads label columns `among`
+    is `_READABLE`, and the head and its rows are those of the versions the condition
+    admits, so a hidden row that shares the head's version neither turns a head the
+    reader reads down nor flags it as differing, and the key is named as in a namespace
+    without that row; whether the condition admits the version that decides is judged
+    over every version, hidden ones too (`admitted`). A scope with nothing to leave out
+    passes '' and tests nothing by label."""
     heads = {"head_version": "version", "head_deleted": "isNotNull(tombstoned_at)"}
     having = ["NOT head_deleted"]
     # The columns a head filter tests, beside the status and the delete stamp.
@@ -865,13 +860,10 @@ def _reduced(
         " AS head_differs",
         f"countIf({_COUNTED}{among}) AS counted_rows",
     ]
-    admitted = _admitted(world, params, "") if readable else ""
-    unhidden = _admitted(world, params, _READABLE) if readable else ""
     return _Reduced(
-        columns=label_scope.fill(",\n               ".join(columns), label, params),
+        columns=",\n               ".join(columns),
         named=f"counted_rows > 0 AND (head_differs OR ({' AND '.join(having)}))",
-        admitted=label_scope.fill(admitted, label, params),
-        unhidden=label_scope.fill(unhidden, label, params),
+        admitted=_admitted(world, params, "") if among else "",
     )
 
 
@@ -934,7 +926,7 @@ def scope_reduction(
         where += _AFTER
         params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
     where += _UNFENCED
-    heads = _reduced(query, world, params, label)
+    heads = _reduced(query, world, params, _READABLE if label.reads_labels else "")
     selected = f",\n               {heads.admitted} AS admitted" if heads.admitted else ""
     kept = " AND admitted" if heads.admitted else ""
     sql = f"""
@@ -1050,11 +1042,12 @@ async def heads_behind(
     the key (`_reduced`), and whose head the head check answers for before the label
     check: one above every history row the request may read (`pending`), or one the
     retention window removes (`_WINDOW_DUE`), whenever that head was first written. The
-    page counts each of those as a read by key answers it and as that namespace counts
-    it, and no such key is on the page. Each carries whether a version of it at or below
-    the bound that the request may read was written by a consolidation
-    (`Head.consolidated`), which the erasure fence of that namespace's read drops the
-    key for.
+    page counts each of those as a read by key answers it and, but for the erasure fence,
+    as that namespace counts it, and no such key is on the page. Each carries whether a
+    version of it at or below the bound, hidden or not, was written by a consolidation
+    (`Head.consolidated`): under a user erasure the fence drops the key for it, as it
+    drops the key on a read by key, which judges every version at or below the bound;
+    that namespace drops it only for a readable one.
 
     A deleted head is left out, and so are the keys of a user under an unfinished
     erasure (`_UNFENCED`). One statement, over the scope's range of the heads and of the
@@ -1069,8 +1062,9 @@ async def heads_behind(
     bound, which `created_at` finds in the partitions written by the settle window after
     it, as the naming statement does: only such a key can have its deciding version
     hidden. It reads the history's range three times, the third time only those
-    partitions, and holds one row a grouped key beside the set of the history's keys. A
-    head the request may not read is left out."""
+    partitions, and holds one row a grouped key beside the set of the history's keys. It
+    runs with the query condition cache off (`ch.decision_settings`). A head the request
+    may not read is left out."""
     ch = ch or _default_client()
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = HEADS_BEHIND_MAX
@@ -1095,6 +1089,7 @@ async def heads_behind(
                   FROM loom.memory_versions
                   WHERE org = {{org:String}} AND /*key*/ AND /*label*/{where})"""
     label = await label_scope.scope(query.org, [query.namespace])
+    settings = None
     if listed is None or not label.reads_labels:
         sql = f"""{heads}
               AND {settled}
@@ -1104,18 +1099,21 @@ async def heads_behind(
             SETTINGS use_index_for_in_with_subqueries = 0
             """
     else:
-        reduced = _reduced(query, listed.world, params, label)
+        reduced = _reduced(query, listed.world, params, _READABLE)
+        # The naming statement's test judged over the readable versions alone, as a
+        # namespace without the others judges it.
+        unhidden = _admitted(listed.world, params, _READABLE)
         due = ""
         if listed.window_days is not None:
             params["w_days"] = int(listed.window_days)
             params["now_s"] = math.floor(as_aware_utc(listed.now).timestamp())
             due = f" OR {_WINDOW_DUE}"
         # `held` is the newest version the request may read, and `consolidated` whether
-        # one at or below the bound was written by a consolidation, of the keys the
-        # naming statement leaves out where a namespace without the hidden versions names
-        # them. The settle window bounds only the heads of keys with no readable history
-        # row: a key named for its life at the bound counts whenever its head today was
-        # first written.
+        # one at or below the bound, hidden or not, was written by a consolidation, of the
+        # keys the naming statement leaves out where a namespace without the hidden
+        # versions names them. The settle window bounds only the heads of keys with no
+        # readable history row: a key named for its life at the bound counts whenever its
+        # head today was first written.
         sql = f"""
         SELECT {_KEY_COLS}, newest, first_write, head_tombstoned_at, head_expires_at,
                namespace, label_set_id, actor, consolidated
@@ -1126,10 +1124,9 @@ async def heads_behind(
                 SELECT {_KEY_COLS},
                        {reduced.columns},
                        {reduced.admitted} AS admitted,
-                       {reduced.unhidden} AS unhidden,
+                       {unhidden} AS unhidden,
                        maxIf(version, /*label*/) AS held,
-                       maxIf(has(tags, 'consolidated'), version <= {{k:UInt64}} AND /*label*/)
-                           AS consolidated
+                       maxIf(has(tags, 'consolidated'), version <= {{k:UInt64}}) AS consolidated
                 FROM loom.memory_versions
                 WHERE org = {{org:String}} AND /*key*/{where}
                   AND ({_KEY_COLS}) IN (
@@ -1140,13 +1137,17 @@ async def heads_behind(
                 GROUP BY {_KEY_COLS}
                 HAVING NOT admitted AND unhidden AND {reduced.named})
         ) USING ({_KEY_COLS})
-        WHERE ({settled.replace("created_at", "first_write")} AND {unread})
+        WHERE (first_write <= toDateTime({{k_settle:UInt32}}, 'UTC') AND {unread})
            OR (hidden AND (newest > held{due}))
         ORDER BY {_KEY_COLS}
         LIMIT {{page:UInt32}}
         SETTINGS join_use_nulls = 0, use_index_for_in_with_subqueries = 0
         """
-    rows = await ch.query_all(label_scope.fill(sql, label, params), params)
+        # The key set reads the rows the label condition refuses (`NOT /*label*/`): a
+        # condition cache entry made before a label set was removed could skip a granule
+        # whose rows are hidden since, and the page would count no gap for its keys.
+        settings = decision_settings()
+    rows = await ch.query_all(label_scope.fill(sql, label, params), params, settings=settings)
     return {_key_id(r): _head(r) for r in rows if keeps is None or keeps(r)}
 
 

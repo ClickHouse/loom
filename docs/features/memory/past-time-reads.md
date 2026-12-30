@@ -369,17 +369,24 @@ The statement reads the rows and the version rows between the page's cursor and 
 key, and from the cursor to the end of the scope on the page that ends the list. Its
 rows and its version rows count together against the limit on a caller-shaped read, so
 the page that ends a list is refused with the same 422 when the two together pass the
-limit. For a caller whose labels read label columns, it also finds the keys left out
-for a hidden version: it groups by key only the keys that hold a version the caller may
-not read counted at the time asked, which it finds in the version rows written by the
-settle window after that time. It then reads the version rows up to three times, and
-those rows count against the same limit. On clickhouse-local, over the whole scope of
-3,000,000 keys with four versions each, first written over 100 days, one key in ten
-hidden, at a time when a tenth of the keys were written, it read 30.7 million rows and
-held 516 MB in 1.7 s, where the statement without that search read 15.0 million rows
-and held 466 MB in 1.4 s. At a time after every key was written it read 39.0 million
-rows and held 702 MB in 1.9 s, and the statement that names the keys held 2.0 GB. Its
-cost without labels is measured below.
+limit. For a caller whose labels read label columns, it also finds the keys left out for
+a hidden version: it groups by key only the keys that hold a version the caller may not
+read counted at the time asked, which it finds in the version rows written by the settle
+window after that time. It then reads the version rows up to three times, and those rows
+count against the same limit: over N keys of V versions each it reads up to N(1 + 3V)
+rows, where the statement without that search reads N(1 + V). With many versions a key
+the limit on rows (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`) is the one that binds:
+under its default the page that ends a list is refused at about 500 million / (1 + 3V)
+keys, about 1.66 million keys of 100 versions each, where the statement without that
+search answers up to about 4.95 million keys. On clickhouse-local over 50,000 keys of
+100 versions each it read 15.1 million rows, and the statement without that search 5.1
+million. Over the whole scope of 3,000,000 keys with four versions each, first written
+over 100 days, one key in ten with a newest version the caller may not read above
+versions it may, at a time when a tenth of the keys were written, it read 30.7 million
+rows and held 466 MB in 1.8 s, where the statement without that search read 15.0 million
+rows and held 461 MB in 1.6 s. At a time after every key was written it read 39.0
+million rows and held 1.1 GB in 2.1 s, and the statement that names the keys held 2.0
+GB. Its cost without labels is measured below.
 
 Under the Postgres memory authority that statement reads ClickHouse's copy of the rows.
 A key whose first write is a parked delivery has no row there, so no page lists the key
