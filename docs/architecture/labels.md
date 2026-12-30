@@ -1864,9 +1864,12 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   the commit marks the key committed. The fields keep a revision's meaning
   (`update._apart_input`, `MemorySetInput._revision`): the tags, concepts, entities,
   confidence, run and evidence class the revision gives, `char_limit` as sent (none drops
-  the cap), the row's expiry kept, none included, so no type retention starts, unless
-  `revive` clears it, and a restatement of another row stored as that row's duplicate
-  rather than merged into it. Publication is left to the commit check
+  the cap), the row's expiry kept, none included, so neither the type's retention nor a
+  sensitive row's retention window starts, unless `revive` clears it, and a restatement of
+  another row stored as that row's duplicate rather than merged into it. The columns
+  `memory.set` derives from the text are its own: the files the text names, the
+  protected-attribute tags, and the reinforcement count, which a changed text starts again
+  at 1 with no mention time. Publication is left to the commit check
   (`review_policy.require_publication`), as a revision's is: under a review rule new text
   is refused there rather than held as a proposal the answer cannot name. The answer is the
   revision's (`update._apart_answer`), with `withheld` when per-item reads attributed the

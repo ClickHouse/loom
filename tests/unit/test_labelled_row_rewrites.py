@@ -2269,7 +2269,7 @@ async def test_a_revision_of_a_target_row_drawn_from_another_namespace_writes_as
     ] * 2
 
 
-@pytest.mark.parametrize("expiry", ["kept", "none", "revived"])
+@pytest.mark.parametrize("expiry", ["kept", "none", "revived", "sensitive"])
 @pytest.mark.parametrize("op", REVISIONS)
 async def test_a_revision_memory_set_writes_keeps_a_revisions_cap_expiry_and_concepts(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str, expiry: str
@@ -2278,7 +2278,8 @@ async def test_a_revision_memory_set_writes_keeps_a_revisions_cap_expiry_and_con
     namespace gives the revision's fields memory.set's meaning: the version stores no
     cap when the revision sends none, keeps the row's code concepts, and keeps the row's
     expiry (`kept`), none included, where memory.set would start the type's retention
-    (`none`), and `revive` clears an expired row's (`revived`)."""
+    (`none`) or a sensitive row's retention window (`sensitive`), and `revive` clears an
+    expired row's (`revived`)."""
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch, READ_S)
 
@@ -2286,21 +2287,25 @@ async def test_a_revision_memory_set_writes_keeps_a_revisions_cap_expiry_and_con
         return SimpleNamespace(retention_days=30)
 
     monkeypatch.setattr("server.memory.app.conflicts.type_config_for", retention)
+    monkeypatch.setattr(settings, "memory_sensitive_retention_days", 30)
     memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    ends = {"kept": now + timedelta(days=2), "none": None, "revived": now - timedelta(days=1)}
+    ends = {"kept": now + timedelta(days=2), "revived": now - timedelta(days=1)}
     (head,) = _live(store, OLD).values()
-    head.update(char_limit=500, concepts=["freeze_window"], expires_at=ends[expiry])
+    head.update(char_limit=500, concepts=["freeze_window"], expires_at=ends.get(expiry))
+    if expiry == "sensitive":
+        head.update(sensitivity="medium")
     out = await _revise(op, memory_id, value=REWRITTEN, revive=expiry == "revived")
     assert out.updated is True
     row = _live(store, OLD)[SHADOW]
-    kept = None if expiry == "revived" else ends[expiry]
+    kept = None if expiry == "revived" else ends.get(expiry)
     assert (row["memory_id"], row["char_limit"], row["concepts"]) == (
         memory_id,
         None,
         ["freeze_window"],
     )
-    assert row["expires_at"] == kept
+    assert (row["expires_at"], row["on_expire"]) == (kept, head["on_expire"])
+    assert row["sensitivity"] == head["sensitivity"]
 
 
 @pytest.mark.parametrize("op", REVISIONS)

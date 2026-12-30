@@ -931,8 +931,8 @@ class MemorySetInput(
     # Not on the wire: a revision of the version the write is served that memory.update or
     # memory.update_by_id hands to memory.set (`update._revise_apart`), which keeps a
     # revision's meaning: the version's expiry stays unless `clear_expiry` (its `revive`),
-    # and a restatement of another row is stored as that row's duplicate, not skipped
-    # (`update.status_columns`).
+    # with no type retention or sensitive retention window started, and a restatement of
+    # another row is stored as that row's duplicate, not skipped (`update.status_columns`).
     _revision: bool = PrivateAttr(default=False)
     # Not on the wire: the code concepts the row stores, a revision's (`_revision`); a
     # memory.set of its own stores none.
