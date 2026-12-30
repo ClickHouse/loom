@@ -19,6 +19,11 @@ from server.memory.domain.record_identity import canonical_record_key
 # only once every live process runs it, since an older one reads no decision in a mirror
 # through its item's list (schemas/migrations/519_decision_scope_gate.sql).
 DECISION_SCOPE_MIGRATION: Final = 519
+# The gate of a narrowing's key forms (`under_origin` for a part's copy, the same key for a
+# decision moved whole): written only once every live process runs it, since an older one
+# copies a part after the decision's whole key (`after_key`) and moves a decision under its
+# own key (schemas/migrations/534_decision_narrowing_keys_gate.sql).
+DECISION_NARROWING_KEYS_MIGRATION: Final = 534
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,9 +81,20 @@ def item_key(category: str, scenario: str, list_origin: str) -> str:
 
 
 def under_origin(key: str, list_origin: str) -> str:
-    """`key` with the first 16 hex of `list_origin`'s digest: a per-item decision's key
-    from a namespace key, as a narrowing derives the key of a part it splits off a
-    collection's decision from that decision's key."""
+    """The namespace key `key` starts with, with the first 16 hex of `list_origin`'s
+    digest: a per-item decision's key from a namespace key, as a narrowing derives the
+    key of a part it takes off a collection's decision from that decision's key, which
+    may already carry a list origin's digest (a per-item decision a widening moved into
+    the collection) or a scope's (`disambiguated`): the key the item's mining derives, and
+    one `is_item_key` reads."""
+    return f"{key.partition('~')[0]}~{_digest(list_origin, ITEM_KEY_HEX)}"
+
+
+def after_key(key: str, list_origin: str) -> str:
+    """`key` whole with the first 16 hex of `list_origin`'s digest after it: where a
+    narrowing copies a part of the decision at `key` until every live process derives that
+    key from the base key (`under_origin`, `DECISION_NARROWING_KEYS_MIGRATION`). The two are
+    one key for a key with no suffix."""
     return f"{key}~{_digest(list_origin, ITEM_KEY_HEX)}"
 
 

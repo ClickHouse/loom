@@ -4731,11 +4731,12 @@ one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
-tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure and
-source-name reads of `cost.summary` (`ch.gather_uncounted`), a derived shadow's document
-heads read by address and the read that fills a process's cache of state past the caller's
-scope when the request finds it empty or expired, `ch.uncounted_in_request`), it sends no
-`query_id` of Loom's (ClickHouse assigns one), and it records no span. Those caches hold
+tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
+and grouped `idp_group` reads of `cost.summary` (`ch.gather_uncounted`), a derived
+shadow's document heads read by address and the read that fills a process's cache of state
+past the caller's scope when the request finds it empty or expired,
+`ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns one), and
+it records no span. Those caches hold
 what every caller of the process reads, so what a request counts does not depend on other
 namespaces' rows or on whether another request read first:
 
@@ -5230,11 +5231,13 @@ Postgres authority), each a decision statement in the hold read that asks it, so
 caller, the check under a tombstone write and the read by address beside a rewrite or a
 version purge of a source's pass among them (`server/knowledge/store/legal_holds.py`), the
 statements a purge or a hold release picks its rows by where the statement reads the legal
-holds itself (the documents the retired-version purge may purge, a page of the
-old-tombstone purge, a page of the deferred removal records and the waiting erasure rows no
-active hold covers), each a decision statement at sequential consistency in the store
-function that sends it (the two purge statements also when the statement reads none, with
-no active hold to read), and the head tags a document purge reads for its hold check, the
+holds itself (a page of the old-tombstone purge, a page of the deferred removal records and
+the waiting erasure rows no active hold covers), each a decision statement at sequential
+consistency in the store function that sends it (the page of the old-tombstone purge also
+when the statement reads none, with no active hold to read), the read of the documents the
+retired-version purge may purge, a decision statement at sequential consistency in the
+store function that sends it, whose purge reads the holds of a held namespace by address
+beside its deletes, and the head tags a document purge reads for its hold check, the
 statements a hold update or release counts what it lets run by (the deferred removal
 records and the waiting erasure rows that the targets it lets go cover and no target or
 hold left covers, each a decision statement at sequential consistency in the store function

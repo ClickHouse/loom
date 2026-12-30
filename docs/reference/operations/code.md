@@ -637,7 +637,7 @@ Paths that differ between a commit the checkout holds and the indexed commit.
 
 ## `code.context_pack`
 
-Briefing at the START of a task, instead of exploring file by file.
+For repository orientation use {} once.
 
 `POST /v1/code.context_pack` · MCP `loom_code_context_pack` · role `viewer` · read · stable
 
@@ -1802,7 +1802,7 @@ A PR draft asks whether a PR like it already exists.
 
 ## `code.read`
 
-Read a line range of an indexed file.
+Read `ranges` as path:start-end strings or path + [[start,end]].
 
 `POST /v1/code.read` · MCP `loom_code_read` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -1823,7 +1823,7 @@ Read a line range of an indexed file.
 | `start_line` | `int \| None` | `None` | First line of a single range, one-based. |
 | `end_line` | `int \| None` | `None` | Inclusive last line, defaulting to start_line. |
 | `prefix` | `str \| None` | `None` | Read one bundle ('' = repository). |
-| `token_budget` | `int \| None` | `None` | Bundle default 16000; over MCP at most 20000 and the reply budget, filled to 85%. |
+| `token_budget` | `int \| None` | `None` | Only with prefix, default 16000, over MCP at most 20000 and the reply budget, filled to 85%. |
 | `count_only` | `bool` | `False` | Bundle fit and tokens per child directory. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
