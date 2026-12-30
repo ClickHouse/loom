@@ -42,6 +42,7 @@ _CACHE: TtlCache[tuple[str, str, str, str], _Paths] = TtlCache(
 )
 _MANIFESTS = 40  # Leave room for the root and name matches in one 50-path read.
 _HOPS = 12
+# not a setting: the part of the call's own budget left to the steps after this read
 _PAGE_RESERVE_MS = 50
 
 
