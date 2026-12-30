@@ -16,7 +16,7 @@ import { useStore } from "./state";
  *  needs a live grant. An unknown classification lifts no prior limit. */
 export function standardMemoryAccess(org: string, who: WhoAmI, row: MyNamespaceEntry): "claim" | "grant" | undefined {
   if (
-    !readsOrg(who) ||
+    !who.authenticated ||
     rolePerRow(who) ||
     row.restricted !== false ||
     (row.kind ?? "memory") !== "memory" ||
@@ -25,6 +25,7 @@ export function standardMemoryAccess(org: string, who: WhoAmI, row: MyNamespaceE
     return;
   if (hasOwnReach(who)) return "claim";
   if (who.org !== org) return;
+  if (!readsOrg(who)) return "grant";
   // A token-only row answers the wildcard role only outside named claims.
   return row.added && rowRole(who, row, []) !== null ? "claim" : "grant";
 }

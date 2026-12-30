@@ -133,7 +133,6 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
         denied: limited,
         listUnread: !denied,
         token_roles_read: false,
-        standard: standard === "grant" ? linked : undefined,
         reachUnread: reached?.restricted ? linked : undefined,
       }),
     );
@@ -152,11 +151,17 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   const current = () => s().whoami === now && sameOrg() && !s().sessionExpired;
   if (!denied) {
     try {
-      const request = sharedMine(org);
-      const rows = await request;
-      if (current() && currentMine(org, request) && s().myNamespaces === pendingRows) {
-        keepRoleLimits(org, now, rows, undefined, standard === "grant" ? new Set([linked]) : undefined);
-        s().setMyNamespaces(rows);
+      if (limited.has(linked) && !readsOrg(now)) {
+        // A named token can hold a higher direct grant on standard memory.
+        const { recoverMemberships } = await import("./recoverMemberships");
+        if (current() && storedToken() === token && s().myNamespaces === pendingRows) await recoverMemberships(org);
+      } else {
+        const request = sharedMine(org);
+        const rows = await request;
+        if (current() && currentMine(org, request) && s().myNamespaces === pendingRows) {
+          keepRoleLimits(org, now, rows, undefined, standard === "grant" ? new Set([linked]) : undefined);
+          s().setMyNamespaces(rows);
+        }
       }
     } catch {
       /* The picker and the page can retry the membership read. */

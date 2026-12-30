@@ -1642,8 +1642,6 @@ export type MineRows = MyNamespaceEntry[] & {
   denied?: ReadonlySet<string>;
   /** A new direct grant on a previously restricted namespace limits any broader claim. */
   grantOnly?: ReadonlySet<string>;
-  /** Standard link awaiting a grant on this sign-in. Discarded when the list arrives. */
-  standard?: string;
   /** Held restrictions while a replacement sign-in still needs its membership list. */
   listUnread?: boolean;
   /** A previously refused link whose new grant could not be verified yet. */

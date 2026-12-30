@@ -169,7 +169,6 @@ export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceE
     "token_roles_read",
     "denied",
     "grantOnly",
-    "standard",
     "reachUnread",
     "listUnread",
   ] as const) {

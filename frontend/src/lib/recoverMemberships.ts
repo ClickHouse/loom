@@ -1,10 +1,10 @@
 import type { MineRows, MyNamespaceEntry } from "../api";
 import { hasOwnReach, rolePerRow } from "./role";
 import { sameAnswer } from "./namespace";
-import { keepRoleLimits } from "./namespaceRole";
+import { keepRoleLimits, roleLimits } from "./namespaceRole";
 import { reachRow, standardMemoryAccess } from "./ownReach";
 import { currentMine, forgetShared, sharedMine } from "./sharedReads";
-import { useStore } from "./state";
+import { pageNamespace, useStore } from "./state";
 
 // Picker and retry calls that share one membership read must also agree
 // on the linked namespace. A later check gets a new reach decision.
@@ -30,12 +30,14 @@ function recheck(request: Promise<MyNamespaceEntry[]>, org: string, namespace: s
 export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[]> {
   const { identity, whoami } = useStore.getState();
   const request = sharedMine(org);
-  const rows = await request;
-  const { reachRefused } = useStore.getState();
+  const rows: MineRows = await request;
+  const { reachRefused, myNamespaces } = useStore.getState();
+  const linked = pageNamespace();
+  const check = reachRefused ?? linked;
   // A direct grant describes the person. A wildcard token can still be
   // refused on the same restricted namespace even with that grant.
-  const grant = reachRefused && rows.find((r) => r.namespace === reachRefused);
-  const confirmed =
+  const grant = check && rows.find((r) => r.namespace === check);
+  const shouldCheck =
     whoami &&
     identity?.org === org &&
     grant &&
@@ -45,15 +47,23 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
     !grant.token_role &&
     !rolePerRow(whoami) &&
     currentMine(org, request) &&
-    useStore.getState().whoami === whoami
-      ? await recheck(request, org, grant.namespace)
-      : null;
+    useStore.getState().whoami === whoami &&
+    // A fresh grant can also lift a prior limit on the current page.
+    // A partial list cannot settle it, so check once a complete one arrives.
+    (reachRefused ||
+      (whoami.org === org &&
+        !hasOwnReach(whoami) &&
+        rows !== myNamespaces &&
+        rows.token_roles_read !== false &&
+        roleLimits(org, whoami, myNamespaces).has(linked)));
+  const confirmed = shouldCheck ? await recheck(request, org, check) : null;
   const now = useStore.getState();
   const current = currentMine(org, request);
   if (
     now.identity !== identity ||
     now.whoami !== whoami ||
     now.reachRefused !== reachRefused ||
+    pageNamespace() !== linked ||
     now.sessionExpired ||
     !current
   ) {
@@ -71,13 +81,11 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
         if (row.restricted === false && row.namespace !== reachRefused) standard.add(row.namespace);
       }
     }
-    const previous: MineRows | null = now.myNamespaces;
-    if (previous?.listUnread && previous.standard && previous.standard !== reachRefused)
-      standard.add(previous.standard);
     if (confirmed && standardMemoryAccess(org, whoami, confirmed)) standard.add(confirmed.namespace);
     keepRoleLimits(org, whoami, checked, confirmed?.namespace, standard);
     // A missing or refused row returns null. A failed check can be retried.
     if (confirmed === undefined && reachRefused) checked.reachUnread = reachRefused;
+    if (shouldCheck && confirmed === null) checked.denied = new Set(checked.denied).add(check);
     now.setMyNamespaces(checked, rows);
     return checked;
   }

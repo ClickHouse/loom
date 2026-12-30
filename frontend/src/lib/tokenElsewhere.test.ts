@@ -306,16 +306,36 @@ describe("tokenChangedElsewhere", () => {
     ["WRITER", "renew", "standard", "admin"],
     ["VIEWER", "offline", "standard", "admin"],
     ["WRITER", "retry", "standard", "admin"],
+    ["WRITER", "partial", "standard", "admin"],
+    ["VIEWER", "partial", "standard", "admin"],
+    ["WRITER", "partial", "restricted", "writer"],
+    ["VIEWER", "partial", undefined, "viewer"],
+    ["VIEWER", "named", "standard", "admin"],
+    ["WRITER", "named", "standard", "admin"],
+    ["WRITER", "named", "restricted", "writer"],
+    ["WRITER", "named", undefined, "writer"],
+    ["VIEWER", "picker", "standard", "admin"],
+    ["WRITER", "picker", "standard", "admin"],
+    ["WRITER", "picker", "restricted", "writer"],
+    ["VIEWER", "picker", undefined, "viewer"],
+    ["VIEWER", "refused", "standard", "none"],
+    ["WRITER", "no grant", "standard", "none"],
     ["VIEWER", "renew", "restricted", "viewer"],
     ["WRITER", "retry", "restricted", "writer"],
     ["VIEWER", "renew", undefined, "viewer"],
   ] as const)(
-    "checks the renewed wildcard role with a direct grant (%s, %s, %s)",
+    "checks the current role with a direct grant (%s, %s, %s)",
     async (claim, path, classification, expected) => {
       const saved = useStore.getState();
       const account = { authenticated: true, subject: "ada", org: "dev" };
       const prior = { ...account, roles: ["USER"], ns_roles: { team: "viewer" } };
-      const next = { ...account, roles: [claim], namespaces: ["*", "team"], reads_org: true };
+      const named = path === "named" || path === "picker" || path === "refused" || path === "no grant";
+      const next = {
+        ...account,
+        roles: [claim],
+        namespaces: named ? ["team"] : ["*", "team", "extra"],
+        reads_org: !named,
+      };
       const verify = vi.mocked(whoamiWhenReady).mockResolvedValue(next);
       const get = vi
         .mocked(getNamespace)
@@ -329,7 +349,7 @@ describe("tokenChangedElsewhere", () => {
         invalidateShared();
         useStore.setState({
           identity: { org: "dev", namespace: "team", agent: "loom-ui" },
-          whoami: path === "retry" ? next : prior,
+          whoami: path === "retry" || path === "picker" ? next : prior,
           sessionExpired: false,
           deniedNamespace: null,
           reachRefused: path === "retry" ? "team" : null,
@@ -338,9 +358,30 @@ describe("tokenChangedElsewhere", () => {
           myNamespaces: [{ ...row("team", "admin"), token_role: "viewer" }],
         });
         if (path === "offline") mine.mockRejectedValueOnce(new Error("offline"));
-        if (path !== "retry") await tokenChangedElsewhere("same-person", null);
-        if (path === "offline") expect(heldRole(next, useStore.getState().myNamespaces, "team")).toBe("none");
-        if (path !== "renew") await recoverMemberships("dev");
+        if (path === "refused") get.mockResolvedValue(null);
+        if (path === "no grant") mine.mockImplementation(async () => Object.assign([], { token_roles_read: true }));
+        if (path === "partial") {
+          const partial = async () =>
+            Object.assign([row("team", "admin"), row("extra", "jwt")], { token_roles_read: false });
+          mine.mockImplementationOnce(partial).mockImplementationOnce(partial);
+        }
+        if (path === "picker") {
+          const token_role = claim === "VIEWER" ? "viewer" : "writer";
+          useStore.setState({
+            myNamespaces: Object.assign([{ ...row("team", "jwt"), token_role } satisfies MyNamespaceEntry], {
+              token_roles_read: true,
+            }),
+          });
+        } else if (path !== "retry") await tokenChangedElsewhere("same-person", null);
+        if (path === "partial") {
+          expect(heldRole(next, useStore.getState().myNamespaces, "team")).toBe("none");
+          invalidateShared();
+          await recoverMemberships("dev");
+          invalidateShared();
+        }
+        if (path === "offline" || path === "partial")
+          expect(heldRole(next, useStore.getState().myNamespaces, "team")).toBe("none");
+        if (path !== "renew" && path !== "named") await recoverMemberships("dev");
         expect(heldRole(next, useStore.getState().myNamespaces, "team")).toBe(expected);
         invalidateShared();
         await recoverMemberships("dev");
