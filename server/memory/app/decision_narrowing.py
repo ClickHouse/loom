@@ -348,11 +348,7 @@ async def _narrow(
             org, collection, mirror, source_name, source_id, change_id, unasked=unasked
         )
         await ensure_kind_schema(org, change.mirror, KINDS[SCHEMA_NAME])
-        got = await bounded_gather(
-            decision_moves.MOVES_AT_ONCE,
-            (_started(change, reads[k], spent) for k in keys),
-            return_exceptions=True,
-        )
+        got = await _split_all(change, reads, keys, spent)
     out.unasked = len(unasked)
     for k, outcome in zip(keys, got, strict=True):
         if isinstance(outcome, BaseException):
@@ -367,6 +363,38 @@ async def _narrow(
         elif done == "split":
             out.split.append(k)
     return out
+
+
+async def _split_all(
+    change: _Change, reads: Mapping[str, _Read], keys: Sequence[str], spent: Callable[[], bool]
+) -> list[tuple[Outcome, str] | BaseException]:
+    """`_started` for each of `keys`, `decision_moves.MOVES_AT_ONCE` at a time, the outcome
+    or what it raised in the order of `keys`. Decisions of one base key (`decision:<hex>`,
+    the part before any `~`) go one after another: they derive the same mirror keys for a
+    part of one list origin (`under_origin`), and a move judges the key it writes at under
+    its own decision's review lease alone (`decision_moves.move`), so two of them run at
+    once could both find the key free and land there together."""
+    by_base: dict[str, list[str]] = {}
+    for k in keys:
+        by_base.setdefault(k.partition("~")[0], []).append(k)
+    got: dict[str, tuple[Outcome, str] | BaseException] = {}
+
+    async def in_turn(of_base: list[str]) -> None:
+        for k in of_base:
+            try:
+                got[k] = await _started(change, reads[k], spent)
+            except Exception as e:  # noqa: BLE001 — one decision's failure must not stop the rest of its base key
+                got[k] = e
+
+    groups = list(by_base.values())
+    done = await bounded_gather(
+        decision_moves.MOVES_AT_ONCE, (in_turn(g) for g in groups), return_exceptions=True
+    )
+    for of_base, result in zip(groups, done, strict=True):
+        if isinstance(result, BaseException):
+            for k in of_base:
+                got.setdefault(k, result)
+    return [got[k] for k in keys]
 
 
 async def _started(change: _Change, read: _Read, spent: Callable[[], bool]) -> tuple[Outcome, str]:
@@ -858,11 +886,12 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
     go on at is removed first (`_remove_moved`). Nothing is moved to a key another decision
     holds (`_keeper_key`): its copy would land beside that decision's rows, or beside its
     edges, whose sort key it would share at a document both cite, so that one hides the
-    other under FINAL. That is `busy` while the other decision holds only edges there,
-    which its own removal clears, and `refused` while it holds rows. A move `refused` at a
-    key another decision took since `_keeper_key` read it, before the move's lease, is
-    `busy` instead, for the next run to move it to the key it reads then. '' or why it
-    stopped (`busy`, `changed`, `refused`, or the move's reason)."""
+    other under FINAL. That is `refused` while that decision's row stands there, a
+    tombstone too, and `busy` while only its history or its edges are, which its removal
+    still running leaves until it is confirmed. A move `refused` at a key another decision
+    took since `_keeper_key` read it, before the move's lease, is `busy` instead, for the
+    next run to move it to the key it reads then. '' or why it stopped (`busy`, `changed`,
+    `refused`, or the move's reason)."""
     theirs: list[LineageEdge] = []
     copy_address = change.copy_address(keeper)
 
@@ -871,11 +900,11 @@ async def _move_keeper(change: _Change, read: _Read, keeper: str, seen: _Seen) -
         theirs.extend(dropped)
         return left
 
-    to_key, left_at, taken = await _keeper_key(change, read, keeper)
+    to_key, left_at, why = await _keeper_key(change, read, keeper)
     if left := await _remove_moved(change, read, left_at):
         return left
-    if taken:
-        return taken
+    if why:
+        return why
     moved = await decision_moves.move(
         change.org,
         read.memory_key,
@@ -904,7 +933,7 @@ class _KeeperKey(NamedTuple):
 
     to: str
     left: list[str]
-    taken: str
+    why: str
 
 
 async def _keeper_key(change: _Change, read: _Read, keeper: str) -> _KeeperKey:
@@ -920,15 +949,19 @@ async def _keeper_key(change: _Change, read: _Read, keeper: str) -> _KeeperKey:
     rule 1095). A move an earlier run began goes on where it wrote, whatever the mark,
     while no other decision holds that key: at the decision's own key, as one begun before
     the mark, at the key under the list origin, or beside it. A key another decision holds
-    too is named for removal, where only the decision's edges go (`_remove_moved`). When
-    the key a new move would take (the decision's own before the mark, else the key under
-    the list origin while it is free, else beside it) is another decision's, by its rows or
-    its live or kept edges, the answer names why nothing moves there: `refused` for its
-    rows, `busy` for its edges alone, which that decision's own removal clears."""
+    too is named for removal (`_remove_moved`): only the decision's own edges go where that
+    decision's row stands, and a key that holds only another decision's history or edges,
+    what a removal leaves while it runs, is purged whole. When the key a new move would
+    take (the decision's own before the mark, else the key under the list origin while it
+    is free, else beside it) is another decision's, the answer names why nothing moves
+    there: `refused` while that decision's row stands there, a tombstone too, as the move
+    itself would judge it (`decision_moves.move`), and `busy` while only its history or its
+    live or kept edges are, the leftovers of a removal still running, which it confirms by
+    writing those edges `deleted` once no row or version of the key is left."""
     own = read.memory_key
     key, beside = _move_forms(change, own, keeper)
     forms = list(dict.fromkeys((own, key, beside)))
-    held, other = await _rows_at(change, read, forms)
+    held, other, mine = await _rows_at(change, read, forms)
     free: list[bool] = []
 
     async def key_free() -> bool:
@@ -946,8 +979,20 @@ async def _keeper_key(change: _Change, read: _Read, keeper: str) -> _KeeperKey:
             to = own
         else:
             to = key if await key_free() else beside
-    taken = {"rows": "refused", "edges": "busy"}.get(other.get(to, ""), "")
-    return _KeeperKey(to, [at for at in forms if at in held and (at != to or at in other)], taken)
+    why = ""
+    if to in other:
+        there = await _head_at(change.org, change.mirror, to)
+        why = "refused" if there is not None and str(there.memory_id) not in mine else "busy"
+    return _KeeperKey(to, [at for at in forms if at in held and (at != to or at in other)], why)
+
+
+async def _head_at(org: str, namespace: str, memory_key: str) -> MemoryRow | None:
+    """The extractor's newest row of `memory_key` in `namespace`, a tombstone too, as a
+    move reads the key it writes at; None for none."""
+    ident = (org, *extractor_key(namespace, memory_key))
+    with decision_reads(), own_write_reads():
+        rows = await memory_rows_by_identity_keys([ident], sequential=True, include_tombstoned=True)
+    return rows.get(ident)
 
 
 def _move_forms(change: _Change, memory_key: str, origin: str) -> tuple[str, str]:
@@ -976,17 +1021,25 @@ async def _key_free(change: _Change, own: str, key: str, *, taken: bool) -> bool
     return there is None
 
 
-async def _rows_at(
-    change: _Change, read: _Read, keys: Collection[str]
-) -> tuple[set[str], dict[str, str]]:
+class _AtKeys(NamedTuple):
+    """What the mirror holds at some keys (`_rows_at`): the keys holding rows or edges of
+    the decision's own, those holding another decision's, and the memory ids the
+    collection's key held, the decision's own."""
+
+    held: set[str]
+    other: set[str]
+    mine: set[str]
+
+
+async def _rows_at(change: _Change, read: _Read, keys: Collection[str]) -> _AtKeys:
     """Of `keys`, those at which the mirror holds rows of the decision's own, and those at
-    which it holds rows of another decision, each with how (`rows` or `edges`): a memory id
-    or a record id there that the collection's key holds, in any version or state, or one
-    it does not (`purge_store.incarnations`, `purge_store.record_ids`), and a live or kept
-    edge there under a memory id the collection's key holds, or one it does not. Such an
-    edge with no row beside it is what a removal whose rows went leaves until its edges are
-    written `deleted`: another decision's keeps its key from this one, whose copied edges
-    would share their sort key at a document both cite, and one under FINAL would hide the
+    which it holds rows of another decision: a memory id or a record id there that the
+    collection's key holds, in any version or state, or one it does not
+    (`purge_store.incarnations`, `purge_store.record_ids`), and a live or kept edge there
+    under a memory id the collection's key holds, or one it does not. Such an edge with no
+    row beside it is what a removal whose rows went leaves until its edges are written
+    `deleted`: another decision's keeps its key from this one, whose copied edges would
+    share their sort key at a document both cite, and one under FINAL would hide the
     other. As `decision_moves` finds a move's strays (`_strays`)."""
     org, mirror, collection = change.org, change.mirror, change.collection
     own = read.memory_key
@@ -1009,9 +1062,9 @@ async def _rows_at(
     }
     held = {k for k in at if ids.get(k, set()) & mine or recs.get(k, set()) & ours}
     held |= {k for k, of_key in supporting.items() if of_key & mine}
-    rows = {k for k in at if ids.get(k, set()) - mine or recs.get(k, set()) - ours}
-    edged = {k for k, of_key in supporting.items() if of_key - mine}
-    return held, dict.fromkeys(edged, "edges") | dict.fromkeys(rows, "rows")
+    other = {k for k in at if ids.get(k, set()) - mine or recs.get(k, set()) - ours}
+    other |= {k for k, of_key in supporting.items() if of_key - mine}
+    return _AtKeys(held, other, mine)
 
 
 async def _remove_moved(change: _Change, read: _Read, keys: Collection[str]) -> str:
@@ -1047,8 +1100,7 @@ async def _moves_left(change: _Change, read: _Read, keeper: str | None) -> str:
             keys.update(_move_forms(change, own, part.origin))
     if not keys:
         return ""
-    held, _ = await _rows_at(change, read, keys)
-    return await _remove_moved(change, read, held)
+    return await _remove_moved(change, read, (await _rows_at(change, read, keys)).held)
 
 
 def _asks_skipped(change: _Change, edges: Sequence[LineageEdge]) -> None:

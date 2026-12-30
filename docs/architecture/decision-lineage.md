@@ -2117,18 +2117,23 @@ what an earlier one left.
   stores' stamps say nothing of which write came last. Any other head is a write made
   there since the copy, which keeps its rows; where it finds only the copy's edges, the
   removal writes those `deleted` and purges nothing, since the purge would take that
-  write's rows. A copy stopped partway, whose newest row is an earlier incarnation's since
-  the versions copy oldest first, is the copy's, removed, and a repeat of the move goes on
-  over it. A link another decision holds to the copy names the decision at its mirror
-  address again, where it stays. The removal is purged again while it is not confirmed, as
-  the mirror's purge is. A widening also looks for such a copy of a decision that stays in
-  the mirror (one about to retire, one a person deleted, one another source also supports,
-  one whose items all left) and removes it under the decision's review lease, so no copy a
-  move is still writing is taken for one. A decision whose copy is not removed by the end
-  of the widening (its removal unconfirmed, or its lease busy) does not retire yet, since
-  the retire drops the edges by which the next widening finds the copy, and is named
-  `purging`. A key with no row in the mirror whose namespace edges have no head beside
-  them is such a removal, finished there, never a landed move.
+  write's rows. A key with no head that holds only another decision's history or edges is
+  purged whole, every edge there written `deleted` with the copy's: a decision's edges are
+  written only after its rows (by the extractor, a move or a split's copy), so history or
+  edges with no head beside them are what a removal still running leaves, whose own
+  confirmation would write those edges `deleted` too. A copy stopped partway, whose newest
+  row is an earlier incarnation's since the versions copy oldest first, is the copy's,
+  removed, and a repeat of the move goes on over it. A link another decision holds to the
+  copy names the decision at its mirror address again, where it stays. The removal is
+  purged again while it is not confirmed, as the mirror's purge is. A widening also looks
+  for such a copy of a decision that stays in the mirror (one about to retire, one a
+  person deleted, one another source also supports, one whose items all left) and removes
+  it under the decision's review lease, so no copy a move is still writing is taken for
+  one. A decision whose copy is not removed by the end of the widening (its removal
+  unconfirmed, or its lease busy) does not retire yet, since the retire drops the edges by
+  which the next widening finds the copy, and is named `purging`. A key with no row in the
+  mirror whose namespace edges have no head beside them is such a removal, finished there,
+  never a landed move.
 - **Budget.** A widening starts retires and moves for 20 seconds (`SWITCH_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.
@@ -2271,8 +2276,14 @@ reader still reads, so it is split by version rather than moved whole.
   decision holds too, is removed first, as before a part is copied (above). A key that
   holds another decision's live or kept edges is taken, as one that holds its rows is: a
   copy there would share those edges' sort key at a document both cite. No decision is
-  moved to a key another decision holds: it is left `busy` while that decision holds only
-  edges there, which its own removal clears, and `refused` while it holds rows there.
+  moved to a key another decision holds: it is left `refused` while that decision's row
+  stands there, a tombstone too, as the move itself judges the key, and `busy` while only
+  its history or its live or kept edges are, which its removal still running leaves until
+  it writes those edges `deleted`; what the decision's own move left elsewhere is removed
+  before either answer. A run narrows the decisions of one base key one after another:
+  they derive the same mirror keys for a part of one list origin, and a move judges the
+  key it writes at under its own decision's review lease alone, so two at once could both
+  find the key free.
   Every memory version, a writer's own edit among them, every record, review record and
   edge, and every row the decision's memory id or key names (`decision_moves.MOVE_TABLES`:
   a change request, a code link, an event or instruction reference, a belief source, its
