@@ -43,6 +43,9 @@ class PublicationPending(LoomServerError):
     # that has steps of its own to run before it answers; None when it is not known. Never
     # sent (`to_detail`).
     answer: Any = None
+    # What else failed after that commit and a repeat of the call does, for the same caller
+    # to raise in this refusal's place. Never sent.
+    unapplied: Exception | None = None
 
     def __init__(self, **extra: Any) -> None:
         super().__init__(

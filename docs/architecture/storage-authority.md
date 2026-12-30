@@ -1356,7 +1356,10 @@ with the other effects of its write, and, when it is written alone for its label
 row and the retirement of the document it replaces under the other name.
 
 An entry that fails with a 5xx answers its own error instead, since a retry with the same
-entries restates the committed ones.
+entries restates the committed ones. So does a `knowledge.bulk_add` that fails to apply the
+links of an `unchanged` entry: the batch's audit row and the labelled entries are written
+first, and a repeat applies the links. Until ClickHouse holds the committed rows, a repeat
+is refused with 409 `head_unpublished`.
 
 The refusal of these three ops lists in `refused_entries` the entries the call did not store
 and the delivery will not bring, empty for none: each entry's `index` in the request, its

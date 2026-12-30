@@ -869,8 +869,9 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   receipt counts it apart, as `memories_checks_required`.
   Under the Postgres authority a `memory.bulk_set` call that commits but whose
   publication to ClickHouse is owed is left to the delivery worker, and the run goes on:
-  the receipt counts its entries as `memories_publication_pending`, as admission's
-  answer for each is lost.
+  the receipt counts the entries it stored as `memories_publication_pending`, and those it
+  did not as above. When the call does not know what it stored, all its entries are
+  counted as pending.
 - **Deletion refusals.** The source's record of the values its users and erasures
   deleted (fingerprints, no text) lands once a namespace's memories and documents have,
   so the target refuses a later write of such a value as the source does (`forgotten`).

@@ -4444,17 +4444,21 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
 
 
 @pytest.mark.deleted_value_check
-async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("published", [True, False])
+async def test_a_merge_writes_as_memory_import_does(
+    monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
     """Every entry checked, oldest first, with no update detection, no reinforcement and
     no pin; an entry admission declines is counted, one a required regression suite of
     the target holds is counted apart from it, and one whose value the target's
     writers deleted is left out, counted, so the fence does not refuse the call. A value
     is read as the server reads it: one stored as raw text, as `namespace.restore` keeps
-    it, is written as that text."""
+    it, is written as that text. A call committed but not yet published counts what it
+    stored as pending, and what it did not store as a published one does."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
-    from server.core.pg_lease import PublicationPending
+    from server.core.pg_lease import PublicationPending, answered
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.api.models_bulk import MAX_BULK_ENTRIES
     from server.memory.app import bulk_set
@@ -4468,13 +4472,14 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
             raise PublicationPending()  # committed; its answer is lost
         calls.append((body, kw))
         left_out = ("k-old", "k-held")
-        return SimpleNamespace(
+        out = SimpleNamespace(
             written=[
                 SimpleNamespace(version=int(e.memory_key not in left_out)) for e in body.entries
             ],
             # The target's required suite holds k-held; k-old is close to a pinned row.
             skipped_checks_required=[e for e in body.entries if e.memory_key == "k-held"],
         )
+        return answered(out, None if published else PublicationPending())
 
     def count(d: Any, what: str, n: int = 1) -> None:
         counts[what] = counts.get(what, 0) + n
@@ -4531,11 +4536,11 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     assert body.detect_updates is False and not any(e.pinned for e in body.entries)
     assert [e.ttl_seconds for e in body.entries] == [3600, None, 1]  # from the write
     assert counts == {
-        "memories": 1,
+        **({"memories": 1} if published else {}),
         "memories_checks_required": 1,
         "memories_not_admitted": 1,
         "memories_the_target_holds": 2,
-        "memories_publication_pending": 1,
+        "memories_publication_pending": 1 if published else 2,
         "memories_forgotten": 1,
     }
 

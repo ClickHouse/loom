@@ -104,11 +104,14 @@ def records(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return written
 
 
-async def _upsert(content: str = "new text", uri: str = ONE, **more: Any) -> Any:
-    body = KnowledgeUpsertInput(
+def _upsert_body(content: str, uri: str = ONE, **more: Any) -> KnowledgeUpsertInput:
+    return KnowledgeUpsertInput(
         org="org-a", namespace="a", source_uri=uri, content=content, title="T", **more
     )
-    return await kh.handle_knowledge_upsert(body)
+
+
+async def _upsert(content: str = "new text", uri: str = ONE, **more: Any) -> Any:
+    return await kh.handle_knowledge_upsert(_upsert_body(content, uri, **more))
 
 
 async def _add(content: str = "new text", uri: str = ONE, **more: Any) -> Any:
@@ -648,3 +651,44 @@ def test_a_bulk_add_not_yet_published_carries_its_answer_and_rebuilds_the_unchan
     assert [w.source_uri for w in out.written] == [TWO]
     assert effects == [[ONE]]
     assert len(store.own_retirements) == retired and store.documents[TWO].content == "text of two"
+
+
+def test_links_that_fail_beside_a_pending_batch_are_answered_once_the_rest_is_written(
+    store: _Kept, calls: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the links of an `unchanged` entry, failing beside a batch committed but not
+    yet published, leave the batch without its audit row or the labelled entry unwritten,
+    which no repeat brings back; when the call answers the refusal, which forbids the repeat
+    the links need; or when that repeat does not apply them."""
+    asyncio.run(UPSERT(_upsert_body("text of one")))
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_add", BULK_ADD)
+    insert, down, linked = documents_repo.insert_many, [True], []
+
+    async def unpublished(rows: list[Any], **kw: Any) -> int:
+        await insert(rows, **kw)
+        raise PublicationPending
+
+    async def after(ctxs: Any) -> list[AnchorOutcome]:
+        if down:
+            raise errors.BackendUnavailableError("links down")
+        linked.extend(c.source_uri for c in ctxs)
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(documents_repo, "insert_many", unpublished)
+    monkeypatch.setattr(kh.document_effects, "after_publish_many", after)
+    entries = [
+        _entry(ONE, "text of one", derived_from=[]),
+        _entry(TWO, "text of two", derived_from=[]),
+        _entry("doc://made-up/three", "text of three", labels=["b"]),
+    ]
+    body = KnowledgeBulkAddInput(org="org-a", namespace="a", replace=True, entries=entries)
+    with pytest.raises(errors.BackendUnavailableError, match="links down"):
+        asyncio.run(kh.handle_knowledge_bulk_add_op(body))
+    assert [r["subject"]["source_uris"] for r in calls.audited if "count" in r["subject"]] == [
+        [TWO]
+    ]
+    assert [uri for _, uri in calls.alone] == ["doc://made-up/three"]
+    down.clear()
+    out = asyncio.run(kh.handle_knowledge_bulk_add_op(body))
+    assert [o.outcome for o in out.outcomes[:2]] == ["unchanged", "unchanged"]
+    assert linked == [ONE, TWO]

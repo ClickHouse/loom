@@ -1948,6 +1948,7 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
         if not (entries := await _not_forgotten(run, d, entries, policy)):
             continue
         entries.sort(key=lambda e: to_naive_utc(e["valid_at"]) or run.now)  # stable
+        landed = "memories"
         try:
             out = await handle_memory_bulk_set(
                 MemoryBulkSetInput.model_validate(
@@ -1956,11 +1957,14 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
                 conflict_check_cap=len(entries),
                 reinforce=False,
             )
-        except PublicationPending:  # committed, its answer lost; the worker publishes it
-            run.count(d, "memories_publication_pending", len(entries))
-            continue
+        except PublicationPending as e:  # committed; the worker publishes it
+            landed = "memories_publication_pending"
+            if e.answer is None:  # what it stored is not known
+                run.count(d, landed, len(entries))
+                continue
+            out = e.answer
         written = sum(1 for w in out.written if w.version)
-        run.count(d, "memories", written)
+        run.count(d, landed, written)
         # Held by a required regression suite of the target until it has passing results.
         if refused := len(out.skipped_checks_required):
             run.count(d, "memories_checks_required", refused)
