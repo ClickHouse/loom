@@ -214,10 +214,10 @@ const WORKERS = {
   store: { table: "loom.worker_status", rows: 2, reporters: ["deploy:workers:green"] },
 };
 
-/** Health's workers section, open on the two workers that run. Both are healthy, so the
- *  toolbar's all-clear stands for the table until its toggle opens it. */
+/** Health's workers section, a platform admin's, open on the two workers that run. Both
+ *  are healthy, so the toolbar's all-clear stands for the table until its toggle opens it. */
 async function openWorkers(page: Page): Promise<Locator> {
-  await installApi(page);
+  await installApi(page, { platformAdmin: true });
   // Registered after installApi, so this answers first.
   await page.route("**/v1/admin/workers.status", (r) => r.fulfill({ json: WORKERS }));
   await page.goto("/admin/health");

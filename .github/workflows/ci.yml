@@ -1445,10 +1445,10 @@ jobs:
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
       # Split ordinary integration cases over the parts. Signed mirror HTTP cases, the
       # result audience labels and the evidence pack's role cases, which an auth-off server
-      # answers for any caller as for a platform admin, run in the authenticated isolation
-      # step below on every pull request, the two tenant-isolation files in the
-      # tenant-isolation job, and the cases marked `undeclared`, which need a deployment
-      # without the latch, in the unlatched part's steps above.
+      # answers for any caller, run in the authenticated isolation step below on every pull
+      # request, the two tenant-isolation files in the tenant-isolation job, and the cases
+      # marked `undeclared`, which need a deployment without the latch, in the unlatched
+      # part's steps above.
       - name: pytest (this part of tests/integration)
         if: ${{ !cancelled() && matrix.part != 'isolation' && matrix.part != 'unlatched' }}
         env:

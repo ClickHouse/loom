@@ -20,8 +20,8 @@ receipt once and the same receipts `audit.reads` answers for that namespace, use
 person over the export's window (`as_of` less the retention), compared in (ts,
 receipt_id) order: the one inside the window in each, the one past it in none, the other
 namespace's only where the scope reaches it. Nothing unreadable: a private receipt
-(a marked request's read) is in no org admin's export, and in a platform admin's user
-export as codes and ids, as `audit.reads` shows it to each.
+(a marked request's read) is in no export a token asks for, an org admin's who is also a
+platform admin included, as `audit.reads` shows it to none.
 
 Thirty days of a namespace's receipts, inserted in one statement (one part a month), are
 exported a few granules a page: the walk holds the receipts `audit.reads` answers, and
@@ -273,7 +273,9 @@ def test_every_scope_exports_the_read_receipts_audit_reads_answers(
     ns, other = f"eng-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
     user = f"ana-{uuid.uuid4().hex[:6]}"
     admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"], subject="root")
+    operator = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "platform_admin"]
+    )
     _meetings(org, ns)  # the preview record the person export reads
     request = {"org": org, "namespaces": [ns], "identifiers": {"emails": [EMAIL]}}
     answer = _post(url, admin, "erasure.speaker_preview", request)
@@ -316,7 +318,7 @@ def test_every_scope_exports_the_read_receipts_audit_reads_answers(
         ],
         column_names=RECEIPT_COLUMNS,
     )
-    # A marked request's read: a platform admin's alone to see.
+    # A marked request's read: no token's to see.
     ch_client.insert(
         "loom.read_receipts_private",
         [receipt("marked", recent, person=EMAIL, user_id=user)],
@@ -367,11 +369,10 @@ def test_every_scope_exports_the_read_receipts_audit_reads_answers(
     assert _in_order(held) == _in_order(by_id.values())
     assert keys(held) == ["edge", "person", "person", "unmapped"]
 
-    # A platform admin's user export holds the private receipt too, as codes and ids.
-    as_of, held = exported("user_id", user, token=platform)
-    assert _in_order(held) == _in_order(shown(as_of, token=platform, person=user))
-    [marked] = [r for r in held if r["item_key"] == "marked"]
-    assert marked["namespace"] == "private" and marked["version"] is None
+    # An org admin who is also a platform admin is shown no private receipt either.
+    as_of, held = exported("user_id", user, token=operator)
+    assert _in_order(held) == _in_order(shown(as_of, token=operator, person=user))
+    assert keys(held) == ["edge", "elsewhere", "user"]
 
 
 @pytest.mark.lite_differs("chDB keeps no query_log")

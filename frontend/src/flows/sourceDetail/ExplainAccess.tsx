@@ -108,7 +108,7 @@ export function ExplainAccess({ place, caller }: { place: Pick<Identity, "org" |
   const [shown, setShown] = useState<Shown>({ kind: "idle" });
   const asking = useRef<AbortController | null>(null);
   useEffect(() => () => asking.current?.abort(), []);
-  if (!caller.admin && !caller.platformAdmin) return null;
+  if (!caller.admin) return null;
 
   const asked: Asked = { item: typed.item.trim(), principal: typed.principal.trim(), audience: typed.audience.trim() };
   const reason =
