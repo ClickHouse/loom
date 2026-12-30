@@ -4042,8 +4042,10 @@ the public fallback. No reranking provider receives the provisional pools.
     included;
   - every marked knowledge read drops out of `cost.summary` by `user_id`, `operation`
     and `agent`;
-  - a marked request writes no recall credit or exposure row, so the usage signals
-    (`recall_count`, `last_recalled_at`, the usage totals) leave out every marked read;
+  - a marked request writes no recall credit, so the usage signals (`recall_count`,
+    `last_recalled_at`, the usage totals) leave out every marked read, and its exposure
+    rows name none of what it read in a mirror: they hold the other keys it served, and
+    it may file none;
   - a marked request, and a call made inside one, records no
     [knowledge-gap miss](knowledge-gaps.md#recording-misses), so the gaps of a namespace
     with an active mirrored source form from the `memory.search` calls a caller invokes;
@@ -4244,14 +4246,15 @@ History predicates cannot use a marked call's outcome or projected arguments. A
 potentially matching marked event in a rule's identity, operation and time scope makes
 that leaf unknown before success or argument filters run. This includes an unresolved
 argument reference and a negated condition. Breadth rules check marked participation
-because marked reads write no exposure row: a leaf keyed by `actor` under the same
-principal pin, and a leaf keyed by agent, user or session under the label the judged
-call's exposure rows carry and the label its ledger row is filed under. The compiler
-reads coarse participation and the ordinary aggregate in one statement. Protected
-unknown carries one fixed reason and no count or timestamp; every affected enforcing
-operation refuses, reads included. Shadow rules retain their non-enforcing behavior.
-`policy.check` uses the same protected-history decision. Ordinary trace-backend errors
-keep their existing read-availability policy.
+because a marked read's exposure rows name none of what it read in a mirror, and it may
+file none: a leaf keyed by `actor` under the same principal pin, and a leaf keyed by
+agent, user or session under the label the judged call's exposure rows carry and the
+label its ledger row is filed under. The compiler reads coarse participation and the
+ordinary aggregate in one statement. Protected unknown carries one fixed reason and no
+count or timestamp; every affected enforcing operation refuses, reads included. Shadow
+rules retain their non-enforcing behavior. `policy.check` uses the same
+protected-history decision. Ordinary trace-backend errors keep their existing
+read-availability policy.
 
 A checked answer retains its access proofs through required policy witnesses and
 other work that must finish before publication. All provider work for its complete
