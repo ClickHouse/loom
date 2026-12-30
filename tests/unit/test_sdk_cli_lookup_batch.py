@@ -63,10 +63,13 @@ class _Index:
             ],
         )
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.first_preview: dict[str, Any] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
         self.calls.append((op, json.loads(request.content)))
+        if op == "code.search" and self.first_preview and "path_globs" not in self.calls[-1][1]:
+            return httpx.Response(200, json=self.first_preview)
         return httpx.Response(
             200, json={"code.files": self.catalog, "code.search": self.preview}[op]
         )
@@ -127,8 +130,75 @@ def test_explicit_search_sends_only_unresolved_prose(
     assert [op for op, _ in catalog.calls] == ["code.files", "code.search"]
     request = catalog.calls[-1][1]
     assert request["query"] == _QUERY and request["bodies"] == "preview"
+    assert "path_globs" not in request
     assert request["llm_legs"] == request["rerank"] == "none"
     assert "def submit" not in out + json.dumps(catalog.calls)
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_search_misses_retries_only_for_hits_outside_the_catalog_extension(
+    catalog: _Index, capsys: pytest.CaptureFixture[str], outside: bool
+) -> None:
+    if outside:
+        row = dict(catalog.preview["results"][0], path="src/locales.json", kind="other")
+        catalog.first_preview = dict(catalog.preview, results=[row])
+    status, out, err = _run(
+        capsys, "batch", "--extension", ".py", "--search-misses", "--json", _QUERY, _QUERY
+    )
+    assert status == 0 and not err
+    assert json.loads(out)["results"][0]["files"] == [_ORIGIN, _TARGET]
+    (_, files), (op, first), *rest = catalog.calls
+    assert op == "code.search" and "path_globs" not in first
+    if outside:
+        assert rest == [("code.search", {**first, "path_globs": [files["glob"]]})]
+    else:
+        assert not rest
+
+
+def test_definition_and_path_requests_keep_the_repository_search(
+    catalog: _Index, capsys: pytest.CaptureFixture[str]
+) -> None:
+    row = dict(catalog.preview["results"][0], path="src/messages.json", kind="other")
+    catalog.first_preview = dict(catalog.preview, results=[row])
+    questions = (
+        "Where is the Reader class defined?",
+        "Which file contains the definition of Reader?",
+        "Which path contains the invoice service?",
+        "Where is the path to the invoice service?",
+        "Where is the file that handles invoices?",
+        "Where can I find the file that handles invoices?",
+        "What is the repository path for the invoice service?",
+        "Where is the Reader class?",
+        "Please locate Reader.",
+        "Where can I find Reader?",
+        "Where is  Reader?",
+        "Where does the source file for checkout live?",
+        "Where does the source file for checkout live relative to the repository root?",
+        "What does the full repository path to the invoice service look like?",
+        "A receipt shows two totals. How does checkout add the charge? Which directory contains checkout?",
+        "Where is the source file for checkout stored?",
+        "Where does the project store the source file for checkout?",
+        "Where does the project save the source file for checkout?",
+        "Where does the build write the checkout module?",
+        "Where is the checkout module written?",
+        "Where does the invoice service live?",
+        "Where does checkout apply the tariff and show me the file path?",
+        "How does checkout apply tax and can you locate the source file?",
+        "How does checkout apply tax and could you please locate the source file?",
+        "How does checkout apply tax and can you find the source file?",
+        "I need the source path. How does checkout add tax? Which rates qualify?",
+        "Review the invoice service. How does checkout add tax? Which rates qualify?",
+        "Fix the invoice service. How does checkout add tax? Which rates qualify?",
+        "A receipt shows two totals. Find the source path, how does checkout add tax? Which rates qualify?",
+    )
+    status, out, err = _run(
+        capsys, "batch", "--extension", ".py", "--search-misses", "--json", *questions
+    )
+    assert status == 4 and not err
+    assert [r["files"] for r in json.loads(out)["results"]] == [[] for _ in questions]
+    searches = [body for op, body in catalog.calls if op == "code.search"]
+    assert [body["query"] for body in searches] == list(questions)
+    assert all("path_globs" not in body for body in searches)
 
 
 @pytest.mark.parametrize("bad", ["revision", "namespace", "stale", "truncated", "size"])

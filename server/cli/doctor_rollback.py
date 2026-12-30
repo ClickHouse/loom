@@ -933,11 +933,11 @@ def _import_chunks_line(query: Query) -> Line:
     return (
         "rollback_import_chunks",
         FAIL,
-        "an evidence import stored chunks with no user under a label, and a build below "
-        f"migration {IMPORT_CHUNKS_MIGRATION} leaves one in a derived shadow, and its links, "
-        "behind when it erases the user whose row of the chunk's parent key lies in the "
-        "target, and passes its census, and names a chunk in the target by the links of one "
-        "a removal hides at its session and index. Roll forward instead.",
+        "An evidence import stored chunks with no user under a label. A build below "
+        f"migration {IMPORT_CHUNKS_MIGRATION} leaves such a chunk in a derived shadow, with "
+        "its links, when it erases the user whose row of the chunk's parent key lies in the "
+        "target, and names a chunk in the target by the links of one a removal hides. Roll "
+        "forward instead.",
     )
 
 

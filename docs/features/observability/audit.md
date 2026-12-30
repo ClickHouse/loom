@@ -356,7 +356,8 @@ versioned document bucket keeps of its erased originals reads as its whole reaso
 sentence that says so ([the receipt](../memory/retention-and-erasure.md#the-receipt)). A
 stored reason in none of these forms reads as
 `the saga failed; the error is in the server log`. An `erasure.abandoned` row whose saga
-recorded no reason holds an empty `last_error`, which reads as empty.
+recorded no reason, or one in none of these forms, holds an empty `last_error`, which
+reads as empty.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, a copy's

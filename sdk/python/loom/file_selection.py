@@ -54,14 +54,18 @@ class LinkedPair(NamedTuple):
 class FileSelection:
     """One indexed definition or a search preview for the caller to judge.
 
-    Keep the original replies for inspection and outcome reporting. When path
-    is None the preview may itself be partial or abstain.
+    Keep the original replies for inspection and outcome reporting. The
+    previews tuple holds all search replies in order. Only preview is used
+    for suggestions. When path is None it may be partial or abstain.
     """
 
     path: str | None
     definition: dict[str, Any] | None
     preview: dict[str, Any] | None
     shortlist: tuple[str, ...]
+    previews: tuple[dict[str, Any], ...] = field(
+        default=(), kw_only=True, compare=False, repr=False
+    )
     # Single-namespace replies can omit the namespace from every hit.
     _namespace: str = field(default="", kw_only=True, compare=False, repr=False)
 

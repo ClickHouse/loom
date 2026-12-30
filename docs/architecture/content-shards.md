@@ -2142,7 +2142,8 @@ read) counts none, leaves the org for the next pass, is logged, and counts in th
 `deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated warehouse
 whose services still answer: they hold no database, and are the operator's to delete. A
 pooled shard's backups keep the org's plaintext rows until they expire; its sealed rows
-there cannot be opened from step 1 on.
+there cannot be opened from step 1 on. The deletion's [receipt](cells.md#deleting-an-org)
+answers `unreadable_at` and `backups_expire_at`.
 
 ## Backups
 
