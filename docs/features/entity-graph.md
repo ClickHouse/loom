@@ -152,9 +152,9 @@ token's subject. A key never links to itself: equal ends, and a re-point whose `
 author holds its own row of an edge, so a second author's link of the same two keys and relation stands beside the
 first, and every read takes the rows as one edge, live while any author's row is. `tombstone: true` retracts the
 caller's row alone: its answer's `other_authors` counts the authors whose rows still hold the edge, and while that
-is above 0 the edge is still served. A re-point moves the dependency and removes every author's row of the old
-edge, and a changed `experiment.record` outcome removes every author's row of the outcome it replaces. A self link
-stored before the refusal can still be retracted with a tombstone.
+is above 0 the edge is still served. A re-point moves the dependency with every author's row of the old edge, each
+under its author, and a changed `experiment.record` outcome removes every author's row of the outcome it replaces. A
+self link stored before the refusal can still be retracted with a tombstone.
 
 ### Entities on a revision
 

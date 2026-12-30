@@ -1486,8 +1486,9 @@ A note is settled per edge or per row:
   and the time it was first declared (`declared_at`).
   When the upstream was replaced at another key, adding `successor_key` copies the edge
   once, under the author of its newest live row, to the row that replaced it, so its next
-  change is watched, and removes every author's row of it from the old key; while another
-  writer's row at the old key is live, the old edge stays too (`kept_old_edge`).
+  change is watched, moves every other author's row of it there too, each under its
+  author, and removes them all from the old key; while another writer's row at the old key
+  is live, the old edge stays too (`kept_old_edge`).
   Re-linking the edge settles it as well, and so does removing it (`tombstone: true`) once
   no other author's row holds it (`other_authors` is 0); a re-link of a live edge keeps
   its `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.

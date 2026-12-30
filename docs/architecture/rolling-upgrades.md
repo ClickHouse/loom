@@ -28070,6 +28070,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reads_record.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1098. **A re-point moves every author's row of the edge it moves off the old key** (no
+      migration, no wire field, no stored form; `upstream_settle._carried`). When a
+      `memory.link` re-point finds no live row left at the old key and every replacement
+      rested on, N writes each other author's live row of the old edge at the successor
+      under that author, with its fields and declaration, one second before the edge's
+      newest row there, then tombstones every author's row at the old key. N-1 tombstones
+      them too but writes only the edge's newest row at the successor, so a re-point N-1
+      serves leaves the other authors' rows live nowhere, as before; such an author links
+      the edge to the successor again to hold it. Each build reads the rows the other
+      writes as any author's rows of the edge, and the edge's newest row at the successor,
+      whose write time the notes read, is the same on both, so the answer and the notes do
+      not change with the build that served the re-point. A rollback needs no step.
+      `tests/unit/test_upstream_notes.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

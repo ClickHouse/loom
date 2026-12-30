@@ -543,11 +543,13 @@ async def test_an_edge_without_a_declaration_stays_without_one(
         assert [w["declared_at"] for w in plan.writes] == [None]
 
 
-async def test_a_repoint_removes_every_authors_row_of_the_old_edge(
+async def test_a_repoint_moves_every_authors_live_row_of_the_old_edge(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Each author holds a row of the edge; with no live row left at the old key the edge
     # leaves it whoever declared it, or the other author's row would keep it live there.
+    # The newest row is copied to the successor, the caller's own row goes with it, and a
+    # removed row stays removed.
     from server.memory.domain.upstream import Successor
 
     up = store.versions[2]
@@ -573,9 +575,126 @@ async def test_a_repoint_removes_every_authors_row_of_the_old_edge(
     )
     assert [(w["to_key"], w["author"], w["tombstoned_at"] is None) for w in plan.writes] == [
         ("assumption/pg-v2", "bo", True),
+        ("assumption/pg-v2", "ana", True),
         ("assumption/pg", "ana", False),
         ("assumption/pg", "bo", False),
     ]
+
+
+def _kept(stored: list[dict[str, Any]], writes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows `loom.operator_edges` keeps once `writes` land on `stored`: one per author
+    of an edge, the newest by `created_at` (`ReplacingMergeTree(created_at)`), a tie to the
+    later write."""
+    kept: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for r in [*stored, *writes]:
+        k = (r["from_key"], r["to_key"], r["relation"], r["author"])
+        if k not in kept or r["created_at"] >= kept[k]["created_at"]:
+            kept[k] = r
+    return list(kept.values())
+
+
+def _replaced_at_v2(store: Store, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The upstream row replaced by one at `assumption/pg-v2`; the successor reads, counted."""
+    from server.memory.domain.upstream import Successor
+
+    up = store.versions[2]
+    store.versions.append(
+        replace(up, version=up.version + 1, status="superseded", superseded_by="s2")
+    )
+    calls: list[int] = []
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        calls.append(1)
+        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2"), "human:a")}
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+    return calls
+
+
+async def test_a_repoint_moves_another_authors_row_and_answers_as_for_its_own(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a re-point leaves another author's row of the old edge live nowhere: that
+    # author asked for nothing. The row goes to the successor under its author with its
+    # fields and declaration, older than the call's copy, so the edge the notes read there
+    # is the caller's; the answer and the reads are those of the call with no other row.
+    from server.memory.api.models_graph import MemoryLinkOutput
+
+    successors = _replaced_at_v2(store, monkeypatch)
+    ana = _edge_row(
+        "assumption/pg",
+        author="ana",
+        created_at=DECLARED + timedelta(days=1),
+        declared_at=DECLARED,
+    )
+    bo = _edge_row(
+        "assumption/pg",
+        author="bo",
+        explanation="the replica order rests on it",
+        confidence=0.5,
+        run_id="run-bo",
+        created_at=DECLARED,
+        declared_at=DECLARED - timedelta(days=1),
+    )
+    echo = MemoryLinkOutput(
+        linked=True, from_key="decisions/db", to_key="assumption/pg", relation="depends_on"
+    )
+    answers, reads, kept = [], [], []
+    for stored in ([ana], [ana, bo]):
+        store.ladder_reads, successors[:] = 0, []
+        plan = await _plan(
+            monkeypatch,
+            stored,
+            _edge_row("assumption/pg"),
+            reaffirm=True,
+            successor_key="assumption/pg-v2",
+        )
+        answers.append(plan.answer(echo).model_dump())
+        reads.append((store.ladder_reads, len(successors)))
+        kept = _kept(stored, plan.writes)
+    assert answers[0] == answers[1] and reads[0] == reads[1]
+    live = {(r["to_key"], r["author"]): r for r in kept if r["tombstoned_at"] is None}
+    assert sorted(live) == [("assumption/pg-v2", "ana"), ("assumption/pg-v2", "bo")]
+    moved, copy = live[("assumption/pg-v2", "bo")], live[("assumption/pg-v2", "ana")]
+    assert moved == bo | {"to_key": "assumption/pg-v2", "created_at": moved["created_at"]}
+    assert moved["created_at"] < copy["created_at"]
+    (edge,) = operator_edges.collapse(list(live.values()))
+    assert edge is copy
+
+
+async def test_a_repoint_onto_a_successor_rested_on_already_keeps_its_newest_row(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The dependent rests on the successor already, so the call writes no copy there and
+    # settles nothing there: another author's row moved from the old key lands older than
+    # the edge's newest row at the successor, whose write time the notes read.
+    _replaced_at_v2(store, monkeypatch)
+    there = _edge_row(
+        "assumption/pg-v2",
+        author="ana",
+        created_at=DECLARED + timedelta(days=2),
+        declared_at=DECLARED + timedelta(days=2),
+    )
+    ana = _edge_row("assumption/pg", author="ana", created_at=DECLARED, declared_at=DECLARED)
+    bo = ana | {"author": "bo", "explanation": "the replica order rests on it"}
+    stored = [there, ana, bo]
+    plan = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key="assumption/pg-v2",
+    )
+    live = [r for r in _kept(stored, plan.writes) if r["tombstoned_at"] is None]
+    assert sorted((r["to_key"], r["author"]) for r in live) == [
+        ("assumption/pg-v2", "ana"),
+        ("assumption/pg-v2", "bo"),
+    ]
+    (edge,) = operator_edges.collapse(live)
+    assert edge is there
+    (moved,) = (r for r in live if r["author"] == "bo")
+    assert moved["created_at"] == there["created_at"] - timedelta(seconds=1)
+    assert moved["explanation"] == "the replica order rests on it"
 
 
 async def test_a_removal_another_author_still_holds_settles_nothing(
