@@ -1,7 +1,7 @@
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { arriveAt } from "../lib/place";
-import { canAdministerOrgs, heldRole } from "../lib/role";
+import { canAdministerOrgs, heldRole, rolePerRow } from "../lib/role";
 import { useStore } from "../lib/state";
 import { PageContainer } from "../layout/PageContainer";
 import { EmptyState } from "./EmptyState";
@@ -14,7 +14,18 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   // space `*`, which holds no org's: the next step is the org, which no retry or grant gives.
   const orgFree = identity?.org === "*";
   const platform = useStore((s) => canAdministerOrgs(s.whoami));
-  const unchecked = useStore((s) => s.myNamespaces === null) && !orgFree;
+  const unchecked = useStore((s) => {
+    if (orgFree) return false;
+    if (!s.myNamespaces) return true;
+    const row = s.myNamespaces.find((m) => m.namespace === namespace);
+    return (
+      !!s.whoami &&
+      rolePerRow(s.whoami) &&
+      row?.status === "active" &&
+      !row.added &&
+      heldRole(s.whoami, s.myNamespaces, namespace) === null
+    );
+  });
   const pending = useStore((s) => !!s.myNamespaces?.some((m) => m.namespace === namespace && m.status === "pending"));
   const setIdentity = useStore((s) => s.setIdentity);
   const setView = useStore((s) => s.setView);
@@ -28,10 +39,11 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
   const granted = useStore((s) => {
     const row = s.myNamespaces?.find((m) => m.namespace === namespace);
     if (!s.whoami || !row || row.added || row.status !== "active") return false;
+    if (refused && !row.token_role && row.role === "jwt") return false;
     const role = heldRole(s.whoami, s.myNamespaces, namespace);
     return role !== null && role !== "none";
   });
-  const ready = granted && !orgFree && !refused;
+  const ready = granted && !orgFree;
   const reopen = unchecked || ready;
   const copy = ready
     ? {

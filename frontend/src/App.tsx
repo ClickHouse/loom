@@ -47,7 +47,7 @@ import {
   takeSignInStarted,
   takeSsoAsk,
 } from "./lib/boot";
-import { markEntry, pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
+import { pendingKey, readWaiting } from "./lib/waitingRequests";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { VIEW_LOADERS, preloadView } from "./views/registry";
@@ -577,31 +577,18 @@ export default function App() {
             leaving = true;
           };
           try {
-            const { waiting, ended } = settleWaiting(waitingBefore, waitingNow, mine);
-            // Leave a notice for a reload during the grant read. Its suffix keeps
-            // a new request for the same role distinct from the one that ended.
-            const notices = ended.flatMap(({ namespace, asked }) => {
-              const row = mine.find((m) => m.namespace === namespace && m.status !== "pending" && !m.pending_role);
-              if (!row || row.role === "jwt" || row.inherited) return [];
-              return [
-                {
-                  namespace,
-                  role: row.role,
-                  kind: row.kind,
-                  asked,
-                  key: markEntry(namespace, asked, "notice"),
-                },
-              ];
-            });
-            localStorage.setItem(PENDING_KEY, JSON.stringify([...waiting, ...notices.map((n) => n.key)]));
-            if (!notices.length) return;
+            if (!waitingNow.length && !mine.some((m) => m.pending_role || m.status === "pending")) {
+              localStorage.setItem(PENDING_KEY, "[]");
+              return;
+            }
             window.addEventListener("pagehide", onHide);
-            const { announceRequests } = await import("./lib/grantPages");
-            await announceRequests(
+            const { checkRequests } = await import("./lib/membership");
+            await checkRequests(
               effectiveOrg,
               w.subject || "",
               PENDING_KEY,
-              notices,
+              waitingBefore ?? waitingNow,
+              mine,
               () => !leaving && signIn === latestSignIn.current && storedToken() === sent,
               toast,
             );

@@ -1,9 +1,79 @@
-// The calls that file or end a membership request, apart from lib/waitingRequests.ts: the shell
-// reads the waiting list at boot, and these load with the pages that offer them.
-import { cancelNamespaceRequest, joinNamespace, leaveNamespace } from "../api";
+// Loaded when a page offers membership requests or a sign-in has a request to check.
+import { cancelNamespaceRequest, joinNamespace, leaveNamespace, type MyNamespaceEntry } from "../api";
 import { forgetShared } from "./sharedReads";
 import { useStore } from "./state";
-import { markEntry, namespaceOf, pendingKey } from "./waitingRequests";
+import { pendingKey, readWaiting } from "./waitingRequests";
+
+/** Keep the namespace and role first for older dashboards. A second request for the
+ *  same role and a second lookup of its outcome each get a distinct marker. */
+const entry = (ns: string, role: string) => `${ns}::${role}`;
+const markEntry = (ns: string, role: string, step: "request" | "notice") =>
+  `${entry(ns, role)}::${step}::${crypto.getRandomValues(new Uint32Array(3)).join("-")}`;
+const namespaceOf = (e: string) => e.split("::")[0];
+
+/** What the boot's check leaves of the waiting list: `waiting`, the entries to write back (the
+ *  requests the membership read lists as waiting, filed here or elsewhere), and `ended`, the
+ *  recorded requests that no longer wait, whose decision it tells. `before` is the list as the
+ *  membership read began (null when unread), `current` the list now and `mine` the read's answer.
+ *  A namespace whose entries changed between the two keeps the list's: the answer may predate
+ *  a join, withdraw or leave made meanwhile, here or in another tab. */
+export function settleWaiting(
+  before: string[] | null,
+  current: string[],
+  mine: MyNamespaceEntry[],
+): { waiting: string[]; ended: { namespace: string; asked: string }[] } {
+  const was = before ?? current;
+  const changed = new Set([...was, ...current].filter((e) => was.includes(e) !== current.includes(e)).map(namespaceOf));
+  const waiting = new Set([
+    ...mine
+      .filter((m) => (m.pending_role || m.status === "pending") && !changed.has(m.namespace))
+      .map((m) => {
+        const key = entry(m.namespace, m.pending_role || m.role);
+        return current.find((e) => e.startsWith(`${key}::request::`)) ?? key;
+      }),
+    ...current.filter((e) => changed.has(namespaceOf(e))),
+  ]);
+  const ended = current
+    .filter((e) => !waiting.has(e))
+    .map((e) => ({ namespace: namespaceOf(e), asked: e.split("::")[1] ?? "" }));
+  return { waiting: Array.from(waiting), ended };
+}
+
+/** A change in another tab during the module load belongs to the next
+ *  check. Read the waiting list again before deciding any request. */
+export async function checkRequests(
+  org: string,
+  subject: string,
+  key: string,
+  before: string[],
+  mine: MyNamespaceEntry[],
+  current: () => boolean,
+  toast: (message: string, tone: "ok" | "info") => void,
+) {
+  if (!current()) return;
+  const latest = readWaiting(key);
+  if (!latest) return;
+  const { waiting, ended } = settleWaiting(before, latest, mine);
+  // Leave a notice for a reload during the grant read. Its suffix keeps
+  // a new request for the same role distinct from the one that ended.
+  const notices = ended.flatMap(({ namespace, asked }) => {
+    const row = mine.find((m) => m.namespace === namespace && m.status !== "pending" && !m.pending_role);
+    if (!row || row.role === "jwt" || row.inherited) return [];
+    return [
+      {
+        namespace,
+        role: row.role,
+        kind: row.kind,
+        asked,
+        key: markEntry(namespace, asked, "notice"),
+      },
+    ];
+  });
+  localStorage.setItem(key, JSON.stringify([...waiting, ...notices.map((n) => n.key)]));
+  if (!notices.length) return;
+  const { announceRequests } = await import("./grantPages");
+  await announceRequests(org, subject, key, notices, current, toast);
+}
 
 /** Edits the signed-in person's waiting list in `org`. localStorage may be blocked; the list
  *  only feeds a toast. */

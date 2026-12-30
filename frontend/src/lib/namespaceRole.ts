@@ -4,6 +4,7 @@ import { currentMine, invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 import { adminOn, heldRole, rolePerRow } from "./role";
 import { repoRoleWord } from "./namespace";
+import { keepRoleLimits } from "./recoverMemberships";
 
 /**
  * The caller's role on one namespace — what the role chip next to ScopeBadge shows and
@@ -130,7 +131,9 @@ export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRo
     request
       .catch(() => null)
       .then((rows) => {
-        if (!cancelled) setFetched({ org, whoami, request, rows });
+        if (cancelled) return;
+        if (rows && currentMine(org, request) && !useStore.getState().myNamespaces) keepRoleLimits(org, whoami, rows);
+        setFetched({ org, whoami, request, rows });
       });
     return () => {
       cancelled = true;

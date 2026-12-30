@@ -45,7 +45,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   }
   // Keep the page mounted without the previous sign-in's claims or grants.
   // The same person can now be using a token with less access.
-  const checking: WhoAmI = { authenticated: true, subject: before.subject, org: before.org };
+  const checking: WhoAmI = { authenticated: true, subject: before.subject, org: before.org, ns_roles: {} };
   const pending = () => s().whoami === checking;
   pauseMemberships(pending);
   s().setMyNamespaces(null);
@@ -79,7 +79,6 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
     return;
   }
   // Even a named claim may have no access to a restricted namespace.
-  // On refusal let boot choose the landing namespace behind the no-access page.
   const linked = s().identity?.namespace;
   let reached: MyNamespaceEntry | null = null;
   if (linked && readsOrg(now)) {
@@ -95,7 +94,14 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
     if (!pending()) return;
     if (storedToken() !== token || !sameOrg() || s().identity?.namespace !== linked) return restart();
     if (!reached) {
-      reloadPage();
+      // Reloading could reopen the refused link on a claim or saved pick.
+      // Keep the original address, but leave no selected namespace behind it.
+      s().bootIdentity({ org, namespace: "", agent: "loom-ui" }, linked);
+      s().setMyNamespaces(Object.assign([], { denied: new Set([linked]) }));
+      s().setWhoami(now);
+      s().setReachRefused(linked);
+      s().setSessionExpired(false);
+      sessionEndedNote();
       return;
     }
   }

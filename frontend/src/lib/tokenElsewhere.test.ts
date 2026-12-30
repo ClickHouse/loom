@@ -6,6 +6,7 @@ import { reloadPage } from "./navigation";
 import { recoverMemberships } from "./recoverMemberships";
 import { whoamiWhenReady } from "./session";
 import { heldRole } from "./role";
+import { holdsAdminGrant } from "./namespaceUpdate";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 import { retrySignInCheck, tokenChangedElsewhere } from "./tokenElsewhere";
@@ -104,6 +105,31 @@ describe("tokenChangedElsewhere", () => {
     },
   );
 
+  it("blocks management from an old grant while verifying a scoped sign-in", async () => {
+    const saved = useStore.getState();
+    const who = { authenticated: true, org: "dev", subject: "ada", ns_roles: { team: "viewer" } };
+    const hasAccess = () => holdsAdminGrant(useStore.getState().whoami, { role: "admin" }, null, "team");
+    const verify = vi.mocked(whoamiWhenReady).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(who);
+    const mine = vi.mocked(listMine).mockResolvedValueOnce([{ ...row("team", "admin"), token_role: "viewer" }]);
+    try {
+      useStore.setState({
+        whoami: who,
+        identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+        sessionExpired: false,
+      });
+      expect(hasAccess()).toBe(false);
+      await tokenChangedElsewhere("same-person", null);
+      expect(hasAccess()).toBe(false);
+      await retrySignInCheck();
+      expect(hasAccess()).toBe(false);
+    } finally {
+      verify.mockReset();
+      mine.mockReset();
+      invalidateShared();
+      useStore.setState(saved);
+    }
+  });
+
   it.each(["automatic", "manual"])("checks the org opened in this tab on %s retry", async (how) => {
     vi.useFakeTimers();
     const admin = { authenticated: true, subject: "ada", org: "home", roles: ["PLATFORM_ADMIN"] };
@@ -178,9 +204,15 @@ describe("tokenChangedElsewhere", () => {
         await tokenChangedElsewhere("same-person", null);
         expect(seen).toEqual([undefined]);
         if (result === "denied" || result === "named denial") {
-          expect(reload).toHaveBeenCalledOnce();
-          expect(useStore.getState().whoami?.roles).toBeUndefined();
+          const check = useStore.getState();
+          expect(reload).not.toHaveBeenCalled();
+          expect(check).toMatchObject({ deniedNamespace: "team", reachRefused: "team", linkOpened: null });
+          expect(check.identity?.namespace).not.toBe("team");
+          expect(heldRole(check.whoami!, check.myNamespaces, "team")).toBe("none");
           expect(mine).not.toHaveBeenCalled();
+          mine.mockResolvedValueOnce(Object.assign([row("team", "jwt")], { token_roles_read: false }));
+          const partial = await recoverMemberships("dev");
+          expect(heldRole(check.whoami!, partial, "team")).toBe("none");
         } else {
           if (result === "unavailable") {
             expect(useStore.getState().whoami?.roles).toBeUndefined();

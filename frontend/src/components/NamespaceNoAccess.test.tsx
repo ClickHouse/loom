@@ -81,6 +81,42 @@ describe("NamespaceNoAccess", () => {
     expect(history.length).toBe(before);
   });
 
+  it("keeps Retry when a delegated role could not be checked", async () => {
+    useStore.setState({
+      myNamespaces: null,
+      whoami: { authenticated: true, org: "dev", subject: "ada", delegated: true },
+    });
+    render(<NamespaceNoAccess namespace="group-b-shared" />);
+    act(() =>
+      useStore
+        .getState()
+        .setMyNamespaces(Object.assign([{ ...pending, status: "active" as const }], { token_roles_read: false })),
+    );
+    expect(screen.queryByText(/cannot read this namespace/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+  });
+
+  it("opens an earlier refusal only after a confirmed direct grant", () => {
+    useStore.setState({
+      whoami: { authenticated: true, org: "dev", subject: "ada", roles: ["ORG_ADMIN"], reads_org: true },
+      reachRefused: "group-b-shared",
+    });
+    render(<NamespaceNoAccess namespace="group-b-shared" />);
+    const active = { ...pending, status: "active" as const };
+    act(() =>
+      useStore
+        .getState()
+        .setMyNamespaces(Object.assign([{ ...active, role: "jwt" as const }], { token_roles_read: false })),
+    );
+    expect(screen.queryByRole("button", { name: "Open original link" })).toBeNull();
+    act(() =>
+      useStore
+        .getState()
+        .setMyNamespaces(Object.assign([{ ...active, token_role: "viewer" as const }], { token_roles_read: true })),
+    );
+    expect(screen.getByRole("button", { name: "Open original link" })).toBeVisible();
+  });
+
   it("keeps the original link available when the picker confirms access", async () => {
     useStore.setState({ myNamespaces: null, whoami: { authenticated: true, org: "dev", subject: "ada" } });
     const { container } = render(<NamespaceNoAccess namespace="group-b-shared" />);

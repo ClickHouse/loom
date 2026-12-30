@@ -316,7 +316,7 @@ describe("useNamespaceRoleRead", () => {
       myNamespaces: null,
     });
 
-  it.each(["unavailable", "absent", "missing row"])(
+  it.each(["unavailable", "absent", "missing row", "omitted"])(
     "keeps a verified denial when the next gate answer is %s",
     async (reason) => {
       signIn();
@@ -327,8 +327,8 @@ describe("useNamespaceRoleRead", () => {
       expect(held("sealed")).toBe("none");
       for (let i = 0; i < 2; i++) {
         resetNamespaceRoleCache();
-        const rows = reason === "missing row" ? [] : [sealed];
-        listMine.mockResolvedValueOnce(reason === "absent" ? rows : listed(rows, false));
+        const rows = reason === "missing row" || reason === "omitted" ? [] : [sealed];
+        listMine.mockResolvedValueOnce(reason === "absent" ? rows : listed(rows, reason === "omitted"));
         const refreshed = await recoverMemberships("dev");
         expect(held("sealed")).toBe("none");
         expect(roleOnNamespace(admin, refreshed, "sealed")).toBe("none");
@@ -439,6 +439,55 @@ describe("useNamespaceRoleRead", () => {
     });
     expect(result.current.rows).toEqual([]);
     expect(result.current.role).not.toBe("admin");
+  });
+
+  it.each(["fallback", "store"])("preserves a tighter role from the %s on a partial retry", async (source) => {
+    signIn();
+    const admin = { ...user(["ADMIN"]), namespaces: ["sealed"], reads_org: false };
+    const sealed = row("sealed", "jwt");
+    const capped = listed([{ ...sealed, token_role: "viewer" as const }], true);
+    useStore.setState({ whoami: admin, myNamespaces: source === "store" ? capped : null });
+    if (source === "fallback") listMine.mockResolvedValueOnce(capped);
+    const { result } = renderHook(() => useNamespaceRoleRead("sealed"));
+    await act(async () => {});
+    expect(result.current.role).toBe("viewer");
+    for (const rows of [[sealed], [row("sealed", "admin")]]) {
+      resetNamespaceRoleCache();
+      listMine.mockResolvedValueOnce(listed(rows, false));
+      await act(async () => {
+        await recoverMemberships("dev");
+      });
+      expect(["writer", "admin"]).not.toContain(result.current.role);
+    }
+    resetNamespaceRoleCache();
+    listMine.mockResolvedValueOnce(listed([{ ...sealed, token_role: "admin" as const }], true));
+    await act(async () => {
+      await recoverMemberships("dev");
+    });
+    expect(result.current.role).toBe("admin");
+  });
+
+  it("keeps a verified denial from the fallback after the cache expires", async () => {
+    signIn();
+    const admin = { ...user(["ORG_ADMIN"]), namespaces: ["sealed"], reads_org: true };
+    const sealed = { ...row("sealed", "jwt"), token_role: null };
+    useStore.setState({ whoami: admin });
+    listMine.mockResolvedValueOnce(listed([sealed], true));
+    const { result } = renderHook(() => useNamespaceRoleRead("sealed"));
+    await act(async () => {});
+    expect(result.current.role).toBe("none");
+    resetNamespaceRoleCache();
+    listMine.mockResolvedValueOnce(listed([sealed], false));
+    await act(async () => {
+      await recoverMemberships("dev");
+    });
+    expect(result.current.role).toBe("none");
+    resetNamespaceRoleCache();
+    listMine.mockResolvedValueOnce(listed([{ ...sealed, token_role: "viewer" as const }], true));
+    await act(async () => {
+      await recoverMemberships("dev");
+    });
+    expect(result.current.role).toBe("viewer");
   });
 
   it("drops a local fallback when the token is replaced for the same person", async () => {

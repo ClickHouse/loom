@@ -21,14 +21,14 @@ export function RetryNamespaceAccess({ read, namespace }: { read: NamespaceRoleR
   }, []);
   const unreadRole = (rows: MineRows) =>
     whoami &&
-    rolePerRow(whoami) &&
+    (rolePerRow(whoami) || rows.denied?.has(namespace)) &&
     rows.token_roles_read === false &&
     rows.some((r) => r.namespace === namespace && r.status === "active" && !r.added && !r.token_role);
   if (
     !whoami ||
     !org ||
     !namespace ||
-    read.role !== null ||
+    (read.role !== null && !(read.role === "none" && read.rows && unreadRole(read.rows))) ||
     (read.loading && phase === "ready") ||
     (read.rows && !unreadRole(read.rows))
   )
