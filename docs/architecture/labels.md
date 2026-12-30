@@ -2750,13 +2750,16 @@ failing schema checks (a check whose target that reader does not read is `missin
 open marks of the documents that reader reads and the agents' document drafts at them.
 The critical audit findings and the validation errors, which the pass counted under the
 plain filter, are sent only while the namespace holds no lapsed entry, and otherwise the
-reminder says the counts are not shown. In an org past `label_removals_max` every reader's
-scope leaves out each row that carries a removal, so the reminder's counts leave those
-rows out too and its audit numbers are not shown. A turn whose removal summary read fails
-posts and cancels nothing: another process may hold the summary, and counting with every
-row that carries a removal left out could cancel a reminder a real reader is still owed.
-Its pending drafts sit in `loom.learnings_queue`, which holds no label column and which
-the namespace's admins alone list ([reminders](stewardship.md#reminders)).
+reminder says the counts are not shown. In an org past `label_removals_max`, the
+namespace's reader who reads least, one who holds none of the entries, leaves out every
+row that carries a removal, so the reminder's counts leave those rows out and its audit
+numbers are not shown. A reminder whose every waiting item carries a removal is then
+cancelled, though readers who hold those entries still see the items. A turn whose removal
+summary read fails posts and cancels nothing: another process may hold the summary, and
+counting with every row that carries a removal left out could cancel a reminder a real
+reader is still owed. The reminder's pending drafts sit in `loom.learnings_queue`, which
+holds no label column and which the namespace's admins alone list
+([reminders](stewardship.md#reminders)).
 
 ### The request ledger of labelled rows
 

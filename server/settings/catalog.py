@@ -1159,7 +1159,7 @@ class AuthSettings(BaseModel):
 
     # Removal entries of one org a read loads to decide which labelled rows to hide. Past
     # it every row that carries a removal is hidden from every reader (fails closed), and
-    # the weekly reminder counts, posts and cancels as such a reader.
+    # the weekly reminder counts, posts and cancels as a reader who holds none of them.
     label_removals_max: Annotated[int, LIVE] = Field(default=10_000, ge=100, le=1_000_000)
     # Most rows one governance.declassify call may select; a larger selection is refused
     # 422 SCOPE_TOO_LARGE and is narrowed by run or time range.

@@ -423,12 +423,13 @@ stored in the namespace's derived shadow, and one whose row carries an entry who
 lapsed, which a reader the entry's gate no longer admits does not hold. A namespace whose
 only waiting item is such a row gets no reminder for it. The lapsed entries are read once
 a turn, and every count of the turn is taken under them. In an org past
-`label_removals_max`, every reader's scope leaves out each row that carries a removal, so
-the least reader's does too, and the turn counts, posts and cancels under it. While the
-summary's read fails, the turn fails and posts or cancels nothing: another process may
-hold the summary, and counting with every row that carries a removal left out could cancel
-an open reminder that a real reader is still owed. A later pass that reads the summary
-decides.
+`label_removals_max`, the namespace's reader who reads least, one who holds none of the
+entries, leaves out every row that carries a removal, and the turn counts, posts and
+cancels under that scope: a reminder whose every waiting item carries a removal is
+cancelled, though readers who hold those entries still see the items. While the summary's
+read fails, the turn fails and posts or cancels nothing: another process may hold the
+summary, and counting with every row that carries a removal left out could cancel an open
+reminder that a real reader is still owed. A later pass that reads the summary decides.
 
 Work that waits for a decision is counted beside the items, in the brief's `waiting`
 map, zeros included; a count of rows that carry labels counts them as that reader would:
@@ -473,8 +474,9 @@ present with 0 when its report ran and found none, and absent when it did not ru
 absent key never reads as zero. A warning, an info finding and a worklist kind are in
 neither number. The pass counts under the plain filter, rows that carry a label removal
 included, and a reminder has no one reader, so where the namespace's removal summary
-holds an entry whose removal lapsed, or the label state cannot be read, neither number
-is sent and `findings_withheld` is 1 ([the curator's counts](labels.md#the-curators-counts)).
+holds an entry whose removal lapsed, or the org is past `label_removals_max`, neither
+number is sent and `findings_withheld` is 1 ([the curator's counts](labels.md#the-curators-counts)).
+A turn whose removal summary read fails posts nothing.
 The choice reads the label state alone, never whether a row carries such an entry. The
 objective words the keys as "2 critical audit findings", "1 validation error", "daily
 findings are no longer stored" and "daily finding counts are not shown here".

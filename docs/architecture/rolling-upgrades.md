@@ -28410,22 +28410,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       checks (a check whose target that reader does not read is `missing`), the open marks
       and the agents' document drafts. It sends no audit or validation count while the
       namespace holds a lapsed entry or the org is past `label_removals_max`, and sends
-      `findings_withheld: 1` in their place. Past `label_removals_max` every reader's
-      scope leaves out each row that carries a removal, and N's reminder counts, posts and
-      cancels under that scope; while the removal summary's read fails, its turn posts and
-      cancels nothing and a later pass decides. N-1 counts a key's receipts for the one
-      live row the caller reads under the key, those of a row the caller's labels hide
-      included, and for none where the caller reads several; its instructions plan reads a
-      line's days under the name its ref holds with no label condition, so a removed line
-      of a row the caller does not read takes that row's days; and it serves a pass's
-      counts, the stored finding counts and the reminder's counts to every reader, the
-      reminder's counted under the plain filter. While both serve, two calls of one caller
-      can differ by the facts the `pin` section lists, their counts, the statements it
-      sends, a line's served days, and whether a pass's or a day's counts are served, and
-      two passes can differ by the reminder's counts and by whether a turn posts. N-1's
-      dashboard shows a reminder's `findings_withheld` as a count of 1 by its name, and
-      names every withheld key of the stored counts as not shown to the caller's role. A
-      rollback needs no step, and the upgrade needs no operator step.
+      `findings_withheld: 1` in their place. Past `label_removals_max` the namespace's
+      reader who reads least, one who holds none of the entries, leaves out every row that
+      carries a removal, and N's reminder counts, posts and cancels under that scope, so a
+      reminder whose every waiting item carries a removal is cancelled though readers who
+      hold those entries still see the items; while the removal summary's read fails, its
+      turn posts and cancels nothing and a later pass decides. N-1 counts a key's receipts
+      for the one live row the caller reads under the key, those of a row the caller's
+      labels hide included, and for none where the caller reads several; its instructions
+      plan reads a line's days under the name its ref holds with no label condition, so a
+      removed line of a row the caller does not read takes that row's days; and it serves
+      a pass's counts, the stored finding counts and the reminder's counts to every
+      reader, the reminder's counted under the plain filter. While both serve, two calls
+      of one caller can differ by the facts the `pin` section lists, their counts, the
+      statements it sends, a line's served days, and whether a pass's or a day's counts
+      are served, and two passes can differ by the reminder's counts and by whether a turn
+      posts. N-1's dashboard shows a reminder's `findings_withheld` as a count of 1 by its
+      name, and names every withheld key of the stored counts as not shown to the caller's
+      role. A rollback needs no step, and the upgrade needs no operator step.
       `tests/unit/test_curator_pin_hidden_rows_local_ch.py`,
       `tests/unit/test_curator_pass_counts_readable.py`,
       `tests/unit/test_findings_history.py`,

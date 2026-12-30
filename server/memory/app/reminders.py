@@ -22,9 +22,10 @@ counts its critical audit findings and validation errors, or that the counts sto
 being stored, the schema checks that failed or went out of date, and the assigned
 sources whose copies are withheld with the earliest time a deletion is due. Each is
 counted as the namespace's reader who reads least, since the inbox's readers are not
-known; a turn whose removal summary cannot be read raises, and posts or cancels nothing,
-and past `label_removals_max` each count leaves out every row that carries a removal, as
-every reader's scope then does.
+known; a turn whose removal summary cannot be read raises, and posts or cancels nothing.
+Past `label_removals_max` that reader, one who holds none of the entries, leaves out every
+row that carries a removal: a reminder whose every waiting item carries one is cancelled,
+though readers who hold those entries still see the items.
 `domain.reminders` holds the rule and the brief. A posted brief is never
 rewritten: its counts are those of the moment it was posted, and it holds numbers only,
 never a key, a term, a text or a source's name of what it counts.
@@ -91,12 +92,12 @@ async def reminder_inbox(org: str, namespace: str) -> str:
 async def _lapsed(org: str, namespace: str) -> dict[str, tuple[str, ...]]:
     """The namespace's entries whose removal lapsed, as `label_scope.every_reader_reads`
     takes them: its least reader holds none of them. Past `label_removals_max` the
-    namespace is not named, so the block leaves out every row that carries a removal, as
-    every reader's scope then does (`summary_unread`). Raises `LabelStateUnavailable` when
-    the summary or the label state cannot be read: another process may hold them, so
-    counting with every row that carries a removal left out could cancel a reminder a
-    real reader is still owed. The turn then posts and cancels nothing, and a later pass
-    decides."""
+    namespace is not named, so the block leaves out every row that carries a removal
+    (`summary_unread`), as the reader who holds none of the entries does. Raises
+    `LabelStateUnavailable` when the summary or the label state cannot be read: another
+    process may hold them, so counting with every row that carries a removal left out
+    could cancel a reminder a real reader is still owed. The turn then posts and cancels
+    nothing, and a later pass decides."""
     if await namespace_labels.live_removals(org, namespace) is None:
         return {}
     return {namespace: tuple(await namespace_labels.lapses(org, namespace))}

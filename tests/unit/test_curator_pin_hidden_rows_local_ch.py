@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, naming
+from server.core import ch_params, label_scope, naming
 from server.core.label_scope import LabelScope
 from server.memory.api.models_instructions import InstructionLine
 from server.memory.app import curator_status, instructions_plan, labels
@@ -344,20 +344,22 @@ def _moved_identity(agent: str) -> tuple[str, ...]:
     return (ORG, NS, agent, "-", "-", "k")
 
 
-async def _moved_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool) -> _Sent:
-    """`MOVED` was served under the namespace on days 0 and 1, until a labelled revision
+async def _moved_world(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool, moved: str = MOVED
+) -> _Sent:
+    """`moved` was served under the namespace on days 0 and 1, until a labelled revision
     tombstoned it there (`SUPERSEDED_TRACE`) and stored it in the shadow, where it was
     served on days 0 and 2. `MOVED_HIDDEN` was served under the namespace on day 3 before
     its own move; with `hidden` the shadow holds it in a set the reader does not read,
     served on days 0 to 2 there, and without it the namespace never moved it anywhere."""
     ch = _Sent(tmp_path, ddl("memory"), ddl("memory_served_daily"))
-    tombstones = [_row(MOVED, agent="m", version=2), _row(MOVED_HIDDEN, agent="h", version=2)]
+    tombstones = [_row(moved, agent="m", version=2), _row(MOVED_HIDDEN, agent="h", version=2)]
     await ch.execute(
         f"INSERT INTO loom.memory ({_COLUMNS}, tombstoned_at, source_trace) VALUES "
         + ", ".join(f"{t[:-1]}, now(), '{labels.SUPERSEDED_TRACE}')" for t in tombstones)
     )
-    rows = [_row(MOVED, agent="m", version=3, namespace=SHADOW, label_set=LABEL_SET)]
-    served = [(NS, MOVED, 0), (NS, MOVED, 1), (SHADOW, MOVED, 0), (SHADOW, MOVED, 2)]
+    rows = [_row(moved, agent="m", version=3, namespace=SHADOW, label_set=LABEL_SET)]
+    served = [(NS, moved, 0), (NS, moved, 1), (SHADOW, moved, 0), (SHADOW, moved, 2)]
     served.append((NS, MOVED_HIDDEN, 3))
     if hidden:
         rows.append(
@@ -421,17 +423,21 @@ async def test_a_moved_memorys_days_count_both_names_the_reader_reads_it_under(
 async def test_a_moved_memorys_days_are_read_in_one_slice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Enough other lines that the pairs take more than one slice. Fails when the moved
-    memory's two pairs fall in different slices: each slice then answers its own row of
-    the id, and the line keeps the days of one name."""
+    """As many other lines, of lower ids, as put the moved memory's pair under the
+    namespace last in the first slice a cut of the sorted pairs makes, and its pair under
+    the shadow first in the next. Fails when the two pairs are bound in different slices:
+    each slice then answers its own row of the id, and the line keeps the days of one
+    name."""
     _reader(monkeypatch, LabelScope(targets=(NS,), shadows={SHADOW: (LABEL_SET,)}))
-    ch = await _moved_world(tmp_path, monkeypatch, hidden=False)
-    others = [(NS, str(uuid.UUID(int=i))) for i in range(1_000, 2_500)]
-    days = await curator_store.served_days_readable(
-        ORG, [*others, (NS, MOVED), (SHADOW, MOVED)], window_days=14
-    )
-    assert len(ch.sent) > 1
-    assert days == {MOVED: 3}
+    moved = str(uuid.UUID(int=10**6))
+    ch = await _moved_world(tmp_path, monkeypatch, hidden=False, moved=moved)
+    lower = [(NS, str(uuid.UUID(int=i))) for i in range(100, 10_100)]
+    first = len(next(ch_params.chunks(lower)))
+    pairs = [*lower[: first - 1], (NS, moved), (SHADOW, moved)]
+    assert next(ch_params.chunks(sorted(pairs, key=lambda p: (p[1], p[0]))))[-1] == (NS, moved)
+    days = await curator_store.served_days_readable(ORG, pairs, window_days=14)
+    assert len(ch.sent) == 2
+    assert days == {moved: 3}
 
 
 async def _proposals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool) -> Any:
