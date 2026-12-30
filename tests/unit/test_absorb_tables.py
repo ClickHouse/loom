@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -2874,3 +2875,19 @@ def test_an_unrelated_or_unfinished_copy_cannot_fence_a_suspended_org(
         monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {"absorb:d1:hooli": ["hooli"]})
     _fence(src, ["initech"], here=("hooli",))
     assert src.inserts["deployment_moves"][0]["state"] == "copied"
+
+
+def test_the_plan_says_no_document_check_here_matches_a_copied_keyed_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the absorb's plan leaves out that a copied audit row naming a document by a
+    keyed hash keeps the source's root secret's value, which no document check here
+    matches, and that the team's checks run on the source before the absorb."""
+    monkeypatch.setattr(cc, "org_tables", lambda client, database: {})
+    said: list[str] = []
+    source = SimpleNamespace(database="loom", describe="the team's ClickHouse")
+    request = SimpleNamespace(source_root="root", live=False)
+    instance_absorb._plan(None, source, ["acme"], request, False, said.append, sli=None)
+    text = " ".join(line.strip() for line in said)
+    assert "no document check here matches it" in text
+    assert "run the document checks the team needs on the source before the absorb" in text

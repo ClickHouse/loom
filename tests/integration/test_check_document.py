@@ -27,7 +27,13 @@ from server.core import pg
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_sources import KnowledgeSourceExcludeInput
 from server.knowledge.app import document_removals, hold_release, removal_audit, sources, writes
-from server.knowledge.app.removal_audit import PURGED, REMOVED, RemovedRow, address_sha256
+from server.knowledge.app.removal_audit import (
+    PURGED,
+    REMOVED,
+    RemovedRow,
+    address_hmac,
+    address_sha256,
+)
 from server.knowledge.app.source_exclusions import exclude_audit_subject
 from server.knowledge.domain.removals import Decided, NoHolds, Removal
 from server.knowledge.domain.sources import KnowledgeSource
@@ -126,7 +132,8 @@ async def test_a_retention_removal_is_found_by_its_address(control_plane_url: st
     )
     for r in rows:
         assert TITLE not in r["subject"] and uri not in r["subject"]
-        assert address_sha256(uri) in r["subject"]
+        assert address_hmac(org, ns, uri) in r["subject"]
+        assert address_sha256(uri) not in r["subject"]
     removal = json.loads(next(r for r in rows if r["event_type"] == REMOVED)["subject"])
     assert (removal["cause"], removal["pass_id"], removal["item_type"]) == (
         "retention",
@@ -155,7 +162,7 @@ async def test_a_recording_source_s_transcripts_are_found_by_meeting_day(
         **day,
         document_day="2026-11-04",
     )
-    assert {json.loads(r["subject"])["address_sha256"] for r in rows} == {address_sha256(uri)}
+    assert {json.loads(r["subject"])["address_hmac"] for r in rows} == {address_hmac(org, ns, uri)}
     assert await _rows(control_plane_url, admin, org, ns, **day, document_day="2026-11-03") == []
     weekly = {"document_source": "weekly", "document_day": "2026-11-04"}
     assert await _rows(control_plane_url, admin, org, ns, **weekly) == []

@@ -32,6 +32,7 @@ from server.knowledge.app import (
     hold_release,
     legal_holds,
     legal_holds_boot,
+    removal_audit,
     slack_release,
 )
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_params
@@ -56,6 +57,11 @@ IN_THE_MS = (DEFERRED_AT.replace(microsecond=0) - datetime(1970, 1, 1, tzinfo=UT
 
 def _hash(uri: str) -> str:
     return hashlib.sha256(uri.encode()).hexdigest()
+
+
+def _keyed(uri: str) -> str:
+    """The hash the release's audit row names `uri` by."""
+    return removal_audit.address_hmac(ORG, NS, uri)
 
 
 def record(
@@ -372,7 +378,8 @@ def test_the_sync_workers_unchanged_write_is_retired(leg: Leg) -> None:
     (row,) = leg.audits
     assert row["actor"] == SYNC_WORKER_ACTOR and row["subject"]["documents"] == 1
     assert row["subject"]["reason"] == "legal_hold_released"
-    assert row["subject"]["address_sha256s"] == [_hash("u1")]
+    assert row["subject"]["address_hmacs"] == [_keyed("u1")]
+    assert _hash("u1") not in str(row)
     # The record named no mechanism: the row names its cause's, as its rewrite does.
     assert row["subject"]["mechanism"] == "lookup"
 
@@ -429,7 +436,7 @@ def test_a_mixed_batch_deletes_only_the_sync_owned_heads(leg: Leg) -> None:
     assert [leg.state(u) for u in ("u1", "u2", "u3")] == ["removed", "cancelled", "removed"]
     (row,) = leg.audits
     assert row["subject"]["documents"] == 2
-    assert sorted(row["subject"]["address_sha256s"]) == sorted([_hash("u1"), _hash("u3")])
+    assert sorted(row["subject"]["address_hmacs"]) == sorted([_keyed("u1"), _keyed("u3")])
 
 
 def test_a_hold_placed_since_keeps_the_records_deferred(leg: Leg) -> None:
@@ -936,7 +943,7 @@ def test_a_release_refused_at_a_record_it_marks_removed_keeps_the_cancels_of_its
     assert refused.value.source_uri == "u2"
     assert (leg.state("u1"), leg.state("u2")) == ("cancelled", "deferred")
     assert leg.state("u3") == "removed" and leg.deletes == [["u3"]]
-    assert [row["subject"]["address_sha256s"] for row in leg.audits] == [[_hash("u3")]]
+    assert [row["subject"]["address_hmacs"] for row in leg.audits] == [[_keyed("u3")]]
     assert (result.cancelled, result.released) == (1, 1)
     assert read.reads == [{"u1": 0}, {"u2": 0}]
 

@@ -20,6 +20,7 @@ from server.erasure.app import hold_waits
 from server.erasure.domain.held_scope import FilterOverflow
 from server.erasure.store import hold_waits as store
 from server.erasure.store import steps_index_vectors
+from server.knowledge.app.removal_audit import address_hmac, address_sha256
 from server.knowledge.domain.legal_holds import HeldSet
 from server.workers import pass_context
 
@@ -139,8 +140,12 @@ def test_a_released_document_runs_and_is_made_done(w: World) -> None:
     assert [a["event"] for a in w.audits] == ["erasure.hold_wait.finished"] * 3
     assert w.audit_inserts == 1  # one insert for the call, not one per row
     subject = w.audits[0]["subject"]
-    assert set(subject) == {"erasure_id", "address_sha256", "scope_type"}
-    assert "doc://a" not in str(subject)
+    assert set(subject) == {"erasure_id", "address_hmac", "scope_type"}
+    # The document by the keyed hash of its address alone: no address, no unkeyed hash.
+    assert {a["subject"]["address_hmac"] for a in w.audits} == {
+        address_hmac(ORG, NS, u) for u in ("doc://a", "doc://b", "doc://c")
+    }
+    assert "doc://a" not in str(subject) and address_sha256("doc://a") not in str(w.audits)
     assert w.finished == [[E1, E2]]
 
 
