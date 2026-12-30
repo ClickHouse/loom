@@ -179,7 +179,6 @@ async def _post(embedder: Routable, route: Route, texts: list[str]) -> list[list
     vectors, tokens = await transport.post(
         transport.Call(
             org=route.org,
-            generation=route.generation,
             base_url=route.base_url,
             key=route.key,
             concurrency=route.concurrency,

@@ -1,6 +1,6 @@
 """Verifying an org's route (`server.identity.app.embedding_route_verify`): short and long
-canaries on the query and document paths and a full batch of long canaries go to the
-endpoint, and each vector must reach `embedding_route_min_cosine` against the deployment's."""
+canaries on the query and document paths and a batch of long canaries go to the endpoint,
+and each vector must reach `embedding_route_min_cosine` against the deployment's."""
 
 from __future__ import annotations
 
@@ -75,18 +75,34 @@ def _verify(endpoint: _Endpoint) -> str:
 def test_an_endpoint_serving_the_deployments_model_passes(endpoint) -> None:
     assert _verify(endpoint) == ""
     sizes = sorted(len(r) for r in endpoint.requests)
-    # Two query canaries alone, the two document canaries, then a full batch.
+    # Two query canaries alone, the two document canaries, then the batch in one request.
     assert sizes == [1, 1, 2, transport.route_inputs(384)]
 
 
-def test_the_full_batch_is_what_one_request_to_the_route_carries() -> None:
+def test_the_batch_goes_out_in_the_requests_a_routed_call_sends(monkeypatch) -> None:
     compatible = CompatibleEmbedder(
-        model="embed-model", dim=768, base_url="https://embed.example/v1", api_key=""
+        model="embed-model",
+        dim=768,
+        base_url="https://embed.example/v1",
+        api_key="",
+        max_input_tokens=512,
+        space=SPACE,
     )
-    # A compatible deployment's own bound on a request is below the reply bound's 128.
+    endpoint = _Endpoint(FakeNGramEmbedder(dim=768, space=SPACE))
+    monkeypatch.setattr(routed.transport, "post", endpoint.post)
+
+    async def deployment(texts: list[str]) -> list[list[float]]:
+        return [endpoint.embedder._embed_raw(t) for t in texts]
+
+    monkeypatch.setattr(compatible, "_request", deployment)
+    verification._references.clear()
+    try:
+        assert asyncio.run(verification.verify(_route(), compatible, SPACE)) == ""
+    finally:
+        verification._references.clear()
+    # route_inputs(768) is 128 canaries, in a compatible deployment's requests of 32.
     assert transport.route_inputs(768) == 128
-    assert verification._batch_inputs(compatible) == CompatibleEmbedder.REQUEST_INPUTS == 32
-    assert verification._batch_inputs(FakeNGramEmbedder(dim=768, space=SPACE)) == 128
+    assert sorted(len(r) for r in endpoint.requests) == [1, 1, 2, 32, 32, 32, 32]
 
 
 def test_an_endpoint_that_truncates_the_long_canary_fails(endpoint) -> None:

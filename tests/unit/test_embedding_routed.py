@@ -91,7 +91,7 @@ def test_a_routed_document_call_takes_the_routes_vectors_once_and_caches_them(en
     [(call, texts)] = endpoint.calls
     assert texts == ["one", "two"]
     assert (call.model, call.dimensions, call.dim) == (embedder.model_name, None, 8)
-    assert (call.org, call.generation, call.key) == ("acme", 1, "k")
+    assert (call.org, call.concurrency, call.key) == ("acme", _route().concurrency, "k")
     assert _many(embedder, ["one", "two"]) == [ROUTED, ROUTED]
     assert len(endpoint.calls) == 1  # the route's own cache model held them
 

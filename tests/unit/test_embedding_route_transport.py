@@ -18,6 +18,7 @@ import pytest
 from server.clients import embedding_route as transport
 from server.clients.embedding_route import Call, RouteFailure
 from server.core.hosts import Admission
+from server.settings import settings
 
 DIM = 4
 
@@ -26,11 +27,11 @@ DIM = 4
 def _fresh() -> Iterator[None]:
     transport._vetted.clear()
     transport._clients.clear()
-    transport._slots.clear()
+    transport._gates.clear()
     yield
     transport._vetted.clear()
     transport._clients.clear()
-    transport._slots.clear()
+    transport._gates.clear()
 
 
 class _Endpoint:
@@ -76,7 +77,6 @@ def _install(
 def _call(**kw: Any) -> Call:
     values: dict[str, Any] = {
         "org": "acme",
-        "generation": 1,
         "base_url": "https://embed.acme.example/v1",
         "key": "org-key",
         "concurrency": 2,
@@ -123,7 +123,8 @@ def test_a_call_goes_to_the_pinned_address_with_the_orgs_key_alone(monkeypatch) 
         "dimensions": DIM,
     }
     assert built[0]["follow_redirects"] is False
-    assert built[0]["limits"].max_connections == 2
+    # Room for any route's bound, whatever this one's: its gate keeps it to 2.
+    assert built[0]["limits"].max_connections == settings.embedding_route_max_concurrency
 
 
 def test_a_route_with_no_key_sends_no_authorization(monkeypatch) -> None:
@@ -331,9 +332,10 @@ class _Gated(httpx.AsyncBaseTransport):
 def test_a_replaced_client_is_closed_only_once_its_calls_end(monkeypatch) -> None:
     go = asyncio.Event()
     made: list[_Gated] = []
+    address = ["93.184.216.34"]
 
     async def resolve(host: str) -> list[str]:
-        return ["93.184.216.34"]
+        return address
 
     def client(**kw: Any) -> httpx.AsyncClient:
         made.append(_Gated(go))
@@ -343,10 +345,12 @@ def test_a_replaced_client_is_closed_only_once_its_calls_end(monkeypatch) -> Non
     monkeypatch.setattr(transport.hosts, "egress_client", client)
 
     async def calls() -> None:
-        first = asyncio.create_task(transport.post(_call(concurrency=2), ["a"]))
+        first = asyncio.create_task(transport.post(_call(), ["a"]))
         await asyncio.sleep(0.01)
-        # A raised concurrency takes a new client; the first call stays on its own.
-        second = asyncio.create_task(transport.post(_call(concurrency=3), ["a"]))
+        # The host moved: a new client; the first call stays on its own.
+        address[0] = "93.184.216.35"
+        transport._vetted.clear()
+        second = asyncio.create_task(transport.post(_call(), ["a"]))
         await asyncio.sleep(0.01)
         assert len(made) == 2 and not made[0].closed
         go.set()
@@ -355,7 +359,26 @@ def test_a_replaced_client_is_closed_only_once_its_calls_end(monkeypatch) -> Non
 
     asyncio.run(calls())
     assert made[0].closed and not made[1].closed
-    assert [key[3] for key in transport._clients] == [3]
+    assert [key[2] for key in transport._clients] == ["93.184.216.35"]
+
+
+def test_calls_of_a_route_before_and_after_a_concurrency_change_share_one_client(
+    monkeypatch,
+) -> None:
+    built = _install(monkeypatch, _Endpoint())
+
+    async def sending(concurrency: int) -> None:
+        for _ in range(20):
+            await transport.post(_call(concurrency=concurrency), ["a"])
+            await asyncio.sleep(0)
+
+    async def both() -> None:
+        # A long send that started before the change, beside the calls after it.
+        await asyncio.gather(sending(2), sending(3))
+
+    asyncio.run(both())
+    assert len(built) == 1
+    assert len(transport._clients) == 1
 
 
 def test_a_process_sends_a_route_at_most_its_concurrency_at_once(monkeypatch) -> None:
@@ -388,20 +411,50 @@ def test_a_process_sends_a_route_at_most_its_concurrency_at_once(monkeypatch) ->
     assert most == 2
 
 
-def test_a_concurrency_change_takes_a_new_slot_and_a_verification_takes_none(
+def test_calls_before_and_after_a_change_run_at_most_the_larger_concurrency(
     monkeypatch,
 ) -> None:
-    _install(monkeypatch, _Endpoint())
+    now = 0
+    most = 0
+
+    class _Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal now, most
+            now += 1
+            most = max(most, now)
+            await asyncio.sleep(0.01)
+            now -= 1
+            return _Endpoint().vectors(request)
+
+    async def resolve(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(transport.hosts, "_resolve_in_loop", resolve)
+    monkeypatch.setattr(
+        transport.hosts, "egress_client", lambda **kw: httpx.AsyncClient(transport=_Slow())
+    )
+
+    async def many() -> None:
+        old = [transport.post(_call(concurrency=2), ["a"]) for _ in range(8)]
+        new = [transport.post(_call(concurrency=3), ["a"]) for _ in range(8)]
+        await asyncio.gather(*old, *new)
+
+    asyncio.run(many())
+    assert most == 3
+    [gate] = transport._gates.values()
+    assert (gate.busy, gate.waiting) == (0, [])
+
+
+def test_a_verification_takes_no_gate_and_no_pooled_client(monkeypatch) -> None:
+    built = _install(monkeypatch, _Endpoint())
 
     async def calls() -> None:
         await transport.post(_call(concurrency=2), ["a"])
-        await transport.post(_call(concurrency=3), ["a"])
-        await transport.post(_call(generation=2, concurrency=5, pooled=False), ["a"])
+        await transport.post(_call(concurrency=5, pooled=False), ["a"])
 
     asyncio.run(calls())
-    [(org, generation, concurrency, _loop)] = transport._slots
-    assert (org, generation, concurrency) == ("acme", 1, 3)
-    assert [key[3] for key in transport._clients] == [3]  # the verification's was closed
+    assert len(built) == 2
+    assert len(transport._clients) == 1 and len(transport._gates) == 1
 
 
 def test_no_answer_within_the_timeout_fails(monkeypatch) -> None:

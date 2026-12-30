@@ -9,11 +9,13 @@ asked for raises `RouteFailure` in Loom's own words, never the endpoint's text
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import json
 import math
 import time
 from collections import OrderedDict
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -78,15 +80,47 @@ class _Held:
     retired: bool = False
 
 
+class _Gate:
+    """The calls a process has in flight to one org's route. A call waits while its own
+    route's `concurrency` are in flight, so after a change the calls that started before
+    it and those after it never run more than the larger number at once."""
+
+    def __init__(self) -> None:
+        self.busy = 0
+        self.waiting: list[asyncio.Future[None]] = []
+
+    @contextlib.asynccontextmanager
+    async def slot(self, concurrency: int) -> AsyncIterator[None]:
+        while self.busy >= concurrency:
+            freed = asyncio.get_running_loop().create_future()
+            self.waiting.append(freed)
+            try:
+                await freed
+            finally:
+                self.waiting.remove(freed)
+        self.busy += 1
+        try:
+            yield
+        finally:
+            self.busy -= 1
+            # Every waiter looks again: each has its own route's bound.
+            for freed in self.waiting:
+                if not freed.done():
+                    freed.set_result(None)
+
+
 # (org, host) -> (address, vetted until): the address each route host was pinned to.
 _vetted: dict[tuple[str, str], tuple[str, float]] = {}
-# (org, host, address, connections) -> its client, least recently used first.
-_clients: OrderedDict[tuple[str, str, str, int], _Held] = OrderedDict()
-# (org, generation, concurrency, loop) -> the calls a process sends the route at once.
-_slots: dict[tuple[str, int, int, int], asyncio.Semaphore] = {}
+# (org, host, address) -> its client, least recently used first.
+_clients: OrderedDict[tuple[str, str, str], _Held] = OrderedDict()
+# (org, loop) -> the calls a process has in flight to the org's route.
+_gates: dict[tuple[str, int], _Gate] = {}
 
 
-def _new_client(connections: int) -> httpx.AsyncClient:
+def _new_client() -> httpx.AsyncClient:
+    # Room for any route's calls at once: the route's own bound is its gate's, so a
+    # concurrency change keeps the client.
+    connections = settings.embedding_route_max_concurrency
     return hosts.egress_client(
         follow_redirects=False,
         verify=webhooks.tls(),
@@ -94,15 +128,15 @@ def _new_client(connections: int) -> httpx.AsyncClient:
     )
 
 
-def _client(org: str, host: str, address: str, connections: int) -> _Held:
+def _client(org: str, host: str, address: str) -> _Held:
     loop = asyncio.get_running_loop()
-    key = (org, host, address, connections)
+    key = (org, host, address)
     held = _clients.get(key)
     if held is not None and held.loop is loop:
         _clients.move_to_end(key)
         return held
-    held = _clients[key] = _Held(_new_client(connections), loop)
-    # The org's clients at another address or width: its host moved, or its route changed.
+    held = _clients[key] = _Held(_new_client(), loop)
+    # The org's client at another address: its host moved.
     for old in [k for k in _clients if k[:2] == (org, host) and k != key]:
         _retire(_clients.pop(old))
     while len(_clients) > _MAX_CLIENTS:
@@ -124,15 +158,12 @@ def _close(held: _Held) -> None:
         detached_task(held.client.aclose(), name="embedding-route-client-close")
 
 
-def _slot(org: str, generation: int, concurrency: int) -> asyncio.Semaphore:
-    key = (org, generation, concurrency, id(asyncio.get_running_loop()))
-    slot = _slots.get(key)
-    if slot is None:
-        # The route changed: calls already holding the old slot finish on it.
-        for old in [k for k in _slots if k[0] == org and k[1:3] != key[1:3]]:
-            del _slots[old]
-        slot = _slots[key] = asyncio.Semaphore(concurrency)
-    return slot
+def _gate(org: str) -> _Gate:
+    key = (org, id(asyncio.get_running_loop()))
+    gate = _gates.get(key)
+    if gate is None:
+        gate = _gates[key] = _Gate()
+    return gate
 
 
 @dataclass(frozen=True)
@@ -141,7 +172,6 @@ class Call:
     deployment's embedder sends for the texts."""
 
     org: str
-    generation: int
     base_url: str
     key: str
     concurrency: int
@@ -150,7 +180,7 @@ class Call:
     dimensions: int | None
     dim: int
     timeout_s: float
-    # False for a verification's call: a client of its own, closed after, and no slot, so
+    # False for a verification's call: a client of its own, closed after, and no gate, so
     # the live route's pool and bound are left as they are.
     pooled: bool = True
 
@@ -232,13 +262,13 @@ async def post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
     if call.key:
         headers["Authorization"] = f"Bearer {call.key}"
     if not call.pooled:
-        async with _new_client(call.concurrency) as client:
+        async with _new_client() as client:
             body = await _timed(client, target, payload, headers, call, len(texts))
         return _vectors(body, call, len(texts))
-    held = _client(call.org, target.host, target.address, call.concurrency)
+    held = _client(call.org, target.host, target.address)
     held.calls += 1
     try:
-        async with _slot(call.org, call.generation, call.concurrency):
+        async with _gate(call.org).slot(call.concurrency):
             body = await _timed(held.client, target, payload, headers, call, len(texts))
     finally:
         held.calls -= 1

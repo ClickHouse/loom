@@ -68,12 +68,12 @@ them names its namespace; a request's call that names none is held with fallback
 
 A save verifies the endpoint against the deployment's own vectors before it stores the
 route (`server/identity/app/embedding_route_verify.py`). Loom sends a short and a long
-canary on the query path and on the document path, then a full batch of long canaries, as
-many as one request to the route carries. Every vector must reach
-`LOOM_EMBEDDING_ROUTE_MIN_COSINE` against the deployment embedder's vector of the same
-text. The long canaries are cut to the deployment's input limit, so a deployment model
-with no stated limit cannot be verified and the save is refused. The canaries are sent
-with the org's key, uncached and with no fallback.
+canary on the query path and on the document path, then a batch of `route_inputs(dim)`
+long canaries, which goes out in the requests a routed call cuts it into. Every vector
+must reach `LOOM_EMBEDDING_ROUTE_MIN_COSINE` against the deployment embedder's vector of
+the same text. The long canaries are cut to the deployment's input limit, so a deployment
+model with no stated limit cannot be verified and the save is refused. The canaries are
+sent with the org's key, uncached and with no fallback.
 
 A route records the embedding spaces it passed for (`Route.spaces`). The deployment's
 current space must pass. A queued provider change's target space is verified too and kept
@@ -113,8 +113,9 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
   no header but the org's own key: never the deployment's key, the gateway's bearer or the
   identity headers.
 - A process sends a route at most the route's `concurrency` calls at once, which an org
-  admin picks up to `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`; a change takes effect at its
-  next call, and calls in flight finish on their client. The bound is per process: the
+  admin picks up to `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`. A change applies from its
+  next call, on the same connections; until the calls that started before it end, the
+  two together run at most the larger number at once. The bound is per process: the
   endpoint sees up to that many calls from each web and worker process. A verification's
   requests use a client of their own.
 
