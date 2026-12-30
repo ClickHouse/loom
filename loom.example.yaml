@@ -4525,6 +4525,13 @@ settings:
   # each page; the default is an estimate. [live]
   # content_erasure_page_versions: 1000
 
+  # Released legal holds a release pass takes, the rest waiting for the next pass, and
+  # the waiting documents of a content namespace, or the finished waits of a shard the
+  # compaction pass deletes, read at a time
+  # (docs/architecture/legal-holds.md#holds-on-content-shards). Read at each page; the
+  # default is an estimate. [live]
+  # content_hold_release_page: 100
+
   # Seconds between masking passes, each of which deletes from every content shard the
   # rows of the versions whose heads ended them since its last run and every row of a
   # dropped namespace (docs/architecture/content-shards.md#the-masking-pass). [restart]

@@ -1590,14 +1590,12 @@ async def _common_where(
         else:
             live = live_chunk_sql(namespaces="nss", model="" if other_models else "model")
     else:
-        (namespace,) = q.namespaces  # a search at a past time reads one namespace
         models = {"not_model": "model"} if other_models else {"model": "model"}
         if copy:
-            live = live_copy_at_sql(namespace="ns_at", model="model")
+            live = live_copy_at_sql(namespaces="nss", model="model")
         else:
-            live = live_chunk_at_sql(namespace="ns_at", **models)
+            live = live_chunk_at_sql(namespaces="nss", **models)
         params |= {
-            "ns_at": namespace,
             "k": q.record_ns,
             "k_s": bound_time(q.record_ns).replace(microsecond=0, tzinfo=None),
         }

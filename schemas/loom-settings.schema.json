@@ -3458,6 +3458,13 @@
           "type": "integer",
           "description": "The recent answers of one shard and statement kind a process keeps for their percentiles, and the recent times of one stage of a content search's class: a hedge waits out the answers' p95, and a stage's cut-off sets aside each later stage's p99."
         },
+        "content_hold_release_page": {
+          "default": 100,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Released legal holds a release pass takes, the rest waiting for the next pass, and the waiting documents of a content namespace, or the finished waits of a shard the compaction pass deletes, read at a time (docs/architecture/legal-holds.md#holds-on-content-shards). Read at each page; the default is an estimate."
+        },
         "content_list_min_rows": {
           "default": 32,
           "minimum": 1,

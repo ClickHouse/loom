@@ -47,6 +47,7 @@ from typing import Any
 
 from server.core import ch, content_keys, grant_cache, leases, naming, pg, pg_generations
 from server.core.errors import BackendUnavailableError, ErasureRunningError
+from server.core.listed_names import quoted_scope
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
 from server.core.ttl_cache import TtlCache
@@ -761,7 +762,9 @@ async def start_restore(w: Writing, entry: Entry) -> Entry | None:
         return None
     state = str(row["state"])
     if state not in ("active", "restoring"):
-        raise ShardRefused(f"namespace {entry.org}/{entry.namespace} is {state}: retry after it")
+        raise ShardRefused(
+            f"namespace {quoted_scope(entry.org, entry.namespace)} is {state}: retry after it"
+        )
     if (int(row["ns_id"]), int(row["generation"])) != (entry.ns_id, entry.generation):
         raise ShardRefused("the namespace changed while the restore read it")
     if state == "active":
@@ -785,8 +788,8 @@ async def end_restore(
     row = await _locked_row(w.conn, entry.org, entry.namespace)
     if row is None:
         raise ShardRefused(
-            f"namespace {entry.org}/{entry.namespace} was deleted while it was restored: "
-            "run the restore again"
+            f"namespace {quoted_scope(entry.org, entry.namespace)} was deleted while it was "
+            "restored: run the restore again"
         )
     if (str(row["state"]), int(row["ns_id"]), int(row["generation"])) != (
         "restoring",

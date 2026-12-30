@@ -5,9 +5,11 @@ A first page answers every section of its scope; each section with more rows nam
 call for its next page in its `next`, whose cursor carries the section, its position (the
 key its next page reads past, opaque here), the instant the first page answered as of,
 when the page that issued it was served and, for a person's export, the Loom user ids
-its first page resolved. The cursor is bound under the root secret's MAC to the op, the
+its first page resolved. The cursor is sealed under the root secret, bound to the op, the
 caller, the org and every argument that decides the rows, so a cursor of another caller,
-another scope or another argument, or an edited one, reads as not issued.
+another scope or another argument, or an edited one, reads as not issued, and its caller
+reads nothing of it: an audit section's position can stand at a row the caller is not
+served.
 
 A client walks the sections one after another, so a later section's first cursor, issued
 with the first page, waits while the sections before it are walked. A call sends the
@@ -18,18 +20,19 @@ expires, a walk that keeps reading does not.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
+from server.core.cursors import not_issued, open_bound, seal_bound
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_text
 
 OP: Final = "erasure.export"
+# The purpose its cursor is sealed for (`cursors.seal_bound`).
+_PURPOSE: Final = "erasure-export-cursor"
 # The sections of a user's or namespaces' rows, in the order an answer holds them; a
 # `speaker` export holds them only for an org-wide export of a Loom user.
 USER_SECTIONS: Final = (
@@ -90,28 +93,26 @@ def cursor_scope(
 
 
 def encode(scope: Sequence[str], cursor: Cursor) -> str:
-    """`cursor` bound to `scope`. Its position holds a row's whole key, written as
-    UTF-8: an escaped character would take six bytes."""
-    payload = {
+    """`cursor` sealed under `scope`. Its position holds a row's whole key, written as
+    UTF-8: an escaped character would take six bytes. The rest is what the caller was
+    answered (the section, the instants, the user ids), so only that sets its length."""
+    carried = {
         "section": cursor.section,
-        "after": cursor.after,
         "as_of": as_aware_utc(cursor.as_of).isoformat(),
         "issued_at": cursor.issued_at,
         "user_ids": list(cursor.user_ids),
     }
-    text = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return encode_bound_key(scope, text)
+    return seal_bound(_PURPOSE, scope, cursor.after, carried)
 
 
 def _read(text: str, scope: Sequence[str]) -> Cursor:
     """The cursor `text` carries under `scope`; not issued for one of another scope, an
     edited one, or one naming no section an export holds."""
-    key = decode_bound_key(text, scope)
+    after, raw = open_bound(_PURPOSE, scope, text)
     try:
-        raw = json.loads(key)
         cursor = Cursor(
             section=str(raw["section"]),
-            after=dict(raw["after"]),
+            after=dict(after),
             as_of=as_aware_utc(datetime.fromisoformat(str(raw["as_of"]))),
             issued_at=int(raw["issued_at"]),
             user_ids=tuple(str(u) for u in raw["user_ids"]),

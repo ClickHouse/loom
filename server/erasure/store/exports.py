@@ -734,7 +734,7 @@ async def export_audit_by_subject_substring(
     no user_id column, so a user's export reads its candidates by substring. The stored
     subject can hold a name its reader is not answered, so a row read here is a candidate:
     the export serves it when a part of its subject that the caller is answered as stored
-    holds the needle (`server.erasure.app.handlers._user_audit_page`, which reads what an
+    holds the needle (`server.erasure.app.handlers._audit_page`, which reads what an
     answer keeps by `failure_reason.kept_as_stored`). An erasure's rows under `-` are
     shown as `erasure_rows_shown` decides. In `AUDIT_KEY` order past `after`, none stamped
     after `as_of`."""

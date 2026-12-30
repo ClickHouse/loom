@@ -11,7 +11,8 @@ holder's disclosure to another target than the request's answers as for a missin
 leaves the request open. A row kept in x's personal collection, which l holds no grant
 on, is read by id and published by l through the request alone, while every other op l
 sends by its id answers as for a missing row; once x could publish it, x's own request
-names x, and x publishes it to the request's target alone.
+names x, and x publishes it to the request's target alone. Once x shares the kept row, its
+declined request leaves x's worklist, since no request can name the row.
 """
 
 from __future__ import annotations
@@ -139,6 +140,15 @@ async def test_a_holder_reads_the_requested_row_alone_and_publishes_it(
     assert await d.requests_view() == []
 
 
+async def _declined(d: Requesting) -> int:
+    """How many declined requests x's worklist of `eng` lists."""
+    body = {"namespace": ENG, "kinds": ["publication_declined"]}
+    listed = await d.call("xw", "namespace.worklist", body)
+    assert listed.status_code == 200, listed.text
+    (kind,) = [k for k in listed.json()["kinds"] if k["kind"] == "publication_declined"]
+    return int(kind["total"])
+
+
 async def test_a_decline_is_shown_to_the_person_and_ends_the_holders_read(
     requesting: Requesting,  # noqa: F811
 ) -> None:
@@ -151,11 +161,29 @@ async def test_a_decline_is_shown_to_the_person_and_ends_the_holders_read(
     state = await d.state(memory_id)
     assert state["state"] == "declined" and state["closed_at"], state
     assert not (await d.read("ld", memory_id))["found"]
-    body = {"namespace": ENG, "kinds": ["publication_declined"]}
-    listed = await d.call("xw", "namespace.worklist", body)
-    assert listed.status_code == 200, listed.text
-    (kind,) = [k for k in listed.json()["kinds"] if k["kind"] == "publication_declined"]
-    assert kind["total"] == 1, kind
+    assert await _declined(d) == 1
+
+
+async def test_a_declined_request_leaves_the_worklist_once_its_row_is_shared(
+    requesting: Requesting,  # noqa: F811
+) -> None:
+    """x's share of the kept row is the row's next version under the same id, without x's
+    kept entry: `memory.publish_request` answers it as a missing row, so no request can
+    settle the declined one, and x's worklist leaves it out."""
+    d, w = requesting, requesting.w
+    memory_id = await d.kept("kept-plan", w.item_p)
+    request = await d.opened(memory_id)
+    assert await d.decline(request["request_id"])
+    assert await _declined(d) == 1
+    share = {"memory_id": memory_id, "per_item_outcome": "labelled"}
+    shared = await d.call("xw", "memory.update_by_id", share)
+    assert shared.status_code == 200 and shared.json()["updated"] is True, shared.text
+    (head,) = await d.writes.heads("kept-plan")
+    assert kept_entries(head["entries"]) == [], head
+    assert (await d.read("xw", memory_id))["found"]
+    asked = await d.request(memory_id, ENG, dry_run=True)
+    assert asked.status_code == 200 and asked.json()["found"] is False, asked.text
+    assert await _declined(d) == 0
 
 
 async def _keyed(

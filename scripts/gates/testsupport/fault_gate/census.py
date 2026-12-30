@@ -527,6 +527,20 @@ MECHANISMS: tuple[Mechanism, ...] = (
             " and a failed read stamps none of the receipts it was read for"
         ),
     ),
+    # The release leg's part on content shards, whose cases (cases.PLAN) land with the
+    # content profile.
+    Mechanism(
+        name="content legal hold release",
+        protects=(
+            "a released hold's versions are erased before its keys go, and a user erasure a"
+            " hold delayed runs once no hold names the document"
+        ),
+        code=("server/knowledge/app/content_holds.py", "server/knowledge/app/content_erasure.py"),
+        tests=(),
+        cases={},
+        workers=("knowledge_source_governance",),
+        owner="legal-holds-on-content-shards",
+    ),
     # The backups of the shards Loom backs up, whose cases (cases.PLAN) land with the
     # restore.
     Mechanism(
