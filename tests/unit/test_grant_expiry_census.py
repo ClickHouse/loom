@@ -24,6 +24,9 @@ STORE = "server.identity.store.grants"
 
 # Reads that keep an expired row: they rewrite it or hold its name.
 REWRITES = {
+    "server/identity/store/grants.py:grant_spellings_in_org": (
+        "revoking a person's grants needs each stored spelling, including expired grants"
+    ),
     "server/identity/store/grants.py:live_rows_of": "a person's revocation rewrites its rows",
     "server/identity/app/claim_release.py:_release": "revokes a released namespace's grants",
     "server/identity/app/token_grants.py:_live_grants": "a token's revocation rewrites them",
@@ -134,11 +137,15 @@ def _reads_unrevoked(node: ast.AST) -> bool:
 
 def test_every_read_of_unrevoked_grants_folds_the_expiry_or_says_why_not() -> None:
     found = set()
+    spelling_readers = set()
     for path, tree in _modules():
         for name, node in _units(tree):
             if _reads_unrevoked(node):
                 found.add(f"{path}:{name}")
+            if any(_called(c)[1] == "grant_spellings_in_org" for c in _calls(node)):
+                spelling_readers.add(f"{path}:{name}")
     assert found == set(REWRITES)
+    assert spelling_readers == {"server/identity/app/person_remove.py:_revoke_grants"}
 
 
 @pytest.mark.parametrize(
