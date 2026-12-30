@@ -556,13 +556,30 @@ test("an older server, a refusal and a slow server leave the note, inside 2.5 se
 test("the git calls for a request's headers count as its time, so a slow server leaves the note", {
   skip: process.platform === "win32",
 }, async (t) => {
-  const { dir, requests, ask } = await session(t, () => new Promise(() => {}));
+  const { dir, tmp, requests, ask } = await session(t, () => new Promise(() => {}));
   git(dir, "remote", "add", "origin", "https://github.com/x/y.git");
   write(dir, "a.py", "a = 2\n");
-  // The headers alone name the branch.
-  const env = { ...SEND, ...slowGit(t, { branch: "sleep 0.6" }).env };
+  // Charge two seconds when the headers ask for the branch. A real sleep can leave
+  // a busy runner too little time even to start the request.
+  const branch = path.join(tmp, "branch");
+  const bound = path.join(tmp, "bound");
+  const clock = path.join(tmp, "clock.cjs");
+  fs.writeFileSync(
+    clock,
+    `const fs = require("node:fs");
+const start = Date.now();
+Date.now = () => start + (fs.existsSync(${JSON.stringify(branch)}) ? 2000 : 0);
+const timeout = AbortSignal.timeout;
+AbortSignal.timeout = (ms) => {
+  fs.writeFileSync(${JSON.stringify(bound)}, String(ms));
+  return timeout.call(AbortSignal, ms);
+};`,
+  );
+  const gitEnv = slowGit(t, { branch: `: > "${branch}"` }).env;
+  const env = { ...SEND, ...gitEnv, NODE_OPTIONS: `--require ${JSON.stringify(clock)}` };
   assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
   assert.equal(requests.length, 1, "the server was asked");
+  assert.equal(fs.readFileSync(bound, "utf8"), "300", "the header lookup and the exit margin came out of 2400 ms");
 });
 
 test("a server slow to list what changed takes no line that git alone gives, and does not count as a slow git", {
