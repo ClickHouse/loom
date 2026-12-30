@@ -10343,6 +10343,45 @@ async def test_a_queue_confirms_the_marker_left_by_a_released_delivery(
 
 
 @pytest.mark.usefixtures("process_ch")
+async def test_the_writer_can_conditionally_revise_a_row_it_cannot_read(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check the writer clause again when the conditional update locks the key."""
+    from server.core import label_scope, naming
+    from server.memory.api.models_crud import MemoryGetByIdInput, MemoryUpdateByIdInput
+    from server.memory.app import handlers, update
+    from server.memory.domain.provenance import pipeline_actor
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    shadow = naming.shadow_of(ns)
+    row = _written(org, shadow, "rotation", "Friday", label_set_id=7)
+    await _commit(row)
+    await _published(pg_conn, org)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    mid = str(row["memory_id"])
+    get = MemoryGetByIdInput(org=org, memory_id=mid)
+    edit = MemoryUpdateByIdInput(
+        org=org, memory_id=mid, value="Tuesday", if_match_sha256=row["content_sha256"]
+    )
+    with pipeline_actor("human:elsewhere"):
+        assert not (await update.handle_memory_update_by_id(edit)).updated
+    with pipeline_actor(row["actor"]):
+        assert not (await handlers.handle_memory_get_by_id(get)).found
+        revised = await update.handle_memory_update_by_id(edit)
+        assert revised.updated
+        assert not (await handlers.handle_memory_get_by_id(get)).found
+    await _published(pg_conn, org)
+    head = await _head_row(pg_conn, org, shadow, "rotation")
+    assert (str(head["memory_id"]), head["version"]) == (mid, revised.new_version)
+    assert head["label_set_id"] == 7
+    assert json.loads(head["value"]) == "Tuesday"
+
+
+@pytest.mark.usefixtures("process_ch")
 @pytest.mark.parametrize("parked", [True, False])
 async def test_a_delayed_copy_holds_the_queue_only_for_readers_of_its_shadow(
     own_pg: Any, org: str, monkeypatch: pytest.MonkeyPatch, parked: bool

@@ -291,6 +291,8 @@ class _ConflictCandidateMemory(BaseModel):
     value: dict[Any, Any] | list[Any] | str | int | float | bool | None
     pinned: bool
     created_at: datetime
+    # As in conflicts.list, clients fence the copied value by its class.
+    source_class: str = Field(default="", exclude_if=operator.not_)
 
 
 class _ConflictRevisionSuggestion(BaseModel):

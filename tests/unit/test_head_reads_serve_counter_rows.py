@@ -74,8 +74,6 @@ class _CH:
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         self.sql.append(sql)
-        if "SELECT created_at, memory_key" in sql:
-            return {"created_at": HEAD["created_at"], "memory_key": "k"}
         if "value AS value_text" in sql:
             return dict(HEAD)
         return None
