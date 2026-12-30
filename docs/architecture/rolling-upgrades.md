@@ -29507,29 +29507,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1135. **A read that scans a namespace and can take a row its caller is not served holds
       the request's store figures back** (no migration, no setting, no stored form, no
-      wire field; `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`). N
-      holds back the statement count, rows and bytes read of a request whose
-      `reads.list_by_namespace`, `count_by_namespace`, `readable_shadow_version`,
-      `live_tally`, `identity_tally`, `live_row_count`, `live_row_counts_by_writer` or
-      `set_row_counts`, list watermark, counts, shadow version or list by score, read of
-      the ended scoped lines (`scope_ended.scoped_lines`), search vector leg
-      (`retrieval.label.labelled`), spelling read of a search's names
-      (`entities.held_entity_spellings`), audience read of user rows
-      (`audience_count._reads`) or search leg that loads its own scope (the anchor pool,
-      the key match, the digest descent, the spelling lookup, the summaries, the derived
-      legs, the recent graph seeds and the past-time legs) reads under a scope whose
-      condition reads a label column; and, in an org that may hold a labelled row, of a
-      request where one of them reads under any other scope (the plain filter of its
+      wire field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a request whose `reads.list_by_namespace`, `count_by_namespace`,
+      `readable_shadow_version`, `live_tally`, `identity_tally`, `live_row_count`,
+      `live_row_counts_by_writer` or `set_row_counts`, list watermark, counts, shadow
+      version or list by score, read of the ended scoped lines
+      (`scope_ended.scoped_lines`), search vector leg (`retrieval.label.labelled`),
+      spelling read of a search's names (`entities.held_entity_spellings`), audience read
+      of user rows (`audience_count._reads`) or search leg that loads its own scope (the
+      anchor pool, the key match, the digest descent, the spelling lookup, the summaries,
+      the derived legs, the recent graph seeds and the past-time legs) reads under a scope
+      whose condition reads a label column; and, in an org that may hold a labelled row,
+      of a request where one of them reads under any other scope (the plain filter of its
       target, whose merged granule holds the derived shadow's first rows beside the
-      target's last, or a shadow's own name), or of a search across namespaces under the
-      Postgres memory authority or an entity type that leaves one of them unreached:
-      `memory.list`, `memory.search`, `memory.search_trace`, `namespace.inventory`,
-      `context.pack` and `memory.ask` among them. Its `Server-Timing` carries no `ch` or
-      `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
-      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so while both builds
-      serve, the figures N-1 reports for such a request still grow with a row of the
-      namespace that the caller is not served. Both builds answer the same body and write
-      the same rows. A rollback needs no step.
+      target's last, or a shadow's own name), or where a search sends the overlay's gap
+      read under the Postgres memory authority (`overlay.admit`) or the read of an entity
+      type's sets (`type_check.settle` and `widen`), which take namespaces by name with no
+      label condition: `memory.list`, `memory.search`, `memory.search_trace`,
+      `namespace.inventory`, `context.pack` and `memory.ask` among them. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with
+      a row of the namespace that the caller is not served. Both builds answer the same
+      body and write the same rows. A rollback needs no step.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 

@@ -13,10 +13,10 @@ that holds none, a scan under the plain filter keeps them.
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
 with a hidden row and one without; a scan under the plain filter that holds its figures
-back in an org with no labelled row, or keeps them in one that may hold one; and a search
-under the Postgres authority or an entity type that leaves a namespace of its fan-out
-unreached, whose gap or type read took that namespace with no label condition, that keeps
-its figures in an org that may hold a labelled row.
+back in an org with no labelled row, or keeps them in one that may hold one; and the
+overlay's gap read under the Postgres authority or the read of an entity type's sets, each
+of which takes the search's namespaces by name with no label condition, that keeps its
+figures in an org that may hold a labelled row.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from typing import Any
 import pytest
 
 import server.core.ch as ch_mod
-from server.core import label_scope, pg, request_work
+from server.core import label_scope, pg, request_work, unconfirmed
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.core.past_time import Instants
@@ -43,15 +43,23 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app import query, recent_seeds, retrieval
+from server.memory.app import query, recent_seeds, retrieval, type_filter
 from server.memory.app.past_time import SharedCopy, SharedSet
 from server.memory.app.retrieval import derived, summaries
-from server.memory.app.search import audience_count, past_time, query_spelling, vector_legs
+from server.memory.app.search import (
+    audience_count,
+    overlay,
+    past_time,
+    pg_validation,
+    query_spelling,
+    type_check,
+    vector_legs,
+)
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.digest_descent import _run_digest_descent
 from server.memory.app.search.key_match import _key_match_rows
 from server.memory.domain.search_types import Looked, SearchQuery
-from server.memory.store import reads
+from server.memory.store import pg_memory, reads
 from server.memory.store.entities import held_entity_spellings
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
@@ -302,8 +310,9 @@ async def _audience_user_rows(ctx: Any, namespaces: list[str]) -> Any:
     """An audience's read of whether `namespaces` hold a row of one user, with no namespace
     the audience cut, after the scopes `launch` loads once for it: it takes each namespace
     by its name, reached by the legs or not."""
-    loaded = asyncio.create_task(audience_count._scopes(ctx.input.org, namespaces))
-    return await audience_count._reads(ctx, namespaces, (), loaded)
+    loaded = asyncio.create_task(audience_count._loaded(ctx.input.org, namespaces))
+    nested: Any = SimpleNamespace(**{**vars(ctx), "search_plan": SimpleNamespace(planes=["fact"])})
+    return await audience_count._reads(nested, namespaces, (), loaded)
 
 
 async def _readable_shadow_version(ch: Any) -> int:
@@ -429,6 +438,61 @@ async def test_a_kept_count_holds_its_figures_back(
 
     alone = await _figures(count, SERVED, monkeypatch)
     assert alone == await _figures(count, [*SERVED, HIDDEN["reads a set"]], monkeypatch)
+
+
+async def _type_sets(ch: Any) -> Any:
+    """An `entity_type` search's read of the entity names of its type in NS
+    (`type_check._read_sets`), sent before the embed (`settle`), after which a search whose
+    embed fails ends without a leg; `widen` sends it for the namespaces read beside it."""
+    account = type_filter.TypeFilter("account", frozenset({"account"}), "")
+    resolved = type_filter.SearchTypeFilter({NS: account}, {}, ())
+    return await type_check.settle(_search_input(entity_type="account"), resolved)
+
+
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_the_type_set_read_holds_its_figures_where_labels_may_be(
+    possible: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The type-set read takes each namespace's type rows by its name, with no label
+    condition and no scope: in an org that may hold a labelled row the request holds its
+    figures back, in one that holds none it keeps them."""
+    _labels(monkeypatch, possible)
+    header, columns = await _figures(_type_sets, [*SERVED, HIDDEN["plain"]], monkeypatch)
+    if possible:
+        assert "ch;dur=" not in header and "out_ch_statements" not in columns, columns
+    else:
+        assert "ch;dur=" in header and int(columns["out_ch_statements"]) > 0, columns
+
+
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_the_overlay_gap_read_holds_its_figures_where_labels_may_be(
+    possible: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres memory authority the overlay's gap read takes every namespace of
+    the search by its name, before the legs and with no label condition: in an org that may
+    hold a labelled row the request holds its figures back, in one that holds none it keeps
+    them."""
+    gaps: list[list[str]] = []
+
+    async def listing() -> None:
+        return None
+
+    async def gap(org: str, namespaces: Any, cap: int, listing: Any) -> pg_memory.Gap:
+        gaps.append(list(namespaces))
+        return pg_memory.Gap(rows={}, over={}, parked=[])
+
+    async def admit_seen(*_: Any, **__: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(unconfirmed, "listing", listing)
+    monkeypatch.setattr(pg_memory, "gap", gap)
+    monkeypatch.setattr(pg_validation, "admit_seen", admit_seen)
+    _labels(monkeypatch, possible)
+    with _request() as work:
+        assert await overlay.admit(ORG, [NS, "other"], None) == ({}, False)
+    assert gaps == [[NS, "other"]]
+    assert work.store_parts_withheld is possible
 
 
 async def test_an_audience_search_that_leaves_a_namespace_unreached_keeps_no_figure_of_it(
