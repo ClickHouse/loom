@@ -3906,34 +3906,42 @@ async def _overlay_usage_totals(row: MemoryRow, ch: _CHClient) -> MemoryRow:
 async def overlay_usage_totals_many(
     rows: list[MemoryRow], *, ch: _CHClient | None = None
 ) -> list[MemoryRow]:
-    """`_overlay_usage_totals` for rows of one namespace, in one statement."""
+    """`_overlay_usage_totals` for rows of one org, in one statement: each row's own
+    credits, those of its id under the name it is stored in."""
     if not rows:
         return rows
-    by_id = await usage_totals_by_id(
-        rows[0].org, rows[0].namespace, [str(r.memory_id) for r in rows], ch=ch
+    totals = await usage_totals_of_rows(
+        rows[0].org, [(r.namespace, str(r.memory_id)) for r in rows], ch=ch
     )
     return [
-        r.model_copy(update=usage_counters.raised(dict(r), by_id.get(str(r.memory_id))))
+        r.model_copy(
+            update=usage_counters.raised(dict(r), totals.get((r.namespace, str(r.memory_id))))
+        )
         for r in rows
     ]
 
 
-async def usage_totals_by_id(
-    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient | None = None
-) -> dict[str, dict[str, Any]]:
-    """The summed usage totals of the namespace's `memory_ids`, by memory_id, as
-    `usage_counters.raised` takes them; none when the read fails (noted as
-    `memory: usage_totals_unread`)."""
-    if not memory_ids:
+async def usage_totals_of_rows(
+    org: str, rows: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """The summed usage totals of `rows`, each given as (stored namespace, memory id), by
+    that pair, as `usage_counters.raised` takes them: the credits recorded under the pair.
+    Empty when the read fails (noted as `memory: usage_totals_unread`)."""
+    if not rows:
         return {}
     try:
         totals = await (ch or _default_client()).query_all(
-            usage_counters.TOTALS_BY_ID, params={"org": org, "ns": namespace, "ids": memory_ids}
+            usage_counters.TOTALS_BY_NAME,
+            params={
+                "org": org,
+                "nss": sorted({ns for ns, _mid in rows}),
+                "ids": sorted({mid for _ns, mid in rows}),
+            },
         )
     except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the rows
         degradations.partial("memory", "usage_totals_unread", e)
         return {}
-    return {str(t["memory_id"]): t for t in totals}
+    return usage_counters.owned_totals(totals, {(ns, mid): (ns, mid) for ns, mid in rows})
 
 
 # The memory rows the inventory counts: not tombstoned and in a served status
