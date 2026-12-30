@@ -375,7 +375,7 @@ def test_status_prints_the_withheld_count_and_lines(
         *ASSIST_HEAD,
         *SERVED,
         "needs a new opinion: 5",
-        "  showing the first 3 of 5; --limit N lists up to 50 a section",
+        "  showing the first 3 of 5; use --limit N to show more (up to 50 per list)",
         *lines,
         *REPORT[1:],
     ]
@@ -2389,8 +2389,8 @@ def test_no_draft_decisions_line_from_a_server_that_sends_no_counts() -> None:
 # ------------------------------------------------------- chosen sections and the limit
 
 REPO = Path(__file__).resolve().parents[2]
-CUT_MORE = "; --limit N lists up to 50 a section"
-CUT_MOST = "; 50 is the most a call lists"
+CUT_MORE = "; use --limit N to show more (up to 50 per list)"
+CUT_MOST = "; 50 is the maximum per list"
 
 
 def test_section_and_limit_are_sent_only_when_given(
@@ -2489,7 +2489,7 @@ def _lines(answer: dict[str, Any], limit: int | None = None) -> list[str]:
 def test_a_list_as_long_as_the_limit_says_it_may_be_cut() -> None:
     """Fails when a list the answer cut at the limit reads as the whole list, when a
     shorter one says it was cut, when the line names the default while `--limit` asked
-    for another number, when it offers `--limit` at the most a call lists, or when it
+    for another number, when it offers `--limit` at the maximum per list, or when it
     is not under what the section says of itself."""
     more = f"  showing the first 20, and there may be more{CUT_MORE}"
     full = _lines({"flagged": _listing(20)})
@@ -2533,6 +2533,16 @@ def test_a_list_as_long_as_the_limit_says_it_may_be_cut() -> None:
 
 def _opinions_on(count: int) -> list[dict[str, Any]]:
     return [{**OPINIONS["items"][0], "memory_key": f"proposal-{n}"} for n in range(count)]
+
+
+def test_the_limit_applies_separately_to_current_and_withheld_opinions() -> None:
+    opinion = _opinions_on(1)
+    withheld = [_entry("standup-time", "proposal_changed", "Text changed since opinion")]
+    lines = _lines({"opinions": {"items": opinion, "withheld": withheld}}, limit=1)
+    assert "opinions: 1" in lines and "needs a new opinion: 1" in lines
+    assert sum(line.endswith(CUT_MORE) for line in lines) == 2
+    assert any(line.endswith(": proposal-0") for line in lines)
+    assert any(line.endswith(": standup-time") for line in lines)
 
 
 def test_a_cut_opinion_list_names_its_total() -> None:
@@ -2781,6 +2791,8 @@ def test_the_status_help_names_the_sections_and_the_limit(
         assert f"`{name}`" in said, name
     for words in (
         "1 to 50",
+        "per list",
+        "does not limit drafts",
         "loom tasks show",
         "loom tasks dismiss",
         "loom learnings show ID",

@@ -1114,10 +1114,11 @@ signed in as a person ([drafted answers](../architecture/curator.md#the-review))
 `--section` computes and prints only the sections named, and repeats: `proposals`,
 `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or
 `drafts`. The lines on whether the curator runs, what it still needs and its newest pass
-are printed with every choice. `--limit` is the most findings, reported documents and
-opinions a section lists, 1 to 50, and 20 when it is not given; it does not cut the
-drafts. A list as long as the limit says that it shows the first of them and that there
-may be more:
+are printed with every choice. `--limit` sets a maximum of 1 to 50 entries per list. The default is 20.
+The limit applies separately to flagged facts and reported documents, and to current and
+withheld opinions. With `--section opinions --limit 1` you can see one of each. The limit
+does not apply to drafts. A full list can have more results. To read the first five flagged
+facts and up to five reported documents, run the following command.
 
 ```console
 $ loom curator status --namespace support --section flagged --limit 5

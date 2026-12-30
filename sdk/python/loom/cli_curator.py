@@ -40,9 +40,10 @@ Choose a task with `--section`. Repeat it to combine sections. Omit it for all.
   and, when available, reader and session counts. Use `budget` to check model
   spending against Curator's share of the namespace's daily limit.
 
-`--limit` lists 1 to 50 entries per section, with 20 by default. It does not
-limit drafts. A full list can have more results. Check standard error for
-arguments the server ignored and data it could not read.
+`--limit` sets a maximum of 1 to 50 entries per list. The default is 20.
+It does not limit drafts. With `--limit 1`, you can see one current opinion
+and one withheld opinion. A full list can have more results. Check standard
+error for arguments the server ignored and data it could not read.
 
 The text report leaves out fact values, questions and document passages.
 `--json` includes the full response. Keep it private. It can contain write
@@ -97,8 +98,7 @@ STATUS_SECTIONS = (
     "stewardship",
     "drafts",
 )
-# The entries a section lists when the call names no limit, and the most a call lists:
-# the operation's bounds.
+# The default and maximum number of entries per list.
 LIMIT_DEFAULT = 20
 LIMIT_MAX = 50
 # The time the curator's spend is counted over: the window of the daily cost cap.
@@ -323,7 +323,7 @@ def add_parser(sub: Any) -> None:
         type=int,
         dest="limit",
         metavar="N",
-        help="list at most N findings a section, 1 to 50 (default: the operation's 20)",
+        help="show at most N entries per list, from 1 to 50 (default 20), except drafts",
     )
     status.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(status)
@@ -875,8 +875,8 @@ def _cut(listed: int, asked: int, total: int | None = None, what: str = "") -> l
     else:
         head = f"showing the first {listed}{what} of {total}"
     if asked < LIMIT_MAX:
-        return [f"  {head}; --limit N lists up to {LIMIT_MAX} a section"]
-    return [f"  {head}; {LIMIT_MAX} is the most a call lists"]
+        return [f"  {head}; use --limit N to show more (up to {LIMIT_MAX} per list)"]
+    return [f"  {head}; {LIMIT_MAX} is the maximum per list"]
 
 
 def _opinions(section: Mapping[str, Any], proposals: object, asked: int) -> list[str]:

@@ -148,7 +148,7 @@
   "Check `drafts` for answers awaiting review. Run `loom learnings show ID` to read a draft before deciding. Check whether the question is still available and whether the quotes still match. In assist mode, check the latest run for questions that could use a shared document and why others went unanswered.",
   "Check `stewardship` for work due on assigned memories or documents. It shows the reminder inbox and the latest weekly task. Use `loom tasks show` to read the task and `loom tasks dismiss` to close it. Dismissing a reminder does not record a review of the item.",
   "Check `primer` for the startup cost of the guide and pins. Use `pin` and `unpin` for candidates. A pin candidate shows days served in the last week and, when available, reader and session counts. Use `budget` to check model spending against Curator's share of the namespace's daily limit.",
-  "`--limit` lists 1 to 50 entries per section, with 20 by default. It does not limit drafts. A full list can have more results. Check standard error for arguments the server ignored and data it could not read.",
+  "`--limit` sets a maximum of 1 to 50 entries per list. The default is 20. It does not limit drafts. With `--limit 1`, you can see one current opinion and one withheld opinion. A full list can have more results. Check standard error for arguments the server ignored and data it could not read.",
   "The text report leaves out fact values, questions and document passages. `--json` includes the full response. Keep it private. It can contain write arguments, a draft's question and quoted passages.",
   "`loom curator opinions`: ask the deployment's model about chosen pending proposals.",
   "loom curator opinions --namespace support deploy-window refund-window loom curator opinions --namespace support deploy-window refund-window --apply",
@@ -175,7 +175,7 @@
   "Check `drafts` for answers awaiting review. Run `loom learnings show ID` to read a draft before deciding. Check whether the question is still available and whether the quotes still match. In assist mode, check the latest run for questions that could use a shared document and why others went unanswered.",
   "Check `stewardship` for work due on assigned memories or documents. It shows the reminder inbox and the latest weekly task. Use `loom tasks show` to read the task and `loom tasks dismiss` to close it. Dismissing a reminder does not record a review of the item.",
   "Check `primer` for the startup cost of the guide and pins. Use `pin` and `unpin` for candidates. A pin candidate shows days served in the last week and, when available, reader and session counts. Use `budget` to check model spending against Curator's share of the namespace's daily limit.",
-  "`--limit` lists 1 to 50 entries per section, with 20 by default. It does not limit drafts. A full list can have more results. Check standard error for arguments the server ignored and data it could not read.",
+  "`--limit` sets a maximum of 1 to 50 entries per list. The default is 20. It does not limit drafts. With `--limit 1`, you can see one current opinion and one withheld opinion. A full list can have more results. Check standard error for arguments the server ignored and data it could not read.",
   "The text report leaves out fact values, questions and document passages. `--json` includes the full response. Keep it private. It can contain write arguments, a draft's question and quoted passages.",
   "`loom curator opinions`: ask the deployment's model about chosen pending proposals.",
   "loom curator opinions --namespace support deploy-window refund-window loom curator opinions --namespace support deploy-window refund-window --apply",
@@ -183,7 +183,7 @@
   "loom curator mode --namespace support findings loom curator mode --namespace support findings --apply",
   "`loom curator reminders`: the task inbox that receives a namespace's weekly reminder.",
   "loom curator reminders --namespace support --inbox support-reviews loom curator reminders --namespace support --off --apply",
-  "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace to report on --section NAME compute and print only this section; repeat it for more (default: every section) --limit N list at most N findings a section, 1 to 50 (default: the operation's 20) --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
+  "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace to report on --section NAME compute and print only this section; repeat it for more (default: every section) --limit N show at most N entries per list, from 1 to 50 (default 20), except drafts --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
  ],
  "loom curator opinions": [
   "usage: loom curator opinions [-h] [--id MEMORY_ID] --namespace NAMESPACE [--apply | --dry-run] [--json] [--org ORG] [--server SERVER] [--profile PROFILE] [KEY ...]",

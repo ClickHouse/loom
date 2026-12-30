@@ -4953,8 +4953,8 @@ facts, and on **Pins to remove** from the facts that card lists
 ([start a draft from memories](skills.md#start-a-draft-from-memories)). Where more than one agent, user or session
 holds a fact under the key, the drawer opens the one the finding lists. Under each key of
 **Needs a second look**, **Served revisions** opens the same fact with its
-[Served revisions](#served-revisions) section unfolded. The tab asks for 50 findings a
-section, and a card draws the first 10 of a list. The tab reads once each time it
+[Served revisions](#served-revisions) section unfolded. The tab asks for up to 50 entries per findings list.
+A card shows the first 10 entries in each list. The tab reads once each time it
 opens. A section the server could not compute says why, and a section with no finding
 says **Nothing to do**.
 
