@@ -27937,6 +27937,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_temporal_diff.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1095. **Over MCP the cut of an op's reply counts each item as the longer block of the
+      reply holds it, for every client** (no migration; no stored form, wire field or
+      setting differs). The text block of an op's reply over MCP is its structured content
+      fenced, for every client, and the reply is measured as the longer of the two. To
+      choose the items a cut keeps, both builds count an item of a list fenced and with
+      its non-ASCII characters escaped for a client whose model reads `structuredContent`
+      (Claude Code and Codex), as that content holds it. For any other client N-1 counts
+      the item unfenced with those characters escaped, as the structured content holds it,
+      and N counts an item that names its own class or needs none to be fenced as the
+      longer of that and the item fenced, as the text block holds it; an item that takes
+      its class from a record above its list is counted unfenced on both builds. Both
+      builds check the cut reply whole against its budget, so neither sends one over it.
+      N's count of such an item is no less than what the text block or the structured
+      content sends of it, so for such a client N's cut holds as many items as N-1's or
+      fewer: fewer where a list mixes items that are longer in the text block with items
+      that are longer in the structured content. A read op that declares no shape is cut
+      in its largest top-level list, or in its longest top-level text when that is larger,
+      and N measures a list by the same rule as its items, so for such a client N and N-1
+      can cut different parts of an answer that holds two lists, or a list and a text,
+      near in size. A `cut.next` of either build names where its page stopped, which both
+      read alike, so the pages N and N-1 serve in turn join; a replay by `reply_offset`
+      that reaches a build that cuts the other list or text reads on in that list or text,
+      says `set_changed` and serves every item, some of them again, or is refused with
+      `reply_budget_too_small` for the least budget that build serves when the list or
+      text it holds whole does not fit. A `loom_search` reply, whose text is a summary,
+      and a reply over HTTP are measured alike on both builds. Nothing is stored, so a
+      rollback needs no step. `tests/unit/test_mcp_lean_results.py` and
+      `tests/unit/test_reply_budget.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

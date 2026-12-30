@@ -103,6 +103,7 @@ from server.auth.jwt import AuthInfo
 from server.code.app import search_cursor, task_hits
 from server.core import escaped_text, evidence, request_work
 from server.core.errors import ReplyBudgetTooSmallError
+from server.core.invisible_chars import json_literal
 from server.core.read_envelope import (
     RESUME_ARGS,
     BoundBy,
@@ -361,9 +362,15 @@ class Measure:
     """How a transport measures what it sends: `whole` measures a reply, and `ascii`
     says the measure writes non-ASCII text as escapes (MCP's `units.reply_chars`) rather
     than as itself (HTTP's compact JSON), which sets the length of an item and a text.
-    `fenced` says the reply's structured content is sent fenced (MCP to a client whose
-    model reads it, `lean_results.fence_structured`), so a list's item is measured fenced
-    as `whole` measures it in the reply (`entries`)."""
+    `fenced` says a block of the reply that can be the longer one holds copied text
+    fenced: over MCP the text block that writes the answer as JSON, for every client
+    (`lean_results.tool_text`), and the structured content sent to a client whose model
+    reads it (`lean_results.fence_structured`). A list's item is then measured fenced
+    (`entries`), as `whole` measures it in the reply. `also_unfenced` says the fenced
+    block writes non-ASCII text as itself and another block holds the answer unfenced
+    with escapes (over MCP the text block and the structured content sent to any other
+    client). Either block can then be the longer one, so an item is measured as the
+    longer of its two forms, which is no less than `whole` counts for it."""
 
     whole: Callable[[dict[str, Any]], int]
     ascii: bool
@@ -373,16 +380,18 @@ class Measure:
     # list sent as it is.
     form: Callable[[str, list[Any]], tuple[Any, list[Any]]] | None = None
     fenced: bool = False
+    also_unfenced: bool = False
 
     def item(self, value: Any) -> int:
         """`value` measured alone: its JSON and a separator, fenced when `fenced` as a value
-        held under no key (`prompt_fence.fence_untrusted`). It measures what is no item of
-        a fitted list: a call's arguments, a field with its name, a list whole. A fence is
-        as long under any nonce. An item of a list is measured by `entries`, under the
-        list's key."""
+        held under no key (`prompt_fence.fence_untrusted`), in the longer of its two forms
+        when `also_unfenced`. It measures what is no item of a fitted list: a call's
+        arguments, a field with its name, a list whole. A fence is as long under any
+        nonce. An item of a list is measured by `entries`, under the list's key."""
+        fenced = value
         if self.fenced:
-            value, _ = prompt_fence.fence_untrusted(value, prompt_fence.new_nonce())
-        return self._sent(value)
+            fenced, _ = prompt_fence.fence_untrusted(value, prompt_fence.new_nonce())
+        return self._longer(value, fenced)
 
     def entries(self, path: str, items: list[Any]) -> list[int]:
         """Each of `items`, the list at `path`, as one more entry of it as it is sent
@@ -391,10 +400,12 @@ class Measure:
         (`prompt_fence.fence_untrusted`): under its own key, the last of `path`, by which
         the fence reads the fields of its records, or, for a table, its rows with its
         columns and constants, as the items they stand for, each part measured apart. An
-        item then measures what `whole` counts for it, except one that takes its class
+        item then measures what `whole` counts for it, or no less than that when
+        `also_unfenced` (the longer of its two forms), except one that takes its class
         from a record above the list, which is measured unfenced: the fit's last check is
         `whole`, which fences it."""
         head, forms = (None, items) if self.form is None else self.form(path, items)
+        plain_head, plain = head, forms
         if self.fenced:
             nonce = prompt_fence.new_nonce()
             if head is None:
@@ -403,14 +414,23 @@ class Measure:
             else:
                 table, _ = prompt_fence.fence_untrusted({**head, "rows": forms}, nonce)
                 head, forms = {name: table[name] for name in head}, table["rows"]
-        sizes = [self._sent(sent) for sent in forms]
+        sizes = [self._longer(*sent) for sent in zip(plain, forms, strict=True)]
         if sizes and head is not None:
-            sizes[0] += self._sent(head)
+            sizes[0] += self._longer(plain_head, head)
         return sizes
 
     def entry(self, path: str, item: Any) -> int:
         """`item` as the one entry of the list at `path`, as it is sent."""
         return self.entries(path, [item])[0]
+
+    def _longer(self, plain: Any, fenced: Any) -> int:
+        """One more entry of a list in the block that holds it longer: `fenced`, the entry
+        as the fenced block holds it (`plain` itself where no block fences), or, when
+        `also_unfenced`, the longer of `fenced` with its non-ASCII text as itself
+        (`json_literal`) and `plain` with escapes."""
+        if not self.also_unfenced:
+            return self._sent(fenced)
+        return max(len(json_literal(fenced, default=str)) + 2, self._sent(plain))
 
     def _sent(self, value: Any) -> int:
         """`value` as one more entry of a list, as it is: its JSON and a separator."""

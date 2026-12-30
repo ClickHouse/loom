@@ -389,6 +389,21 @@ def test_an_item_under_a_key_that_brings_no_fence_measures_as_it_does_alone() ->
     assert HTTP_MEASURE.entries("results", hits) == [HTTP_MEASURE.item(hit) for hit in hits]
 
 
+def test_an_item_a_reply_holds_fenced_and_unfenced_measures_the_longer_of_the_two() -> None:
+    """A reply that holds an answer fenced in a block that writes non-ASCII text as itself
+    and unfenced in a block that escapes it (`Measure.also_unfenced`) measures a copied
+    item as the longer of the two: an ASCII item fenced, and an item of CJK text, whose
+    escapes outgrow the markers, unfenced with its escapes. Fails when such an item is
+    measured fenced with its escapes, which neither block holds."""
+    both = dataclasses.replace(FENCED_MEASURE, also_unfenced=True)
+    ascii_hit = {"content": "The export runs on its own queue.", "source_class": "imported"}
+    cjk_hit = {"content": "夜間の請求書出力は専用の待ち行列で実行する", "source_class": "imported"}
+    assert both.item(ascii_hit) == FENCED_MEASURE.item(ascii_hit) > MCP_MEASURE.item(ascii_hit)
+    assert both.item(cjk_hit) == MCP_MEASURE.item(cjk_hit) < FENCED_MEASURE.item(cjk_hit)
+    sizes = [both.item(ascii_hit), both.item(cjk_hit)]
+    assert both.entries("results", [ascii_hit, cjk_hit]) == sizes
+
+
 def test_an_item_under_a_key_that_leaves_a_field_unfenced_measures_it_as_written() -> None:
     """An outline entry's title is its heading, which the fence leaves as written under
     `sections` (`prompt_fence.UNFENCED_FIELDS_UNDER`): a copied entry measures what the

@@ -556,11 +556,16 @@ async def _success_response(
         lean_dict,
         input_obj=input_obj,
         auth=auth,
+        # The text block is the structured content fenced (`tool_text`), for every client,
+        # so an item is measured fenced whatever `sent.fenced` says of that content. Sent
+        # unfenced, the content is the longer block where its escapes outgrow the fence's
+        # markers: an item is then measured as the longer of the two.
         measure=Measure(
             whole=sent.measure,
             ascii=True,
             form=list_form(op.name, input_obj),
-            fenced=sent.fenced,
+            fenced=True,
+            also_unfenced=not sent.fenced,
         ),
         render=lambda next_call: render_next(next_call, call.listing()),
         shape=ReplyShape(kind="whole") if whole_pack else None,
