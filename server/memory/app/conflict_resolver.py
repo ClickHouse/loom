@@ -379,9 +379,9 @@ def _kept_sessions(row: Any, peer: Any, kept: frozenset[tuple[str, str]] = froze
 def _flagged_together(row: Any, peer: Any) -> bool:
     return (
         row.status == "conflicted"
-        and peer.status == "conflicted"
-        and str(peer.memory_id) in row.conflict_with
-        and str(row.memory_id) in peer.conflict_with
+        and _field(peer, "status") == "conflicted"
+        and str(_field(peer, "memory_id")) in row.conflict_with
+        and str(row.memory_id) in (_field(peer, "conflict_with") or ())
     )
 
 
@@ -536,10 +536,10 @@ async def _settle_pair(
     counts: Counts,
     *,
     why: Mapping[str, str],
+    review_reason: str,
 ) -> dict[str, Any] | None:
-    """Act on one pair after re-reading both rows; what was done ({"action": ...}, for
-    the audit row) when something changed, else None. A key another write holds past
-    the lock's wait raises PreconditionFailedError."""
+    """Recheck both rows and return their action or review reason for the audit.
+    A key another write holds past the lock's wait raises PreconditionFailedError."""
     from server.core.ch import get_client
     from server.memory.store import conflicts as conflicts_repo
 
@@ -556,7 +556,14 @@ async def _settle_pair(
     }
     async with _pair_locks(org, namespace, judged.row, peer):
         taken, retired = await _settle_locked_pair(
-            org, namespace, judged, peer, action, counts, why=settled_why
+            org,
+            namespace,
+            judged,
+            peer,
+            action,
+            counts,
+            why=settled_why,
+            review_reason=review_reason,
         )
     if retired is not None:
         await _after_retire(org, namespace, retired)
@@ -752,6 +759,13 @@ async def _write_pair_action(
     return await _clear(org, row, head), None
 
 
+def _explain_open_pair(row: Any, head: Any, counts: Counts, reason: str) -> dict[str, Any] | None:
+    counts.skipped_no_action += 1
+    if not _flagged_together(row, head):
+        return None
+    return {"action": cr.NOTHING, "reason": reason}
+
+
 async def _settle_locked_pair(
     org: str,
     namespace: str,
@@ -761,12 +775,16 @@ async def _settle_locked_pair(
     counts: Counts,
     *,
     why: Mapping[str, str],
+    review_reason: str,
 ) -> tuple[dict[str, Any] | None, Retired | None]:
     """Act on one pair's verdict as both rows stand under their key locks."""
     current = await _current_pair(org, namespace, judged, peer, counts)
     if current is None:
         return None, None
     row, head = current
+    if review_reason:
+        # A lower threshold during the call cannot turn an explanation into a retirement.
+        return _explain_open_pair(row, head, counts, review_reason), None
     # The captured policy only adds retirements: a pair it does not retire keeps the
     # general policy's action, so a build that ignores it settles no more than this one.
     general = action
@@ -779,8 +797,8 @@ async def _settle_locked_pair(
             "retired_capture_origin": str(head.capture_origin),
         }
     elif action == cr.NOTHING:
-        counts.skipped_no_action += 1
-        return None, None
+        # Only an update below the general threshold can reach this capture check.
+        return _explain_open_pair(row, head, counts, "low_confidence"), None
     action, reason = _check_values(row, head, action, float(why.get("judge_confidence", "0")))
     if action == cr.NOTHING:
         if not reason:
@@ -801,8 +819,7 @@ async def _settle_locked_pair(
         captured_update = outranked = False
         action = general
         if action == cr.NOTHING:
-            counts.skipped_no_action += 1
-            return None, None
+            return _explain_open_pair(row, head, counts, "low_confidence"), None
     done, retired = await _write_pair_action(org, namespace, row, head, action, why)
     if not done:
         # A write can lose the race after our locked read. An unrelated
@@ -1357,6 +1374,16 @@ async def _judge_and_act(
     return {str(p["memory_id"]) for p in peers} - set(verdicts), retry
 
 
+def _review_reason(v: cr.PeerVerdict, cross_session: bool) -> str:
+    """Why a valid answer left an open pair unchanged under the general policy."""
+    if v.verdict in (cr.UPDATE, cr.CONTRADICTION):
+        if cross_session:
+            return "different_sessions"
+        if not (v.same_entity and v.same_attribute):
+            return "different_fact"
+    return "low_confidence"
+
+
 async def _act_on_verdicts(
     org: str,
     namespace: str,
@@ -1380,12 +1407,14 @@ async def _act_on_verdicts(
     try:
         for peer in peers:
             v = verdicts.get(str(peer["memory_id"]))
+            if v is None:
+                counts.skipped_no_action += 1
+                continue
             cross = _cross_session(row, peer)
             note = shown.get(str(peer["memory_id"]))
-            action = cr.NOTHING if v is None else _action(v, policy, new, note, cross_session=cross)
+            action = _action(v, policy, new, note, cross_session=cross)
             check_captured_floor = (
-                v is not None
-                and captured_policy == "resolver_update"
+                captured_policy == "resolver_update"
                 and v.verdict == cr.UPDATE
                 and v.same_entity
                 and v.same_attribute
@@ -1393,11 +1422,12 @@ async def _act_on_verdicts(
                 and action == cr.NOTHING
                 and not cross
             )
-            if v is None or (action == cr.NOTHING and not check_captured_floor):
-                # Unsure, self-contradicting, or a peer the answer left out: the pair
-                # stays as it is.
-                counts.skipped_no_action += 1
-                continue
+            review_reason = ""
+            if action == cr.NOTHING and not check_captured_floor:
+                if not _flagged_together(row, peer):
+                    counts.skipped_no_action += 1
+                    continue
+                review_reason = _review_reason(v, cross)
             why = {
                 "judge_verdict": v.verdict,
                 "judge_confidence": str(v.confidence),
@@ -1408,7 +1438,9 @@ async def _act_on_verdicts(
                 "captured_conflict_policy": captured_policy,
                 "captured_conflict_confidence": str(captured_confidence),
             }
-            taken = await _settle_pair(org, namespace, judged, peer, action, counts, why=why)
+            taken = await _settle_pair(
+                org, namespace, judged, peer, action, counts, why=why, review_reason=review_reason
+            )
             if taken is not None:
                 if taken["action"] == cr.FLAG and not (v.same_entity and v.same_attribute):
                     taken.setdefault("reason", "different_values")

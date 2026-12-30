@@ -3144,7 +3144,9 @@ async def _judged[K](
     # `admits` compares a shadow row's writer with the scope's alone.
     params.update(suffix=SHADOW_SUFFIX, own_actor=label.own_actor)
     every = label_scope.every_row(namespace, shadow_of(namespace))
-    sql = label_scope.fill(sql, every, params).replace("/*scope*/", scope_and(scope, params))
+    sql = label_scope.fill(sql, every, params, table="loom.memory").replace(
+        "/*scope*/", scope_and(scope, params)
+    )
     with query_step_tag(step), decision_reads():
         client = ch or _default_client()
         if listed:

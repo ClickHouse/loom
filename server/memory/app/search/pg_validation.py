@@ -112,8 +112,9 @@ async def admit_seen(
     overlay's gap read (`server.memory.app.search.overlay`) waits here too, for the
     namespaces past its cap that hold an owed delivery, and confirms the markers of
     `namespaces`, those it does not overlay, up to `seen.marked`.
-    Review queues require every delivery through that generation, including
-    any that parked while the wait ran."""
+    With `require_published_history`, which `admit_review_rows` passes, every delivery
+    through that generation must be published, including any that parked while the wait
+    ran."""
     confirming = listing if listing is not None and not listing.shared else None
     if not seen.behind and not (confirming and seen.marked):
         return bool(seen.marked)

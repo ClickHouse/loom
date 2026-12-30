@@ -1744,6 +1744,9 @@ const REVIEW_REASON = {
   unknown: "Loom cannot verify both versions from the recorded comparison. Read both memories before deciding.",
   changed: "At least one memory has changed since the comparison. Check the current versions below.",
   contradiction: "The resolver found a contradiction. It could not tell which memory to keep.",
+  uncertain: "The resolver's confidence was too low to act. Check both sources and dates before deciding.",
+  sessions:
+    "These claims came from separate anonymous sessions. Check whether they describe the same task before choosing which to keep.",
   different:
     "The comparison did not establish that one claim updates the same fact. Check the subject, scope and date.",
   individual: "The resolver flagged this update for individual review. Check which version still applies.",
@@ -1764,6 +1767,9 @@ function valueReviewReason(pair: Record<string, unknown>): ManualReason | null {
   if (pair.reason === "inverted_bounds") return "inverted";
   if (pair.reason === "different_targets") return "targets";
   if (pair.action !== "nothing") return null;
+  if (pair.reason === "low_confidence") return "uncertain";
+  if (pair.reason === "different_sessions") return "sessions";
+  if (pair.reason === "different_fact") return "different";
   if (pair.reason === "same_current_value") return "same";
   if (pair.reason === "different_measures") return "measures";
   if (pair.reason === "different_locations") return "locations";
@@ -3533,9 +3539,9 @@ function BacklogSources({ backlog }: { backlog: ConflictBacklog }) {
           ))}
         </div>
         <p className="m-0 mt-2 text-xs text-text-muted">
-          These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories,
-          reach its retry limit or leave no saved comparison when confidence is low. Bulk updates need a saved
-          comparison of both current values.
+          These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories or
+          reach its retry limit. Open a pair to see any saved explanation. Bulk updates need a verified comparison of
+          both current values.
         </p>
       </details>
     </div>

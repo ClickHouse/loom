@@ -719,6 +719,11 @@ describe("ReviewQueue", () => {
       },
       /Check the subject and dates/,
     ],
+    [{ action: "nothing", reason: "low_confidence", confidence: 0.42 }, /confidence was too low/i],
+    [{ action: "nothing", reason: "different_sessions" }, /separate anonymous sessions/i],
+    [{ action: "nothing", reason: "different_fact", same_entity: false }, /updates the same fact/],
+    [{ action: "nothing", reason: "low_confidence", peer_sha256: "changed" }, /changed since the comparison/],
+    [{ action: "nothing", reason: "different_sessions", memory_sha256: undefined }, /cannot verify both versions/],
     [{ action: "nothing", reason: "different_measures" }, /a count and a duration/],
     [{ action: "nothing", reason: "different_targets" }, /Check each claim.*Allow both only if all the claims/],
     [{ action: "flag", reason: "different_targets" }, /Check each claim.*Allow both only if all the claims/],
@@ -4683,7 +4688,7 @@ describe("ReviewQueue", () => {
     expect(screen.getByRole("heading", { name: "Still open after the resolver pass" })).toBeVisible();
     expect(
       screen.getByText(
-        "These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories, reach its retry limit or leave no saved comparison when confidence is low. Bulk updates need a saved comparison of both current values.",
+        "These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories or reach its retry limit. Open a pair to see any saved explanation. Bulk updates need a verified comparison of both current values.",
       ),
     ).toBeVisible();
     expect(screen.queryByText(/caller-written|Cosine-only|backlog/i)).toBeNull();
