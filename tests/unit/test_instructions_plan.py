@@ -26,12 +26,12 @@ from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_instructions import InstructionsPlanInput
-from server.memory.app import event_ref_reads, instructions_plan
+from server.memory.app import event_ref_reads, instructions, instructions_plan
 from server.memory.app.code_link_reads import memory_inputs
 from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
-from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import id12
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
 from server.memory.store import reads
@@ -484,9 +484,10 @@ async def test_label_read_of_a_plan_binds_one_field_of_keys_a_statement(
             "FROM loom.memory FINAL", lambda sql, params: answer([tuple(k) for k in params["keys"]])
         )
         statements.install(monkeypatch)
-    monkeypatch.setattr(
-        instructions_plan, "label_heads_by_identity_keys", reads.label_heads_by_identity_keys
-    )
+    for module in (instructions_plan, instructions):
+        monkeypatch.setattr(
+            module, "label_heads_by_identity_keys", reads.label_heads_by_identity_keys
+        )
     out = await plan()
     assert len(bound) > 1 and all(ch_params.fits(part) for part in bound)
     assert sorted(key for part in bound for key in part) == sorted(world.heads)

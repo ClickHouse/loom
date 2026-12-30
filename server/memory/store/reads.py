@@ -56,6 +56,7 @@ from server.memory.domain.expire_reasons import (
 )
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.provenance import SOURCE_CLASSES
@@ -2946,17 +2947,21 @@ def memory_id_where(
 ) -> None:
     """memory.list's id filters: only memories whose newest instruction-file ref is in one of
     `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, over the
-    statement's `org` and the names of its `ns`, `naming.key_names`) and matched by the name
-    each row is stored under and its id, only ids whose text starts with `id_prefix` ('' = no
-    filter), only memories kept for the scope `applies` names ('' = any,
+    statement's `org` and the names of its `ns`, `naming.key_names`) and matched by each
+    row's id under either name, but for the version a write deleted under the other name of
+    its key when it moved the key (`SUPERSEDED_TRACE`): its memory lives on, with its id and
+    its refs, in the row under that name. The others: only ids whose text starts with
+    `id_prefix` ('' = no filter), only memories kept for the scope `applies` names ('' = any,
     `fact_scope.applies_sql`); `ended` takes the lineages that ended and the merged
     branches as (repo tag, branch tag, merged at); the private notes `private_tag` asks
     for (`record_kinds.private_where`), less the ones the team was given; and only the rows
     of the statement's `ns`'s derived shadow under a label set `kept_sets` names, the
     person's kept rows `kept_only` asks for (none = no such filter)."""
     if ref_states is not None:
-        where.append(f"(namespace, memory_id) IN ({REF_STATE_IDS_SQL})")
+        where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
+        where.append("(tombstoned_at IS NULL OR source_trace != {ref_moved:String})")
         params["ref_names"] = key_names(params["ns"])
+        params["ref_moved"] = SUPERSEDED_TRACE
         params["ref_states"] = list(ref_states)
     if id_prefix:
         where.append("startsWith(toString(memory_id), {id_prefix:String})")

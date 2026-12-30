@@ -85,9 +85,11 @@ async def test_refs_for_repo_keeps_the_first_rows_past_its_cap(
     assert "holds more than 2" in caplog.text
 
 
-async def test_refs_for_memories_reads_by_name_and_id_and_drops_undone_declines() -> None:
-    """A ref is a memory's only under the name its row is stored under: the shadow's ref of
-    an id asked for under the namespace is not its."""
+async def test_refs_for_memories_reads_both_names_of_a_key_and_drops_undone_declines() -> None:
+    """A ref is its memory's under either name of the memory's namespace: a key moves
+    between a namespace and its derived shadow with its id, and its ref stays under the
+    name it was synced in. Another namespace's ref of the id (a restore keeps ids) is not
+    the memory's."""
 
     def row(repo: str, state: str, sha8: str, namespace: str = "P") -> dict[str, Any]:
         return {
@@ -109,18 +111,20 @@ async def test_refs_for_memories_reads_by_name_and_id_and_drops_undone_declines(
             row("r2", "declined", ""),
             row("r3", "declined", "b"),
             row("r4", "present", "aaaaaaaa", namespace="P~derived"),
+            row("r5", "present", "aaaaaaaa", namespace="Q"),
         ],
     )
-    refs = await store.refs_for_memories(ORG, [("P", MID)], ch=ch)
+    refs = await store.refs_for_memories(ORG, [("P~derived", MID)], ch=ch)
     (stmt,) = ch.statements()
     assert "FINAL" not in stmt.sql and "argMax(state, version)" in stmt.sql
     assert "namespace IN {nss:Array(String)} AND memory_id IN {ids:Array(UUID)}" in stmt.sql
     assert "GROUP BY repo_id, namespace, memory_id" in stmt.sql
-    assert stmt.params == {"org": ORG, "nss": ["P"], "ids": [MID]}
-    assert list(refs) == [("P", MID)]
-    assert [(r.repo_id, r.state) for r in refs[("P", MID)]] == [
+    assert stmt.params == {"org": ORG, "nss": ["P", "P~derived"], "ids": [MID]}
+    assert list(refs) == [("P~derived", MID)]
+    assert [(r.repo_id, r.state) for r in refs[("P~derived", MID)]] == [
         ("r1", "present"),
         ("r3", "declined"),
+        ("r4", "present"),
     ]
     assert await store.refs_for_memories(ORG, [], ch=ch) == {}
     assert len(ch.statements()) == 1

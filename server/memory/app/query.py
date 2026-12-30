@@ -87,6 +87,7 @@ from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
+from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.provenance import fenced_class
 from server.memory.store.rows import MemoryRow as MemoryRow
 from server.memory.store.sql import own_kept_read, user_sql
@@ -322,10 +323,13 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
     """The id filters `instruction_state`, `marker`, `applies` and `kept_only` ask for, or
     None when no memory is in the asked state, so the list reads nothing in loom.memory. The
     state is gated by the per-replica cache the entries' refs read behind, so the two agree,
-    and an org that never synced pays no refs read. The marker and a scope need no read: a
-    marker in an open rules PR has no ref yet, so the list matches it against loom.memory
-    itself. `applies="ended"` reads which sessions and branches of the namespace ended
-    first, and `kept_only` the person's kept label sets the request reads
+    and an org that never synced pays no refs read. Both read refs whatever the request's
+    label scope serves, so neither gates a list whose reads note in its answer what the
+    request's scope leaves out or asks for (`_notes_left_out`): an empty full read answers
+    it, the same with or without a ref of a row the scope hides. The marker and a scope
+    need no read: a marker in an open rules PR has no ref yet, so the list matches it
+    against loom.memory itself. `applies="ended"` reads which sessions and branches of the
+    namespace ended first, and `kept_only` the person's kept label sets the request reads
     (`kept_count.kept_list_sets`), raising where the list would be short."""
     from server.memory.app import instruction_hide, kept_count
     from server.memory.store import instructions as refs_store
@@ -333,7 +337,7 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
     ref_states = None
     if input.instruction_state:
         ref_states = list(_INSTRUCTION_STATES[input.instruction_state])
-        if not (
+        if not _notes_left_out(input) and not (
             await instruction_hide.org_has_refs_cached(input.org)
             and await refs_store.any_memory_in_state(input.org, input.namespace, ref_states)
         ):
@@ -365,11 +369,13 @@ async def _instruction_refs(
     input: MemoryListInput, sha256_by_key: dict[tuple[str, str], str]
 ) -> dict[tuple[str, str], list[InstructionRef]]:
     """The listed memories' instruction-file refs, keyed by the name each row is stored
-    under, a derived shadow's included, and its memory id (`_row_ref`): one read per page,
-    and none in an org that never synced an instruction file."""
-    from server.memory.app.instructions import instruction_refs_by_id
+    under, a derived shadow's included, and its memory id (`_row_ref`), each read under
+    either name of the namespace (`instruction_refs_by_key`): one read per page, and none
+    in an org that never synced an instruction file. The recency path leaves out the
+    version a move left (`left_by_a_move`); the score path lists live rows alone."""
+    from server.memory.app.instructions import instruction_refs_by_key
 
-    return await instruction_refs_by_id(input.org, sha256_by_key, op="memory.list")
+    return await instruction_refs_by_key(input.org, sha256_by_key, op="memory.list")
 
 
 async def _hidden_under_prefix(
@@ -611,7 +617,9 @@ async def _handle_memory_list(
     note_served_rows(rows)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
-    refs = await _instruction_refs(input, {_row_ref(r): _trust.row_content_sha256(r) for r in rows})
+    refs = await _instruction_refs(
+        input, {_row_ref(r): _trust.row_content_sha256(r) for r in rows if not left_by_a_move(r)}
+    )
     total, today = await _counts_noting_left_out(
         input, identity, tag_filter, _served, scope, mark, ids, decision_filter
     )
@@ -1069,6 +1077,15 @@ def _fold(
 # How a recency list of the present takes its namespace's per-item decisions
 # (`_per_item_mode`).
 _PerItemMode = Literal["fold", "ask", "count"]
+
+
+def _notes_left_out(input: MemoryListInput) -> bool:
+    """Whether a list's reads note in its answer what the request's scope leaves out or asks
+    for (`applied`, its left-out count): under a scope that counts, or for a recency list
+    that folds in or asks for the per-item decisions (`_per_item_mode`)."""
+    if per_item_scope.current().counts:
+        return True
+    return input.sort_by != "score" and _per_item_mode(input) is not None
 
 
 def _per_item_mode(input: MemoryListInput) -> _PerItemMode | None:
