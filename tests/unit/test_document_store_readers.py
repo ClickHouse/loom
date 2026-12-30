@@ -712,6 +712,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._bulk_priors": "writer",
     "knowledge.app.writes._bulk_write": "writer",
+    "knowledge.app.writes._claim_rows": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
     "knowledge.app.writes._duplicate_chunks": "writer",
@@ -730,7 +731,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._supersede_other_name": "writer",
     "knowledge.app.writes._unchanged": "writer",
-    "knowledge.app.writes._update_metadata": "writer",
     "knowledge.app.writes.head_refusal": "writer",
     "knowledge.app.writes.prepare_text": "writer",
     "knowledge.app.writes.unpublished_head": "writer",
@@ -900,6 +900,10 @@ TABLE_MODULES: dict[str, str] = {
     # The document check's statements, the near-duplicate rule's too: a report names no
     # address the inspection hides, and its counts count every live document.
     "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.named",
+    # A stale_since page reads the documents its marks belong to only to keep those the
+    # label condition admits; the list's document term carries the bound.
+    "server/knowledge/store/document_marks.py": "through: "
+    "knowledge.app.document_reads.run_checked_list",
     "server/knowledge/store/document_parses.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",

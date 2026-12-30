@@ -54,6 +54,7 @@ from server.memory.domain.upstream import (
     Version,
     alive,
     counted,
+    standing_lines,
     version_ref,
     watches_upstream,
 )
@@ -115,11 +116,14 @@ class KeyRows:
 
 
 def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
-    """`key`'s rows in `read`. Under the Postgres authority a row whose head the
-    ClickHouse history does not hold yet (a write answers at its commit, before its
-    publication) counts as written and live (`upstream.live_identities`): such a key is
-    never called unknown, and an edge to it is never removed."""
-    versions = read.versions.get(key, [])
+    """`key`'s rows in `read`, each name's line of a row ended under its own name alone
+    (`standing_lines`). Under the Postgres authority a row whose head the ClickHouse
+    history does not hold yet (a write answers at its commit, before its publication)
+    counts as written and live (`upstream.live_identities`): such a key is never called
+    unknown, and an edge to it is never removed. A version the request's label scope
+    leaves out, read whole or short, is no row of the key (`upstream_reads.ladder_versions`):
+    a write acts on the key as its caller sees it."""
+    versions = standing_lines(read.versions.get(key, []))
     heads: dict[str, Version] = {}
     for v in versions:
         if v.memory_id not in heads or v.version > heads[v.memory_id].version:
@@ -534,6 +538,7 @@ async def _restates(org: str, namespace: str, notes: upstream.RowNotes, statemen
         content_sha256=sha256_value(statement),
         redacted_at=None,
         redaction_reason="",
+        text_of=None,
     )
     same = SameClaims(texts={version_ref(new): json.dumps(statement)})
     if same(head, new, dependent=True):

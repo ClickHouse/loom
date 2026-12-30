@@ -5,9 +5,9 @@ worklist sample is what `loom worklist` prints. Every page under `docs/features/
 `docs/guides/`, `docs/operations/` and `docs/architecture/` is read for its commands,
 flags, operations and fields too, and a feature page names the commands of the view or
 the operations it describes. The namespaces page's worklist section introduces every
-kind, holds one item a kind in its sentence on their order, and names the kinds listed
-to a writer and to an admin. Each check reads a page and returns its faults, so the last
-case can hand it a wrong line."""
+kind, names the kinds in the server's order in its sentence on their order, and names the
+kinds listed to a writer and to an admin. Each check reads a page and returns its faults,
+so the last case can hand it a wrong line."""
 
 from __future__ import annotations
 
@@ -154,6 +154,51 @@ _KIND_HEAD = re.compile(
 _KIND_ORDER = re.compile(
     r"The order of kinds is fixed and every answer keeps it: (.*?), so what is served"
 )
+# The words that sentence has for each kind.
+_KIND_WORDS = {
+    "conflict": "conflicts",
+    "definition_dispute": "disputed definitions",
+    "user_contradicted": "memories contradicted by users",
+    "misleading_memory": "misleading memories",
+    "evidence_changed": "changed evidence",
+    "upstream_changed": "changed upstreams",
+    "entity_suggestion": "entity suggestions",
+    "stale_section": "stale document sections",
+    "stale_term": "possibly stale terms",
+    "report": "reports",
+    "answer_report": "answer reports",
+    "stale_verification": "stale verifications",
+    "review": "reviews",
+    "discussion_decision": "decisions that wait for review",
+    "decision_owner_inactive": "decisions whose owner left",
+    "decision_orphaned": "orphaned decisions",
+    "decision_owner_unadmitted": "decisions whose owner lost access",
+    "proposal": "proposals",
+    "link_suggestion": "kinds and links Loom suggested",
+    "change_request": "changes agents ask for",
+    "duplicate": "duplicates",
+    "learning": "learnings",
+    "curator_draft": "drafted answers",
+    "live_operation": "proposed live operations",
+    "skill_draft": "skill drafts",
+    "document_draft": "document drafts",
+    "suite_draft": "suite drafts",
+    "extractor_audit_due": "extractor audits",
+    "channel_pending_notice": "channels waiting for their notice",
+    "channel_proposed": "channels a propose item offered",
+    "observed_waiting": "observed sources where people wait",
+    "accountable_person_needed": "bindings that need an accountable person",
+    "acknowledgement_due": "sources due an acknowledgement",
+    "declaration_due": "sources due a declaration",
+    "question": "questions",
+    "correction": "corrections",
+    "labelled_output": "labelled outputs",
+    "publication_requested": "publication requests",
+    "publication_declined": "declined publications",
+    "label_item_gone": "memories whose items left",
+    "kept_person_inactive": "memories kept for people who left",
+    "names_replaced": "memories that name something of a replaced decision",
+}
 # The kinds a page names as listed to a writer and to an admin, read the same way.
 _KIND_LISTING = re.compile(
     r"Every kind above is listed to every viewer, except (.*?), which are listed to a "
@@ -398,14 +443,18 @@ def _worklist_sample(page: Path) -> str:
 
 def kind_order_faults(page: Path) -> list[str]:
     """How the page's sentence on the order of worklist kinds differs from the kinds the
-    server declares: it holds one item a kind, so a kind with no item there is a fault.
-    The items are counted, not compared with the kinds' names."""
+    server declares: it holds one item a kind, in the kinds' order, each in the words
+    `_KIND_WORDS` has for the kind. A sentence with another count of items is one fault,
+    and so is the first item that is not its kind's words."""
     listed = _KIND_ORDER.search(_unwrapped(page.read_text(encoding="utf-8")))
     if not listed:
         return ["the page has no sentence on the order of kinds"]
     items = re.split(r", (?:then )?", listed[1])
     if len(items) != len(KINDS):
         return [f"the order sentence holds {len(items)} items for {len(KINDS)} kinds: {items}"]
+    for at, (item, kind) in enumerate(zip(items, KINDS, strict=True), 1):
+        if item != _KIND_WORDS.get(kind.kind):
+            return [f"item {at} of the order sentence is {item!r}, and kind {at} is {kind.kind}"]
     return []
 
 
@@ -552,7 +601,7 @@ def test_the_worklist_sample_reads_as_the_command_prints_it() -> None:
     assert not worklist_faults(GUIDE)
 
 
-def test_the_namespaces_page_orders_as_many_kinds_as_the_worklist_has() -> None:
+def test_the_namespaces_page_orders_the_kinds_as_the_worklist_does() -> None:
     assert not kind_order_faults(NAMESPACES)
 
 
@@ -647,15 +696,25 @@ def _idle_kinds_miscounted() -> str:
     )
 
 
-def _kind_order_one_short() -> str:
-    """A sentence on the order of kinds, wrapped as a page wraps it, with one item fewer
-    than the kinds."""
-    items = [f"kind {n}" for n in range(1, len(KINDS))]
+def _kind_order(items: list[str]) -> str:
+    """A sentence on the order of kinds that holds `items`, wrapped as a page wraps it."""
     listed = ",\n".join(items[:-1]) + f", then {items[-1]}"
     return (
         "The order of kinds is fixed and\nevery answer keeps it: "
         f"{listed}, so what\nis served wrong comes first.\n"
     )
+
+
+def _kind_order_one_short() -> str:
+    """A sentence on the order of kinds with one item fewer than the kinds."""
+    return _kind_order([_KIND_WORDS[kind.kind] for kind in KINDS[:-1]])
+
+
+def _kind_order_two_swapped() -> str:
+    """A sentence on the order of kinds that holds every kind's words, the first two in
+    each other's place."""
+    first, second, *rest = (_KIND_WORDS[kind.kind] for kind in KINDS)
+    return _kind_order([second, first, *rest])
 
 
 def _kind_intro_one_short() -> str:
@@ -755,6 +814,7 @@ def test_an_order_sentence_wrapped_across_a_line_ends_the_introduction(tmp_path:
         (worklist_faults, lambda: _worklist_sample_of(KINDS, {KINDS[0].kind: "It waits."})),
         (worklist_faults, _idle_kinds_miscounted),
         (kind_order_faults, _kind_order_one_short),
+        (kind_order_faults, _kind_order_two_swapped),
         (kind_intro_faults, _kind_intro_one_short),
         (kind_intro_faults, _kind_intro_with_no_order_sentence),
         (kind_listing_faults, _kind_listing_one_short),

@@ -38,7 +38,7 @@ from server.core.errors import (
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text, sha256_text
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.naming import is_mirror_name, key_names, target_of
+from server.core.naming import is_mirror_name, key_names, target_of, target_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -2333,16 +2333,18 @@ def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
 
 
 def not_replaced_sql(
-    params: dict[str, Any], org: str, namespaces: Sequence[str], exclude_replaced: bool
+    params: dict[str, Any], org: str, scope: label_scope.LabelScope, exclude_replaced: bool
 ) -> str:
-    """' AND …' leaving out the documents a live replaces edge names when
-    `exclude_replaced` (S5, `document_links.replaced_targets_sql`), else ''."""
+    """' AND …' leaving out the documents, under every name the read's label `scope`
+    reads, that a live replaces edge names whose declaring document no label hides from
+    the caller, when `exclude_replaced` (S5, `document_links.replaced_targets_sql`), else
+    ''."""
     if not exclude_replaced:
         return ""
     # Imported here: the links store imports this module.
     from server.knowledge.store.document_links import replaced_targets_sql
 
-    return replaced_targets_sql(params, org, namespaces)
+    return replaced_targets_sql(params, org, scope)
 
 
 def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str] | None) -> str:
@@ -2355,16 +2357,18 @@ def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str
 def property_equals_sql(
     params: dict[str, Any],
     org: str,
-    namespaces: Sequence[str],
+    names: Sequence[str],
     pairs: Mapping[str, str] | None,
 ) -> str:
     """' AND …' keeping the documents whose current parse record holds every pair of
-    `pairs` (`property_equals`), read from the records alone; '' for none."""
+    `pairs` (`property_equals`), read from the records alone; '' for none. `names`: every
+    name the statement reads documents under (`label_scope.read_names`), since a labelled
+    document's record is stored under its target's shadow."""
     if not pairs:
         return ""
     held = document_parses.property_terms(pairs, params)
     return " AND " + document_parses.current_semi_join(
-        params, org=org, namespaces=namespaces, where=held
+        params, org=org, namespaces=names, where=held
     )
 
 
@@ -2414,8 +2418,8 @@ async def documents_term(
             tags_none=tags_none,
             dated=dated,
         )
-        where += property_equals_sql(params, org, namespaces, property_equals)
-        where += not_replaced_sql(params, org, namespaces, exclude_replaced)
+        where += property_equals_sql(params, org, label_scope.read_names(scope), property_equals)
+        where += not_replaced_sql(params, org, scope, exclude_replaced)
         where += hidden_sql(params, hidden) + excluded_sql(params, exclude)
         return (
             "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL"
@@ -2428,11 +2432,12 @@ async def documents_term(
 def protected_term(params: dict[str, Any], prefixes: Sequence[tuple[str, str]]) -> str:
     """A list term keeping the protected documents: those a person protected one by one,
     and those under one of `prefixes`, (namespace, prefix) pairs ('' covers a whole
-    namespace); sets its parameters in `params`."""
+    namespace), a prefix covering its namespace's derived shadow too, whose writes the
+    namespace's rules judge; sets its parameters in `params`."""
     params["protected_prefixes"] = sorted(set(prefixes))
     return (
-        "(protected_by != '' OR arrayExists(p -> namespace = p.1 AND startsWith(source_uri,"
-        " p.2), {protected_prefixes:Array(Tuple(String, String))}))"
+        f"(protected_by != '' OR arrayExists(p -> {target_sql()} = p.1"
+        " AND startsWith(source_uri, p.2), {protected_prefixes:Array(Tuple(String, String))}))"
     )
 
 
@@ -2475,7 +2480,8 @@ async def list_with_chunk_counts(
     ch = ch or _default_client()
     sort_keys = list_order.keys(order)
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    scope = await label_scope.scope(org, namespaces)
+    names = label_scope.namespaces_sql(scope, params)
     extra_where = list_filters_sql(
         params,
         include_superseded=include_superseded,
@@ -2486,8 +2492,8 @@ async def list_with_chunk_counts(
     extra_where += prefixes_sql(params, uri_prefixes or (), contains=uri_contains)
     extra_where += hidden_sql(params, hidden)
     extra_where += _past_sql(params, sort_keys, cursor)
-    extra_where += property_equals_sql(params, org, namespaces, property_equals)
-    extra_where += not_replaced_sql(params, org, namespaces, exclude_replaced)
+    extra_where += property_equals_sql(params, org, label_scope.read_names(scope), property_equals)
+    extra_where += not_replaced_sql(params, org, scope, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""
@@ -2634,7 +2640,8 @@ async def directory_entries(
         "scheme": list_order.SCHEME_START,
         "lim": int(limit),
     }
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    scope = await label_scope.scope(org, namespaces)
+    names = label_scope.namespaces_sql(scope, params)
     where = prefixes_sql(params, [prefix])
     where += path_after_sql(params, after)
     where += list_filters_sql(
@@ -2644,7 +2651,7 @@ async def directory_entries(
         tags_none=tags_none,
         dated=dated,
     )
-    where += not_replaced_sql(params, org, namespaces, exclude_replaced)
+    where += not_replaced_sql(params, org, scope, exclude_replaced)
     where += excluded_sql(params, exclude)
     # The group key is computed, so every document after `after` is aggregated before
     # the LIMIT: key columns only, about 90 bytes a document.
