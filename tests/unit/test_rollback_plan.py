@@ -465,7 +465,10 @@ async def test_a_second_apply_of_the_namespace_answers_busy_while_one_runs(
     assert rollback_leases == {"namespace.rollback:o:n"}
     with pytest.raises(OverloadedError) as busy:
         await handler.handle_namespace_rollback(_input(dry_run=False))
-    assert (busy.value.status_code, busy.value.extra.get("retry_after_s")) == (503, 5)
+    assert (busy.value.status_code, busy.value.extra) == (
+        503,
+        {"reason": "rollback_busy", "retry_after_s": 5},
+    )
     assert (await handler.handle_namespace_rollback(_input(dry_run=True))).reinstate == 1
     release.set()
     assert (await first).reinstate == 1

@@ -2501,7 +2501,9 @@ class OverloadedError(LoomServerError):
     Remove of the same keep-out entry held its claim past the 5 s wait (`retry_after_s` 1;
     nothing was removed); a reject by `memory.change_request_decide` while another reject
     of the same change held its claim past the 5 s wait (`reason: "change_request_busy"`,
-    `retry_after_s` 1; nothing was written); the
+    `retry_after_s` 1; nothing was written); a `namespace.rollback` that applies while
+    another apply of the same namespace holds its lease (`reason: "rollback_busy"`,
+    `retry_after_s` 5; nothing was written); the
     assistant while this web process already runs its limit of answers in the namespace
     (`reason: "answer_slots"`, `retry_after_s` 5), or under an audience while a live replica
     runs a build that does not read an answer token's audience (`reason:

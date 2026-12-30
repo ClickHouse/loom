@@ -1335,7 +1335,8 @@ version it was written over, and the rollback's audit row names who rolled back
   for a memory protected, deleted or erased since, a head that moved or a required suite,
   gets its links back, except those an erasure took since.
 - One rollback of a namespace applies at a time: another `dry_run=false` call while one
-  applies answers 503 `OVERLOADED` and writes nothing. A dry run is answered.
+  applies answers 503 `OVERLOADED` (`reason` `rollback_busy`, `retry_after_s` 5) and writes
+  nothing. A dry run is answered.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.

@@ -14,6 +14,7 @@ write itself is recorded."""
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ import pytest
 
 import server.embedding as embedding
 import server.memory.store as store
-from server.core import label_scope
+from server.core import label_scope, pg
 from server.core.errors import BackendUnavailableError, ChecksRequiredError
 from server.core.label_scope import LabelScope
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
@@ -440,38 +441,68 @@ async def test_a_batch_whose_write_lands_nothing_gets_its_links_back(
     assert _opened(await _served(monkeypatch, ch)) == _opened(_KEPT_LINKS)
 
 
+async def _sent_then_lost(batch: Any, read: Any, *, on_send: Any, **_: Any) -> int:
+    on_send()
+    raise RuntimeError("the answer was lost")
+
+
+async def _committed_then_failed(batch: Any, read: Any, *, on_commit: Any, **_: Any) -> int:
+    on_commit()
+    raise RuntimeError("a follow-up failed after the commit")
+
+
+async def _commit_answer_lost(batch: Any, read: Any, **_: Any) -> int:
+    raise pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
+
+
+@pytest.mark.parametrize(
+    ("write", "raised"),
+    [
+        (_sent_then_lost, RuntimeError),
+        (_committed_then_failed, RuntimeError),
+        (_commit_answer_lost, pg.PostgresUnavailableError),
+    ],
+    ids=["sent past admission", "commit answered", "commit answer lost"],
+)
 async def test_a_write_that_may_have_landed_leaves_its_links_retired(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[dict[str, Any]],
+    write: Any,
+    raised: type[Exception],
 ) -> None:
-    """A write that fails once its insert passed admission may have landed, so the links
-    it retired stay retired."""
+    """A write that fails once a row of it may have landed leaves the links it retired
+    retired: on ClickHouse its insert passed admission; under Postgres its commit answered
+    before a later step failed, or the commit was sent and its answer lost. Restoring them
+    would serve them over a version that landed under another label."""
     ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
-
-    async def sent_then_lost(batch: Any, read: Any, *, on_send: Any, **_: Any) -> int:
-        on_send()
-        raise RuntimeError("the answer was lost")
-
-    monkeypatch.setattr(store, "insert_versions_over_heads", sent_then_lost)
-    with pytest.raises(RuntimeError, match="lost"):
+    monkeypatch.setattr(store, "insert_versions_over_heads", write)
+    with pytest.raises(raised):
         await _apply(SHADOW, ch, _move(3, 1))
     _reads(monkeypatch, LEGAL[0])
     assert await _served(monkeypatch, ch) == _RETIRED
 
 
 async def test_a_link_left_live_above_its_tombstone_is_retired_by_the_next_apply(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[dict[str, Any]],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A restoration that writes a link live above its tombstone and fails to delete the
-    tombstone leaves the deep pass serving the link. The next apply takes the link as live
-    and tombstones it above both, so once that apply commits, every reader answers it
-    retired, the deep pass included."""
+    tombstone leaves the deep pass serving the link; the write's own refusal reaches the
+    caller, and the failure is logged. The next apply takes the link as live and tombstones
+    it above both, so once that apply commits, every reader answers it retired, the deep
+    pass included."""
     ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
     refused = pg_memory.AdmissionContendedError("the memory changed while it was read")
     _refusing(monkeypatch, refused)
     deletes = AsyncMock(side_effect=[TimeoutError("the delete timed out"), 0])
     monkeypatch.setattr(apart_turns, "mutate_org", deletes)
-    with pytest.raises(TimeoutError):
-        await _apply(SHADOW, ch, _move(3, 1))
+    with caplog.at_level(logging.WARNING, logger=rollback.__name__):
+        with pytest.raises(pg_memory.AdmissionContendedError):
+            await _apply(SHADOW, ch, _move(3, 1))
+    assert "links were not restored" in caplog.text
     committed = _refusing(monkeypatch)
     await _apply(SHADOW, ch, _move(3, 1))
     (row,) = committed

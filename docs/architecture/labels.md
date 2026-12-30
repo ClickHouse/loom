@@ -2151,14 +2151,15 @@ row of the batch could land leaves every head as it was, so the links come back
 Postgres no commit answered or may have, whatever refused it (a protected or erased row, a
 moved head, a changed write policy, a required suite). Only a link whose tombstone is still
 stored and whose memory is still its key's head, deleted or not, comes back, so a link or
-memory an erasure took since stays gone. Each is written live a second above its tombstone, which a merge keeps, and the
-retirement's own tombstones are then deleted, a lightweight delete the request does not
-wait for: until it runs, the deep pass serves the link and the other readers do not, and a
-later retirement tombstones it again. A write that fails past that point may have landed,
-and its links stay retired. Two applies of one namespace in one second would write the same
-tombstones, and the restoration of one would delete the other's, so an apply holds the
-namespace's rollback lease (`namespace_rollback.applying`), and another apply answers 503
-`OVERLOADED` meanwhile.
+memory an erasure took since stays gone. Each is written live a second above its tombstone,
+which a merge keeps, and the retirement's own tombstones are then deleted, a lightweight
+delete the request does not wait for: until it runs, the deep pass serves the link and the
+other readers do not, and a later retirement tombstones it again. A write that fails past
+that point may have landed, and its links stay retired. A restoration that fails is logged,
+and the write's own error reaches the caller. Two applies of one namespace in one second
+would write the same tombstones, and the restoration of one would delete the other's, so an
+apply holds the namespace's rollback lease (`namespace_rollback.applying`), and another
+apply answers 503 `OVERLOADED` meanwhile (`reason` `rollback_busy`).
 
 ## Storing a labelled write
 

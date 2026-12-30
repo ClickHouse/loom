@@ -69,7 +69,9 @@ async def applying(org: str, namespace: str) -> AsyncIterator[None]:
     except leases.LeaseBusy as e:
         if e.name != name:
             raise
-        raise OverloadedError(_APPLY_BUSY, retry_after_s=_APPLY_BUSY_RETRY_S) from e
+        raise OverloadedError(
+            _APPLY_BUSY, reason="rollback_busy", retry_after_s=_APPLY_BUSY_RETRY_S
+        ) from e
 
 
 def names(namespace: str) -> tuple[str, str]:
@@ -596,7 +598,9 @@ async def _write(
     `links_back`: on ClickHouse no insert was sent past its admission (`on_send`), and
     under Postgres no commit answered or may have (`CommitAnswer`, `may_have_landed`).
     Any refusal before the send counts, a suite's, a protection's, a moved head's or an
-    erased row's alike, and a failure past it leaves the links retired."""
+    erased row's alike, and a failure past it leaves the links retired. A restoration that
+    fails is logged, and the write's own error still goes up: the round that judges the
+    batch again (`protection_gate.rejudged`) and a refusal's held rows read it."""
     from server.memory.app.high_fence import (
         CommitAnswer,
         fence_high,
@@ -636,11 +640,16 @@ async def _write(
         if stubs:
             await store.insert_embedding_rows(stubs, ch=ch)
 
-    # Whether the insert passed its admission (ClickHouse), and the commit's answer.
-    sent, answered = CommitAnswer(), CommitAnswer()
+    # Whether the insert passed its admission (ClickHouse): from then on it may land.
+    admitted = False
+
+    def _admitted() -> None:
+        nonlocal admitted
+        admitted = True
+
+    answer: CommitAnswer | None = None
     try:
         async with fenced_once_committed(lambda: fence, op="namespace.rollback", ch=ch) as answer:
-            answered = answer
             await store.insert_versions_over_heads(
                 [p.row for p in batch],
                 [p.head for p in batch],
@@ -652,16 +661,23 @@ async def _write(
                 sources=[p.source for p in batch if p.source is not None],
                 policy=policy,
                 on_commit=answer.mark_committed,
-                on_send=sent.mark_committed,
+                on_send=_admitted,
                 # A hypothesis row brought back holds its old version's status tags.
                 reinstates=True,
             )
             # Each row holds the pairs of the value it went back to.
             graph_write_marks.note_rows(p.row for p in batch)
     except BaseException as e:
-        landed_none = not (sent.committed or answered.committed or may_have_landed(e))
-        if links_back is not None and landed_none:
+        committed = answer is not None and answer.committed
+        if links_back is None or admitted or committed or may_have_landed(e):
+            raise
+        try:
             await links_back()
+        except Exception as lost:  # noqa: BLE001 — the write's own refusal must reach the caller
+            log.warning(
+                "namespace.rollback: a refused batch's links were not restored: %s",
+                error_summary(lost),
+            )
         raise
 
 
