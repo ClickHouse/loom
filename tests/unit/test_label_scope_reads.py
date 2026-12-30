@@ -1207,6 +1207,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _ADMITTED,
     ),
+    "server.memory.store.past_time:_bounds_legs": (
+        "picks the bounds, heads and directory statements of a read by key and runs none: "
+        "its callers (`_bounds`, `bounds_and_heads`) fill each with the request's condition "
+        "(`scope_filled`), and the namespace term of the statements for two names tells a "
+        "key's line under the namespace from its line under the shadow inside the aggregates, "
+        "leaving out no row"
+    ),
     "server.knowledge.store.documents:uris_at_address_sha256": (
         "locates the addresses at the hashes its caller names and serves none of them: "
         "`document_state.stored_at` reads each one's head again under the condition "

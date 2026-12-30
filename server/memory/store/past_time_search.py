@@ -25,7 +25,7 @@ vector, when the text has one, by one more read of each kind, of the served hits
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,16 +43,19 @@ from server.memory.domain.search_sql import _build_where, names_key_sql
 from server.memory.domain.search_types import SHARED_AGENT, SearchQuery
 from server.memory.store.past_time import (
     _COUNTED,
+    _IN_NAMESPACE,
+    _IN_SHADOW,
     _KEY_COLS,
+    _ONE_STATE,
+    _ORDER,
+    _STANDS_BITS,
     _UNFENCED,
     KeyId,
     ScopeQuery,
     _ended,
     _key_filters,
     _key_id,
-    _of_line,
     _reduction_params,
-    _shadow_stands,
     _state,
     _two_names,
 )
@@ -61,15 +64,6 @@ from server.memory.store.past_time import (
 # expiry and of a validity end (`domain.past_time._passed`), on a head column that holds
 # the time as seconds, 0 for none.
 _NOT_PASSED = "({column} = 0 OR toUInt64({column}) * 1000000000 > {{k:UInt64}})"
-
-# A row's place among the rows of its key: its version, then its state
-# (`store.past_time._state`). The head is the counted row that is highest in it, so
-# every column of a head is read from one row. One number, not a pair: an aggregate
-# function compares a number in less time than a pair.
-_HEAD_ORDER = "bitOr(bitShiftLeft(toUInt128(version), 64), toUInt128({state}))"
-# What the highest row in `_HEAD_ORDER` and the highest in it with the state inverted
-# differ in when every row of the head version has one state: the 64 bits of the state.
-_ONE_STATE = "toUInt128(18446744073709551615)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +101,60 @@ class AsOfSet:
         return f"SELECT {_KEY_COLS}, head_version FROM ({self.sql})"
 
 
+# A row's place in a head order (`past_time._ORDER`, 128 bits) and 8 bits of what is read
+# of it, as one number: the highest over a name's versions is the head row's place and
+# those bits at once, held in one numeric state.
+_PLACED = "bitOr(bitShiftLeft(toUInt256({order}), 8), toUInt256({bits}))"
+# The 64 bits of a state in a `_PLACED` number.
+_STATE_BITS = "toUInt256(18446744073709551615)"
+
+
+def _line_head_columns(state: str, passed: str) -> str:
+    """The head columns of the as-of set for a key whose versions lie under the namespace
+    and its shadow: `head_version`, `head_sha`, `head_passes` (`passed` of the head) and
+    `head_differs`, of the line that stands at the bound (`past_time._shadow_stands`).
+
+    Each name's head is one `_PLACED` number by the row's place (`past_time._ORDER` of
+    `state`), whose low bits carry the head's `_STANDS_BITS` and `passed`, and one by its
+    place with the state inverted: the line that stands, the head's version and whether
+    it passes are read from those, and only the content hash takes a state of its own. A
+    key is `head_differs` when the rows of its head version differ in state, or when which
+    line stands turns on the row they resolve to. Each row-level term and each of the four
+    numbers is written once and named, as the statement reads it more than once."""
+    head = f"({_ORDER.format(state=f'({state} AS row_state)')} AS row_head)"
+    lowest = f"({_ORDER.format(state='bitNot(row_state)')} AS row_lowest)"
+    bits = f"(({_STANDS_BITS} * 2 + ({passed})) AS row_bits)"
+
+    def placed(order: str, line: str, name: str, bits: str = "row_bits") -> str:
+        number = _PLACED.format(order=order, bits=bits)
+        return f"(maxIf({number}, {_COUNTED} AND {line}) AS placed_{name})"
+
+    def rank(top: str, again: str) -> str:
+        # Of a name's head, its readable and served bits, then its version.
+        return f"(bitAnd(bitShiftRight({top}, 1), 3), bitShiftRight({again}, 72))"
+
+    def sha(line: str) -> str:
+        return f"argMaxIf(toStringCutToZero(content_sha256), row_head, {_COUNTED} AND {line})"
+
+    stands = (
+        f"{rank(placed(head, _IN_SHADOW, 'head_shadow', bits), 'placed_head_shadow')}"
+        f" > {rank(placed('row_head', _IN_NAMESPACE, 'head_ns'), 'placed_head_ns')}"
+    )
+    lowest_stands = (
+        f"{rank(placed(lowest, _IN_SHADOW, 'lowest_shadow'), 'placed_lowest_shadow')}"
+        f" > {rank(placed('row_lowest', _IN_NAMESPACE, 'lowest_ns'), 'placed_lowest_ns')}"
+    )
+    of_state = f"bitAnd(bitShiftRight({{0}}, 8), {_STATE_BITS})"
+    return f"""{stands} AS line_shadow,
+               if(line_shadow, placed_head_shadow, placed_head_ns) AS line_head,
+               if(line_shadow, placed_lowest_shadow, placed_lowest_ns) AS line_lowest,
+               toUInt64(bitShiftRight(line_head, 72)) AS head_version,
+               if(line_shadow, {sha(_IN_SHADOW)}, {sha(_IN_NAMESPACE)}) AS head_sha,
+               bitAnd(line_head, 1) = 1 AS head_passes,
+               bitXor({of_state.format("line_head")}, {of_state.format("line_lowest")})
+                   != {_STATE_BITS} OR line_shadow != ({lowest_stands}) AS head_differs"""
+
+
 def as_of_set(
     search: SearchSet,
     record_ns: int,
@@ -141,8 +189,11 @@ def as_of_set(
     head is that of the name whose line stands at the bound (`past_time._shadow_stands`),
     and the delete tested is one that ended the key (`past_time._ended`), which a read by
     key reads as `since: deleted`: a delete under one name stamped while the other stood
-    ends its own line alone. A key whose standing line turns on which of a version's rows
-    the mirror keeps is `head_differs`."""
+    ends its own line alone. That test gathers a key's versions under the shadow and its
+    deletes, and its other versions under the namespace only where the key holds a delete
+    under the shadow, the one delete that reads them: one more read of the shadow's
+    deletes names those keys. A key whose standing line turns on which of a version's
+    rows the mirror keeps is `head_differs`."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     two = _two_names(label, search.query.namespace, params)
@@ -181,34 +232,38 @@ def as_of_set(
         passes.append("run_id = {run:String}")
         params["run"] = search.run_id
     state = _state(tested)
-    head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
-    shadow = _shadow_stands(_COUNTED, head) if two else ""
-
-    def of_head(aggregate: Callable[[str], str], test: str = _COUNTED) -> str:
-        """`aggregate` of the versions that pass `test`, under the name that decides."""
-        if not shadow:
-            return aggregate(test)
-        return _of_line(lambda line: aggregate(f"{test} AND {line}"), shadow)
-
+    head, lowest = _ORDER.format(state=state), _ORDER.format(state=f"bitNot({state})")
     passed = " AND ".join(passes)
-    highest = of_head(lambda t: f"maxIf({head}, {t})")
-    differs = f"bitXor({highest}, {of_head(lambda t: f'maxIf({lowest}, {t})')}) != {_ONE_STATE}"
-    if two:
-        # Which line stands can turn on the row a version's duplicates resolve to too.
-        differs = f"{differs} OR ({shadow}) != ({_shadow_stands(_COUNTED, lowest)})"
-    # A key deleted since is left out, as a read by key says `since: deleted`: any delete
-    # under one name, and under two the newest that ended the key (`past_time._ended`).
-    newest_delete = _ended() if two else "maxIf(version, tombstoned_at IS NOT NULL)"
+    if not two:
+        head_columns = f"""maxIf(version, {_COUNTED}) AS head_version,
+               argMaxIf(toStringCutToZero(content_sha256), {head}, {_COUNTED})
+                   AS head_sha,
+               argMaxIf({passed}, {head}, {_COUNTED}) AS head_passes,
+               bitXor(maxIf({head}, {_COUNTED}), maxIf({lowest}, {_COUNTED})) != {_ONE_STATE}
+                   AS head_differs"""
+        newest_delete = "maxIf(version, tombstoned_at IS NOT NULL)"
+    else:
+        head_columns = _line_head_columns(state, passed)
+        # A key deleted since is left out, as a read by key says `since: deleted`: under two
+        # names, by the newest delete that ended the key (`past_time._ended`), which reads
+        # the key's other rows under the namespace only for a key with a delete under the
+        # shadow. A delete under the shadow of a key the set read does not name is one
+        # written between the two reads, and counts for nothing.
+        shadow_deleted = f"""(({_KEY_COLS}) IN (
+                SELECT {_KEY_COLS}
+                FROM loom.memory_versions
+                WHERE org = {{org:String}} AND /*key*/{where}
+                  AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
+                  AND {_IN_SHADOW} AND tombstoned_at IS NOT NULL) AS shadow_deleted_key)"""
+        newest_delete = _ended(
+            f"({_IN_NAMESPACE} OR {shadow_deleted})",
+            f"{_IN_SHADOW} OR tombstoned_at IS NOT NULL OR shadow_deleted_key",
+        )
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
         FROM (
             SELECT {_KEY_COLS},
-               {of_head(lambda t: f"maxIf(version, {t})")} AS head_version,
-               {of_head(lambda t: f"argMaxIf(toStringCutToZero(content_sha256), {head}, {t})")}
-                   AS head_sha,
-               {of_head(lambda t: f"argMaxIf({passed}, {head}, {t})")} AS head_passes,
-               {differs}
-                   AS head_differs,
+               {head_columns},
                countIf({_COUNTED}) AS counted_rows,
                {newest_delete} AS newest_delete,
                max(sensitivity = 'high') AS ever_high,

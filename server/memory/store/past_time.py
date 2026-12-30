@@ -219,16 +219,32 @@ def _and(*tests: str) -> str:
     return " AND ".join(t for t in tests if t)
 
 
+# Of a version, whether the request may read it (2) and whether it is also served (1),
+# so of two names' newest versions the higher stands first.
+_STANDS_BITS = f"toUInt8(({_READ}) * 2 + ({_SERVED_READ}))"
+# A row's place among the rows of its key: its version, then its state (`_state`). A
+# head is the counted row that is highest in it, so every column of a head is read from
+# one row. One number, not a pair: an aggregate function compares a number in less time
+# and holds it in less memory than a pair.
+_ORDER = "bitOr(bitShiftLeft(toUInt128(version), 64), toUInt128({state}))"
+# What the highest row in `_ORDER` and the highest in it with the state inverted differ
+# in when every row of the head version has one state: the 64 bits of the state.
+_ONE_STATE = "toUInt128(18446744073709551615)"
+
+
 def _shadow_stands(test: str = "", order: str = "version") -> str:
     """Whether the key's line under the shadow decides among the versions that pass
     `test` (every version for ''): of each name's newest such version by `order`, the one
     the request may read, then the one it may read that is served, then the newer. A name
-    that holds no such version never decides."""
-    head = f"({_READ}, {_SERVED_READ}, version)"
-    return (
-        f"argMaxIf({head}, {order}, {_and(test, _IN_SHADOW)})"
-        f" > argMaxIf({head}, {order}, {_and(test, _IN_NAMESPACE)})"
-    )
+    that holds no such version never decides. Each name's side is a pair of numbers, the
+    `_STANDS_BITS` of its newest version and that version, which the statement holds in
+    two numeric states rather than one state of a tuple."""
+
+    def head(line: str) -> str:
+        t = _and(test, line)
+        return f"(argMaxIf({_STANDS_BITS}, {order}, {t}), maxIf(version, {t}))"
+
+    return f"{head(_IN_SHADOW)} > {head(_IN_NAMESPACE)}"
 
 
 def _of_line(aggregate: Callable[[str], str], shadow: str) -> str:
@@ -251,7 +267,7 @@ def _first(a: str, b: str) -> str:
     return f"if({a} = 0 OR ({b} != 0 AND {b} < {a}), {b}, {a})"
 
 
-def _ended(deletes: str = "") -> str:
+def _ended(deletes: str = "", gathered: str = "") -> str:
     """The newest delete that ended the key, of those that pass `deletes` (every delete
     for ''); 0 for none. A delete under one name ended the key when the other name's
     newest version at or below it was not one the request may read and a read with no
@@ -265,18 +281,28 @@ def _ended(deletes: str = "") -> str:
     delete (8), whether it lies under the shadow (4), whether it is served and readable
     (2), and whether it is a delete that passes `deletes` (1). Each name's served bit is
     carried forward over the other name's rows (`arrayFill`), so a delete reads the other
-    name's at its place in one pass: a sort and two scans of the key's versions."""
+    name's at its place in one pass: a sort and two scans of the key's versions.
+
+    With `gathered`, the arrays hold only the rows that pass it, which must hold each row
+    under the shadow, each delete, and each row of a key with a delete under the shadow:
+    a delete under the namespace reads only the shadow's rows, so a key with no delete
+    under the shadow needs none of its other rows under the namespace."""
     bits = (
         f"toUInt8((tombstoned_at IS NOT NULL) * 8 + ({_IN_SHADOW}) * 4 + ({_SERVED_READ}) * 2"
         f" + ({_and(deletes, 'tombstoned_at IS NOT NULL')}))"
     )
-    rows = f"arraySort(arrayZip(groupArray(version), groupArray({bits})))"
+
+    def gather(column: str) -> str:
+        return f"groupArrayIf({column}, {gathered})" if gathered else f"groupArray({column})"
+
+    # Written once and named (`ended_rows`), as the other two scans read it.
+    rows = f"(arraySort(arrayZip({gather('version')}, {gather(bits)})) AS ended_rows)"
 
     def stood(shadow: int) -> str:
         # The served bit of the name's newest row at or before each place: 1 or 0 at its
         # own rows, -1 where it held none yet.
         own = f"if(bitTest(r.2, 2) = {shadow}, toInt8(bitTest(r.2, 1)), toInt8(-1))"
-        return f"arrayFill(b -> b >= 0, arrayMap(r -> {own}, {rows}))"
+        return f"arrayFill(b -> b >= 0, arrayMap(r -> {own}, ended_rows))"
 
     return (
         f"arrayMax(arrayMap((r, ns_stood, shadow_stood) ->"
@@ -936,16 +962,10 @@ def _state(tested: Iterable[str]) -> str:
     )
 
 
-def _head_of(column: str, order: str, shadow: str = "") -> str:
+def _head_of(column: str, order: str) -> str:
     """`column` of the key's newest counted version. Where rows share that version, the
-    one with the highest `order`, so every column is read from one row. With `shadow`,
-    the test of whether the shadow's line decides at the bound (`_shadow_stands`), the
-    newest counted version of the line that does."""
-    if not shadow:
-        return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
-    return _of_line(
-        lambda line: f"argMaxIf({column}, (version, {order}), {_COUNTED} AND {line})", shadow
-    )
+    one with the highest `order`, so every column is read from one row."""
+    return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
 
 
 def _reduction_params(
@@ -1049,16 +1069,41 @@ def scope_reduction(
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
     state = _state(tested.values())
-    shadow = _shadow_stands(_COUNTED, f"(version, {state})") if two else ""
-    columns = ",\n               ".join(
-        f"{_head_of(c, state, shadow)} AS {name}" for name, c in (heads | tested).items()
-    )
     passes = " AND ".join(having[1:])
-    differs = f"{_head_of(state, state, shadow)} != {_head_of(state, f'bitNot({state})', shadow)}"
-    if two:
-        # Which line stands can turn on the row a version's duplicates resolve to too.
-        lowest = _shadow_stands(_COUNTED, f"(version, bitNot({state}))")
-        differs = f"({differs}) OR (({shadow}) != ({lowest}))"
+    if not two:
+        columns = ",\n               ".join(
+            f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
+        )
+        differs = f"{_head_of(state, state)} != {_head_of(state, f'bitNot({state})')}"
+    else:
+        # Each head column of the line that stands (`line_shadow`), under an order of one
+        # number (`_ORDER`): a row's place, highest (`row_high`) or with its state inverted
+        # (`row_low`), each written once and named. Which line stands can turn on the row a
+        # version's duplicates resolve to too: the line of the lowest rows differs from
+        # that of the highest.
+        high = f"({_ORDER.format(state=f'({state} AS row_state)')} AS row_high)"
+        low = f"({_ORDER.format(state='bitNot(row_state)')} AS row_low)"
+
+        def head_of(column: str) -> str:
+            # `column` of the head of the line that stands.
+            return _of_line(
+                lambda line: f"argMaxIf({column}, row_high, {_COUNTED} AND {line})",
+                "line_shadow",
+            )
+
+        columns = ",\n               ".join(
+            [f"{_shadow_stands(_COUNTED, high)} AS line_shadow"]
+            + [f"{head_of(c)} AS {name}" for name, c in (heads | tested).items()]
+        )
+        highest = _of_line(lambda line: f"maxIf(row_high, {_COUNTED} AND {line})", "line_shadow")
+        lowest = (
+            f"if(line_shadow, maxIf({low}, {_COUNTED} AND {_IN_SHADOW}),"
+            f" maxIf(row_low, {_COUNTED} AND {_IN_NAMESPACE}))"
+        )
+        differs = (
+            f"(bitXor({highest}, {lowest}) != {_ONE_STATE})"
+            f" OR (line_shadow != ({_shadow_stands(_COUNTED, 'row_low')}))"
+        )
     sql = f"""
         SELECT {_KEY_COLS},
                {columns},
@@ -1528,9 +1573,18 @@ class _ChangeLines:
     after_born: str
 
 
-# A version of a change read, as the statement compares it: its stamp, status, whether it
-# is a delete, and whether the request may read it (`_READ`).
-_CHANGE_VERSION = f"(version, toString(status), isNotNull(tombstoned_at), {_READ})"
+# A version of a change read, as the statement compares it: its stamp, whether its status
+# is one the kinds count as live (the `live` parameter), whether it is a delete, and
+# whether the request may read it (`_READ`).
+_CHANGE_VERSION = (
+    f"(version, has({{live:Array(String)}}, toString(status)), isNotNull(tombstoned_at), {_READ})"
+)
+# The flags of the same version as one number, for a statement of two names: whether it is
+# a delete (8), live (4), readable (2) and served (1), the last two its `_STANDS_BITS`.
+_CHANGE_BITS = (
+    "toUInt8(isNotNull(tombstoned_at) * 8 + has({live:Array(String)}, toString(status)) * 4"
+    f" + {_STANDS_BITS})"
+)
 
 
 def _change_lines(two: bool) -> _ChangeLines:
@@ -1553,16 +1607,38 @@ def _change_lines(two: bool) -> _ChangeLines:
 
     if not two:
         return _ChangeLines(newest(_AT_SINCE), newest(_AT_UNTIL), deleted(), "0", born())
-    at_since, at_until = _shadow_stands(_AT_SINCE), _shadow_stands(_AT_UNTIL)
+
+    def version(bound: str, at: str) -> str:
+        # `_CHANGE_VERSION` of the line that stands at the bound, from two numeric states a
+        # name: its newest version there and that version's `_CHANGE_BITS` (under `FINAL`
+        # a name holds one row a version). Each is written once and named after `at`, and
+        # so is whether the shadow's line stands (`{at}_shadow`): of each name's newest
+        # version, its readable and served bits, then the version (`_shadow_stands`).
+        def rank(line: str, name: str) -> str:
+            test = _and(bound, line)
+            return (
+                f"(bitAnd(argMaxIf({_CHANGE_BITS}, version, {test}) AS {name}_bits, 3),"
+                f" maxIf(version, {test}) AS {name}_version)"
+            )
+
+        stands = f"({rank(_IN_SHADOW, f'{at}_shadow')} > {rank(_IN_NAMESPACE, f'{at}_ns')})"
+        return (
+            f"(if(({stands}) AS {at}_shadow, {at}_shadow_version, {at}_ns_version),"
+            f" bitTest(if({at}_shadow, {at}_shadow_bits, {at}_ns_bits) AS {at}_bits, 2),"
+            f" bitTest({at}_bits, 3), bitTest({at}_bits, 1))"
+        )
+
     # The newest version of the before version's line at `until` the request may read:
     # the delete, or the version stored unserved, that ended the before version's stand.
-    ended = _of_line(lambda line: f"maxIf(version, {_and(_AT_UNTIL, line, _READ)})", at_since)
+    ended = _of_line(
+        lambda line: f"maxIf(version, {_and(_AT_UNTIL, line, _READ)})", "at_since_shadow"
+    )
     return _ChangeLines(
-        before=_of_line(lambda line: newest(_AT_SINCE, line), at_since),
-        after=_of_line(lambda line: newest(_AT_UNTIL, line), at_until),
+        before=version(_AT_SINCE, "at_since"),
+        after=version(_AT_UNTIL, "at_until"),
         last_delete=_ended(f"{_AT_UNTIL} AND {_READ}"),
         ended=f"if(rows_before > 0 AND before.1 > after.1, greatest({ended}, {{since:UInt64}}), 0)",
-        after_born=_of_line(born, at_until),
+        after_born=_of_line(born, "at_until_shadow"),
     )
 
 
@@ -1655,8 +1731,8 @@ def _changes(
           AND (head_expires_at IS NULL OR head_expires_at > {judged_at})
           AND head_created_at + {window} > {judged_at}"""
         params["n"] = int(query.retention_days)
-    before_live = "(NOT before.3 AND has({live:Array(String)}, before.2))"
-    after_live = "has({live:Array(String)}, after.2)"
+    before_live = "(NOT before.3 AND before.2)"
+    after_live = "after.2"
     touched = f"""
               SELECT {_KEY_COLS}
               FROM loom.memory_versions
