@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { removeDir } from "./hook-sandbox.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { MANIFEST } from "./vocabulary-manifest.mjs";
 import { parseEndpoint } from "../lib/mcp-endpoint.mjs";
@@ -76,11 +77,12 @@ import {
   headerCarries,
   lookupIndexedRepo,
   noteHeaderScope,
+  resolveIndexedRepo,
   writeCache,
 } from "../lib/repo-scope.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { readRunFlags } from "../lib/run-flags.mjs";
-import { askedStatePath, checkoutDir, repoIdentity, tokenId, writePrivateFile } from "../lib/loom-client.mjs";
+import { askedStatePath, checkoutDir, realPath, repoIdentity, tokenId, writePrivateFile } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -1019,8 +1021,8 @@ const ONLY_FOR = String.raw`\n\n# Loom: to keep a memory for this session or bra
  *  repository is `offer`, off by default: a session start then starts no
  *  background plan, whose `git ls-remote` would reach github.com. */
 function checkout(t, slug = "x/y", offer = { off: true }) {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
+  const home = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
+  const dir = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
   if (slug) {
     const origin = `git@github.com:${slug}.git`;
     execFileSync("git", ["init", "-q"], { cwd: dir });
@@ -1028,10 +1030,7 @@ function checkout(t, slug = "x/y", offer = { off: true }) {
     const offers = { instructions_offer: { [repoIdentity(origin).id]: offer } };
     writePrivateFile(path.join(home, ".loom", "config.json"), JSON.stringify(offers));
   }
-  t.after(() => {
-    fs.rmSync(home, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  t.after(() => Promise.all([home, dir].map(removeDir)));
   return { home, dir };
 }
 
@@ -1258,6 +1257,41 @@ for (const toolset of ["all", "core", "tracker"]) {
     assert.equal(/the Stop hook records this conversation/.test(out), toolset === "all");
   });
 }
+
+/** The environment of a hook whose first `times` reads of the remotes fail, as a git call that timed out does. */
+function failedRemoteReads(home, times) {
+  const preload = path.join(home, "remotes.cjs");
+  fs.writeFileSync(
+    preload,
+    `const cp = require("node:child_process");
+let left = ${times};
+const { execFileSync } = cp;
+cp.execFileSync = (file, args, options) => {
+  if (args.join(" ") === "remote -v" && left-- > 0) throw new Error("ETIMEDOUT");
+  return execFileSync(file, args, options);
+};
+require("node:module").syncBuiltinESMExports();
+`,
+  );
+  return { NODE_OPTIONS: `--require ${preload}` };
+}
+
+test("a failed read of the remotes is no checkout without one: the start reads them again, and no hook trusts its miss", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  const once = checkout(t);
+  const out = await startSession(loom.url, once.dir, once.home, {
+    env: { ...env, ...failedRemoteReads(once.home, 1) },
+  });
+  assert.match(out, new RegExp(SCOPE_OWN));
+  // Both reads failed: the next hook reads the remote and asks for the checkout itself.
+  const twice = checkout(t);
+  await startSession(loom.url, twice.dir, twice.home, { env: { ...env, ...failedRemoteReads(twice.home, 2) } });
+  const post = async (op) => (op === "code.repos" ? REPOS : {});
+  const asked = { env: {}, tmp: twice.home, serverUrl: loom.url, token: TOKEN, post };
+  assert.equal((await resolveIndexedRepo(twice.dir, asked)).indexed, true);
+});
 
 test("explicit endpoints without known plugin-profile coding instructions keep the routing", async (t) => {
   const { home, dir } = checkout(t);
@@ -3055,6 +3089,27 @@ test("SessionStart syncs the default branch's markers before the pack, and an N-
   const same = (text) => text.replace(/loom-start-repo-\w+/g, "R").replace(/id="[0-9a-f]+"/g, 'id=""');
   assert.ok(primer.includes("<memories>"));
   assert.equal(same(after), same(primer));
+});
+
+test("a start read marked mirrored flags the session only after the start pack is sent, however slow the sync", async (t) => {
+  const made = checkout(t);
+  fs.writeFileSync(path.join(made.dir, "AGENTS.md"), "- a rule <!-- loom:aaaaaaaaaaaa.11111111 -->\n");
+  const git = (...args) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: made.dir });
+  git("add", "-A");
+  git("commit", "-q", "-m", "rules");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const marked = () => ({ mirrored: true });
+  const loom = await fakeLoom({
+    pack: () => ({ rendered: packText(2) }),
+    delays: { "memory.instructions_sync": 500 },
+    answers: { "conflicts.list": marked, "task.counts": marked },
+  });
+  t.after(loom.close);
+  const primer = await startSession(loom.url, made.dir, made.home);
+  assert.equal(loom.packs.length, 1, loom.ops.join(", "));
+  assert.ok(loom.ops.includes("conflicts.list"), loom.ops.join(", "));
+  assert.ok(primer.includes("<memories>"), primer);
 });
 
 test("native item waits behind an operator gap; its notice yields to conflicts", async (t) => {

@@ -52,6 +52,7 @@ BANNED_DIGESTS = frozenset(
         "6ca571903658b54a",
         "711988538eb118ed",
         "72cfcb785d9cfe9f",
+        "73bb0f92f91f1902",
         "741ea518ee031a43",
         "75633bf4de788dea",
         "7a90b18924dc90e4",
@@ -68,6 +69,7 @@ BANNED_DIGESTS = frozenset(
         "aafb017cd8bc8fde",
         "aeb831d00afaf3c4",
         "af96b890924d1287",
+        "b32db929ca6849ed",
         "b7025b291e831af2",
         "bc25c8cf48ee0eed",
         "c6314bdacc696a4a",
@@ -83,6 +85,7 @@ BANNED_DIGESTS = frozenset(
         "f19bdeaa038c8e67",
         "f31b2a7473c2d401",
         "f9c0b22693a6fa06",
+        "fa7030c98add4cfa",
         "fa7f0e6f380cf621",
     }
 )

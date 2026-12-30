@@ -19,7 +19,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import audit_label, ch_params, label_scope
+from server.core import audit_label, ch_params, governance_journal, label_scope
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -39,7 +39,7 @@ from server.core.errors import (
 from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text, sha256_text
 from server.core.key_range import after_key_params, after_key_sql
-from server.core.naming import is_mirror_name, is_shadow, key_names, target_of
+from server.core.naming import is_mirror_name, is_shadow, key_names, target_of, target_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
@@ -2396,16 +2396,18 @@ def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str
 def property_equals_sql(
     params: dict[str, Any],
     org: str,
-    namespaces: Sequence[str],
+    names: Sequence[str],
     pairs: Mapping[str, str] | None,
 ) -> str:
     """' AND …' keeping the documents whose current parse record holds every pair of
-    `pairs` (`property_equals`), read from the records alone; '' for none."""
+    `pairs` (`property_equals`), read from the records alone; '' for none. `names`: every
+    name the statement reads documents under (`label_scope.read_names`), since a labelled
+    document's record is stored under its target's shadow."""
     if not pairs:
         return ""
     held = document_parses.property_terms(pairs, params)
     return " AND " + document_parses.current_semi_join(
-        params, org=org, namespaces=namespaces, where=held
+        params, org=org, namespaces=names, where=held
     )
 
 
@@ -2455,7 +2457,7 @@ async def documents_term(
             tags_none=tags_none,
             dated=dated,
         )
-        where += property_equals_sql(params, org, namespaces, property_equals)
+        where += property_equals_sql(params, org, label_scope.read_names(scope), property_equals)
         where += not_replaced_sql(params, org, namespaces, exclude_replaced)
         where += hidden_sql(params, hidden) + excluded_sql(params, exclude)
         return (
@@ -2469,11 +2471,12 @@ async def documents_term(
 def protected_term(params: dict[str, Any], prefixes: Sequence[tuple[str, str]]) -> str:
     """A list term keeping the protected documents: those a person protected one by one,
     and those under one of `prefixes`, (namespace, prefix) pairs ('' covers a whole
-    namespace); sets its parameters in `params`."""
+    namespace), a prefix covering its namespace's derived shadow too, whose writes the
+    namespace's rules judge; sets its parameters in `params`."""
     params["protected_prefixes"] = sorted(set(prefixes))
     return (
-        "(protected_by != '' OR arrayExists(p -> namespace = p.1 AND startsWith(source_uri,"
-        " p.2), {protected_prefixes:Array(Tuple(String, String))}))"
+        f"(protected_by != '' OR arrayExists(p -> {target_sql()} = p.1"
+        " AND startsWith(source_uri, p.2), {protected_prefixes:Array(Tuple(String, String))}))"
     )
 
 
@@ -2516,7 +2519,8 @@ async def list_with_chunk_counts(
     ch = ch or _default_client()
     sort_keys = list_order.keys(order)
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    scope = await label_scope.scope(org, namespaces)
+    names = label_scope.namespaces_sql(scope, params)
     extra_where = list_filters_sql(
         params,
         include_superseded=include_superseded,
@@ -2527,7 +2531,7 @@ async def list_with_chunk_counts(
     extra_where += prefixes_sql(params, uri_prefixes or (), contains=uri_contains)
     extra_where += hidden_sql(params, hidden)
     extra_where += _past_sql(params, sort_keys, cursor)
-    extra_where += property_equals_sql(params, org, namespaces, property_equals)
+    extra_where += property_equals_sql(params, org, label_scope.read_names(scope), property_equals)
     extra_where += not_replaced_sql(params, org, namespaces, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
@@ -3149,7 +3153,12 @@ async def insert_many(
     refused (503) before anything is written, under either authority; a tombstone and
     a retired row store no text and need no name. The argument has no default, so no
     writer reaches the store unchecked. Rows a Postgres commit admitted are published
-    by the delivery worker without a second admission."""
+    by the delivery worker without a second admission.
+
+    Inside a removal its store records (`governance_journal.removal` with
+    `at_store_write`), the removal's governance record goes once the refusals above
+    passed: under the ClickHouse authority right before the first write, under the
+    Postgres authority in the heads' commit. A refused tombstone leaves no record."""
     from server.core import pg
 
     if not rows:
@@ -3159,6 +3168,7 @@ async def insert_many(
     if any(r["superseded_at"] is None and not admission.admits(r) for r in rows):
         raise BackendUnavailableError("the document was not checked against the regression suites")
     if not pg.enabled():
+        await governance_journal.record_pending()
         try:
             await publish(rows, ch=ch, retire_older=retire_older)
         except asyncio.CancelledError as e:  # its row may land: the writer keeps its chunks

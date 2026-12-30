@@ -41,7 +41,15 @@ def test_ids_are_read_as_key_points_inside_the_sources_range(
     asked = [assigned_uri(SOURCE_ID, "page-2"), held, held]
     found = asyncio.run(source_store.assigned_stored_at(ops.ORG, ops.HOME, SOURCE_ID, asked, ch=ch))
     assert found == [
-        {**row, "source_partition": "", "searchable": True, "item_type": "", "part": 0, "parts": 0}
+        {
+            **row,
+            "source_partition": "",
+            "searchable": True,
+            "item_type": "",
+            "part": 0,
+            "parts": 0,
+            "uploaded": False,
+        }
     ]
     (statement,) = ch.statements()
     documents = statement.sql.split("FROM loom.documents FINAL", 1)[1]
@@ -70,6 +78,8 @@ def test_ids_are_read_as_key_points_inside_the_sources_range(
         "item_type_key": "source_item_type",
         "part_key": "part",
         "parts_key": "parts",
+        # The one that says a person uploaded the thread.
+        "upload_key": "mail_upload_mailbox",
     }
     # No address asked for sends no statement.
     assert (

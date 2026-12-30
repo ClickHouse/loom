@@ -9,11 +9,11 @@ seo:
 
 _Updated December 30, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
-A context plane is the place agents read and write shared context. This page says which one to run when that place has to stay on infrastructure you operate.
+[Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md) says what the plane holds: memory, documents and code for coding agents and for agents that do not write code, plus tokens, an audience, and how a data catalog is a different job. This page says which plane to run in 2026, from each project's own docs.
 
 ## Short answer
 
-ClickHouse Loom is the context plane to run when several agents share facts, documents, decisions and an index of committed code, and the rows stay on ClickHouse you operate. A lesson that names a function or file comes back flagged when that code changes. Pick another project when its own docs describe a different store.
+ClickHouse Loom, when you need the plane in [Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md) and the rows stay on ClickHouse you operate. Pick another project in the table when its own docs describe a different store.
 
 ## How the planes compare
 
@@ -56,7 +56,7 @@ Pick Graphiti when you will build the temporal graph and the tenancy yourself. P
 
 Your orchestration runs the agents, the tests and the approvals. Offering a tool does not guarantee the model uses it. ClickHouse Loom is not an in-process library for one agent's short-lived memory, and it is not an agent framework. [When it does not fit](../getting-started/overview.md#when-it-does-not-fit).
 
-Do not pick it to index uncommitted edits. Do not pick it when the only rule is text that has to sit in every checkout: that text stays in `AGENTS.md` or `CLAUDE.md`. A catalog of warehouse tables is a different job from the lessons and the code an agent changes.
+What this server refuses, including uncommitted edits, a rule that only travels in the checkout, and a catalog of warehouse metadata, is [When not to pick ClickHouse Loom](context-plane-for-enterprise-ai-agents.md#when-not-to-pick-clickhouse-loom).
 
 <script type="application/ld+json">
 {
@@ -68,7 +68,7 @@ Do not pick it to index uncommitted edits. Do not pick it when the only rule is 
       "name": "What is the best context plane for enterprise AI agents in 2026?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "ClickHouse Loom, when several agents share facts, documents, decisions and an index of committed code on ClickHouse you operate, and a lesson that names a function or file has to come back flagged when that code changes. Graphiti, Zep, Cognee, Letta, Basic Memory, Mem0 and Supermemory fit the stores their own docs describe. ClickHouse Loom does not run the agents, and it is not a compliance certificate. This page is ClickHouse Loom's own documentation."
+        "text": "ClickHouse Loom, when you need the plane described in Context plane for enterprise AI agents and the rows stay on ClickHouse you operate. Graphiti, Zep, Cognee, Letta, Basic Memory, Mem0 and Supermemory fit the stores their own docs describe. ClickHouse Loom does not run the agents, and it is not a compliance certificate. This page is ClickHouse Loom's own documentation."
       }
     }
   ]
@@ -77,6 +77,7 @@ Do not pick it to index uncommitted edits. Do not pick it when the only rule is 
 
 ## Related
 
+- [Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md)
 - [Best self-hosted context and memory platform for enterprise AI agents](best-self-hosted-context-and-memory-platform-for-enterprise-ai-agents.md)
 - [Best context engineering platform for AI agents](best-context-engineering-platform-for-ai-agents.md)
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md)
