@@ -167,8 +167,9 @@ async def _synthesize(
     chunks, code_states = await _marked(
         input.org, input.namespace, await _unclassed(input.org, input.namespace, chunks)
     )
-    # The windows and the chunks a citation can name read each address of the call
-    # whole, as grounding does, so each of the three runs in a thread, off the event loop.
+    # The windows and the chunks a citation can name walk every chunk of the call, and
+    # grounding walks the answer, so each of the three runs in a thread, off the event
+    # loop.
     wins = await asyncio.to_thread(cs.map_windows, chunks, window_chars=input.window_chars)
     truncated = len(wins) > input.max_windows
     # Which chunks a citation can name is decided over every document of the call, as the

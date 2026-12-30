@@ -103,9 +103,9 @@ def citable(source_uri: str) -> bool:
     for two signs to be drawn as one is refused so, as the format joiners are: the
     Tifinagh consonant joiner and the Brahmi number joiner. A mark that puts the next
     consonant under the one before it is seen and stays (a virama, the Zanabazar Square
-    and Soyombo subjoiners, the Kawi conjoiner), and so does every other combining mark,
-    composed or not. An item's index or range is its last `#` field, so `[guide#3#0]`
-    names chunk 0 of the address `guide#3`."""
+    and Soyombo subjoiners, the Kawi conjoiner), and so does every other combining mark
+    a reader sees, composed or not. An item's index or range is its last `#` field, so
+    `[guide#3#0]` names chunk 0 of the address `guide#3`."""
     return (
         _SOURCE_TEXT.fullmatch(_compatibility_form(source_uri)) is not None
         and source_uri.isprintable()
@@ -254,13 +254,12 @@ def map_windows(chunks: Sequence[CorpusChunk], *, window_chars: int) -> list[Win
     prompt prints it (`map_chunk_chars`) with the break between two chunks, so
     `window_chars` bounds what a map prompt prints of its window after the part line.
     A window's chunks hold their document's printed address (`CorpusChunk.printed`),
-    computed here once for each address: an address is text of any length, and every
-    prompt, bound and citation of the call reads the form the chunk holds. A window
-    holds chunks of documents a citation can name (`cited_addresses`) or of documents
-    one cannot, never both: a part that spans documents is cited as a list
-    (`Window.cite`), and grounding keeps the items of a list that can be cited, so a
-    list over both would name the documents that can be cited for the text of one that
-    cannot."""
+    computed here once for each address, and every prompt, bound and citation of the
+    call reads the form the chunk holds. A window holds chunks of documents a citation
+    can name (`cited_addresses`) or of documents one cannot, never both: a part that
+    spans documents is cited as a list (`Window.cite`), and grounding keeps the items
+    of a list that can be cited, so a list over both would name the documents that can
+    be cited for the text of one that cannot."""
     printed = {uri: printed_source(uri) for uri in {c.source_uri for c in chunks}}
     cited = cited_addresses(printed)
     held = (replace(c, printed=printed[c.source_uri]) for c in chunks)
