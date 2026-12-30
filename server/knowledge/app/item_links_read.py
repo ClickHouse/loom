@@ -11,8 +11,10 @@ entity end resolves to its records once an answer's links are served, in one
 `entity_read.resolve_links` call per answer, as the item of the node that lists its link
 mentions it, and a node one record answers carries that record's live call, which no
 read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut
-or cursor tells that an unreadable link exists, and no finding record or decision at its
-other end is read, so no failure to read one is noted or logged for it (`_held_ends`).
+or cursor tells that an unreadable link exists, no finding record or decision at its
+other end is read, so no failure to read one is noted or logged for it (`_held_ends`),
+and no head there is checked, so no copy there is counted into an answer's coverage,
+fails the plan or is asked about (`_end_heads`).
 A node's degree, cut and state count the links its read gathered, served or not, so an
 answer that lists the node notes their rows (`counted_rows`). `knowledge.get` with
 `links` walks its item's links, those of the items it names or those of the entity
@@ -1044,13 +1046,18 @@ async def _resolve[K: Hashable](
     among `owners` are resolved before any owner is checked, as are those at the ends of
     rows an item of `readable` asserts, or that name no owner (an end its caller checked);
     those at the other ends are resolved once the owner check kept a row toward them, so
-    no record or decision is read for a row it drops (`_held_ends`)."""
+    no record or decision is read for a row it drops (`_held_ends`). The heads are read
+    at once and checked (`visible`) in the same order: the owners with the heads of the
+    first ends, then those of the other ends the owner check kept a row toward
+    (`_end_heads`). So no reach or plan check runs for the end of a row it drops: no copy
+    there is counted into an answer's coverage, no check of it fails the plan, and no
+    source is asked about it."""
     org = scope.org
     out: dict[K, Resolved] = {}
     owners = set(owners)
     first = {
         *(u for _, u in owners),
-        *(e.address for e in ends.values() if not e.owners or any(o in readable for o in e.owners)),
+        *(e.address for e in ends.values() if _held(e, readable)),
     }
     records, decisions = await _held_ends(scope, sorted(first))
     # A finding's links are owned by its record, and a decision's lineage by the decision:
@@ -1072,7 +1079,6 @@ async def _resolve[K: Hashable](
     record_rows = {(ns, uri): decided.get(uri) or ServedRow(ns) for ns, uri in record_owners}
     aliases: dict[int, list[Mapping[str, Any]]] = {}
     heads: dict[Address, HeadRow] = {}
-    seen: dict[Address, Admitted | None] = {}
     if items or owners or listing:
         keys = sorted(
             {end.key for end in items.values()} | {k for end in listing for k, _ in end.listed}
@@ -1089,9 +1095,20 @@ async def _resolve[K: Hashable](
                 if (owner := _alias_owner(alias)) is not None:
                     wanted.add(owner)
         heads = await head_rows(org, wanted)
-        seen = await visible(org, scope, (), heads.values())
-    live = {a for a in seen if _live(heads[a])}
-    asserting = {*readable, *record_owners, *(a for a in owners if a in live)}
+    # The owners are checked first, with the heads of the ends whose rows an item already
+    # checked asserts; then the heads of the other ends the owner check kept a row toward,
+    # and those an alias names once its asserter is checked, until a round adds none.
+    seen: dict[Address, Admitted | None] = {}
+    live: set[Address] = set()
+    asserting = {*readable, *record_owners}
+    checked: set[Address] = set()
+    due = {*owners, *_end_heads(scope, ends, aliases, asserting, asserting)}
+    while batch := [h for a, h in heads.items() if a in due and a not in checked]:
+        checked |= due
+        seen |= await visible(org, scope, (), batch)
+        live = {a for a in seen if _live(heads[a])}
+        asserting = {*readable, *record_owners, *(a for a in owners if a in live)}
+        due = _end_heads(scope, ends, aliases, asserting, live)
     later = {
         e.address
         for e in ends.values()
@@ -1118,6 +1135,8 @@ async def _resolve[K: Hashable](
         if (counted := [a for a in of_key if (o := _alias_owner(a)) is None or o in live])
     }
     for k, end in items.items():
+        if not _held(end, asserting):
+            continue
         if (hit := _found(scope, end, alias_of.get(end.key), heads, seen, asserting)) is not None:
             out[k] = hit
     for k, hit in list(out.items()):
@@ -1125,6 +1144,44 @@ async def _resolve[K: Hashable](
     owned = [a for a in owners if a in live]
     rows = record_rows | {a: served_row(scope, heads[a]) for a in owned}
     return out, record_owners | {a: seen[a] for a in owned}, rows
+
+
+def _held(end: EndRef, asserting: Container[Address]) -> bool:
+    """Whether a row of `end`'s link is one the owner check keeps: an item of `asserting`
+    asserts it, or it names no owner (an end its caller checked)."""
+    return not end.owners or any(o in asserting for o in end.owners)
+
+
+def _end_heads(
+    scope: LinkScope,
+    ends: Mapping[Any, EndRef],
+    aliases: Mapping[int, Sequence[Mapping[str, Any]]],
+    asserting: Container[Address],
+    live: Container[Address],
+) -> set[Address]:
+    """The heads `_found` and `_with_places` read for each of `ends` whose link a row the
+    owner check keeps asserts (`_held`): the end's own address, when it names a document,
+    in the namespace of each item of `asserting` asserting it and in the seed's; the side
+    that lists it in those of the first; the item asserting each alias of either key,
+    whose check decides whether the alias counts; and where an alias a source maps itself
+    or an item of `live` asserts names an item. None for the end of a row the owner check
+    drops."""
+    out: set[Address] = set()
+    for end in ends.values():
+        if not _held(end, asserting):
+            continue
+        own = [(end.key, end.address)] if _names_document(end.address) else []
+        if own:
+            out.update(_forms(scope, end, asserting))
+        namespaces = sorted({ns for ns, uri in end.owners if (ns, uri) in asserting})
+        for at_key, address in [*end.listed, *own]:
+            out.update(_stored_in(scope, address, namespaces))
+            for alias in aliases.get(at_key, ()):
+                if (owner := _alias_owner(alias)) is not None:
+                    out.add(owner)
+                if owner is None or owner in live:
+                    out.update(_named(scope, alias))
+    return out
 
 
 async def _held_ends(

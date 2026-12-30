@@ -1609,9 +1609,14 @@ it resolves on the next read, with no job:
   address finds it. An item the reader cannot read never decides where an end is found,
   so it never makes a readable link appear;
 - one head read per namespace answers the candidates, the aliases' owners and the new
-  link owners together; the first live head the reader may read wins, else a deleted one
-  (`gone`), else the row is dropped, as one that names nothing. A move names the end's
-  own address in `moved_from` only when the item it names is the one found;
+  link owners together. The owners are checked first, with the candidates of the ends
+  whose rows an item the read already checked asserts; then the candidates of the other
+  ends the owner check kept a row toward, with their aliases' owners, and the items
+  those aliases name once their owners are checked (`_end_heads`). So no head at the end
+  of a row the check drops is checked. The first live head the reader may read wins,
+  else a deleted one (`gone`), else the row is dropped, as one that names nothing. A
+  move names the end's own address in `moved_from` only when the item it names is the
+  one found;
 - two links to one address asserted in different namespaces may so find different
   items, but an edge names its ends by address alone: among the links one read keeps,
   an address names the first live item a link toward it finds in key order, else the
@@ -1648,9 +1653,12 @@ could not be read, and a deleted copy is never read. A mirrored copy the caller 
 name is readable, as the other end of a link or as the item that asserts a link or an
 alias, only where search and listing also show it to the caller (`ReadPlan.discoverable`,
 [who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
-is found by its address, by the read check alone. A row is kept only when its owner is
-live and readable and its other end resolved, and only then is it joined into a link and
-counted: `degree`, a cut's `remaining` and every cursor count readable links alone. A
+is found by its address, by the read check alone. Since the end of a row the owner
+check drops is never checked, no copy withheld there is counted into an answer's
+coverage, no failed check of it fails the plan, no source is asked about it and no note
+of its namespace's reach reaches the request: those follow the rows the reader may read
+alone. A row is kept only when its owner is live and readable and its other end
+resolved, and only then is it joined into a link and counted: `degree`, a cut's `remaining` and every cursor count readable links alone. A
 decision address resolves to no head and its owner has none, so a lineage row is dropped
 and counted nowhere. A node shows the namespace a reader reads an item in, a mirrored
 copy's registration rather than its mirror, and never a copy's suffix, and the kind of
@@ -2161,7 +2169,11 @@ counts' leg reads `sources_unread`, and a listing page's `set_changed` reads unk
 where its scope digests as on the first page and no document of the namespaces' own was
 written since, named `search.query: set_changed_unread (mirror_unread)`, as under any
 failed plan. The asks of the search's plan wait what the filters' plans left of
-`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs.
+`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs. A
+filter's links read checks no item at the end of a row its owner check drops
+([resolution](#resolution-and-visibility)), so the copies it counts into the search's
+coverage and the state of the plans it hands on are the same whether or not a row the
+reader may not read names a copy.
 
 Every refusal names the field and the narrowing to send; one past a count also names the
 count, and the setting that holds it when one does. `search.query` compiles the filters
