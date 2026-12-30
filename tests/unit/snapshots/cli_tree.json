@@ -74182,7 +74182,8 @@
             "namespaces",
             "out",
             "with_memory_history",
-            "with_activity"
+            "with_activity",
+            "with_mirrored_turns"
            ]
           }
          ],
@@ -74277,6 +74278,21 @@
            "type": null,
            "required": false,
            "help": "Include eligible turns, saves and pending tasks on ClickHouse alone. Claimed work enters triage",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--with-mirrored-turns"
+           ],
+           "dest": "with_mirrored_turns",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Include activity and turns restricted to matching mirrored documents on ClickHouse",
            "metavar": null
           }
          ]
@@ -74449,6 +74465,7 @@
             "namespaces",
             "with_memory_history",
             "with_activity",
+            "with_mirrored_turns",
             "map",
             "work",
             "expect_plan",
@@ -74625,6 +74642,21 @@
            "type": null,
            "required": false,
            "help": "With --from-env on ClickHouse alone, bring eligible turns, saves and pending tasks. Claimed work enters triage",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--with-mirrored-turns"
+           ],
+           "dest": "with_mirrored_turns",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "With --from-env on ClickHouse, include activity and turns restricted to matching mirrored documents",
            "metavar": null
           },
           {

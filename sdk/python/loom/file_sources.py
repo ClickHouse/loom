@@ -2674,7 +2674,10 @@ class SourceCatalog:
             self._passage_links,
             recipient_action=recipient_action,
             evidence=file_passage_pairs.Evidence(
-                self._passage_docs, first | second | observed, observed
+                self._passage_docs,
+                first | second | observed,
+                observed,
+                file_passage_terms.role_terms(left + " " + right, _digest),
             ),
         )
         if len(selected) < 2:
