@@ -802,8 +802,8 @@ async def earliest_version_in_namespace(
     ch = ch or _default_client()
     label = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {"org": org}
-    where = scope_and(scope, params) + fenced_and(fenced_users, params)
-    where += unkept_and(label, namespace, params)
+    unkept = unkept_and(label, namespace, params)
+    where = scope_and(scope, params) + fenced_and(fenced_users, params, unkept) + unkept
     if retention_days:
         where += RETAINED_SQL
         params |= {"days": int(retention_days), "now_s": int(now_s)}

@@ -8,18 +8,22 @@ kept version gives, by statements that do not depend on whether the key has one:
 (`memory.get`), by named version, in a list and the heads its history lacks
 (`memory.list`), in a search (`memory.search`), in the guards of a history
 (`memory.history`), in the changes and their counts (`memory.changes`,
-`namespace.history_coverage`) and in where retained history starts. The holder of the kept
-version is still served it. A hidden version that is not kept still decides as it did: the
-key is `high` when such a version is (docs/architecture/labels.md, a read at a past record
-time). The kept sets are bound in parameters that each fit one form field, and a reader of
-no set of the shadow, which reads none of its rows, sends no term for them.
+`namespace.history_coverage`), in where retained history starts, in the ladder a run's
+items are read as served by, in the holder a read with the `*` agent takes, and under the
+fence of an unfinished user erasure, which drops a key for a version a consolidation wrote.
+The holder of the kept version is still served it. A hidden version that is not kept still
+decides as it did: the key is `high` when such a version is (docs/architecture/labels.md, a
+read at a past record time). The kept sets are bound in parameters that each fit one form
+field, and a reader of no set of the shadow, which reads none of its rows, sends no term
+for them.
 
-A defect these fail on: a version, bounds, reduction, change or history statement that
-groups a key's versions across the namespace and its shadow with another person's kept
-version among them, so that version hides the key, deletes it, labels it `high`, names the
-version a search ranks or a change compares, or starts the history; one that leaves out a
-kept version its holder reads, or a hidden version that is not kept; or one that binds
-every kept set in one parameter.
+A defect these fail on: a version, bounds, reduction, change, history, ladder, holder or
+fence statement that reads a key's versions across the namespace and its shadow with
+another person's kept version among them, so that version hides the key, deletes it,
+labels it `high`, names the version a search ranks or a change compares, starts the
+history, takes a rung, hides the holder's group or drops the key under a fence; one that
+leaves out a kept version its holder reads, or a hidden version that is not kept; or one
+that binds every kept set in one parameter.
 """
 
 from __future__ import annotations
@@ -72,7 +76,7 @@ SERVED = ("active", "conflicted")
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
     " content_sha256, version, created_at, updated_at, last_reinforced_at, tombstoned_at,"
-    " label_set_id, sensitivity, expires_at"
+    " label_set_id, sensitivity, expires_at, tags"
 )
 # When every version was first written, and the times a row would otherwise take from the
 # clock.
@@ -93,15 +97,18 @@ def _row(
     key: str = KEY,
     expires: int | None = None,
     agent: str = "a",
+    user: str = "-",
+    tags: tuple[str, ...] = (),
 ) -> str:
-    """A version of `key` under `IDENTITY`, or under `agent` with no user and no session,
+    """A version of `key` under `IDENTITY`, or under `agent` and `user` with no session,
     in `namespace` under the label set `label`, expiring at the version stamp `expires`."""
     deleted_at = f"toDateTime({version // 1_000_000_000}, 'UTC')" if deleted else "NULL"
     expires_at = "NULL" if expires is None else f"toDateTime({expires // 1_000_000_000}, 'UTC')"
+    tagged = ", ".join(f"'{t}'" for t in tags)
     return (
-        f"('{ORG}', '{namespace}', '{agent}', '-', '-', '{key}', '{MEMORY_ID}', 'semantic',"
+        f"('{ORG}', '{namespace}', '{agent}', '{user}', '-', '{key}', '{MEMORY_ID}', 'semantic',"
         f" '{value}', '{value.lower() * 64}', {version}, {_WRITTEN}, {_WRITTEN}, {_WRITTEN},"
-        f" {deleted_at}, {label}, '{'high' if high else ''}', {expires_at})"
+        f" {deleted_at}, {label}, '{'high' if high else ''}', {expires_at}, [{tagged}])"
     )
 
 
@@ -678,39 +685,87 @@ async def test_a_ladder_lists_the_key_as_if_the_kept_version_were_absent(
     assert len(held[0][KEY]) == len(kept) + 1 and held[0][KEY][-1][1] == V1
 
 
-# Another person's kept set, which the first holder does not read.
-OTHER_KEPT = 24
-
-
 async def test_a_wildcard_read_takes_the_holder_as_if_another_kept_version_were_absent(
     served_by: Any,
 ) -> None:
-    """A read with the `*` agent takes, for a person who holds a kept version of the key
-    under one identity, the holder it takes where another person's newer kept version under
-    that identity was never written (`store.holders_at`): their own kept version answers,
-    not another identity's older version, and the statements are the same. Fails when the
-    holders group the shadow's versions of the identity with the other person's kept
-    version among them: its label hides the group, and the other identity answers."""
-    holder = LabelScope(
-        targets=(NS,),
-        shadows={SHADOW: (KEPT,)},
-        kept={SHADOW: frozenset({KEPT, OTHER_KEPT})},
+    """A read with the `*` agent takes, for a reader who does not read a person's kept set,
+    the holder it takes where that person's kept version was never written
+    (`store.holders_at`), with the same statements. Under the person's identity in the
+    shadow, a labelled version the reader reads is deleted, the person's kept version
+    follows the delete and their labelled revision follows that; another identity's newest
+    version is an older delete. Between the kept version and its revision the reader is
+    answered the person's delete, and the person is served their kept version. Fails when
+    the holders group the identity's versions with the kept version among them: its label
+    hides the group, and the other identity answers."""
+    v5 = V4 + 3_600_000_000_000
+    person = (
+        _row(SHADOW, V1, "A", label=LABELLED, user="p"),
+        _row(SHADOW, V3, "A", label=LABELLED, user="p", deleted=True),
+        _row(SHADOW, v5, "M", label=LABELLED, user="p"),
     )
-    # The identity's shared version, deleted, then the holder's kept version and another
-    # person's after it; and another identity's live version, older than the kept one.
-    shared = (_row(NS, V1, "A"), _row(NS, V2, "A", deleted=True), _row(NS, V1, "C", agent="b"))
-    mine = _row(SHADOW, V3, "K", label=KEPT)
-    theirs = _row(SHADOW, V4, "L", label=OTHER_KEPT)
-    heads = (shared[1], shared[2])
+    kept = _row(SHADOW, V4, "L", label=KEPT, user="p")
+    other = (_row(NS, V1, "C", agent="b"), _row(NS, V2, "C", agent="b", deleted=True))
+    heads = (person[-1], other[-1])
 
-    async def holders(ch: _Local) -> tuple[Any, Any, list[Any]]:
-        served_by(ch, holder)
+    async def holders(history: tuple[str, ...], label: LabelScope) -> tuple[Any, Any, list[Any]]:
+        ch = served_by(_store(history, heads), label)
         found = await store.holders_at(ORG, NS, [KEY], V4 + 1, user_id=None, scope=WHOLE_NAMESPACE)
         read = await past_time.read_keys(ORG, NS, ("*", "-", "-"), [KEY], _at(V4))
         return found, read.answers[KEY], ch.sent
 
-    found, answer, sent = await holders(_store((*shared, mine, theirs), (*heads, theirs)))
-    assert found == {KEY: KEY_ID}
-    assert answer.serves_value and answer.row is not None and answer.row.value == "K"
-    absent = await holders(_store((*shared, mine), (*heads, mine)))
-    assert (found, answer, sent) == absent
+    found, answer, sent = await holders((*person, kept, *other), READER)
+    assert found == {KEY: ("a", "p", "-", KEY)}
+    assert not answer.serves_value and answer.newest is not None
+    assert answer.newest.version == V3
+    assert (found, answer, sent) == await holders((*person, *other), READER)
+    held = (await holders((*person, kept, *other), HOLDER))[1]
+    assert held.serves_value and held.row is not None and held.row.value == "L"
+
+
+# An unfinished erasure of another user, which reaches the namespace: its fence drops every
+# key that holds a version a consolidation wrote.
+FENCED = "q"
+_ERASURE = (
+    "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, status, version)"
+    f" VALUES ('00000000-0000-4000-8000-00000000000e', '{ORG}', 'user_id', '{FENCED}',"
+    " 'in_progress', 1)"
+)
+
+
+async def test_an_erasure_fence_drops_the_key_where_the_read_by_key_does(
+    served_by: Any,
+) -> None:
+    """Under the fence of an unfinished user erasure, another person's kept version that a
+    consolidation wrote drops no key for a reader who does not read its set: the read by
+    key serves the shared version, and the changes, their counts and where the history
+    starts are those of a namespace that never held the kept version, with the same
+    statements. The holder, who reads the kept version, has the key dropped by each.
+    Fails when the fence's statement reads the shadow by its names alone, so the kept
+    version drops the key from the changes and the history's start while the read by key
+    serves it (`app.past_time.Fence.drops` judges the versions that read returned)."""
+    kept = _row(SHADOW, V2, "B", label=KEPT, tags=("consolidated",))
+    users = (FENCED,)
+    query = replace(_changes_query(V1 - 3_600_000_000_000, V4), fenced_users=users)
+
+    async def fenced(history: tuple[str, ...], label: LabelScope) -> tuple[Any, ...]:
+        ch = _store(history, history)
+        ch.setup.append(_ERASURE)
+        served_by(ch, label)
+        answer = (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))).answers[KEY]
+        page, counts, _ = await _changes(ch, query)
+        oldest = await history_store.earliest_version_in_namespace(
+            ORG, NS, scope=WHOLE_NAMESPACE, fenced_users=users
+        )
+        before = await store.before_retained_history(
+            ORG, NS, V1 - 1, scope=WHOLE_NAMESPACE, fenced_users=users
+        )
+        return answer, page, counts, oldest, before, ch.sent
+
+    answer, page, counts, oldest, before, sent = await fenced((SHARED, kept), READER)
+    assert answer.serves_value and answer.row is not None and answer.row.version == V1
+    assert [(k.key, k.kind) for k in page.keys] == [(KEY_ID, "added")]
+    assert (counts, oldest, before) == ({"added": 1}, V1, True)
+    assert (answer, page, counts, oldest, before, sent) == await fenced((SHARED,), READER)
+    held, page, counts, oldest, before, _ = await fenced((SHARED, kept), HOLDER)
+    assert held.dropped and not held.serves_value
+    assert (page.keys, counts, oldest, before) == ([], {}, 0, False)

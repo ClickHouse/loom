@@ -18,20 +18,20 @@ statement that only names keys or versions, or reads a fact of a key's whole his
 
 A person's kept version of a key lies in the shadow beside the shared version, under the
 same identity, and is no version of the key for any other reader. The versions, the bounds,
-the reduction, the change statements, the ladder, the holders and the history's start and
-gaps (`versions_at`, `versions_naming`, `bounds_and_heads`, `scope_reduction`, the search's
-as-of set, `changed_keys`, `change_counts`, `ladder`, `holders_at`, `heads_behind`,
-`before_retained_history` and `history.earliest_version_in_namespace`) leave out the rows
-of the kept sets the request does not read (`unkept_and`) before they group a key's
-versions, so another person's kept version decides nothing a reader is answered: no head,
-delete, `high` label, bound, change, holder, ladder rung or start of history. Every other
-hidden version stays, and still hides the key where it decides and labels it `high`. The
-other statements read rows under the whole label condition, which leaves such a version
-out, or read the names alone for a fact no kept version changes: `version_rows`,
-`rows_today`, the heads leg and the change details read under the condition; `key_of_id`
-names a key, which a kept version shares with the shared one; `namespaces_of_id` names no
-shadow; the erasure fence (`fenced_and`) drops a key for any consolidated version, so it
-leaves out more, never less; the shared copies carry no label.
+the reduction, the change statements, the ladder, the holders, the history's start and
+gaps and the keys an erasure's fence drops for a consolidated version (`versions_at`,
+`versions_naming`, `bounds_and_heads`, `scope_reduction`, the search's as-of set,
+`changed_keys`, `change_counts`, `ladder`, `holders_at`, `heads_behind`,
+`before_retained_history`, `history.earliest_version_in_namespace` and `fenced_and`)
+leave out the rows of the kept sets the request does not read (`unkept_and`) before they
+group a key's versions, so another person's kept version decides nothing a reader is
+answered: no head, delete, `high` label, bound, change, holder, ladder rung, start of
+history or fenced key. Every other hidden version stays, and still hides the key where it
+decides and labels it `high`. The other statements read rows under the whole label
+condition, which leaves such a version out, or read the names alone for a fact no kept
+version changes: `version_rows`, `rows_today`, the heads leg and the change details read
+under the condition; `key_of_id` names a key, which a kept version shares with the
+shared one; `namespaces_of_id` names no shadow; the shared copies carry no label.
 
 A key's versions under the namespace and under a shadow the request reads are two lines,
 one row of the key under each name, and a delete ends only its own line: at a bound where
@@ -867,13 +867,16 @@ _UP_TO = """
              AND memory_key <= {e_key:String}))))))"""
 
 
-def fenced_and(users: Sequence[str], params: dict[str, Any]) -> str:
+def fenced_and(users: Sequence[str], params: dict[str, Any], unkept: str = "") -> str:
     """The predicate that leaves out what the fence of a user erasure drops
     (`app.past_time.Fence.drops`): the versions of `users`, lowercased, and every key
     of the namespace that holds a version a consolidation wrote, which may hold any
     user's text, whatever version a reader may see. Its parameter is set in `params`,
     which name the org; the namespace is the caller's `/*key*/`, the names alone of its
-    label condition (`label_scope.fill`). Empty for no user."""
+    label condition (`label_scope.fill`), less `unkept`, the caller's `unkept_and`: the
+    read by key judges the versions it read, which leave out another person's kept
+    versions, so a consolidated one of those drops no key here either. Empty for no
+    user."""
     if not users:
         return ""
     params["fenced"] = list(users)
@@ -883,7 +886,7 @@ def fenced_and(users: Sequence[str], params: dict[str, Any]) -> str:
               SELECT {_KEY_COLS}
               FROM loom.memory_versions
               WHERE org = {{org:String}} AND /*key*/
-                AND has(tags, 'consolidated'))"""
+                AND has(tags, 'consolidated'){unkept})"""
 
 
 def extractor_fenced_and(fenced: bool, params: dict[str, Any]) -> str:
@@ -1291,7 +1294,8 @@ async def before_retained_history(
         SELECT 1 AS held
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/{scope_and(scope, params)}"""
-    held += fenced_and(fenced_users, params) + unkept_and(label, namespace, params)
+    unkept = unkept_and(label, namespace, params)
+    held += fenced_and(fenced_users, params, unkept) + unkept
     held = label_scope.fill(held, label, params)
     first = " LIMIT 1 SETTINGS max_threads = 1, max_block_size = 8192"
     if await ch.query_one(held + " AND version <= {k:UInt64}" + first, params=params):
@@ -1476,9 +1480,10 @@ def _change_range(
     if up_to is not None:
         where += _UP_TO
         params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
-    where += fenced_and(query.fenced_users, params)
+    unkept = unkept_and(label, query.namespace, params)
+    where += fenced_and(query.fenced_users, params, unkept)
     where += extractor_fenced_and(query.fenced_extractor, params)
-    where += unkept_and(label, query.namespace, params)
+    where += unkept
     return label_scope.fill(f"org = {{org:String}} AND /*key*/{where}", label, params), params
 
 
