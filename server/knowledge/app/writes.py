@@ -1875,22 +1875,22 @@ async def _seen_under_claim(
     body: KnowledgeAddInput, head: DocumentRow | None, scope: LabelScope | None
 ) -> DocumentRow | None:
     """`_seen` of `head`, the row at the address a write of `body` read under its claim,
-    from one split of the address under `scope` (`write_labels.pair_versions`, which reads
-    by its id a label set the loader did not read, once), then the refusal of a hold
-    placed since (`_holds_kept`). First, a live `head` stored since the write read the
-    address that its read would have refused (`labels.over_other_side`, as `_labelled`
-    refuses before the claim) refuses it HeadMoved (409): a person's kept version the
-    request is not served, any version but the caller's own kept one under a kept write,
-    and the caller's own kept version under a write that is not kept while the request is
-    served a newer version under the other name (`_claim_rows`). No write removes or
-    rewrites such a version in passing; the retry's read of the address refuses the
-    write (422 `row_key_held` or `kept_beside_shared`)."""
+    in the order the steps run. The address is split once under `scope`
+    (`write_labels.pair_versions`, which reads by its id a label set the loader did not
+    read, once). A live `head` stored since the write read the address that its read
+    would have refused (`labels.over_other_side`) then refuses the write HeadMoved (409),
+    before any hold check, as `_labelled` refuses before `prepare_text`'s: a person's kept
+    version the request is not served, any version but the caller's own kept one under a
+    kept write, and the caller's own kept version under a write that is not kept while
+    the request is served a newer version under the other name (`_claim_rows`). No write
+    removes or rewrites such a version in passing; the retry's read of the address
+    refuses the write (422 `row_key_held` or `kept_beside_shared`). Last, a hold placed
+    since on a source tag the write drops refuses it (`_holds_kept`, 423)."""
     if head is None or scope is None:
         await _holds_kept(body, head, head)
         return head
     kept = label_scope.holds_kept(getattr(body, "_label_columns", {}).get("input_namespaces", ()))
     pair = await write_labels.pair_versions(body.org, await _claim_rows(body, head, kept), scope)
-    # Refused before the hold check, as `_labelled` refuses before `prepare_text`'s.
     if write_labels.over_other_side(pair, head, kept=kept):
         raise HeadMoved(head.source_uri)
     seen = head if pair.admitted((head,)) else None
