@@ -255,6 +255,10 @@ _PROGRESSIVE_SKIP = re.compile(
     rf"\b(?:why|where|how) (?:is|are) (?:the|my|our) (?!(?:{_NOT_A_SYMPTOM})\b)[\w-]+ skipping\b",
     re.I,
 )
+_SKIPPING_RESULTS = re.compile(
+    rf"\b(?:the|your|this) (?:{_NOT_A_SYMPTOM}) (?:skipping|omitting|ignoring)\b",
+    re.I,
+)
 
 
 def _limited_questions(query: str) -> bool:
@@ -287,9 +291,19 @@ def restricted_report(query: str) -> bool:
     if not asks:
         return False
     context = query[: asks[0].start(1)].strip()
-    return bool(
-        _SEARCH_SCOPE.search(context)
-        or (len(asks) == 2 and (_limited(context) or _limited_questions(query)))
+    if _SEARCH_SCOPE.search(context):
+        return True
+    if len(asks) != 2:
+        return False
+    if _SKIPPING_RESULTS.search(query, asks[0].start(1)):
+        return True
+    # Before an indexed handoff, require an introductory exclusion on
+    # a source location. "Keeps timing out" describes a runtime failure.
+    prefix, comma, _ = context.partition(",")
+    return _limited(context) or bool(
+        comma
+        and _SOURCE_LOCATION.search(prefix)
+        and (_LIMITED_REPORT.match(prefix) or _OMISSION.match(prefix))
     )
 
 

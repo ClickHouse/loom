@@ -144,6 +144,8 @@ async def test_both_operations_in_one_active_file_can_resolve_locally(question: 
         _REPORT.replace("applied?", "applied and which unrelated engine ships the parcel?"),
         _REPORT.replace("Why does the invoice skip", "Why do you skip"),
         _REPORT.replace("Why does the invoice skip", "Why is the search skipping"),
+        _REPORT.replace("Why does the invoice skip", "Why is your preview omitting"),
+        _REPORT.replace("Why does the invoice skip", "Why is the shortlist ignoring"),
         _REPORT.replace("Why does the invoice skip", "Why does the invoice skip reading"),
         _REPORT.replace("skip transfer?", "skip transfer, without looking elsewhere?"),
         _REPORT.replace("account credit limit", "account credit limit in another file"),
