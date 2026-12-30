@@ -762,12 +762,15 @@ async def _active_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, st
 
 
 async def _proposal_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, frozenset[str]]:
-    """key -> the ids of its stored proposals, in any state, one read per namespace."""
-    by_ns = _by_namespace(keys)
+    """key -> the ids of its stored proposals, in any state, one read per namespace, each
+    read under the key it is stored under (`decision_proposals.stored_key`)."""
+    stored = {key: decision_proposals.stored_key(key) for key in keys}
+    by_ns = _by_namespace(stored.values())
     found = await asyncio.gather(
         *(decision_proposals.ids_of(org, ns, names) for ns, names in by_ns.items())
     )
-    return {k: ids for of_ns in found for k, ids in of_ns.items()}
+    ids = {k: held for of_ns in found for k, held in of_ns.items()}
+    return {key: ids[at] for key, at in stored.items() if at in ids}
 
 
 async def _bounded[T](read: Awaitable[T], timeout_s: float | None) -> T:
@@ -1472,7 +1475,8 @@ async def _proposal_round(
     `degraded`."""
     by_ns: dict[str, dict[MemoryKey, str]] = {}
     for r in decisions:
-        by_ns.setdefault(str(_field(r, "namespace")), {})[_key(r)] = str(_field(r, "memory_id"))
+        key = decision_proposals.stored_key(_key(r))
+        by_ns.setdefault(key[0], {})[key] = str(_field(r, "memory_id"))
     names = sorted(by_ns)
     try:
         found = await asyncio.gather(

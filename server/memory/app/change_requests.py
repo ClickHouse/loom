@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date
@@ -280,16 +280,14 @@ def _guarded(head: MemoryRow) -> bool:
 
 
 async def _bases(
-    org: str, wanted: Sequence[tuple[str, str, str, int]]
+    org: str, namespace: str, wanted: Collection[tuple[str, int]]
 ) -> dict[tuple[str, int], MemoryRow]:
-    """The stored versions of each (namespace, memory id, key, version), by id and version:
-    each read under the name its memory's head is stored in, the namespace or its derived
-    shadow."""
-    pairs: dict[str, set[tuple[str, int]]] = {}
-    for namespace, _, key, version in wanted:
-        pairs.setdefault(namespace, set()).add((key, version))
+    """The stored versions of each (key, version) of `wanted`, by memory id and version,
+    under each name of the namespace's key (`naming.key_names`): a version written before
+    a labelled write moved the memory is stored under the name it held then."""
+    held = sorted(set(wanted))
     found = await asyncio.gather(
-        *(history.fetch_version_rows(org, ns, sorted(held)) for ns, held in pairs.items())
+        *(history.fetch_version_rows(org, name, held) for name in key_names(namespace))
     )
     return {(str(r.memory_id), int(r.version)): r for rows in found for r in rows}
 
@@ -299,11 +297,12 @@ async def _bases(
 
 async def _open_changes(
     org: str, namespace: str, *, memory_id: str = ""
-) -> tuple[list[Group], dict[str, MemoryRow]]:
-    """The changes that wait, newest first, and the current head of each memory named,
-    whoever may read it. Every page is read: settled ones never hide an open one."""
+) -> tuple[list[Group], dict[str, list[MemoryRow]]]:
+    """The changes that wait, newest first, and the heads of each memory named under each
+    name of the namespace's key, whoever may read them, newest first
+    (`reads.key_heads_by_ids`). Every page is read: settled ones never hide an open one."""
     waiting: list[Group] = []
-    heads: dict[str, MemoryRow] = {}
+    heads: dict[str, list[MemoryRow]] = {}
     after: Group | None = None
     while True:
         page = await store.open_page(org, namespace, after=after, memory_id=memory_id)
@@ -317,42 +316,30 @@ async def _open_changes(
 
 
 async def _settled(
-    org: str, namespace: str, groups: Collection[Group], heads: dict[str, MemoryRow]
+    org: str, namespace: str, groups: Collection[Group], heads: dict[str, list[MemoryRow]]
 ) -> set[Group]:
-    """The changes of `groups` that their memories settled. `heads` holds the current heads
-    read so far, and gains those of `groups`."""
+    """The changes of `groups` that their memories settled, each judged by its memory's
+    newest head under either name. `heads` holds the heads read so far, and gains those of
+    `groups`."""
     ids = {g.memory_id for g in groups}
-    heads |= await _stored_heads(org, namespace, sorted(ids - heads.keys()))
-    based = [
-        (heads[g.memory_id].namespace, g.memory_id, heads[g.memory_id].memory_key, g.base_version)
+    heads |= await reads.key_heads_by_ids(org, namespace, sorted(ids - heads.keys()))
+    newest = {mid: found[0] for mid, found in heads.items()}
+    based = {
+        (newest[g.memory_id].memory_key, g.base_version)
         for g in groups
-        if g.action in NEEDS_BASE and g.memory_id in heads
-    ]
-    bases = await _bases(org, based) if based else {}
+        if g.action in NEEDS_BASE and g.memory_id in newest
+    }
+    bases = await _bases(org, namespace, based) if based else {}
     return {
         g
         for g in groups
         if is_settled(
             g.action,
             g.value_sha256,
-            heads.get(g.memory_id),
+            newest.get(g.memory_id),
             bases.get((g.memory_id, g.base_version)),
         )
     }
-
-
-async def _stored_heads(org: str, namespace: str, ids: Sequence[str]) -> dict[str, MemoryRow]:
-    """The current head of each of `ids`, whoever may read it, in the namespace or its
-    derived shadow, where a labelled write stores a memory a change may name: the newer
-    where both hold one."""
-    heads: dict[str, MemoryRow] = {}
-    for found in await asyncio.gather(
-        *(reads.heads_by_ids_for_write(org, name, ids) for name in key_names(namespace))
-    ):
-        for mid, head in found.items():
-            if mid not in heads or head.version > heads[mid].version:
-                heads[mid] = head
-    return heads
 
 
 async def _close(org: str, namespace: str, groups: Collection[Group]) -> None:
@@ -380,7 +367,8 @@ async def _cards(org: str, namespace: str) -> list[Card]:
     """The cards of the memories the caller may read, the one asked about last first."""
     waiting, heads = await _open_changes(org, namespace)
     readable = await _readable(org, namespace)
-    return cards(waiting, {mid: head for mid, head in heads.items() if readable(head)})
+    shown = {mid: next((h for h in found if readable(h)), None) for mid, found in heads.items()}
+    return cards(waiting, {mid: head for mid, head in shown.items() if head is not None})
 
 
 # ---------------------------------------------------------------- memory.suggest_change
@@ -455,7 +443,7 @@ async def _base_read(input: SuggestChangeInput, head: MemoryRow) -> MemoryRow | 
     if version in (0, int(head.version)):
         return head
     mid = str(head.memory_id)
-    bases = await _bases(input.org, [(head.namespace, mid, head.memory_key, version)])
+    bases = await _bases(input.org, input.namespace, [(head.memory_key, version)])
     return bases.get((mid, version))
 
 

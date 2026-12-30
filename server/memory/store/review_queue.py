@@ -40,7 +40,9 @@ under the request's namespace condition (`label_scope`) alone, after the merge: 
 request may not read waits for no one there, and a row of the namespace's derived shadow
 it reads is listed, as the worklist counts it. The record fields that name a lead only
 select records among those, and the edge, proposal, review and turn tables hold no label
-column.
+column. S-Q1 and S-Q2 read the review records under the request's names alone
+(`label_scope.key_sql`): decision.review records a review under the name its row is stored
+in.
 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
@@ -96,9 +98,13 @@ _KEY_AT: Final = "/*memory_key*/"
 # Whether a time is inside the window.
 _WINDOW: Final = "({{all:UInt8}} OR {at} >= {{since:DateTime64(3, 'UTC')}})"
 _SOURCE: Final = " AND doc_namespace = {ns:String} AND source_name = {source:String}"
+# The review tables are read under the request's names alone (`_KEYS`, `label_scope.key_sql`):
+# decision.review records a review under the name its row is stored in, the namespace or its
+# derived shadow, and the tables hold no label column.
+_KEYS: Final = "/*keys*/"
 _EVIDENCE: Final = (
     " AND mid IN (SELECT toString(memory_id) FROM loom.decision_reviews"
-    " WHERE org = {org:String} AND namespace = {ns:String} AND action = 'needs_evidence')"
+    f" WHERE org = {{org:String}} AND {_KEYS} AND action = 'needs_evidence')"
 )
 # A decision row whose people tags name the caller as its owner or decision maker.
 _TAGGED: Final = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
@@ -106,14 +112,14 @@ _TAGGED: Final = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
 _SPOKE: Final = "hasAny(speaker_keys, {person_keys:Array(String)}) AS spoke"
 # The decisions the caller confirmed or corrected and did not withdraw since: a superset,
 # as a confirmation of an earlier text still counts here.
-_CONFIRMED: Final = """mid IN (
+_CONFIRMED: Final = f"""mid IN (
         SELECT toString(memory_id) FROM loom.decision_reviews
-        WHERE org = {org:String} AND namespace = {ns:String} AND actor = {caller:String}
+        WHERE org = {{org:String}} AND {_KEYS} AND actor = {{caller:String}}
           AND action IN ('confirm', 'correct')
           AND review_id NOT IN (
               SELECT withdraws FROM loom.decision_reviews
-              WHERE org = {org:String} AND namespace = {ns:String}
-                AND actor = {caller:String} AND action = 'withdraw'
+              WHERE org = {{org:String}} AND {_KEYS}
+                AND actor = {{caller:String}} AND action = 'withdraw'
           )
     )"""
 _AFTER: Final = (
@@ -395,13 +401,15 @@ def _g(*, confirmed: bool) -> str:
 def queue_keys_sql(
     f: QueueFilters,
     names: str,
+    keys: str,
     *,
     after: bool,
     params: dict[str, Any] | None = None,
     owner_tags: Sequence[str] = (),
 ) -> str:
     """S-Q1 for `f`, over the decision rows and records the namespace condition `names`
-    keeps, with the cursor condition when `after`, and for the `owner_inactive` kind the
+    keeps and the review records of the names `keys` holds (`label_scope.key_sql`), with
+    the cursor condition when `after`, and for the `owner_inactive` kind the
     open decisions whose tags hold one of `owner_tags`, the departed owners' (none matches
     no decision), bound in `params`. The `owner_unadmitted` kind lists the decisions whose
     ids `params` binds as `unadmitted`. The decisions the caller confirmed are theirs when
@@ -448,7 +456,7 @@ QUALIFY 1{_AFTER if after else ""}
 ORDER BY item_time DESC, memory_key ASC, mid ASC
 LIMIT {{limit_plus_one:UInt32}}
 {_SETTINGS}"""
-    return sql.replace("/*names*/", names)
+    return sql.replace("/*names*/", names).replace(_KEYS, keys)
 
 
 def queue_keys_params(
@@ -527,8 +535,10 @@ async def queue_keys(
     )
     if "owner_unadmitted" in f.kinds:
         params["unadmitted"] = list(unadmitted) or [""]
-    names = await label_scope.where(params, org=org, targets=[namespace])
-    sql = queue_keys_sql(f, names, after=after is not None, params=params, owner_tags=owner_tags)
+    names, key_term = await label_scope.terms(params, org=org, targets=[namespace])
+    sql = queue_keys_sql(
+        f, names, key_term, after=after is not None, params=params, owner_tags=owner_tags
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     keys = [
         QueueKey(
@@ -549,8 +559,9 @@ async def queue_keys(
     return KeyPage(keys, int(first.get("total") or 0), int(first.get("participant_items") or 0))
 
 
-def marked_keys_sql(*, memory_key: bool, after: bool) -> str:
-    """S-Q2: the decisions of the namespace with a reject record, newest mark first, but
+def marked_keys_sql(keys: str, *, memory_key: bool, after: bool) -> str:
+    """S-Q2: the decisions with a reject record under the names `keys` holds (the namespace
+    and the derived shadow the request reads, `label_scope.key_sql`), newest mark first, but
     those whose remaining sources are stating a version again (`_SETTLED`) unless the
     `memory_key` filter names one. A superset: a withdrawn mark is dropped by the
     handler."""
@@ -558,7 +569,7 @@ def marked_keys_sql(*, memory_key: bool, after: bool) -> str:
     return f"""SELECT toString(memory_id) AS mid, max(at) AS marked_at,
        count() OVER () AS total
 FROM loom.decision_reviews
-WHERE org = {{org:String}} AND namespace = {{ns:String}} AND action = 'reject'{key}
+WHERE org = {{org:String}} AND {keys} AND action = 'reject'{key}
 GROUP BY memory_id
 QUALIFY 1{_MARKED_AFTER if after else ""}
 ORDER BY marked_at DESC, mid ASC
@@ -581,9 +592,9 @@ async def marked_keys(
         params["memory_key"] = memory_key
     if after is not None:
         params["ct"], params["ck"] = after
-    rows = await (ch or _default_client()).query_all(
-        marked_keys_sql(memory_key=bool(memory_key), after=after is not None), params
-    )
+    keys = label_scope.key_sql(await label_scope.scope(org, [namespace]), params)
+    sql = marked_keys_sql(keys, memory_key=bool(memory_key), after=after is not None)
+    rows = await (ch or _default_client()).query_all(sql, params)
     marked = [MarkedKey(str(r["mid"]), r["marked_at"]) for r in rows]
     return MarkedPage(marked, int(rows[0]["total"]) if rows else 0)
 

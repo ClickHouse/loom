@@ -1643,7 +1643,10 @@ async def _revision_of(head: MemoryRow, proposal_id: str) -> _Revision | None:
     """The proposed revision `proposal_id` of the decision `head`, in any state, with the
     decision's active record; None when the decision holds none by that id."""
     proposal, active = await asyncio.gather(
-        decision_proposals.by_id(head.org, _key_of(head), proposal_id), _active_record(head)
+        decision_proposals.by_id(
+            head.org, decision_proposals.stored_key(_key_of(head)), proposal_id
+        ),
+        _active_record(head),
     )
     if proposal is None:
         return None

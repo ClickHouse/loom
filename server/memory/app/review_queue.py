@@ -64,7 +64,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.core import label_scope, naming
+from server.core import label_scope
 from server.core.cursor_envelope import filters_digest
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc, utc_now
@@ -853,7 +853,7 @@ async def _waiting_rows(
             ),
             None,
         )
-        row = _fold(head, read[head.namespace]) if edge is not None or not is_mined(head) else None
+        row = _fold(head, read) if edge is not None or not is_mined(head) else None
         if row is None:
             continue
         # The page lists the row by that edge; it is served, judged and filtered by the
@@ -984,8 +984,9 @@ async def _owners_served(
 
 def _proposal_of(head: MemoryRow, pending: Mapping[str, list[Proposal]]) -> Proposal | None:
     """The decision's own pending proposed revision, the latest said; None without one."""
-    target = naming.target_of(head.namespace)  # a proposal is stored under the target
-    key = (target, head.agent, head.user_id, head.session_id, head.memory_key)
+    key = decision_proposals.stored_key(
+        (head.namespace, head.agent, head.user_id, head.session_id, head.memory_key)
+    )
     return next((p for p in pending.get(head.memory_key, []) if p.key == key), None)
 
 
@@ -1097,9 +1098,7 @@ async def _marked_rows(
     kept: list[_Kept] = []
     for m in marks:
         head = heads.get(m.memory_id)
-        if head is None or head.status != "rejected":
-            continue
-        row = _fold(head, read[head.namespace])
+        row = _fold(head, read) if head is not None and head.status == "rejected" else None
         if row is not None and standing_reject(row.records) is not None:
             kept.append(row)
     mined = [r for r in kept if is_mined(r.head)]
@@ -1131,16 +1130,13 @@ async def _marked_rows(
 
 async def _stored_records(
     org: str, namespace: str, mids: Sequence[str]
-) -> dict[str, decision_reviews.RecordsRead]:
+) -> decision_reviews.RecordsRead:
     """The review records of `mids` under each name the request reads a decision row of
     `namespace` in (`label_scope.read_names`: the namespace and the derived shadow
-    `heads_by_ids` reads), by name: decision.review records a review under the name its
-    row is stored in, as memory.get reads them."""
+    `heads_by_ids` reads), each decision's folded over every name: decision.review records
+    a review under the name its row is stored in, and a row moves between them."""
     names = label_scope.read_names(await label_scope.scope(org, [namespace]))
-    reads = await asyncio.gather(
-        *(decision_reviews.records_of(org, [(name, mid) for mid in mids]) for name in names)
-    )
-    return dict(zip(names, reads, strict=True))
+    return await decision_reviews.records_of(org, [(name, mid) for name in names for mid in mids])
 
 
 def _active(namespace: str, parts: Mapping[_Writer, _Parts]) -> dict[MemoryKey, str]:

@@ -1,5 +1,6 @@
-"""Heads read by id in one batch (`reads.heads_by_ids`): the two statements a batch of
-ids costs on ClickHouse, the heads it answers, and the write paths that read through it
+"""Heads read by id in one batch (`reads.heads_by_ids`, `own_heads_by_ids`,
+`key_heads_by_ids`): the two statements a batch of ids costs on ClickHouse, the heads each
+answers, and the write paths that read through it
 (`lifecycle.write_versions_by_ids`, `conflicts.mark_peers_conflicted`,
 `conflicts.mark_judged_write`)."""
 
@@ -245,6 +246,39 @@ async def test_a_hidden_head_of_the_shadow_reads_as_an_absent_id(
     assert (ch.statements[0], ch.params[0]) == (absent.statements[0], absent.params[0])
     if not sets:
         assert (ch.statements, ch.params) == (absent.statements, absent.params)
+
+
+async def test_own_heads_read_no_shadow_and_key_heads_keep_each_names_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `own_heads_by_ids` names a derived shadow the request reads, so a report or
+    a mark reads and notes shadow rows it acts on none of, or when `key_heads_by_ids` keeps
+    one head an id holds under the namespace's two names, or leaves out one the request's
+    label scope hides: a change request is settled by the newest whoever may read it, and
+    its card shows the newest the caller reads."""
+    _reading_shadow(monkeypatch, 7)
+    both, hidden, kept = _ids(3)
+    rows = [
+        _row(both, "k0", 3, namespace=SHADOW, label_set_id=7),
+        _row(both, "k0", 2),  # a labelled write that left the namespace's version live
+        _row(hidden, "k1", 1, namespace=SHADOW, label_set_id=8),
+        _row(kept, "k2", 1),
+    ]
+    own = _Memory(rows)
+    heads = await reads.own_heads_by_ids("o", "n", [both, hidden, kept], ch=own)
+    assert {mid: (h.namespace, h.version) for mid, h in heads.items()} == {
+        both: ("n", 2),
+        kept: ("n", 1),
+    }
+    assert [p["lk_n"] for p in own.params if "lk_n" in p] == [["n"]]
+    key = _Memory(rows)
+    found = await reads.key_heads_by_ids("o", "n", [both, hidden, kept], ch=key)
+    assert {mid: [(h.namespace, h.version) for h in hs] for mid, hs in found.items()} == {
+        both: [(SHADOW, 3), ("n", 2)],
+        hidden: [(SHADOW, 1)],
+        kept: [("n", 1)],
+    }
+    assert [p["lk_n"] for p in key.params if "lk_n" in p] == [["n", SHADOW]]
 
 
 async def test_writing_versions_of_ten_rows_reads_them_in_two_statements(
@@ -606,6 +640,8 @@ async def test_a_peer_stored_in_the_shadow_is_neither_linked_nor_flagged(
         (new, [peer]),
         (peer, [new]),
     ]
+    # The peers are read under the namespace alone: no shadow row is read or noted.
+    assert not any(SHADOW in p.get("lk_n", ()) for p in ch.params)
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])

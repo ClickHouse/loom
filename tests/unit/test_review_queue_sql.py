@@ -26,6 +26,7 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary no
 
 ORG, NS = "o", "ns"
 NAMES = "(namespace = {ls_t0:String})"
+KEYS = "namespace = {ns:String}"
 TABLES = (
     ddl("decision_sources"),
     ddl("decision_proposals"),
@@ -99,7 +100,7 @@ def _page(kind: str, **over: Any) -> list[tuple[str, str]]:
         ORG, NS, f, aliases=(), caller="", after=None, limit=10, person_keys=("k-ana",)
     )
     params["ls_t0"] = NS
-    sql = store.queue_keys_sql(f, NAMES, after=False, params=params)
+    sql = store.queue_keys_sql(f, NAMES, KEYS, after=False, params=params)
     return [(r["memory_key"], r["source_uri"]) for r in run(SETUP, sql, params)]
 
 
@@ -139,12 +140,18 @@ SHADOW_SETUP = [
 
 
 def _shadow_page(
-    kind: str, reads: label_scope.LabelScope, setup: list[str] = SHADOW_SETUP
+    kind: str,
+    reads: label_scope.LabelScope,
+    setup: list[str] = SHADOW_SETUP,
+    *,
+    caller: str = "",
+    **over: Any,
 ) -> list[tuple[str, str, list[str]]]:
-    f = store.QueueFilters(origins=("recorded",), since=None, kinds=(kind,))
-    params = store.queue_keys_params(ORG, NS, f, aliases=(), caller="", after=None, limit=10)
+    f = store.QueueFilters(origins=("recorded",), since=None, kinds=(kind,), **over)
+    params = store.queue_keys_params(ORG, NS, f, aliases=(), caller=caller, after=None, limit=10)
     names = label_scope.namespaces_sql(reads, params)
-    sql = store.queue_keys_sql(f, names, after=False, params=params, owner_tags=[OWNER])
+    keys = label_scope.key_sql(reads, params)
+    sql = store.queue_keys_sql(f, names, keys, after=False, params=params, owner_tags=[OWNER])
     return [(r["mid"], r["item_time"], list(r["kinds"])) for r in run(setup, sql, params)]
 
 
@@ -188,3 +195,50 @@ def test_each_row_of_an_identity_live_under_both_names_is_listed_at_its_own_time
         (_id(32), "2026-01-05 00:00:00.000", ["owner_inactive"]),
         (_id(31), "2026-01-02 00:00:00.000", ["owner_inactive"]),
     ]
+
+
+CY = "human:cy@acme.com"
+
+
+def _review(action: str, actor: str = CY) -> str:
+    """A review of the shadow's decision, recorded under the shadow as decision.review
+    records it."""
+    return (
+        "INSERT INTO loom.decision_reviews (org, namespace, memory_id, at, review_id, agent,"
+        " memory_key, action, via, actor) VALUES"
+        f" ('{ORG}', '{SHADOW}', '{_id(9)}', now64(3), 'r-{action}', 'writer', 'decision:9',"
+        f" '{action}', 'decision.review', '{actor}')"
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "filters"),
+    [("needs_evidence", {"needs_evidence": True}), ("confirm", {"participant_mine": True})],
+    ids=["needs_evidence", "participant_mine"],
+)
+def test_a_review_recorded_under_the_shadow_meets_its_filter(
+    action: str, filters: dict[str, Any]
+) -> None:
+    """Fails when the review records a filter reads are those of the namespace alone: a
+    steward's request for evidence, or the caller's confirmation, of a decision the request
+    reads in the shadow is recorded under the shadow, and the filter drops the decision."""
+    setup = [*SHADOW_SETUP, ddl("decision_reviews")]
+    assert _shadow_page("returned", READS, setup, caller=CY, **filters) == []
+    (listed,) = _shadow_page("returned", READS, [*setup, _review(action)], caller=CY, **filters)
+    assert listed[0] == _id(9)
+
+
+def test_a_mark_recorded_under_the_shadow_is_listed() -> None:
+    """Fails when the marked view reads the reject records of the namespace alone: a mark of
+    a decision the request reads in the shadow is recorded under the shadow. A request that
+    reads no set of the shadow lists none."""
+    setup = [ddl("decision_reviews"), ddl("decision_rederivations"), _review("reject")]
+
+    def marked(reads: label_scope.LabelScope) -> list[str]:
+        params: dict[str, Any] = {"org": ORG, "ns": NS, "limit_plus_one": 11}
+        keys = label_scope.key_sql(reads, params)
+        sql = store.marked_keys_sql(keys, memory_key=False, after=False)
+        return [r["mid"] for r in run(setup, sql, params)]
+
+    assert marked(READS) == [_id(9)]
+    assert marked(label_scope.LabelScope(targets=(NS,))) == []

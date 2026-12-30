@@ -29,6 +29,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.naming import shadow_of
 from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
 from server.memory.app import decision_review as dr
 from server.memory.app import labels, person_identity
@@ -135,8 +136,11 @@ class _People:
             return WrittenDecision("rec-2", m.op.world.heads[MID].model_dump(), payload)
 
         async def by_id(org: str, key: Any, proposal_id: str, **kw: Any) -> Proposal | None:
+            # The store reads under the key it is given, as its statement filters on it.
             p = people.proposal
-            return p if p is not None and p.proposal_id == proposal_id else None
+            if p is None or p.proposal_id != proposal_id or p.key != tuple(key):
+                return None
+            return p
 
         async def set_state(org: str, p: Proposal, state: str, *, decided: bool, **kw: Any):
             assert decided
@@ -440,6 +444,25 @@ async def test_a_writer_accepts_the_revision_as_the_current_version(people: _Peo
     again = await _decide(BEN, "accept", sha=served_content_sha256(people.m.op.head.value))
     assert not again.changed and again.review_id == record.review_id
     assert len(people.rewrites) == 1
+
+
+async def test_a_revision_of_a_decision_stored_in_the_shadow_is_accepted(
+    people: _People,
+) -> None:
+    """A labelled write stores the decision's row in the namespace's derived shadow while
+    its proposed revision waits under the namespace (`decision_proposals.stored_key`), the
+    key the review queue serves it by. Fails when decision.review looks the proposal up
+    under the name the row is stored in: the accept the queue offers answers that the
+    decision holds no such revision."""
+    head = people.m.op.head
+    people.m.op.world.heads[MID] = head.model_copy(
+        update={"namespace": shadow_of("ns"), "label_set_id": 21}
+    )
+    people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
+    out = await _decide(BEN, "accept")
+    assert people.states == ["accepted"] and out.changed
+    (write,) = people.rewrites
+    assert write["payload"]["outcome"] == PROPOSED["outcome"]
 
 
 async def test_an_accept_with_a_note_drawn_from_items_is_refused(

@@ -966,30 +966,104 @@ async def heads_by_ids(
     strong: bool = False,
 ) -> dict[str, MemoryRow]:
     """`heads_by_ids_for_write` under the request's label scope of the namespace: the heads
-    of the namespace and of each derived shadow the scope reads (`label_scope.key_sql`, the
-    names `get_by_id` reads), less those the scope leaves out (`label_scope.admits`). Each
-    id answers with its newest head the scope admits under either name, as a read by id
-    serves it; a head of the shadow keeps the shadow as its namespace. A shadow the scope
-    reads none of is not named, so an id held only there reads as absent. Each head served
-    is noted for the request's audit rows that name it (`audit_label.note`)."""
-    canonical = _canonical_ids(memory_ids)
-    ids = sorted(set(canonical.values()))
-    if not ids:
-        return {}
+    of the namespace and of each derived shadow the scope reads (the names
+    `label_scope.key_sql` renders), less those the scope leaves out (`label_scope.admits`).
+    Each id answers with its newest head the scope admits under either name; a head of the
+    shadow keeps the shadow as its namespace. A shadow the scope reads none of is not
+    named, so an id held only there reads as absent. Each head served is noted for the
+    request's audit rows that name it (`audit_label.note`)."""
     label = await label_scope.scope(org, [namespace])
-    if pg.enabled():
-        rows = [
-            _hydrate(row) for row in await pg_memory.scoped_heads_by_ids(org, namespace, label, ids)
-        ]
-    else:
-        params: dict[str, Any] = {}
-        names = label_scope.key_sql(label, params)
-        rows = await _clickhouse_rows_by_ids(org, ids, names, params, ch=ch, strong=strong)
+    return await _served_heads(org, namespace, memory_ids, label, ch=ch, strong=strong)
+
+
+async def own_heads_by_ids(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+    strong: bool = False,
+) -> dict[str, MemoryRow]:
+    """`heads_by_ids` of the namespace's own rows (`label_scope.without_shadows`), for a
+    read that acts on them alone: no shadow row is read, noted or served."""
+    label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    return await _served_heads(org, namespace, memory_ids, label, ch=ch, strong=strong)
+
+
+async def key_heads_by_ids(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+    strong: bool = False,
+) -> dict[str, list[MemoryRow]]:
+    """The head of each of `memory_ids` under each name of the namespace's key (the
+    namespace and its derived shadow, `naming.key_names`), whoever may read it, newest
+    first, by id: a labelled write stores a memory there, and a labelled write whose
+    retirement of the other version failed leaves one under each name. No head is left
+    out by the request's label scope; the caller judges each."""
+    rows = await _rows_by_ids(
+        org,
+        namespace,
+        memory_ids,
+        label_scope.every_row(*key_names(namespace)),
+        ch=ch,
+        strong=strong,
+    )
+    by_name: dict[tuple[str, str], MemoryRow] = {}
+    for row in rows:
+        at = (str(row.memory_id), row.namespace)
+        if at not in by_name or row.version > by_name[at].version:
+            by_name[at] = row
+    heads: dict[str, list[MemoryRow]] = {}
+    for row in sorted(by_name.values(), key=lambda r: r.version, reverse=True):
+        heads.setdefault(str(row.memory_id), []).append(row)
+    canonical = _canonical_ids(memory_ids)
+    return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
+
+
+async def _served_heads(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    label: LabelScope,
+    *,
+    ch: _CHClient | None,
+    strong: bool,
+) -> dict[str, MemoryRow]:
+    """The newest head of each of `memory_ids` that `label` admits under the names it
+    reads, keyed by each spelling given, each noted (`audit_label.note`)."""
+    rows = await _rows_by_ids(org, namespace, memory_ids, label, ch=ch, strong=strong)
     heads = _newest_by_id(row for row in rows if label_scope.admits(row, label))
+    canonical = _canonical_ids(memory_ids)
     served = {given: heads[mid] for given, mid in canonical.items() if mid in heads}
     for head in served.values():
         audit_label.note(head)
     return served
+
+
+async def _rows_by_ids(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    label: LabelScope,
+    *,
+    ch: _CHClient | None,
+    strong: bool,
+) -> list[MemoryRow]:
+    """The heads of every key any version of `memory_ids` was written under in the
+    namespaces of `label`'s key (`label_scope.key_sql`, `pg_key` on Postgres), unjudged."""
+    ids = sorted(set(_canonical_ids(memory_ids).values()))
+    if not ids:
+        return []
+    if pg.enabled():
+        return [
+            _hydrate(row) for row in await pg_memory.scoped_heads_by_ids(org, namespace, label, ids)
+        ]
+    params: dict[str, Any] = {}
+    names = label_scope.key_sql(label, params)
+    return await _clickhouse_rows_by_ids(org, ids, names, params, ch=ch, strong=strong)
 
 
 async def heads_by_ids_for_write(

@@ -70,6 +70,31 @@ async def test_records_of_names_a_decision_past_the_limit_and_reads_its_neighbou
     assert call.params["per_decision_plus_one"] == cap + 1
 
 
+async def test_a_decision_named_under_two_names_folds_their_records_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """decision.review records a review under the name its row is stored in, and a labelled
+    write moves the row between a namespace and its derived shadow. Fails when a decision's
+    records of the two names are folded name by name, out of time order, or when the
+    limit is applied to each name alone."""
+    (mid,) = _ids(1)
+    early, late = (
+        {**_row(ns, mid, n), "at": AT.replace(hour=h)}
+        for ns, n, h in (("ns~derived", 1, 9), ("ns", 2, 15))
+    )
+    middle = {**_row("ns~derived", mid, 3), "at": AT.replace(hour=12)}
+    ch = RecordingCH().on("FROM loom.decision_reviews", [late, early, middle])
+    read = await store.records_of("o", [("ns", mid), ("ns~derived", mid)], ch=ch)
+    assert [r.review_id for r in read.get(mid)] == [
+        early["review_id"],
+        middle["review_id"],
+        late["review_id"],
+    ]
+    monkeypatch.setattr(store, "MAX_RECORDS_PER_DECISION", 2)
+    read = await store.records_of("o", [("ns", mid), ("ns~derived", mid)], ch=ch)
+    assert read.unread(mid)
+
+
 async def test_an_answer_past_the_row_limit_goes_on_from_the_pair_it_was_cut_at(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

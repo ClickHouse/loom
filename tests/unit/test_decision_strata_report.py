@@ -873,10 +873,12 @@ async def test_a_label_refused_admins_progress_leaves_out_the_review(
     stored = [_review_row(item["memory_id"], 0, "confirm", now, now)]
     unheld: list[str] = []
 
-    async def heads_by_ids_for_write(
-        org: str, ns: str, ids: Sequence[str], **_: Any
-    ) -> dict[str, MemoryRow]:
-        return {i: head for i in ids if i == head.memory_id and ns == NS}
+    async def rows_by_ids(
+        org: str, ids: Sequence[str], names: str, params: dict[str, Any], **_: Any
+    ) -> list[MemoryRow]:
+        # The store's statement finds the row by id under the names bound; the read keeps
+        # it as the caller's label admits it.
+        return [head] if head.memory_id in ids and NS in params["lk_n"] else []
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         return label_scope.LabelScope(
@@ -889,7 +891,7 @@ async def test_a_label_refused_admins_progress_leaves_out_the_review(
 
     ch = RecordingCH().on("FROM loom.decision_reviews", records)
     monkeypatch.setattr(review_store, "_default_client", lambda: ch)
-    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads_by_ids_for_write)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", rows_by_ids)
     monkeypatch.setattr(label_scope, "_loader", loader)
 
     held = await app.handle_decision_sample(_input("report"))
@@ -978,7 +980,7 @@ async def test_a_stored_correction_reaches_the_people_figures_through_the_review
 
     ch = RecordingCH().on("FROM loom.decision_reviews", records)
     monkeypatch.setattr(review_store, "_default_client", lambda: ch)
-    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(decision_sample, "own_heads_by_ids", heads_by_ids)
 
     out = await app.handle_decision_sample(_input("report"))
     figs = out.figures["meeting"]
@@ -2063,7 +2065,7 @@ async def test_a_review_says_whether_its_decisions_head_carries_a_label(
 
     ch = RecordingCH().on("FROM loom.decision_reviews", lambda sql, params: [])
     monkeypatch.setattr(review_store, "_default_client", lambda: ch)
-    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(decision_sample, "own_heads_by_ids", heads_by_ids)
     gone = "00000000-0000-4000-8000-000000000003"
     out = await READ_REVIEWS(ORG, [(NS, ids["free"]), (NS, ids["marked"]), (NS, gone)])
     assert {mid: r.carries_label for (_, mid), r in out.items()} == {
@@ -2087,15 +2089,24 @@ async def test_a_report_reads_no_head_of_the_namespaces_shadow(
         created_at=T0.replace(tzinfo=None), expires_at=None, actor="agent:x", label_set_id=7,
     )  # fmt: skip
 
-    async def heads_by_ids(org: str, ns: str, asked: Sequence[str]) -> dict[str, MemoryRow]:
-        return {mid: moved}
+    named: list[list[str]] = []
+
+    async def stored(_org: str, ids: Any, _names: str, params: Any, **_: Any) -> list[MemoryRow]:
+        named.append(params["lk_n"])
+        return [moved] if moved.namespace in params["lk_n"] else []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {shadow_of(t): (7,) for t in targets or ()}
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
 
     ch = RecordingCH().on("FROM loom.decision_reviews", lambda sql, params: [])
     monkeypatch.setattr(review_store, "_default_client", lambda: ch)
-    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", stored)
+    monkeypatch.setattr(label_scope, "_loader", load)
     out = await READ_REVIEWS(ORG, [(NS, mid)])
     assert (out[(NS, mid)].outcome, out[(NS, mid)].carries_label) == ("pending", False)
     assert await decision_sample.served_decisions(ORG, NS, [(moved.memory_key, mid)]) == set()
+    assert named == [[NS], [NS]]
 
 
 async def test_the_record_a_key_is_judged_by_is_read_whatever_the_caller_reads(

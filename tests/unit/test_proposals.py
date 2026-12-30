@@ -177,6 +177,7 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(memory_repo, "get_many_by_keys", _many)
     monkeypatch.setattr(memory_repo, "heads_by_ids", _readable)
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", _readable)
     monkeypatch.setattr(memory_repo, "heads_by_ids_for_write", _by_ids)
     monkeypatch.setattr(memory_repo, "pending_heads_by_keys", _pending)
     monkeypatch.setattr(memory_repo, "whole_rows", _whole)
@@ -574,7 +575,7 @@ def test_mark_peers_keeps_a_proposal_on_trial(monkeypatch: pytest.MonkeyPatch) -
         return _proposal_row(mid, "active")
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", _write)
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(_get))
+    monkeypatch.setattr(memory_repo, "own_heads_by_ids", heads_from(_get))
     asyncio.run(
         conflicts.mark_peers_conflicted(
             org="o", namespace="ns", new_memory_id="new", peer_ids=["peer"]

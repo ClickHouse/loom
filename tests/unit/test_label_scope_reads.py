@@ -950,7 +950,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:scoped_heads_by_ids": (
         "reads the heads of ids by the names alone (`label_scope.pg_key`), with their label "
         "fields, and `reads.heads_by_ids` judges each with `admits`, so a hidden head reads "
-        "as absent"
+        "as absent; `reads.key_heads_by_ids` passes the plain filter, with its reason in "
+        "PLAIN_SCOPE"
     ),
     **dict.fromkeys(
         (
@@ -1330,6 +1331,11 @@ _FOR_WRITE = (
 PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.reads:_get_by_key": _FOR_WRITE,
     "server.memory.store.pg_memory:head_by_key": _FOR_WRITE,
+    "server.memory.store.reads:key_heads_by_ids": (
+        "a change request is settled by its memory's newest head under either name of the "
+        "namespace's key, whoever may read it, so a request is closed for every caller at "
+        "once; a list shows each card from the newest head its caller reads (`readable`)"
+    ),
     "server.memory.store.reads:kind_heads_for_write": (
         "a hypothesis's status is the namespace's: its recompute reads every row it sets and "
         "every experiment that may assess it, whoever asked"

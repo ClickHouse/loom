@@ -496,16 +496,13 @@ async def test_a_lagging_read_closes_nothing(monkeypatch: pytest.MonkeyPatch) ->
     put: list[dict[str, Any]] = []
     later: list[Any] = []
 
-    async def heads(_org: str, _ns: str, ids: Any, **_: Any) -> dict[str, MemoryRow]:
-        return {i: _head(pinned=sequential_reads_active()) for i in ids if i == _MID}
-
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
         return [unpin, gone]
 
     async def keep(rows: Any) -> None:
         put.extend(rows)
 
-    monkeypatch.setattr(app.reads, "heads_by_ids_for_write", heads)
+    _stored_heads(monkeypatch, lambda: [_head(pinned=sequential_reads_active())])
     monkeypatch.setattr(store, "open_page", page)
     monkeypatch.setattr(store, "put", keep)
     monkeypatch.setattr(app, "create_deferred_task", lambda coro, name: later.append(coro))
@@ -566,16 +563,13 @@ async def test_an_audience_is_shown_only_the_memories_it_reads(
     theirs = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a12"
     heads = {_MID: _head(), theirs: _head(memory_id=theirs, memory_key="mine", user_id="u2")}
 
-    async def read_heads(_org: str, _ns: str, ids: Any, **_: Any) -> dict[str, MemoryRow]:
-        return {i: heads[i] for i in ids if i in heads}
-
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
         return [_group(_MID, "f1", _AT), _group(theirs, "f2", _LATER)]
 
     async def texts(_org: str, _ns: str, shown: Any) -> dict[Any, tuple[str, str]]:
         return {pair: (json.dumps(_NEW), "it moved") for pair in shown}
 
-    monkeypatch.setattr(app.reads, "heads_by_ids_for_write", read_heads)
+    _stored_heads(monkeypatch, lambda: list(heads.values()))
     monkeypatch.setattr(store, "open_page", page)
     monkeypatch.setattr(store, "texts", texts)
     monkeypatch.setattr(app, "_decides", lambda: False)
@@ -909,7 +903,7 @@ async def test_a_change_is_asked_of_a_pin_stored_in_the_shadow_its_caller_reads(
     ]
     waiting, heads = await app._open_changes("o", "n")
     assert ([g.memory_id for g in waiting], closes) == ([_MID], [])
-    assert heads[_MID].namespace == shadow
+    assert [h.namespace for h in heads[_MID]] == [shadow]
     sets[0] = ()
     with pytest.raises(NotFoundError):
         await app.suggest(asks)

@@ -1248,7 +1248,8 @@ async def _propose(
 
     org = ctx.org
     await check_version_blacklist(org, target.row.namespace, payload)
-    pending = await _pending(org, target.memory_key)
+    key = decision_proposals.stored_key(target.memory_key)
+    pending = await _pending(org, key)
     now = utc_now()
     later = [
         p for p in pending if (as_aware_utc(p.said_at), as_aware_utc(p.created_at)) > (said, now)
@@ -1256,7 +1257,7 @@ async def _propose(
     if not later and not await _superseded(org, pending):
         return None
     proposal = Proposal(
-        key=target.memory_key,
+        key=key,
         proposal_id=str(uuid.uuid4()),
         base_record_id=target.record_id,
         record_json=json.dumps(payload, sort_keys=True, default=str),
@@ -1278,7 +1279,9 @@ async def _propose(
 
 async def _pending(org: str, key: MemoryKey) -> list[Proposal]:
     """The pending proposals of the decision `key`, which a new proposal supersedes or
-    joins as superseded, and the decision's delete supersedes."""
+    joins as superseded, and the decision's delete supersedes: under the key's namespace
+    for a row of its derived shadow too (`decision_proposals.stored_key`)."""
+    key = decision_proposals.stored_key(key)
     namespace, memory_key = key[0], key[4]
     with decision_reads(), own_write_reads():
         pending = await decision_proposals.pending_of(org, namespace, [memory_key])
