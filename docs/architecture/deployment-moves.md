@@ -100,11 +100,15 @@ The import waits for the destination retention clause before writing
 historical turns. It writes a mapped save on the initial insert so an
 unsave between attempts stands. Turns tied to runs stay on the source.
 
-Version 8 puts mirrored turns in their own section. Each item names the
+Versions 8 and 9 put mirrored turns in their own section. Each item names the
 mirror's owning namespace, source registration name and upstream address.
-The export binds the document text, host id, access list and registration
-policy to that item. The plan checks each active counterpart and binds
-its mirror and registration id to the plan digest. Apply checks the copies
+Version 8 requires an exact copy of the stored access list. Version 9
+binds the address, document text, host id and registration policy to each
+grant's type and value in a digest. The destination must have a subset of
+those grants. Independent sync times can differ. The destination still
+checks freshness and group membership at read time. The plan checks each
+active counterpart and binds its mirror and registration id to the plan
+digest, along with the destination grants for version 9. Apply checks the copies
 again and writes the local item set and label before the message in the
 derived shadow. An exact retry looks under that label even when the CLI
 has no reader identity. A private turn requires the mapped user's exact
@@ -514,16 +518,20 @@ instead of replacing:
   clears their hashes and validity windows and retains the claim version
   for reissue. Completed session, namespace and user receipts and document
   removals keep their original evidence.
-  For a rename, each pass derives a mapping from linked sign-in addresses
-  and verified participant addresses. It recomputes email, title and form
+  For a rename, each pass derives a mapping from verified accounts, aliases,
+  linked sign-in addresses and verified participant addresses. It recomputes email, title and form
   hashes under the destination org and translates the person keys of
   participants, entity pairs and decision sources under the destination
   entity key. The pass checks the full participant key set against each
   discussion row. It applies the same address mapping to history, directory
-  rows, email suppressions and completed speaker receipts. Preview metadata
-  must belong to a completed email-only receipt. The pass checks both copies
-  of the preview against that receipt and binds the identifiers to the
-  destination org. A detailed work list stops the rename. An unmatched
+  rows, email suppressions and completed speaker receipts. The pass checks
+  preview metadata for completed email-only receipts and translates the
+  identifiers. It archives the original preview and any copy under distinct
+  item kinds so neither can authorize a new deletion. The copy record marks
+  archived previews so a retry replaces any unmarked copy even if the
+  source parts stayed the same. A completed request's
+  document work list retains its original kinds for hold releases. Work
+  on runs outside the scope stops the rename. An unmatched
   identifier stops the pass before it claims the name. Staging checks each
   mapping again. Person tags, personal collection names and pending
   erasures still require the original name. The

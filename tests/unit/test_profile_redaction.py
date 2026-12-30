@@ -315,9 +315,9 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
         _CHANGE_REQUESTS,
         _CHANGE_DECISION,
         *_profile_rows('{"timezone":"secret place"}', '{"timezone":null}'),
-        "INSERT INTO loom.llm_response_cache (model, key, org, text, window_keys) VALUES "
-        "('m', 'k1', 'o', 'secret place', ['structured_profile']), "
-        "('m', 'k2', 'o', 'other', ['user_name'])",
+        "INSERT INTO loom.llm_response_cache (model, key, org, namespace, text, window_keys) "
+        "VALUES ('m', 'k1', 'o', 'n', 'secret place', ['structured_profile']), "
+        "('m', 'k2', 'o', 'n', 'other', ['user_name'])",
         "INSERT INTO loom.code_answers (org, namespace, question_id, question_embedding, "
         "answer, memory_namespace, memory_keys) VALUES "
         "('o', 'code', generateUUIDv4(), arrayWithConstant(3072, toBFloat16(0)), "
@@ -372,6 +372,83 @@ async def test_redact_deletes_the_answers_whose_window_held_a_scrubbed_profile(
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
+async def test_redact_counts_the_answers_and_precedents_of_its_own_namespace(monkeypatch) -> None:
+    """An ask of another namespace, a precedent stored for one and a code.ask answer
+    written from another namespace's memory listed the profile key too. The redact deletes
+    them with the namespace's own, and its reply counts the namespace's own alone. Fails
+    when a count covers the org: the reply then says how many answers namespaces the
+    caller may not read hold about the key."""
+    from server.memory.api.models_crud import MemoryRedactInput
+    from server.memory.app import curation
+
+    ch = _redact_setup(monkeypatch)
+    ch.setup += [
+        "INSERT INTO loom.llm_response_cache (model, key, org, namespace, text, window_keys) "
+        "VALUES ('m', 'k3', 'o', 'other', 'elsewhere', ['structured_profile'])",
+        "INSERT INTO loom.code_answers (org, namespace, question_id, question_embedding, "
+        "answer, memory_namespace, memory_keys) VALUES "
+        "('o', 'code', generateUUIDv4(), arrayWithConstant(3072, toBFloat16(0)), "
+        "'elsewhere', 'other', ['structured_profile'])",
+        "INSERT INTO loom.memory_ask_precedents (org, namespace, precedent_key, question, "
+        f"answer, window_keys) VALUES ('o', 'other', '{'q' * 64}', 'where?', 'elsewhere', "
+        "['structured_profile'])",
+    ]
+
+    out = await curation.handle_memory_redact(
+        MemoryRedactInput(org="o", memory_id=_SECRET, version=1, reason="pii")
+    )
+
+    assert out.redacted and (out.cache_rows_deleted, out.precedent_rows_deleted) == (2, 1)
+    cached = await ch.query_all("SELECT key FROM loom.llm_response_cache")
+    assert [r["key"] for r in cached] == ["k2"]
+    code = await ch.query_all("SELECT answer FROM loom.code_answers")
+    assert [r["answer"] for r in code] == ["other"]
+    assert await ch.query_all("SELECT answer FROM loom.memory_ask_precedents") == []
+
+
+# A labelled memory: its versions are stored in the derived shadow of the namespace `n`.
+_LABELLED = "00000000-0000-0000-0000-00000000000c"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_redact_of_a_labelled_memory_counts_the_answers_of_its_target(monkeypatch) -> None:
+    """A labelled memory is stored in the derived shadow of its namespace, and an ask
+    names that namespace by its target, so the answers and the precedent that listed the
+    memory's key are stored under the target's name. The redact deletes and counts them.
+    Fails when the count reads the rows stored under the shadow's name: no ask stores one
+    there, so the reply says nothing was deleted while the answers went."""
+    from server.memory.api.models_crud import MemoryRedactInput
+    from server.memory.app import curation
+
+    ch = _redact_setup(monkeypatch)
+    ch.setup += [
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, value, memory_id, content_sha256, version) VALUES "
+        f"('o', 'n~derived', 'a', 'u1', '-', 'user_salary', 'fact', '\"secret pay\"', "
+        f"'{_LABELLED}', '{'c' * 64}', 1)",
+        "INSERT INTO loom.llm_response_cache (model, key, org, namespace, text, window_keys) "
+        "VALUES ('m', 'k4', 'o', 'n', 'secret pay', ['user_salary'])",
+        "INSERT INTO loom.code_answers (org, namespace, question_id, question_embedding, "
+        "answer, memory_namespace, memory_keys) VALUES "
+        "('o', 'code', generateUUIDv4(), arrayWithConstant(3072, toBFloat16(0)), "
+        "'secret pay', 'n', ['user_salary'])",
+        "INSERT INTO loom.memory_ask_precedents (org, namespace, precedent_key, question, "
+        f"answer, window_keys) VALUES ('o', 'n', '{'r' * 64}', 'how much?', 'secret pay', "
+        "['user_salary'])",
+    ]
+
+    out = await curation.handle_memory_redact(
+        MemoryRedactInput(org="o", memory_id=_LABELLED, version=1, reason="pii")
+    )
+
+    assert out.redacted and (out.cache_rows_deleted, out.precedent_rows_deleted) == (2, 1)
+    cached = await ch.query_all("SELECT key FROM loom.llm_response_cache ORDER BY key")
+    assert [r["key"] for r in cached] == ["k1", "k2"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
 async def test_redact_deletes_the_answers_whose_window_held_a_shared_copy(monkeypatch) -> None:
     """A copy an earlier redact scrubbed, under another key: the answers that quoted it
     go, and the namespace's write mark moves."""
@@ -385,8 +462,8 @@ async def test_redact_deletes_the_answers_whose_window_held_a_shared_copy(monkey
         "promoted_from, promotion_event, promoted_by, reversible_until, version) VALUES "
         "('o', 'n', 'renamed', '\"[REDACTED]\"', 'fact', 1, ['o/n/a/u1/-/user_timezone'], "
         "generateUUIDv4(), 'sa:p', now(), 1)",
-        "INSERT INTO loom.llm_response_cache (model, key, org, text, window_keys) VALUES "
-        "('m', 'k3', 'o', 'secret place', ['renamed'])",
+        "INSERT INTO loom.llm_response_cache (model, key, org, namespace, text, window_keys) "
+        "VALUES ('m', 'k3', 'o', 'n', 'secret place', ['renamed'])",
     ]
 
     bumps: list[tuple[str, str, str]] = []

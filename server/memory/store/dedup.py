@@ -407,7 +407,9 @@ async def canonical_refs(
         return {}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": memory_ids}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS mid, memory_key, agent, created_at, version,
@@ -747,7 +749,9 @@ async def find_duplicate_pairs(
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(
+            params, org=org, targets=[namespace], table="loom.memory", requested=False
+        ),
         "tombstoned_at IS NULL",
         "status = 'duplicate'",
         "duplicate_of != ''",

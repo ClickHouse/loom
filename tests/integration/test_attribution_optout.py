@@ -38,7 +38,7 @@ import httpx
 import pytest
 
 from server.knowledge.app import speaker_documents
-from server.knowledge.app.removal_audit import PURGED, address_sha256
+from server.knowledge.app.removal_audit import PURGED, address_hmac
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _speakers
@@ -159,19 +159,19 @@ def test_an_opt_out_previews_rewrites_the_stored_maps_and_every_later_write(
     again = _post(url, admin, "namespace.register", {**change, "dry_run": True})
     assert again["attribution_preview"]["meeting_maps"] == 0
 
-    maps = {address_sha256(u) for u in (planning, standup, late)}
+    maps = {address_hmac(org, ns, u) for u in (planning, standup, late)}
 
     def audited() -> list[tuple[str, str]]:
         return list(ch_client.query(_AUDIT, parameters={"org": org}).result_rows)
 
     def purge_rows_written() -> bool:
-        return {json.loads(s)["address_sha256"] for e, s in audited() if e == PURGED} == maps
+        return {json.loads(s)["address_hmac"] for e, s in audited() if e == PURGED} == maps
 
     wait_until(purge_rows_written, max_wait=30, interval=1, description="the purge's audit rows")
     rows = audited()
     for subject in (json.loads(s) for e, s in rows if e == PURGED):
         pass_id = subject.pop("pass_id")
-        address = subject.pop("address_sha256")
+        address = subject.pop("address_hmac")
         assert pass_id
         assert address in maps
         assert subject == {

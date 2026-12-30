@@ -110,8 +110,15 @@ recovered by guessing, which is why a row keeps lengths alone. A row keeps an un
 only where a caller sends it back, a server reader compares it or no one can guess the
 value, for example a `memory.set` receipt's `content_sha256` below `high`, the
 `content_sha256` of `skill.save`, `skill.fork` and `skill.delete`, the `fingerprint` of
-`memory.change_request`, the `digest` and `params_digest` of `live.leg`, a document's
-`address_sha256` and a speaker erasure's `person_sha256`. `_HASHED_ON_PURPOSE` in
+`memory.change_request`, the `digest` and `params_digest` of `live.leg` and a speaker
+erasure's `person_sha256`. A document's removal, deferral, purge, rewrite, exclusion,
+listed retirement or hold wait row names it by a hash of its address keyed by the root
+secret and bound to the row's org and namespace (`address_hmac`, `address_hmacs`,
+`released_hmacs`), since an address can end in a title's words; a row an earlier build
+wrote holds the address's sha256 instead. A sync's retirement of one document
+(`source_sync.retire`) and a person's delete, move or restore name the address in
+`source_uri` ([audit rows and pass
+ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). `_HASHED_ON_PURPOSE` in
 `tests/unit/test_ledger_withheld_text.py` lists each one an op's declared `audit_subject`
 keeps, with its reason. An op whose input carries a credential (a tracker source's
 password, a repository's access token) declares an `audit_subject` that leaves it out.
@@ -766,10 +773,33 @@ names ([the mirror](../../architecture/document-sources.md#the-mirror)), so no o
 the `knowledge.document.purged` rows of every mirror a namespace has had, each with
 `namespace` set to the namespace named and `mirror: true`, never with the mirror's name, and
 `mirror` whatever a `fields` projection names. Those rows say which documents an erasure
-purged in a mirror, by the sha256 of each address and the erasure's id as `pass_id`. Any
-other caller, and every caller with auth off, is refused with the same 403 whatever the
-namespace. It pages as `audit.list` does, its cursor bound to the namespace, `since` and
-`until`. `audit.list` rows carry `mirror` too, always `false`.
+purged in a mirror, each by a hash of its address keyed by the root secret and bound to the
+mirror's namespace (`address_hmac`), with the erasure's id as `pass_id`. Its `document`
+field answers one document's purges alone. A mirror stores each copy at its address followed
+by `#<source id>`. A value that already ends so names its source, and each address the part
+before it may name is taken with that id alone, with no read of the registry; any value that
+ends in `#` and a lower-case dashed UUID is read this way, a link whose fragment is such a
+UUID included. For any other, the server takes each address a link of a source kind (such
+as a Drive or Slack link) may name, or the value itself, with the id of every source the
+registry holds for the namespace of the link's kind, no worker source among them, active or
+removed and whatever its access now, and hashes each such form, and each address as it is,
+in each mirror. A value of no source kind's link form (an address, or a link on a host no
+source kind reads) takes every source. A worker source stores its copies at addresses the
+server builds from its id and the host's document id, never at a link's, so no
+link finds a worker's copy; its stored address does: with its `#<source id>`, by that id
+alone; without it, as a value of no source kind's link form, which takes every source and
+counts each one toward the bound below. A check costs one read of the source registry, a
+sha256 of each form and a keyed hash of each form in each mirror; past 1000 such sources the
+field is refused with 422 rather than answered in part, and the stored address still
+answers. The registry keeps one source a name (on ClickHouse once its versions merge), and
+an owner's erasure deletes the registrations of that person's connected sources, so the copy
+of an earlier registration of a name added again, or of a registration an owner's erasure
+deleted, is found by its stored address alone. The answer names the hashes the page's rows
+matched on, so it grows with the rows, not with the sources and mirrors; a namespace that
+has had no mirror answers no row and empty hash lists. A blank `document` is refused
+with 422. Any other caller, and every caller with auth off, is refused with the same 403
+whatever the namespace. It pages as `audit.list` does, its cursor bound to the namespace,
+`document`, `since` and `until`. `audit.list` rows carry `mirror` too, always `false`.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \
