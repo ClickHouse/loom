@@ -390,9 +390,10 @@ def test_health_counts_the_reads_and_credits_of_the_copies_its_labels_admit(
 ) -> None:
     """Fails when memory.health joins the usage or the served reads to a row by its id
     alone: the hidden kept copy that shares the target row's id would lend that row its
-    recall credit and its reads. Fails too when it leaves out a row the point lookup
-    serves the request: its writer's own row, and the version a publication request
-    names."""
+    recall credit and its reads. Fails too when it leaves out its writer's own row, which
+    the point lookup serves it, or counts as a live row, or by its reads, the version an
+    open publication request lets it read: the request asks that it be shown, not
+    counted."""
     labelled.create(
         "INSERT INTO loom.memory_usage_totals (org, namespace, memory_id, recall_count,"
         f" last_recalled_at) VALUES ('o', '{shadow_of('n')}', '{M1}', 5, '2026-01-02 00:00:00')"
@@ -407,7 +408,47 @@ def test_health_counts_the_reads_and_credits_of_the_copies_its_labels_admit(
 
     assert figures() == [(M1, 3, 0), (S1, 3, 0)]
     _reading(monkeypatch, READ_SET, own_and_asked=True)
-    assert figures() == [(M1, 12, 0), (S1, 12, 0), (S3, 12, 0), (S4, 12, 0)]
+    assert figures() == [(M1, 6, 0), (S1, 6, 0), (S3, 6, 0)]
+
+
+def test_the_owner_report_counts_the_usage_of_the_copies_its_labels_admit(
+    labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.owner_report joins the usage totals to the owner's rows by id
+    alone: the hidden kept copy that shares the target row's id, and another org's totals
+    of that id, would lend the target row their recalls, uses and harms, and a reader of
+    both copies would count each total under both names."""
+    from server.auth.context import labelled_scope
+    from server.memory.app import owner_report
+
+    shadow = shadow_of("n")
+    totals = [("o", "n", M1, 1, 0), ("o", shadow, M1, 5, 1), ("o", shadow, S1, 2, 0)]
+    totals += [("o", shadow, S2, 7, 0), ("p", "n", M1, 9, 1)]
+    labelled.create(
+        "INSERT INTO loom.memory_usage_totals (org, namespace, memory_id, recall_count,"
+        " used_count, harm_count, last_recalled_at) VALUES "
+        + ", ".join(
+            f"('{org}', '{ns}', '{mid}', {recalls}, {used}, {used}, '2026-01-02 00:00:00')"
+            for org, ns, mid, recalls, used in totals
+        )
+    )
+
+    def usage() -> list[tuple[str, int, int, int]]:
+        async def read() -> list[dict[str, Any]]:
+            scope = await labelled_scope("o", ["n"])
+            (_, _, (sql, params)), _ = owner_report.build_queries(
+                org="o", user_id="-", scope=scope, since_hours=24, limit=10
+            )
+            return await labelled.query_all(sql, params)
+
+        return sorted(
+            (r["namespace"], int(r["recalls"]), int(r["used"]), int(r["harm"]))
+            for r in asyncio.run(read())
+        )
+
+    assert usage() == [("n", 1, 0, 0), (shadow, 2, 0, 0)]
+    _reading(monkeypatch, READ_SET, HIDDEN_SET)
+    assert usage() == [("n", 1, 0, 0), (shadow, 14, 1, 1)]
 
 
 def test_health_counts_served_rows_inside_the_silent_window_only(

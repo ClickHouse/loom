@@ -66,11 +66,11 @@ HEALTH_IDENTITY_S: Final = 0.05
 
 def _live_sql(label: LabelScope, params: dict[str, Any]) -> str:
     """The namespace's live rows the request may read (`label`'s namespace condition,
-    rendered as the point lookup renders it, its values bound in `params`) joined to their
-    usage and to their key's served reads (`served.by_key_sql`). The ledgers hold no label
-    column, so they take the namespace names alone, and the usage joins a row by its name
-    and id together: one id can be live under the target and in its shadow, under labels
-    the reader does not hold."""
+    rendered for `loom.memory`, so the caller's own rows count, its values bound in
+    `params`) joined to their usage and to their key's served reads (`served.by_key_sql`).
+    The ledgers hold no label column, so they take the namespace names alone, and the usage
+    joins a row by its name and id together: one id can be live under the target and in its
+    shadow, under labels the reader does not hold."""
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
     keys = label_scope.key_sql(label, params, table="loom.memory")
     # per key, over every live copy: a read lands on the newest copy, which may be one the
@@ -251,7 +251,9 @@ async def _live_rows(input: MemoryHealthInput, since: date) -> list[dict[str, An
     if input.events_only:
         return []
     params: dict[str, Any] = {"org": input.org, "since": since}
-    label = await label_scope.scope(input.org, [input.namespace])
+    # A version an open publication request lets the caller read is no live row of the
+    # namespace for its holder: the request asks that it be shown, not that it be counted.
+    label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
     rows = await get_client().query_all(_live_sql(label, params), params)
     return [dict(r) for r in rows]
 

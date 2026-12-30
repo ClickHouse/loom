@@ -1,7 +1,8 @@
 """The row a usage credit or a served row lands on, read from the Postgres authority's
 heads (`pg_memory.newest_live_ids`): the newest live head of each asked pair inside the
-reader's scope. A pick reads the asked key's copies through `memory_current_by_key`, never
-a scan of the namespace."""
+reader's scope, and inside the reader's label condition when the pick is given one. A pick
+reads the asked key's copies through `memory_current_by_key`, never a scan of the
+namespace."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_connection
@@ -94,6 +96,27 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
     }
     assert ids(await pg_memory.newest_live_ids("o", pairs, scope=OWN_SESSION)) == {
         ("n", "t"): session,
+    }
+
+
+async def test_a_pick_under_a_label_condition_skips_a_newer_head_it_does_not_admit(
+    conn: Any,
+) -> None:
+    """Fails when the pick under the reader's label condition lands on the key's newest
+    head in the shadow, of a label set the reader does not read, rather than the older
+    head of the set it reads (`pg_memory._newest_admitted_heads`). With no condition the
+    newest head is picked."""
+    shadow = "n~derived"
+    admitted = await _head(
+        conn, shadow, ("a", "-", "-"), "k", "2026-01-01T10:00:00", label_set_id=7
+    )
+    hidden = await _head(conn, shadow, ("b", "-", "-"), "k", "2026-01-01T11:00:00", label_set_id=8)
+    label = LabelScope(targets=("n",), shadows={shadow: (7,)})
+    pairs = [(shadow, "k")]
+    picked = await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE, label=label)
+    assert ids(picked) == {(shadow, "k"): admitted}
+    assert ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE)) == {
+        (shadow, "k"): hidden
     }
 
 

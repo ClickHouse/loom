@@ -852,9 +852,10 @@ caller's labels admit, a copy in the derived shadow included ([reading labelled
 rows](../../architecture/labels.md#reading-labelled-rows)), and answers `served_count` and
 `last_served_at` (never below `recall_count`, which a bulk import can seed with no reads
 behind it); the inspector's **Last served** shows them. `memory.health` counts a row as
-served, not silent, on its own recall credit or a served row on any live copy of its key
-the caller's labels admit within `silent_after_days`. `namespace.worklist` orders the
-memories that wait for a decision by their key's served reads ([the
+served, not silent, on its own recall credit or a served row within `silent_after_days` on
+any live copy of its key the caller's labels admit, and leaves out a version that only an
+open publication request lets the caller read. `namespace.worklist` orders the memories
+that wait for a decision by their key's served reads ([the
 worklist](../namespaces-and-sharing.md#the-worklist)). Two records are behind an item
 there: the served rows answer its `served_count` and the answer's `served_total`, and the
 [read receipts](../../architecture/read-receipts.md#reading-the-table) answer the runs its

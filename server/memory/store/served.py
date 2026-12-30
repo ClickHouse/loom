@@ -121,13 +121,14 @@ def by_key_sql(label: LabelScope, params: dict[str, Any], scope: str) -> str:
     them and the newest read's `last_at`, over every live copy of the key that `label`'s
     namespace condition keeps inside `scope`, a `scope_and` term (a read lands on one copy
     only, the newest inside its reader's scope). The condition is rendered for
-    `loom.memory`, as the point lookup serves it (the caller's own rows and the versions it
-    asked for in a set it cannot read included), with its values bound in `params` under
-    prefixes of its own (`bs`, `bk`), apart from a statement's `ls` terms beside it. The
-    ledger holds no label column, so it takes the namespace names alone, and joins a copy
-    by its name and id together: one id can be live under both names under other labels,
-    and a reader of both copies counts each read once. The inner id list keeps the FINAL
-    read to the rows served in the window."""
+    `loom.memory`, as the point lookup serves it: the caller's own rows, and the versions an
+    open publication request lets it read unless its caller leaves them out of `label`
+    (`label_scope.without_requested`, as memory.health does). Its values are bound in
+    `params` under prefixes of its own (`bs`, `bk`), apart from a statement's `ls` terms
+    beside it. The ledger holds no label column, so it takes the namespace names alone, and
+    joins a copy by its name and id together: one id can be live under both names under
+    other labels, and a reader of both copies counts each read once. The inner id list keeps
+    the FINAL read to the rows served in the window."""
     names = label_scope.namespaces_sql(label, params, table="loom.memory", prefix="bs")
     keys = label_scope.key_sql(label, params, table="loom.memory", prefix="bk")
     served_keys = label_scope.key_sql(label, params, alias="d", table="loom.memory", prefix="bk")
