@@ -2731,12 +2731,14 @@ request's writer (`LabelScope.own_actor`), on a read that names the memory table
 a document is of, by its key (`label_scope.OWN_ACTOR_KEYS`): a chunk matches its row in
 either spelling of an anonymous user or session, and a key's point-write chunk, stored
 under the key's own session, matches by its agent, user and key alone. Every other read
-leaves its rows out. So every label-scoped read of one of those three tables names it, its
-read of the names alone (`key_sql`, `read_names`) included, which without the table prunes
-a shadow that only those rows, or a requested version, are read in; an `argMax` read that
-tests the condition after its grouping selects the newest version's writer
-(`/*newest_writer*/`) beside its label columns. `tests/unit/test_memory_label_table.py`
-fails for a read of one of them that names no table and is not listed there. An answer
+leaves its rows out, and its read of the names alone (`key_sql`, `read_names`) without the
+table prunes a shadow that only those rows, or a requested version, are read in; an
+`argMax` read that tests the condition after its grouping selects the newest version's
+writer (`/*newest_writer*/`) beside its label columns. A read of one of those tables that
+names none reads fewer rows than the caller may read, never more:
+`tests/unit/test_memory_label_table.py` lists each such read with why it still names none
+(the history and as-of reads, the Postgres heads and the reads paired with them, a write's
+reads of its peers, and the rest still to convert), and fails for any other. An answer
 that could not be verified, a check that fails and a process with no check installed admit
 nothing, and an unverified answer marks the reply the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
@@ -4483,11 +4485,10 @@ lessons, the memory heads a hit's code links and the out-of-date marks are read 
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
 (`label_scope.without_requested`). The worklist's stale verifications and duplicates, and
 `memory.dedup_list`, report on the namespace's rows too, and list no requested version.
-Neither do `memory.inspect`, the curator's and the mentor's reads, a namespace's summary,
-taxonomy and tuning reads, `memory.ask`'s lookups, `memory.aggregate`, nor a read that
-picks rows to delete, to check a write against, or to cite as evidence. The Review queue's
-conflict list and counts, and a duplicate's lineage read by its key, serve the holder the
-requested version as a point read does. The triples are read once per request
+Neither do `memory.inspect`, `memory.lineage`, the curator's and the mentor's reads, a
+namespace's summary, taxonomy and tuning reads, `memory.ask`'s lookups,
+`memory.aggregate`, nor a read that picks rows to delete, to check a write against, or to
+cite as evidence. The triples are read once per request
 (`namespace_labels.requested_rows`), and each open request is checked again against the
 holder's grants, lists and sources before
 it admits anyone (`publish_requests.still_holds`), so a holder who loses one of them stops

@@ -30,10 +30,8 @@ def build_query(
     label: LabelScope,
 ) -> tuple[str, dict[str, Any]]:
     """The statement and parameters, reading what `label` (the namespace's
-    `label_scope.scope`) lets the request read on `loom.memory`, as the search legs read it:
-    the caller's own rows of a set read on its own rows, and no version an open
-    publication request lets in. `agent='*'`/None and `user_id`/`session_id` '-' or None
-    widen the scope the way memory.search does."""
+    `label_scope.scope`) lets the request read. `agent='*'`/None and `user_id`/`session_id`
+    '-' or None widen the scope the way memory.search does."""
     params: dict[str, Any] = {
         "org": org,
         "n": max(1, int(memories)),

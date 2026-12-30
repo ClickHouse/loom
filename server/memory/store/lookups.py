@@ -1,8 +1,5 @@
 """Targeted finders behind memory.ask's injections: exact identifiers over
 facts and chunks, session dates, key facets, key prefixes and content terms.
-Each takes the request's label condition rendered on the table it reads, as the
-search legs take it: on the vectors and the chunks, a row the caller wrote of a set
-read on its own rows is found through its memory row (`label_scope.OWN_ACTOR_KEYS`).
 """
 
 from __future__ import annotations

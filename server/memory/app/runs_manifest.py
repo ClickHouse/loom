@@ -164,9 +164,7 @@ async def fetch_manifest_rows(
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     # The episodic rows under the request's label condition (after FINAL); the digests,
     # which hold no label column, by the namespace's names alone and the condition of the
-    # rows they repeat. Rendered on `loom.memory`, so the caller's own rows of a set read
-    # on its own rows count; a summary of the sessions names no version an open
-    # publication request lets in.
+    # rows they repeat.
     names, key = await label_scope.terms(
         params, org=org, targets=[namespace], table="loom.memory", requested=False
     )

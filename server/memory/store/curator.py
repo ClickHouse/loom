@@ -37,16 +37,6 @@ from server.memory.domain.curator import MODE_OFF
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
 SCAN_CAP = 2000
 
-
-async def _unrequested(org: str, namespace: str) -> label_scope.LabelScope:
-    """The request's label scope over `namespace` as every read of `loom.memory` here takes
-    it: each reports on the namespace's rows or feeds the curator's model step, so it
-    admits no version an open publication request lets in. Each read renders it on
-    `loom.memory`, which names the writer, so the caller's own rows of a set read on its
-    own rows are read."""
-    return label_scope.without_requested(await label_scope.scope(org, [namespace]))
-
-
 # `age` counts the days that have passed whole; `dateDiff` counts the midnights between.
 _PENDING_SQL = """
     SELECT count() AS pending,
@@ -294,8 +284,8 @@ async def proposal_queue(
     """The namespace's pending proposals: how many (`pending`) and the whole days the
     oldest has waited (`oldest_days`, 0 when none)."""
     params: dict[str, Any] = {"org": org}
-    sql = label_scope.fill(
-        _PENDING_SQL, await _unrequested(org, namespace), params, table="loom.memory"
+    sql = await label_scope.filled(
+        _PENDING_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
     row = await (ch or _default_client()).query_one(sql, params=params)
     return {k: int((row or {}).get(k) or 0) for k in ("pending", "oldest_days")}
@@ -419,11 +409,13 @@ async def rows_by_key(
         "keys": sorted(set(keys)),
         "lim": int(limit),
     }
-    sql = label_scope.fill(
+    sql = await label_scope.filled(
         f"SELECT {_ROW} {_LIVE} AND memory_key IN {{keys:Array(String)}} LIMIT {{lim:UInt32}}",
-        await _unrequested(org, namespace),
         params,
+        org=org,
+        targets=[namespace],
         table="loom.memory",
+        requested=False,
     )
     return await query_all_sliced(ch or _default_client(), sql, params, "keys")
 
@@ -449,13 +441,15 @@ async def rows_by_identity(
         "identities": named,
         "lim": len(named),
     }
-    sql = label_scope.fill(
+    sql = await label_scope.filled(
         f"SELECT {_ROW}, agent, user_id, session_id {_LIVE} "
         "AND (agent, user_id, session_id, memory_key) "
         "IN {identities:Array(Tuple(String, String, String, String))} LIMIT {lim:UInt32}",
-        await _unrequested(org, namespace),
         params,
+        org=org,
+        targets=[namespace],
         table="loom.memory",
+        requested=False,
     )
     return await query_all_sliced(ch or _default_client(), sql, params, "identities")
 
@@ -472,12 +466,14 @@ async def rows_tagged(
     """Up to `limit` of the namespace's live rows carrying `tag` whose status is one of
     `statuses`, the last written first: each with its `id` and `memory_key`."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "tag": tag, "lim": int(limit)}
-    sql = label_scope.fill(
+    sql = await label_scope.filled(
         f"SELECT {_ROW} {_LIVE} AND has(tags, {{tag:String}}) "
         "ORDER BY version DESC, memory_key LIMIT {lim:UInt32}",
-        await _unrequested(org, namespace),
         params,
+        org=org,
+        targets=[namespace],
         table="loom.memory",
+        requested=False,
     )
     return await (ch or _default_client()).query_all(sql, params=params)
 
@@ -493,12 +489,14 @@ async def pinned_rows(
     """Up to `limit` of the namespace's live pinned rows whose status is one of
     `statuses`, in key order: each with its `id` and the `version` that is live."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
-    sql = label_scope.fill(
+    sql = await label_scope.filled(
         f"SELECT toString(memory_id) AS id, version {_LIVE} AND pinned = 1 "
         "ORDER BY memory_key, memory_id LIMIT {lim:UInt32}",
-        await _unrequested(org, namespace),
         params,
+        org=org,
+        targets=[namespace],
         table="loom.memory",
+        requested=False,
     )
     return await (ch or _default_client()).query_all(sql, params=params)
 
@@ -517,8 +515,8 @@ async def shown_chars(
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "pairs": pairs, "lim": len(pairs)}
-    sql = label_scope.fill(
-        _SHOWN_CHARS_SQL, await _unrequested(org, namespace), params, table="loom.memory"
+    sql = await label_scope.filled(
+        _SHOWN_CHARS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
     found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {str(r["id"]): int(r["chars"]) for r in found}
@@ -538,8 +536,8 @@ async def citing_rows(
     each with its `id`, live `version`, `grounding`, `memory_type` and
     `source_resource_id`."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
-    sql = label_scope.fill(
-        _CITING_ROWS_SQL, await _unrequested(org, namespace), params, table="loom.memory"
+    sql = await label_scope.filled(
+        _CITING_ROWS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
     return await (ch or _default_client()).query_all(sql, params=params)
 
@@ -566,8 +564,13 @@ async def cited_evidence(
         "max_bytes": MAX_STORED_BYTES,
         "lim": len(pairs),
     }
-    sql = label_scope.fill(
-        _CITED_EVIDENCE_SQL, await _unrequested(org, namespace), params, table="loom.memory"
+    sql = await label_scope.filled(
+        _CITED_EVIDENCE_SQL,
+        params,
+        org=org,
+        targets=[namespace],
+        table="loom.memory",
+        requested=False,
     )
     found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {
@@ -594,12 +597,14 @@ async def unpinned_ids(
         "ids": sorted(set(ids)),
         "lim": len(ids),
     }
-    sql = label_scope.fill(
+    sql = await label_scope.filled(
         f"SELECT toString(memory_id) AS id {_LIVE} AND pinned = 0 "
         "AND memory_id IN {ids:Array(UUID)} LIMIT {lim:UInt32}",
-        await _unrequested(org, namespace),
         params,
+        org=org,
+        targets=[namespace],
         table="loom.memory",
+        requested=False,
     )
     rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]) for r in rows}
@@ -833,8 +838,8 @@ async def chosen_rows(
     if not ids:
         return []
     params: dict[str, Any] = {"org": org, "ids": list(ids), "lim": len(ids)}
-    sql = label_scope.fill(
-        _CHOSEN_ROWS_SQL, await _unrequested(org, namespace), params, table="loom.memory"
+    sql = await label_scope.filled(
+        _CHOSEN_ROWS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
@@ -868,7 +873,7 @@ async def publication_keys(
         "lim": limit,
         "offset": offset,
     }
-    sql = label_scope.fill(
+    sql = await label_scope.filled(
         """
         SELECT min(memory_key) AS first_key, count() AS members
         FROM loom.memory FINAL
@@ -882,9 +887,11 @@ async def publication_keys(
         ORDER BY max(created_at) DESC, first_key DESC, content_sha256
         LIMIT {lim:UInt32} + 1 OFFSET {offset:UInt64}
         """,
-        await _unrequested(org, namespace),
         params,
+        org=org,
+        targets=[namespace],
         table="loom.memory",
+        requested=False,
     )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     page: dict[str, int] = {}
@@ -914,7 +921,9 @@ async def opinion_rows(
     sql = _OPINION_ROWS_SQL
     if ids is not None:
         sql, params["ids"] = _OPINION_ROWS_BY_ID_SQL, list(ids)
-    sql = label_scope.fill(sql, await _unrequested(org, namespace), params, table="loom.memory")
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         {
@@ -942,8 +951,13 @@ async def opinion_texts(
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "pairs": pairs, "chars": int(chars), "lim": len(pairs)}
-    sql = label_scope.fill(
-        _OPINION_TEXTS_SQL, await _unrequested(org, namespace), params, table="loom.memory"
+    sql = await label_scope.filled(
+        _OPINION_TEXTS_SQL,
+        params,
+        org=org,
+        targets=[namespace],
+        table="loom.memory",
+        requested=False,
     )
     found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
     return {str(r["id"]): str(r["text"]) for r in found}

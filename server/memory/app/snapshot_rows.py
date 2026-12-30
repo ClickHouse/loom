@@ -258,9 +258,6 @@ class _Read(NamedTuple):
 
 
 async def _namespace_rows(ch: Any, *, org: str, namespace: str, kept: bool = False) -> _Read:
-    # Judged on `loom.memory`, which names the writer, as a read of the namespace's rows:
-    # the caller's own rows of a set read on its own rows are exported, and no version an
-    # open publication request lets in.
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     shadow = naming.shadow_of(namespace)
     counted = 0

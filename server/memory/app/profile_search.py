@@ -211,10 +211,7 @@ async def search_profile(
     embedder: Any = None,
 ) -> list[dict[str, Any]]:
     """The profile leg's hits for `query` over `namespaces`, inside the read
-    `scope` (the located keys bound every later statement), under the request's label
-    scope rendered on each table it reads, as the other legs render it: the caller's own
-    rows of a set read on its own rows, and no version an open publication request lets
-    in, which no search serves."""
+    `scope` (the located keys bound every later statement)."""
     from server.settings import settings
 
     if ch is None:

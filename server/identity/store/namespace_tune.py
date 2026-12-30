@@ -49,10 +49,7 @@ class _Label:
 
 
 async def _label(params: dict[str, Any], org: str, namespace: str) -> _Label:
-    """`_Label` of the request's scope over `namespace`, its values bound in `params`,
-    rendered on `loom.memory`, which names the writer: the caller's own rows of a set read
-    on its own rows are read, and, as a report on the namespace's rows, no version an open
-    publication request lets in."""
+    """`_Label` of the request's scope over `namespace`, its values bound in `params`."""
     names, key = await label_scope.terms(
         params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
@@ -394,7 +391,6 @@ async def row_identities(
         return {}
     unique = sorted(set(ids))
     params: dict[str, Any] = {"org": org, "ids": unique, "lim": len(unique)}
-    # Under the scope the samples were read with (`_label`).
     names = await label_scope.where(
         params, org=org, targets=[namespace], table="loom.memory", requested=False
     )

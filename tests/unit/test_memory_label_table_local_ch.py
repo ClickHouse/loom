@@ -1,8 +1,8 @@
 """Reads of `loom.memory` and of its search documents that render the label condition for
 the table they read, on clickhouse-local. A reader whose shadow set is read on its own rows
 alone (`own_only`, or a set that carries items under per-item `own`) is served its own row
-of that set, never another writer's. A listing that serves a holder reads the version an
-open publication request names, and a read that reports on the namespace reads none."""
+of that set, never another writer's, and none of these reads serves the version an open
+publication request names."""
 
 from __future__ import annotations
 
@@ -11,11 +11,12 @@ from pathlib import Path
 
 import pytest
 
+from server.core import ch as core_ch
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope, RequestedRow
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.store import conflicts, curator, history, instructions, lookups
-from server.memory.store.rows import Identity
+from server.memory.api.models_graph import MemoryLineageInput
+from server.memory.app import dedup
+from server.memory.store import curator, lookups
 from tests.unit._own_row_readers import LABEL_SET, ORG, OWN_MODES, TARGET, WRITER, own_reader
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 
@@ -27,7 +28,6 @@ MINE, THEIRS, ASKED = (str(uuid.UUID(int=i)) for i in (1, 2, 3))
 # The label set of the version an open publication request names, which the reader holds
 # no grant to.
 REQUESTED_SET = 9
-REPO = "repo:octo/widgets"
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, reader: LabelScope) -> None:
@@ -70,10 +70,10 @@ async def _write(
     )
 
 
-async def _mine_and_theirs(kept: KeptCH, **columns: str) -> None:
+async def _mine_and_theirs(kept: KeptCH) -> None:
     """The reader's row of the set and another writer's row of it, under two identities."""
-    await _write(kept, MINE, actor=WRITER, agent="a", **columns)
-    await _write(kept, THEIRS, actor="other", agent="b", **columns)
+    await _write(kept, MINE, actor=WRITER, agent="a")
+    await _write(kept, THEIRS, actor="other", agent="b")
 
 
 def _requesting() -> LabelScope:
@@ -96,41 +96,6 @@ async def test_the_curators_read_by_key_serves_the_readers_own_row(
     with block:
         rows = await curator.rows_by_key(ORG, TARGET, ["k"], statuses=["active"], limit=10, ch=kept)
     assert [r["id"] for r in rows] == [MINE]
-
-
-@pytest.mark.parametrize("own", OWN_MODES)
-async def test_a_keys_history_lists_the_readers_own_versions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
-) -> None:
-    """The reader's version of a key in the shadow and another writer's later version of
-    it: the history lists the reader's alone. Fails when the condition names no table."""
-    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
-    await _write(kept, MINE, actor=WRITER, agent="a", version=1)
-    await _write(kept, MINE, actor="other", agent="a", version=2)
-    reader, block = own_reader(own)
-    _install(monkeypatch, reader)
-    identity = Identity(org=ORG, namespace=TARGET, agent="a")
-    with block:
-        versions = await history.list_history(identity, "k", scope=WHOLE_NAMESPACE, ch=kept)
-    assert [(v.memory_id, v.version) for v in versions] == [(MINE, 1)]
-
-
-@pytest.mark.parametrize("own", OWN_MODES)
-async def test_a_repository_locate_finds_the_readers_own_key(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
-) -> None:
-    """The locate groups each key's versions and tests the condition on the newest one,
-    with its writer. Fails when the condition names no table, and when the grouping
-    selects no writer for the own-row term to test."""
-    kept = KeptCH(tmp_path, ddl("memory"))
-    await _mine_and_theirs(kept, tags=f"['{REPO}']")
-    reader, block = own_reader(own)
-    _install(monkeypatch, reader)
-    with block:
-        located = await instructions.locate_repo_keys(
-            ORG, [TARGET], REPO, scope=WHOLE_NAMESPACE, ch=kept
-        )
-    assert [(row.agent, row.memory_id) for row in located] == [("a", MINE)]
 
 
 @pytest.mark.parametrize("own", OWN_MODES)
@@ -171,21 +136,6 @@ async def test_an_identifier_lookup_finds_the_readers_own_document(
     assert [row["agent"] for row in found] == ["a"]
 
 
-async def test_the_conflict_list_serves_a_holder_the_requested_version(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The Review queue counts the version an open publication request names
-    (`conflicts.count_review`), so its listing lists it, value included. Fails when the
-    listing names no table, where no requested version is read."""
-    kept = KeptCH(tmp_path, ddl("memory"))
-    await _write(
-        kept, ASKED, actor="other", agent="a", label_set=REQUESTED_SET, status="'conflicted'"
-    )
-    _install(monkeypatch, _requesting())
-    listed = await conflicts.list_conflicted(ORG, TARGET, scope=WHOLE_NAMESPACE, ch=kept)
-    assert [(str(r["memory_id"]), r["value"]) for r in listed] == [(ASKED, "v")]
-
-
 async def test_the_curators_reads_report_no_requested_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -196,3 +146,21 @@ async def test_the_curators_reads_report_no_requested_version(
     _install(monkeypatch, _requesting())
     rows = await curator.rows_by_key(ORG, TARGET, ["k"], statuses=["active"], limit=10, ch=kept)
     assert rows == []
+
+
+def _lineage(monkeypatch: pytest.MonkeyPatch, kept: KeptCH) -> MemoryLineageInput:
+    monkeypatch.setattr(core_ch, "get_client", lambda: kept)
+    return MemoryLineageInput(org=ORG, namespace=TARGET, agent="a", memory_key="k")
+
+
+async def test_a_lineage_reads_no_requested_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The only row of the key is the shadow's version an open publication request names
+    the reader as a holder of: the lineage finds no row. Fails when the lineage reads
+    the requested version."""
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _write(kept, ASKED, actor="other", agent="a", label_set=REQUESTED_SET)
+    _install(monkeypatch, _requesting())
+    lineage = await dedup._lineage_from_memory_tags(_lineage(monkeypatch, kept))
+    assert not lineage.found

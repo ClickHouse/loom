@@ -158,8 +158,6 @@ async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]
         "nent": identity.RANKED_PER_LISTED * int(input.top_n_entities),
         "sent": sorted(SENTINEL_ENTITIES),
     }
-    # A count of the namespace's rows: the caller's own rows of a set read on its own rows
-    # count, and no version an open publication request lets in.
     names = await label_scope.where(
         params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
     )

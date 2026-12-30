@@ -60,14 +60,10 @@ async def list_conflicted(
     Every located row is returned, so the caller's cursor is that of the located page.
     `value` is None for a high row, whose value is not fetched, and for a row whose
     located version the fetch did not return (merged away under a newer version of its
-    key, or erased, between the two statements); a stored empty value is `''`.
-
-    The label condition names `loom.memory`, as `count_review` names it, so the rows the
-    Review queue counts are listed: the caller's own rows of a set read on its own rows,
-    and a version an open publication request names."""
+    key, or erased, between the two statements); a stored empty value is `''`."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
-    label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params, table="loom.memory"),
@@ -148,15 +144,13 @@ async def ids_in_scope(
     scope leaves a row of the namespace out. A `conflict_with` names no row of a derived
     shadow: a flag reads and writes its rows by their namespace and flags none stored in a
     shadow (`conflicts.mark_peers_conflicted`), so the label scope leaves out such an id
-    only by a removal the request does not hold (`LabelScope.narrows`). The condition is
-    rendered on `loom.memory` with the newest version's writer, as every read of the rows
-    is, with no version an open publication request lets in, which is a shadow's row. A
-    row's `conflict_with` has no cap, so the ids are bound a slice at a time; no id, no
+    only by a removal the request does not hold (`LabelScope.narrows`). A row's
+    `conflict_with` has no cap, so the ids are bound a slice at a time; no id, no
     statement."""
     ids = set(memory_ids)
     if not ids:
         return set()
-    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    label = await label_scope.scope(org, [namespace])
     if not (scope.narrowed or label.narrows):
         return ids
     params: dict[str, Any] = {"org": org, "ids": sorted(ids)}
@@ -169,7 +163,7 @@ async def ids_in_scope(
         GROUP BY namespace, memory_id
         HAVING /*label*/
         """,
-        label,
+        label_scope.without_requested(label),
         params,
         table="loom.memory",
     )
@@ -259,18 +253,16 @@ async def count_conflict_backlog(
     read the conflicted rows' keys alone, so the cost follows the queue, not the namespace.
     Only the rows the namespace's label scope admits count; a mark joins to such a row.
     The scope is `label` when given (`mentor.brief`'s, resolved for the reach its caller's
-    profile is counted under), else the request's, rendered on `loom.memory` (the
-    caller's own rows of a set read on its own rows count) and on the vectors by the
-    same names: the request's counts the rows `count_review` counts.
+    profile is counted under), else the request's.
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     if label is None:
         label = await label_scope.scope(org, [namespace])
-    scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
+    label = label_scope.without_requested(label)
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
-    # The marks hold the label columns but are joined to the rows by key: the rows' names.
     key = label_scope.key_sql(label, params, table="loom.memory")
+    scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
     conflicted = f"""
                 FROM loom.memory FINAL
                 WHERE org = {{org:String}} AND {names}

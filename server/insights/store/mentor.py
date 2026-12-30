@@ -114,11 +114,7 @@ class LabelScopeUnresolved(Exception):
 
 def _resolved(scope: LabelScope | None) -> LabelScope:
     """The label scope a statement over labelled rows renders; LabelScopeUnresolved, before
-    the statement is sent, for none. The counts report on the namespace's rows, so the
-    scope admits no version an open publication request lets in
-    (`label_scope.without_requested`); a statement over `loom.memory` renders it on that
-    table, which names the writer, so the caller's own rows of a set read on its own rows
-    count."""
+    the statement is sent, for none."""
     if scope is None:
         raise LabelScopeUnresolved()
     return label_scope.without_requested(scope)

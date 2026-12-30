@@ -4,9 +4,7 @@ session and branch rows. Each reads one (org, namespace) prefix of its table, is
 bounded by its `LIMIT` and carries the request's read scope: under a narrowed one the
 runs read counts only the runs of the scope's user, and under `own_session` only those
 in its session. The memory rows take the request's whole label condition after FINAL
-(`label_scope`), rendered on `loom.memory`, so the caller's own rows of a set read on its
-own rows are read, and none an open publication request lets in: the reads decide which
-lines ended, not rows to serve. Whether a branch merged is read through the code plane
+(`label_scope`). Whether a branch merged is read through the code plane
 (`memory_links.branch_states`)."""
 
 from __future__ import annotations
@@ -128,8 +126,9 @@ async def scoped_lines(
     `scope`, those of its newest rows first, at most `SCOPED_LINES_LIMIT`."""
     params: dict[str, Any] = {"org": org}
     sql = _SCOPED_LINES_SQL.replace("{scope}", scope_and(scope, params))
-    label = label_scope.without_requested(await label_scope.scope(org, [ns]))
-    sql = label_scope.fill(sql, label, params, table="loom.memory")
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[ns], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         ScopedLine(
@@ -185,8 +184,9 @@ async def own_scoped_rows(
     repository `repo` (10 hex digits; '' = any)."""
     params: dict[str, Any] = {"org": org, "actors": list(actors), "repo_tag": f"repo:{repo}"}
     sql = _OWN_SCOPED_SQL.replace("{scope}", scope_and(scope, params))
-    label = label_scope.without_requested(await label_scope.scope(org, [ns]))
-    sql = label_scope.fill(sql, label, params, table="loom.memory")
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[ns], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         OwnScopedRow(

@@ -66,6 +66,10 @@ NO_TABLE: frozenset[str] = frozenset(
         # The as-of reads judge the heads beside the history, `loom.memory_versions`, whose
         # reads render no own-row term (`OWN_ACTOR_COLUMNS` names `loom.memory` alone): they
         # take their table with those reads.
+        # `memory.history` judges a key's history by its head and its `high` versions through
+        # those reads (`past_time.scope_filled`, `reads.high_memory_ids`), so the listing
+        # takes its table with them.
+        "server.memory.store.history:list_history",
         "server.memory.store.past_time:_changes",
         "server.memory.store.past_time:heads_behind",
         "server.memory.store.past_time_search:shared_stored_vectors",
@@ -74,7 +78,6 @@ NO_TABLE: frozenset[str] = frozenset(
         # The Postgres authority's reads of the heads, and the ClickHouse reads that pair
         # with one of them (a write's guard, a decision record's head), take their table
         # together so both authorities read the same rows.
-        "server.memory.store.pg_memory:guidance_heads_in",
         "server.memory.store.pg_memory:holds_readable_fact",
         "server.memory.store.pg_memory:live_keys",
         "server.memory.store.pg_memory:live_versions_by_ids",
@@ -100,6 +103,9 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.app.retrieval.derived:fetch_current_state_observation",
         "server.memory.store.decision_owners:count_by_owner",
         "server.memory.store.decision_owners:open_owned_rows",
+        # `memory.instructions` judges each located head again and reads its refs by the
+        # names alone (`instructions_plan`), so the locate takes its table with them.
+        "server.memory.store.instructions:locate_repo_keys",
         "server.memory.store.reads:_kind_heads",
         "server.memory.store.reads:_one_version_per_key",
         "server.memory.store.reads:actors_by_key",
@@ -115,13 +121,12 @@ NO_TABLE: frozenset[str] = frozenset(
 )
 
 # Reads that name the table, which the census must keep seeing, one or more of each call
-# and table: `where` (the ask precedent's evidence, a key's lineage, the history, the ask's
-# vector lookups), `where_stored` (a hit's code link heads), `terms` (the ask's chunk
-# lookup), `fill` (the curator's queue, an instruction locate), a `fill` of the names
-# alone (the curator's printed lengths), `filled` (the vectors' entity spellings),
-# `namespaces_sql` and `key_sql` (memory.inspect, the mentor's indexed writes),
-# `read_names` (a snapshot under Postgres) and `where_pg` and `pg_namespaces` (the
-# Postgres heads by key).
+# and table: `where` (the ask precedent's evidence, a key's lineage, the ask's vector
+# lookups), `where_stored` (a hit's code link heads), `terms` (the ask's chunk lookup),
+# `fill` (the conflict peers' ids), `filled` (the curator's queue and printed lengths, the
+# vectors' entity spellings), `namespaces_sql` and `key_sql` (memory.inspect, the mentor's
+# indexed writes), `read_names` (a snapshot under Postgres) and `where_pg` and
+# `pg_namespaces` (the Postgres heads by key).
 NAMED = (
     "server.memory.store.ask_precedents:evidence_for",
     "server.memory.store.code_links:heads_by_identity",
@@ -135,13 +140,11 @@ NAMED = (
     "server.memory.store.definition_claims:definition_heads",
     "server.memory.store.entity_type_rows:entity_types",
     "server.memory.app.dedup:_lineage_from_memory_tags",
-    "server.memory.store.history:list_history",
     "server.memory.store.lookups:find_by_identifier",
     "server.memory.store.lookups:find_chunks_by_identifier",
     "server.memory.store.lookups:find_chunks_by_session_date",
     "server.memory.store.curator:proposal_queue",
     "server.memory.store.curator:shown_chars",
-    "server.memory.store.instructions:locate_repo_keys",
     "server.memory.store.entities:held_entity_spellings",
     "server.memory.store.inspect:view_newest",
     "server.insights.store.mentor:indexed_writes",

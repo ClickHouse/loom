@@ -20,7 +20,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import Any, Literal
 
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.ch_params import fitting
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
@@ -71,8 +71,9 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
     ch = get_client()
     params: dict[str, Any] = {"org": input.org, "k": input.memory_key}
     in_label = await label_scope.where(
-        params, org=input.org, targets=[input.namespace], table="loom.memory"
+        params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
     )
+    # A kept row in the shadow shares its key with the target's row: the target's comes first.
     row = await ch.query_one(
         f"""
         SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id,
@@ -82,6 +83,7 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
           AND {in_label}
           AND memory_key = {{k:String}}
           AND tombstoned_at IS NULL
+        ORDER BY {naming.shadow_name_sql()}, version DESC
         LIMIT 1
         """,
         params=params,
