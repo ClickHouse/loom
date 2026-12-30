@@ -2144,11 +2144,14 @@ hit texts, `document_grep.grep_texts`; the chunks of a page read again at their 
 the loader reads none for a reserved name, and its plain filter admits every row of the
 shadow. The stored names bind the addresses and the chunk retirements alone, so a row
 rewritten under a set the reader does not hold after the legs admitted it, or one whose
-set the reader lost since its page was parked, answers as missing. A table beside the
-documents that holds no label column (a link, a parse record) is matched to the live
-documents by namespace and address, never by address alone (`document_links.gone_sources`,
-`document_parses.parse_coverage`, `over_budget`, `warned`): the target and its shadow can
-each hold a document at one address, and the reader may read only one of them.
+set the reader lost since its page was parked, answers as missing. The derived-from
+listing (`document_links.gone_sources`), the parse reports (`document_parses.parse_coverage`,
+`over_budget` and the reads through `_current_of_live`, such as `warned`) and the
+near-duplicate rule's check-off list (`near_duplicates._checked_out`, which reads a
+document's own switch under the label condition) match a link, a parse record or a
+check-off flag to its own document by namespace and address, never by address alone: the
+target and its shadow can each hold a document at one address, and the reader may read
+only one of them.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a

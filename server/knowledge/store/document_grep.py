@@ -168,8 +168,8 @@ async def grep_texts(
         "org": org,
         "keys": sorted({(k.namespace, k.source_uri) for k in keys}),
     }
-    # Under the keys' targets' scope: one of a derived shadow's own name holds none of its
-    # label sets and admits every row of it. The stored names bind the keys alone.
+    # Under the keys' targets' scope: a scope built for the shadow's own name holds none of
+    # its label sets and admits every row of it. The stored names bind the keys alone.
     names = await label_scope.where(params, org=org, targets={target_of(k.namespace) for k in keys})
     rows = await (ch or _default_client()).query_all(
         f"""

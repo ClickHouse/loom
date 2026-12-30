@@ -18,7 +18,10 @@ report that matches a link or a parse record to a live document by its address a
 hidden document's edges, record, warnings or section headings show under a readable
 document of the other name at the same address, or an address live under both names counts
 twice (`document_links.gone_sources`, `document_parses.parse_coverage`, `over_budget`,
-`warned`).
+`warned`, a hashless record current by version included); a near-duplicate rule that keeps
+a readable document out by the check-off switch or frontmatter of a document of the other
+name at its address, one the reader may not read among them
+(`near_duplicates.section_counts`).
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from server.knowledge.store import (
     document_links,
     document_parses,
     documents,
+    near_duplicates,
     source_candidates,
 )
 from server.knowledge.store.document_grep import GrepKey
@@ -83,13 +87,14 @@ def _doc(
     content: str = "text",
     sha: str = "",
     removed: tuple[str, ...] = (),
+    check_off: int = 0,
 ) -> str:
     metadata = json.dumps({"source_link": f"https://example.com/{title}"})
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, title, content, tags,"
-        " metadata, version, revision, content_sha256, label_set_id, reach_removed) VALUES"
-        f" ('{ORG}', '{ns}', '{uri}', '{title}', '{content}', ['{title}'], '{metadata}',"
-        f" {version}, 1, '{sha}', {label}, {list(removed)!r})"
+        " metadata, version, revision, content_sha256, label_set_id, reach_removed,"
+        f" check_off) VALUES ('{ORG}', '{ns}', '{uri}', '{title}', '{content}', ['{title}'],"
+        f" '{metadata}', {version}, 1, '{sha}', {label}, {list(removed)!r}, {check_off})"
     )
 
 
@@ -247,6 +252,7 @@ async def _parse(
     sha: str,
     warnings: list[dict[str, str]] | None = None,
     big: bool = False,
+    fm_check: int = -1,
 ) -> None:
     sections = [("k1", ["Guide", "Private heading"], 0, 2, 0, 10, "h", "", "", "")]
     await ch.execute(
@@ -255,7 +261,7 @@ async def _parse(
         " section_bytes, fm_check, version) VALUES"
         f" ('{ORG}', '{ns}', '{uri}', 1, '{sha}', {max(LINKS, BYTES)},"
         f" '{json.dumps(warnings or [])}', {sections if big else []},"
-        f" {900 if big else 10}, {[600] if big else []}, -1, 1)"
+        f" {900 if big else 10}, {[600] if big else []}, {fm_check}, 1)"
     )
 
 
@@ -267,14 +273,17 @@ async def parsed(kept: KeptCH) -> KeptCH:
     """`a.md` is live and parsed under both names: its target record warns and its shadow
     record is over the budgets. `h.md` is readable in the target and never parsed there;
     its hidden shadow document holds the same text, and its record warns and is over the
-    budgets."""
+    budgets. `v.md` is the same, its documents and its record stored without a hash, so the
+    record is current by version: the hidden shadow record is at the readable target
+    document's version."""
     await kept.execute(_doc("a.md", ns=NS, sha="a"))
     await _parse(kept, NS, "a.md", sha="a", warnings=WARNING)
     await kept.execute(_doc("a.md", sha="a2"))
     await _parse(kept, SHADOW, "a.md", sha="a2", big=True)
-    await kept.execute(_doc("h.md", ns=NS, sha="h"))
-    await kept.execute(_doc("h.md", label=OTHER, sha="h"))
-    await _parse(kept, SHADOW, "h.md", sha="h", warnings=WARNING, big=True)
+    for uri, sha in (("h.md", "h"), ("v.md", "")):
+        await kept.execute(_doc(uri, ns=NS, sha=sha))
+        await kept.execute(_doc(uri, label=OTHER, sha=sha))
+        await _parse(kept, SHADOW, uri, sha=sha, warnings=WARNING, big=True)
     return kept
 
 
@@ -289,8 +298,8 @@ async def test_the_parse_coverage_counts_each_live_document_once_by_its_own_reco
         ch=parsed,
     )
     assert coverage == {
-        "live": 3,
-        "unparsed": 1,
+        "live": 4,
+        "unparsed": 2,
         "before_links": 0,
         "links_cut": 0,
         "before_bytes": 0,
@@ -320,3 +329,24 @@ async def test_the_budget_read_reads_no_record_of_a_hidden_document(
     assert [(r["source_uri"], r["big_paths"]) for r in over] == [
         ("a.md", [["Guide", "Private heading"]])
     ]
+
+
+async def test_the_near_duplicate_rule_keeps_out_only_documents_the_reader_reads_kept_out(
+    tmp_path: Path, asked: list[tuple[str, ...] | None]
+) -> None:
+    """The check-off switch of a document is its own: a hidden shadow document at `x.md`
+    kept out of the checks, and a record at `z.md` kept out by its frontmatter under the
+    shadow, keep the readable target documents at those addresses in the rule. A readable
+    target document kept out by its switch (`y.md`) or its record (`w.md`) stays out."""
+    ch = KeptCH(
+        tmp_path,
+        *(ddl(t) for t in ("documents", "document_parses", "chunks", "chunk_supersessions")),
+    )
+    for uri in ("w.md", "x.md", "y.md", "z.md"):
+        await ch.execute(_doc(uri, ns=NS, check_off=int(uri == "y.md")))
+        await ch.execute(_chunk(uri, ns=NS))
+    await ch.execute(_doc("x.md", label=OTHER, check_off=1))
+    await _parse(ch, NS, "w.md", sha="", fm_check=0)
+    await _parse(ch, SHADOW, "z.md", sha="", fm_check=0)
+    counts = await near_duplicates.section_counts(ORG, NS, model=MODEL, ch=ch)
+    assert [c["source_uri"] for c in counts] == ["x.md", "z.md"]

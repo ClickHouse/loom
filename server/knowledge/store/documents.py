@@ -1177,9 +1177,9 @@ async def page_documents(
     if not wanted:
         return []
     params: dict[str, Any] = {"org": org, "addresses": wanted}
-    # A row stored in a derived shadow is judged under its target's scope: a scope of the
-    # shadow's own name holds none of its label sets and admits every row of it. The stored
-    # names bind the addresses alone.
+    # A row stored in a derived shadow is judged under its target's scope: a scope built for
+    # the shadow's own name holds none of its label sets and admits every row of it. The
+    # stored names bind the addresses alone.
     names = await label_scope.where(params, org=org, targets={target_of(ns) for ns, _ in wanted})
     # No LIMIT: the addresses bound the answer at one live row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.

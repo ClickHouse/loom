@@ -137,8 +137,8 @@ async def _scope(
     """The scope of a read at admitted keys: the live chunks of the keys' namespaces under
     one model, in the label scope's condition for their targets, embedded ones only unless
     a document read asks for its stubs. A chunk stored in a derived shadow is judged under
-    its target's scope, since one of the shadow's own name holds none of its label sets and
-    admits every row of it; the stored names bind the retirements alone."""
+    its target's scope: a scope built for the shadow's own name holds none of its label
+    sets and admits every row of it. The stored names bind the retirements alone."""
     namespaces = sorted({key[0] for key in keys})
     params: dict[str, Any] = {"org": org, "nss": namespaces, "model": model}
     targets = {naming.target_of(ns) for ns in namespaces}

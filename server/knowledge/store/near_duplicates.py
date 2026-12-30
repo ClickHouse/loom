@@ -115,15 +115,19 @@ def _section_chunks(where: str) -> str:
           AND {_SECTIONS_AT}"""
 
 
-def _checked_out(names: str) -> str:
-    """The documents a person or an agent kept out of the content checks, by its own switch
-    or by `loom-check: false` frontmatter, among the namespaces `names` (`key_sql`) names."""
+def _checked_out(names: str, keys: str) -> str:
+    """The (namespace, source_uri) of the documents a person or an agent kept out of the
+    content checks: by its own switch, among the documents the label condition `names`
+    (`namespaces_sql`) keeps, or by `loom-check: false` frontmatter, among the records of
+    the namespaces `keys` (`key_sql`) names. Matched by namespace and address, as a target
+    and its shadow can each hold a document at one address, so a document the reader does
+    not read keeps no other one out."""
     return f"""
-    SELECT source_uri FROM loom.documents FINAL
+    SELECT namespace, source_uri FROM loom.documents FINAL
     WHERE org = {{org:String}} AND {names} AND check_off = 1
     UNION ALL
-    SELECT source_uri FROM loom.document_parses FINAL
-    WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL AND fm_check = 0"""
+    SELECT namespace, source_uri FROM loom.document_parses FINAL
+    WHERE org = {{org:String}} AND {keys} AND tombstoned_at IS NULL AND fm_check = 0"""
 
 
 class SectionCount(TypedDict):
@@ -154,7 +158,8 @@ async def section_counts(
         FROM loom.chunks
         WHERE org = {{org:String}} AND {names} AND embedding_model = {{model:String}}
           AND {_LIVE} AND embedding_dim > 0
-          AND source_uri NOT IN ({_checked_out(label_scope.key_sql(scope, params))})
+          AND (namespace, source_uri)
+              NOT IN ({_checked_out(names, label_scope.key_sql(scope, params))})
         GROUP BY source_uri
         ORDER BY source_uri
         LIMIT {{n:UInt32}}
