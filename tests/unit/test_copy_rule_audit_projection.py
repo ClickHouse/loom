@@ -20,10 +20,9 @@ from server.erasure.domain import failure_reason
 from server.erasure.domain.failure_reason import caller_audit_subject, kept_as_stored
 from server.identity.app import restricted_access
 from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
-from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput, MemoryCopyRuleRunOutput
+from server.memory.api.models_copy_rules import MemoryCopyRuleRunOutput
 from server.memory.api.ops_copy_rules import memory_copy_rule_run
-from server.memory.app import copy_rule_audit
-from server.memory.app.copy_rules import run_audit_subject
+from server.memory.app import copy_rule_audit, copy_rules
 from server.memory.domain.audit_naming import NAMING_EVENTS
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -74,7 +73,6 @@ def test_a_non_reader_of_the_source_keeps_destination_fields_only() -> None:
     answered = caller_audit_subject(RUN_EVENT, STORED, org=ORG, readable_names=frozenset({"other"}))
     assert json.loads(answered) == DESTINATION_FIELDS
     assert not set(RUN_SUBJECT_WITHHELD) & set(json.loads(answered))
-    # The stored form a withheld answer falls back to keeps the name; the answer does not.
     assert scoped_run_subject(SUBJECT) == {**DESTINATION_FIELDS, "from_namespace": "notes"}
     # A field that names who and what made a run is kept where a row holds it, and one
     # in neither list is dropped.
@@ -159,8 +157,15 @@ def test_every_field_a_run_records_is_kept_or_withheld() -> None:
         dry_run=False,
         applied=1,
     )
-    run = MemoryCopyRuleRunInput(org="acme", namespace="team", rule_id="runbooks")
-    recorded = set(run_audit_subject(run, answer.model_dump()))
+    rule = {
+        "org": "acme",
+        "namespace": "team",
+        "rule_id": "runbooks",
+        "revision": 1,
+        "owner": "alice",
+    }
+    # The subject the stored row holds, which `run_audit_subject` returns as kept.
+    recorded = set(copy_rules._run_subject(answer, rule, "manual", []))
     kept, withheld = set(RUN_SUBJECT_KEPT), set(RUN_SUBJECT_WITHHELD)
     assert not kept & withheld
     assert recorded <= kept | withheld, f"unclassed: {sorted(recorded - kept - withheld)}"

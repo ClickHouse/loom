@@ -38,7 +38,7 @@ class _ListCH:
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {})))
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return []  # the served rows' usage, read by id
         return list(self.rows)
 
@@ -107,7 +107,7 @@ async def test_list_by_score_drops_the_wildcard_axes_and_keeps_the_named_ones(mo
     assert "agent = {agent:String}" in sql and params["agent"] == "a"
     assert "user_id = {uid:String}" not in sql and "uid" not in params
     assert "session_id = {sid:String}" in sql
-    count_sql = [q for q, _ in ch.calls if q != usage_counters.TOTALS_BY_ID][1]
+    count_sql = [q for q, _ in ch.calls if q != usage_counters.TOTALS_BY_NAME][1]
     assert "agent = {agent:String}" in count_sql, "the total uses the same predicate"
 
 
