@@ -568,6 +568,26 @@ async def test_a_window_that_holds_an_entity_summary_stores_no_row(
 
 
 @pytest.mark.asyncio
+async def test_the_premise_check_is_cached_beside_an_entity_summary(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The premise check prints the trusted rows of the window and no entity summary, so
+    beside one its response is stored under the keys the ask published, while the
+    synthesis that prints the summary runs outside the cache. Fails when the check
+    leaves the cache with the synthesis, or when the synthesis stores a row."""
+    monkeypatch.setattr(settings, "memory_ask_premise_check", True)
+    prec_env.hits = await _beside_the_cited_row("entity_summary")
+    _pinned(prec_env, cache, monkeypatch, "m1")
+    _replies(prec_env, NO_CONFLICT, ANSWER)
+    out = await _ask(precedents=False)
+    await settle()
+    assert out.answer == ANSWER and len(prec_env.llm.calls) == 2
+    [row] = cache.rows.values()
+    assert (row["stage"], row["text"]) == ("ask_premise", NO_CONFLICT)
+    assert "m1" in row["window_keys"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("digest_sources")
 async def test_a_hit_serves_the_keys_of_the_memories_it_quotes() -> None:
     """A search serves the keys a digest compressed, the key of the memory row an
