@@ -29119,6 +29119,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_strata_report.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1125. **A links read counts in no request's work** (no migration, no setting, no wire
+      field; no stored row changes shape). Inside an HTTP request, N runs as private work
+      (`item_links_read.uncounted`, through `ch.uncounted_in_request`) each end read with
+      its pages and checks (`item_links_read.node_links`), the head reads and checks that
+      find the items a links read starts from (`seed_refs`) and place a search's hits
+      before their links are read (`_placed`), and the alias read of the keys of an issue
+      no check admitted that a closure or a bisect reads the links at (`with_keys` under
+      `closing._readable` and `bisect_causes._cause_ends`), whose statements follow rows
+      the reader's checks drop. Those statements count in no `ch` or `pg` part of
+      `Server-Timing` and in none of the ledger row's statement figures, and carry no
+      request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves
+      them out; the links reads of a request share one set of copies of its memos and of
+      those bound to its principal (`request_work.memos_apart`,
+      `context.request_memos_apart`), whose gate checks and item loads start from what the
+      request judged and take what it judged since at each links read, so a label scope
+      they build again checks no item the request judged before them or between them. A
+      scope whose plan binds a mirror marks the request as one that read a mirror when it
+      is prepared (`source_access.prepare`), on both builds, so no row its checks drop
+      changes the mark. The rest of each request stays counted. Every read of links takes
+      this: `knowledge.get` with `links`, a search's link expansion and link filters, the
+      decision chain, a tracker's edges and item graph over Loom's store,
+      `code.bisect_candidates`, and the closing read behind `code.search`'s history route,
+      `code.history`, `code.symbol_history`, `code.blame_range`, `code.pr_check` and
+      `memory.ask`'s change grounding. N-1 counts those statements in the request. While
+      both serve, a request's figures and its compute CPU include its links reads or not
+      by the build that served it; the items its answer serves are the same on both. A
+      rollback needs no step. `tests/unit/test_item_links_read.py` and
+      `tests/unit/test_code_closing.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

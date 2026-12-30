@@ -362,10 +362,6 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.content_keys": "a memory's content key; beside its rows",
-    "loom.content_source_keys": (
-        "the keys a content namespace's shard rows are sealed under, wrapped, and the count "
-        "of each source's keys; no content"
-    ),
     "loom.content_hold_keys": (
         "a legal hold's key on a content namespace, wrapped, no content; a namespace with an "
         "active hold is never removed, and the release leg deletes the key"
