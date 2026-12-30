@@ -3573,8 +3573,8 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
 ) -> None:
     """Fails when the audit row of a commit, or of the retirement it asked for, names a
     document: its id, title, link, address or either content hash. The audit log outlives
-    an erasure of the namespace; the retirement keeps only the sha256 of the address, which
-    a document check matches."""
+    an erasure of the namespace; the retirement keeps only the keyed hash of the address
+    (`address_hmac`), which a document check matches."""
     src = world.assign()
     claim = _claim().claim
     sent = _upload("page-secret-id", source_link=LINK)

@@ -132,11 +132,13 @@ class DocumentMatch(NamedTuple):
     """What a document check matches the DOCUMENT_EVENTS rows on: the keyed hashes rows of
     this build name the document by (`removal_audit.address_hmac`), the sha256s rows of
     an earlier build name it by, and the addresses a person's deletes, moves and restores
-    name."""
+    name. `same`: the (keyed hash, sha256) pairs of a day check that name one document, so
+    a client groups the two forms as one."""
 
     hmacs: list[str]
     sha256s: list[str]
     addresses: list[str]
+    same: tuple[tuple[str, str], ...] = ()
 
     def empty(self) -> bool:
         return not (self.hmacs or self.sha256s or self.addresses)

@@ -2425,8 +2425,13 @@ instance's API address, which no share or join link holds, and the log keeps no 
 id. A recording source's transcripts are checked by meeting day instead: `audit.list` with
 `document_source` and `document_day` (a UTC day, YYYY-MM-DD) answers the rows of each
 transcript of that source whose meeting started that day and that was removed or
-deferred, at most 100 transcripts, with their purge and release rows. The clients print
-one sentence per transcript, headed by its meeting time
+deferred, at most 100 transcripts, with their purge and release rows. A transcript whose
+removal or deferral row a server a release behind wrote names it by the address's sha256
+and its later rows by the keyed hash: the check reads the address from the transcript's
+removal record to join them, and answers the pairs in `document_sha256_of`. Once that
+record is gone, 120 days after it finished, the check reads such a transcript's rows of
+the earlier form alone. The clients print one sentence per transcript, headed by its
+meeting time
 (`loom audit document --source board-calls --day 2026-11-04 --namespace legal`, or
 **Meeting date** in the dashboard's dialog). A transcript excluded with a restorable copy
 leaves no removal row; Source details lists it under **Excluded** with its title.

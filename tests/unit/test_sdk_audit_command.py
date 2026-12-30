@@ -56,14 +56,19 @@ def test_the_verdict_and_timeline_of_each_fixture(case: dict[str, Any]) -> None:
     assert [_entry(e) for e in entries] == case["timeline"]
 
 
-def test_the_day_groups_of_the_fixture() -> None:
-    """Fails when a purge or a release-leg row joins no transcript, or the groups come in
-    another order than their meetings."""
-    rows = _wire_rows(DAY["rows"])
-    groups = cli_audit._day_groups(rows)
-    assert [(h, t) for h, t, _ in groups] == [(g["address"], g["item_time"]) for g in DAY["groups"]]
-    for (address, _, members), want in zip(groups, DAY["groups"], strict=True):
-        known = frozenset({address})
+@pytest.mark.parametrize("day", ["day", "day_earlier"])
+def test_the_day_groups_of_the_fixture(day: str) -> None:
+    """Fails when a purge or a release-leg row joins no transcript, also when it names the
+    transcript by the keyed hash and its removal or deferral row, an earlier server's, by
+    the sha256 (`document_sha256_of` pairs them), when a purge takes no item type or time
+    from a removal row of the other form, or when the groups come in another order than
+    their meetings."""
+    fixture = FIXTURES[day]
+    rows = _wire_rows(fixture["rows"])
+    groups = cli_audit._day_groups(rows, fixture.get("sha256_of"))
+    got = [(h, t) for h, t, _, _ in groups]
+    assert got == [(g["address"], g["item_time"]) for g in fixture["groups"]]
+    for (_, _, members, known), want in zip(groups, fixture["groups"], strict=True):
         verdict = cli_audit._verdict(
             members, FIXTURES["kinds"], known, when=lambda ts: "{when}", now=NOW
         )

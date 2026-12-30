@@ -3218,6 +3218,10 @@ fn default_audit_list_output_document_hmacs() -> Option<Vec<String>> {
 fn default_audit_list_output_document_sha256s() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_audit_list_output_document_sha256_of(
+) -> Option<std::collections::HashMap<String, String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_audit_reads_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }

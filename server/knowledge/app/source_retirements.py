@@ -1115,7 +1115,8 @@ async def retire_listed(
     """Retire the copies at `uris`, each a live copy of the source `item` names where its
     copies live (`item.home`), ASSIGNED_PAGE at most: one commit and one audit row, which
     names the source, the count, `item.reason`, how it was decided, the pass and the
-    sha256 of each address retired, never an address, none for a mirror, whose counts are
+    keyed hash (`address_hmac`) of each address retired, never an address or an unkeyed
+    hash of one, none for a mirror, whose counts are
     withheld; and a restorable record each, of the reason's cause (`RECORDED`) and naming
     `decided`, in one insert before the delete and one after it, `removed`, or `cancelled`
     for the page when the delete does not commit (a hold placed since refuses it, or it

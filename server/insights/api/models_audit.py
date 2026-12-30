@@ -140,3 +140,7 @@ class AuditListOutput(BaseModel):
     # its sha256 (`address_sha256`, `address_sha256s` or `released_sha256s`); null
     # otherwise.
     document_sha256s: list[str] | None = None
+    # With `document_source` and `document_day`: for each keyed hash in `document_hmacs`
+    # of a document a row of an earlier build names by its sha256, that sha256, so a
+    # client groups a document's rows of both forms as one; null otherwise.
+    document_sha256_of: dict[str, str] | None = None

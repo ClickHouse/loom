@@ -152,13 +152,24 @@ async def test_a_day_reads_its_hashes_then_matches_them(
     """Fails when the day read is not bounded on the sorting key's `ts` an hour before the
     day, when it bounds `ts` above, or when its hashes do not reach the page read alone:
     the keyed hash a row of this build holds, and the sha256 a row of an earlier build
-    holds, each matched against its own fields."""
+    holds, each matched against its own fields, with the keyed hash of the address the
+    removal record of that sha256 holds, which the answer pairs with it."""
     rows = [{"k": "a" * 64, "h": ""}, {"k": "", "h": "b" * 64}]
-    fake = RecordingCH().on("AS h", rows).on("SELECT ts", [])
-    fake.install(monkeypatch, "server.insights.app.audit")
+    held = "zoom://acme/meeting-b"
+    record = [{"address_sha256": "b" * 64, "source_uri": held}]
+    fake = RecordingCH().on("FROM loom.document_removals", record).on("AS h", rows)
+    fake.on("SELECT ts", []).install(monkeypatch, "server.insights.app.audit")
     day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
     out = await handler.handle_audit_list(_check(namespace=NS, **day))
     assert out.rows == [] and admin == [(ORG, NS, handler.Role.ADMIN)]
+    [resolve] = fake.statements("FROM loom.document_removals")
+    assert (resolve.params["org"], resolve.params["ns"], resolve.params["h"]) == (
+        ORG,
+        NS,
+        ["b" * 64],
+    )
+    keyed = address_hmac(ORG, NS, held)
+    assert out.document_sha256_of == {keyed: "b" * 64}
     [read] = fake.statements("AS h")
     sql = " ".join(read.sql.split())
     assert "ts >= toDateTime64('2026-11-03 23:00:00.000', 3, 'UTC')" in sql
@@ -171,7 +182,7 @@ async def test_a_day_reads_its_hashes_then_matches_them(
     assert read.params["types"] == ["knowledge.document.removed", "knowledge.document.deferred"]
     assert (read.params["source"], read.params["lim"]) == ("board-calls", 100)
     [page] = fake.statements("SELECT ts")
-    assert (page.params["doc_k"], page.params["doc_h"]) == (["a" * 64], ["b" * 64])
+    assert (page.params["doc_k"], page.params["doc_h"]) == (sorted(["a" * 64, keyed]), ["b" * 64])
     assert page.params["doc_u"] == []
 
 
@@ -242,6 +253,7 @@ async def test_the_answer_names_the_hashes_it_matched(
         "next_cursor": None,
         "document_hmacs": None,
         "document_sha256s": None,
+        "document_sha256_of": None,
     }
 
 

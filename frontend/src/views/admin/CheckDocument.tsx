@@ -47,18 +47,19 @@ export interface CheckSource {
 
 type Answer =
   | { kind: "address"; rows: AuditEntry[]; known: KnownHashes; value: string }
-  | { kind: "day"; rows: AuditEntry[]; source: string; day: string }
+  | { kind: "day"; rows: AuditEntry[]; sha256Of: Record<string, string>; source: string; day: string }
   | { kind: "not_yet" }
   | { kind: "refused" }
   | { kind: "failed"; error: unknown };
 
-/** Every matching row, newest first, up to MAX_ROWS, and the hashes the server matched them
- *  on; null when the server ignored the document fields (a release behind), which answers
- *  every row unfiltered. */
+/** Every matching row, newest first, up to MAX_ROWS, the hashes the server matched them
+ *  on and, for a day, the sha256 of each keyed hash that names a transcript an earlier
+ *  server's row names by it; null when the server ignored the document fields (a release
+ *  behind), which answers every row unfiltered. */
 async function readRows(
   scope: { org: string; namespace: string },
   filter: { document?: string; document_source?: string; document_day?: string },
-): Promise<{ rows: AuditEntry[]; known: KnownHashes } | null> {
+): Promise<{ rows: AuditEntry[]; known: KnownHashes; sha256Of: Record<string, string> } | null> {
   const rows: AuditEntry[] = [];
   let cursor: string | undefined;
   for (;;) {
@@ -70,6 +71,7 @@ async function readRows(
       return {
         rows: rows.slice(0, MAX_ROWS),
         known: new Set([...(page.document_hmacs ?? []), ...(page.document_sha256s ?? [])]),
+        sha256Of: page.document_sha256_of ?? {},
       };
   }
 }
@@ -119,10 +121,16 @@ export function CheckDocument({
       if (shownMode === "day") {
         const filter = { document_source: chosenSource, document_day: day.trim() };
         const read = await readRows(scope, filter);
-        setAnswer(read ? { kind: "day", rows: read.rows, source: chosenSource, day: day.trim() } : { kind: "not_yet" });
+        setAnswer(
+          read
+            ? { kind: "day", rows: read.rows, sha256Of: read.sha256Of, source: chosenSource, day: day.trim() }
+            : { kind: "not_yet" },
+        );
       } else {
         const read = await readRows(scope, { document: value.trim() });
-        setAnswer(read ? { kind: "address", ...read, value: value.trim() } : { kind: "not_yet" });
+        setAnswer(
+          read ? { kind: "address", rows: read.rows, known: read.known, value: value.trim() } : { kind: "not_yet" },
+        );
       }
     } catch (err) {
       setAnswer(
@@ -231,12 +239,9 @@ function Answered({ answer, kinds, onDay }: { answer: Answer; kinds: SourceKinds
     if (!verdict) return isZoomLink(answer.value) ? <ZoomMiss onDay={onDay} /> : <p className="m-0 text-sm">{NONE}</p>;
     return <Verdict sentence={verdict.sentence} rows={answer.rows} kinds={kinds} known={answer.known} />;
   }
-  const all = dayGroups(answer.rows);
+  const all = dayGroups(answer.rows, answer.sha256Of);
   const groups = all
-    .map((g) => {
-      const known = new Set([g.address]);
-      return { ...g, known, verdict: documentVerdict(g.rows, kinds, known) };
-    })
+    .map((g) => ({ ...g, known: g.hashes, verdict: documentVerdict(g.rows, kinds, g.hashes) }))
     .filter((g) => g.verdict !== null);
   if (groups.length === 0)
     return (

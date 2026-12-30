@@ -517,10 +517,9 @@ class LabelSet:
     `items` (`labels.audited_refs`), with the namespaces only the bot's token run read,
     left out because its run recorded reads (`token_run_excluded`), those its runs read
     that a declared-complete label leaves out (`excluded_reads`), and the bot a public
-    client's delegation reads for (`act`). A label of a write drawn from per-item reads
-    also carries their items, the id of their interned set (`item_set_id`, 0 for none)
-    and how the write was settled (`resolved`, None when the write itself read no
-    item)."""
+    client's delegation reads for (`act`). A label of a write drawn from per-item reads also carries
+    their items, the id of their interned set (`item_set_id`, 0 for none) and how the write
+    was settled (`resolved`, None when the write itself read no item)."""
 
     entries: tuple[str, ...]
     reach_removed: tuple[str, ...]

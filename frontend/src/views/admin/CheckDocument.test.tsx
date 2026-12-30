@@ -174,6 +174,36 @@ describe("CheckDocument by meeting date", () => {
     );
   });
 
+  it("joins a transcript's purge row to an earlier server's removal row of it", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({
+      rows: [
+        row("2026-12-03T14:12:00Z", "knowledge.document.purged", {
+          address_hmac: "kA",
+          purge_cause: "retention",
+          pass_id: "p_9f2c41d07a3e",
+        }),
+        row("2026-12-02T02:00:00Z", "knowledge.document.removed", {
+          address_sha256: "hA",
+          item_time: "2026-11-04T15:00:00",
+          item_type: "meeting_transcript",
+          cause: "retention",
+          pass_id: "p_7d1e40b2c9f1",
+          source: "board-calls",
+        }),
+      ],
+      document_hmacs: ["kA"],
+      document_sha256s: ["hA"],
+      document_sha256_of: { kA: "hA" },
+    });
+    open();
+    await userEvent.click(screen.getByRole("button", { name: "Meeting date" }));
+    await userEvent.type(screen.getByLabelText("Meeting date (UTC)"), "2026-11-04");
+    await userEvent.click(screen.getByRole("button", { name: "Check" }));
+    const headings = await screen.findAllByRole("heading", { level: 3 });
+    expect(headings.map((h) => h.textContent)).toEqual(["Meeting at Nov 4, 2026, 15:00 UTC"]);
+    expect(screen.getByText(/pass p_9f2c41d07a3e\./)).toBeInTheDocument();
+  });
+
   it("checks the day before asking", async () => {
     open();
     await userEvent.click(screen.getByRole("button", { name: "Meeting date" }));

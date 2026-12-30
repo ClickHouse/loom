@@ -24,7 +24,12 @@ from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, sources
-from server.knowledge.app.removal_audit import PURGED, address_hmac, address_sha256
+from server.knowledge.app.removal_audit import (
+    PURGED,
+    address_hmac,
+    address_sha256,
+    keyed_of_earlier,
+)
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
 from server.knowledge.domain.sources import normalize_name
 from server.memory.app.copy_rule_audit import readable_names
@@ -195,7 +200,10 @@ async def _document_match(
     mirrors whose purge rows the page reads (`address_hmac` binds the namespace a row is
     filed under), and its sha256, which rows of an earlier build hold; `document_source`
     with `document_day` the hashes of that source's documents the day's `.removed` and
-    `.deferred` rows name, all empty when there are none."""
+    `.deferred` rows name, all empty when there are none, with the keyed hash of each
+    document such a row of an earlier build names by its sha256 while its removal record
+    holds the address: its later rows this build wrote name it so (a purge, a released
+    hold's delete)."""
     if input.document is not None:
         slack = is_slack_message_link(input.document)
         teams = await sources.slack_team_ids(input.org, ns) if slack else ()
@@ -205,9 +213,25 @@ async def _document_match(
     assert input.document_source is not None and input.document_day is not None
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
-    return await audit_repo.removed_on_day(
+    day = await audit_repo.removed_on_day(
         input.org, ns, source, input.document_day, limit=MAX_DAY_DOCUMENTS
     )
+    pairs = await keyed_of_earlier(input.org, ns, day.sha256s)
+    return audit_repo.DocumentMatch(
+        sorted({*day.hmacs, *pairs}), day.sha256s, [], tuple(sorted(pairs.items()))
+    )
+
+
+def _matched(input: AuditListInput, document: audit_repo.DocumentMatch) -> dict[str, Any]:
+    """The output fields that say what a document check matched rows on; a day's check
+    also pairs each keyed hash with the sha256 of the same document."""
+    matched: dict[str, Any] = {
+        "document_hmacs": document.hmacs,
+        "document_sha256s": document.sha256s,
+    }
+    if input.document is None:
+        matched["document_sha256_of"] = dict(document.same)
+    return matched
 
 
 async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
@@ -437,7 +461,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     document = await _document_match(input, checked, held) if checked is not None else None
     matched: dict[str, Any] = {}
     if document is not None:
-        matched = {"document_hmacs": document.hmacs, "document_sha256s": document.sha256s}
+        matched = _matched(input, document)
         if document.empty():
             # No document the day names; after the scope gate, which notes the read.
             return AuditListOutput(rows=[], next_cursor=None, **matched)

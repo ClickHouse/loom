@@ -2246,7 +2246,7 @@ namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory
 serve such a row only when the caller's label scope of each entry's target admits the
 entry, as it would admit the row (`label_scope.admits`), and serve no subject with
 `row_labels` in it. An entry that names `items` is judged by the decision its subject
-names, as the read of a per-item decision above says: the
+names, as [the read of a per-item decision](#audit-rows-of-labelled-rows) above says: the
 row is served only to a caller the decision's own check admits while the decision governs
 from the item the entry names, and only to a request whose per-item scope serves the rows
 its check admits (a namespace snapshot only with `include_per_item: true`; a compliance

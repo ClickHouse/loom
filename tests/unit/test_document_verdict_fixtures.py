@@ -35,6 +35,7 @@ def _rows() -> Iterator[dict[str, Any]]:
     for case in FIXTURES["cases"]:
         yield from case["rows"]
     yield from FIXTURES["day"]["rows"]
+    yield from FIXTURES["day_earlier"]["rows"]
 
 
 def _key_sets(event_type: str, **matching: Any) -> set[frozenset[str]]:

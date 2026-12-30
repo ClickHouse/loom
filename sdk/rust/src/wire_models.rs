@@ -18421,6 +18421,8 @@ pub struct AuditListOutput {
     pub document_hmacs: Option<Vec<String>>,
     #[serde(default = "default_audit_list_output_document_sha256s")]
     pub document_sha256s: Option<Vec<String>>,
+    #[serde(default = "default_audit_list_output_document_sha256_of")]
+    pub document_sha256_of: Option<std::collections::HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

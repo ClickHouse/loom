@@ -111,11 +111,13 @@ only where a caller sends it back, a server reader compares it or no one can gue
 value, for example a `memory.set` receipt's `content_sha256` below `high`, the
 `content_sha256` of `skill.save`, `skill.fork` and `skill.delete`, the `fingerprint` of
 `memory.change_request`, the `digest` and `params_digest` of `live.leg` and a speaker
-erasure's `person_sha256`. A row that names a removed, excluded, rewritten or retired
-document names it by a hash of its address keyed by the root secret and bound to the
-row's org and namespace (`address_hmac`, `address_hmacs`, `released_hmacs`), since an
-address can end in a title's words; a row an earlier build wrote holds the address's
-sha256 instead ([audit rows and pass
+erasure's `person_sha256`. A document's removal, deferral, purge, rewrite, exclusion,
+listed retirement or hold wait row names it by a hash of its address keyed by the root
+secret and bound to the row's org and namespace (`address_hmac`, `address_hmacs`,
+`released_hmacs`), since an address can end in a title's words; a row an earlier build
+wrote holds the address's sha256 instead. A sync's retirement of one document
+(`source_sync.retire`) and a person's delete, move or restore name the address in
+`source_uri` ([audit rows and pass
 ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). `_HASHED_ON_PURPOSE` in
 `tests/unit/test_ledger_withheld_text.py` lists each one an op's declared `audit_subject`
 keeps, with its reason. An op whose input carries a credential (a tracker source's

@@ -676,6 +676,7 @@ export interface AuditListOutput {
   next_cursor?: string | null;
   document_hmacs?: string[] | null;
   document_sha256s?: string[] | null;
+  document_sha256_of?: Record<string, string> | null;
 }
 
 export interface ItemFilter {

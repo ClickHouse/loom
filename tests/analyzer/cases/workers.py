@@ -774,8 +774,9 @@ async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement on `loom.document_removals`: the record reads by address, the
-    keyset pages by state with each filter, the purge worker's walk and lag, the hold
-    release's reads, a rewrite and the finished records' selection and delete."""
+    addresses a day's document check reads by hash, the keyset pages by state with each
+    filter, the purge worker's walk and lag, the hold release's reads, a rewrite and the
+    finished records' selection and delete."""
     from server.knowledge.app.removal_audit import address_sha256
     from server.knowledge.domain.legal_holds import held_params
     from server.knowledge.domain.removals import Removal
@@ -785,6 +786,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     await R.latest(ORG, NS, [h], ch=ch)
     await R.records_of_cause(ORG, NS, [h], "retention", ch=ch)
     await R.removed_records(ORG, NS, [h], ch=ch)
+    await R.addresses_of(ORG, NS, [h], ch=ch)
     await R.removals_where(ORG, NS, state="deferred", limit=10, ch=ch)
     await R.removals_where(
         ORG,

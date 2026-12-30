@@ -174,9 +174,11 @@ def _is_zoom_link(value: str) -> bool:
     return not (host == "api.zoom.us" and parts.path.startswith("/v2/meetings/"))
 
 
-def _removal_of(row: Row, rows: Sequence[Row]) -> dict[str, Any]:
+def _removal_of(row: Row, rows: Sequence[Row], known: Known = frozenset()) -> dict[str, Any]:
     """The subject that names the document's source, item type and time: a removal's or
-    a deferral's own, a purge's from the same address's `.removed` row; {} otherwise."""
+    a deferral's own, a purge's from the same document's `.removed` row; {} otherwise. Two
+    hashes name the same document when they are equal or both in `known`, the hashes one
+    document's check matched: a purge row of one form and a removal row of the other."""
     if row.get("event_type") in (REMOVED, DEFERRED):
         return subject_of(row)
     if row.get("event_type") != PURGED:
@@ -184,7 +186,9 @@ def _removal_of(row: Row, rows: Sequence[Row]) -> dict[str, Any]:
     address = _address_of(subject_of(row))
     for other in rows:
         s = subject_of(other)
-        if other.get("event_type") == REMOVED and address and _address_of(s) == address:
+        its = _address_of(s)
+        same = its == address or (address in known and its in known)
+        if other.get("event_type") == REMOVED and address and same:
             return s
     return {}
 
@@ -207,10 +211,12 @@ def _older_versions_purge(row: Row) -> bool:
     return subject_of(row).get("older_versions") is True or _cause_of(row) == "attribution_opt_out"
 
 
-def _kind_of(row: Row, rows: Sequence[Row], kinds: Mapping[str, str]) -> str:
+def _kind_of(
+    row: Row, rows: Sequence[Row], kinds: Mapping[str, str], known: Known = frozenset()
+) -> str:
     """The kind of the row's source, from the name -> kind map; '' for a name the map
     lacks (a removed source) or no source."""
-    return kinds.get(_text(_removal_of(row, rows).get("source")), "")
+    return kinds.get(_text(_removal_of(row, rows, known).get("source")), "")
 
 
 def _rewrite_counts(row: Row) -> tuple[int, int]:
@@ -260,7 +266,7 @@ def _sentence(
 ) -> str:
     event, s, at = row.get("event_type"), subject_of(row), when(row.get("ts"))
     passed = f", pass {_line(s['pass_id'])}" if _text(s.get("pass_id")) else ""
-    kind = _kind_of(row, rows, kinds)
+    kind = _kind_of(row, rows, kinds, known)
     if _older_versions_purge(row):
         by = cause_by(_cause_of(row), kind)
         return f"Older versions of it were deleted for good {by} on {at}{passed}."
@@ -358,13 +364,13 @@ def timeline(rows: Sequence[Row], kinds: Mapping[str, str], known: Known) -> lis
     shown = [r for r in rows if not is_preview(r)]
     out = []
     for row in shown:
-        cause, facts = _cause_of(row), _removal_of(row, shown)
+        cause, facts = _cause_of(row), _removal_of(row, shown, known)
         out.append(
             {
                 "ts": _text(row.get("ts")),
                 "label": _label(row, known),
                 "actor": actor_text(_text(row.get("actor"))),
-                "cause": cause_words(cause, _kind_of(row, shown, kinds)) if cause else "",
+                "cause": cause_words(cause, _kind_of(row, shown, kinds, known)) if cause else "",
                 "item_type": _text(facts.get("item_type")),
                 "item_time": _text(facts.get("item_time")),
             }
@@ -384,24 +390,33 @@ def _timeline_line(entry: Mapping[str, str]) -> str:
     return "  " + " · ".join(_line(p) for p in parts if p)
 
 
-def _day_groups(rows: Sequence[Row]) -> list[tuple[str, str, list[Row]]]:
-    """(address hash, item time, rows) per transcript of the day, in item-time order: the
-    day's hashes are those of the `.removed` and `.deferred` rows; a row joins the group
-    of the hash it names its document by (`_address_of`), or of each of the day's hashes
-    its lists name."""
+def _day_groups(
+    rows: Sequence[Row], sha256_of: Mapping[str, str] | None = None
+) -> list[tuple[str, str, list[Row], Known]]:
+    """(address hash, item time, rows, every hash they name it by) per transcript of the
+    day, in item-time order: the day's hashes are those of the `.removed` and `.deferred`
+    rows; a row joins the group of the hash it names its document by (`_address_of`), or
+    of each of the day's hashes its lists name. `sha256_of` (`audit.list`'s
+    `document_sha256_of`) maps a keyed hash to the sha256 a row of an earlier server names
+    the same transcript by, so a transcript's rows of both forms make one group, under the
+    sha256."""
+    same = dict(sha256_of or {})
     shown = [r for r in rows if not is_preview(r)]
     started: dict[str, str] = {}
     for row in shown:
         s = subject_of(row)
         address = _address_of(s)
+        address = same.get(address, address)
         if row.get("event_type") in (REMOVED, DEFERRED) and address:
             started[address] = started.get(address) or _text(s.get("item_time"))
     groups: dict[str, list[Row]] = {h: [] for h in started}
     for row in shown:
-        for address in sorted(_named(subject_of(row)) & started.keys()):
+        named = {same.get(h, h) for h in _named(subject_of(row))}
+        for address in sorted(named & started.keys()):
             groups[address].append(row)
+    hashes = {h: {h} | {k for k, of in same.items() if of == h} for h in started}
     order = sorted(started, key=lambda h: (not started[h], started[h], h))
-    return [(h, started[h], groups[h]) for h in order]
+    return [(h, started[h], groups[h], frozenset(hashes[h])) for h in order]
 
 
 # ---------------------------------------------------------------- the command
@@ -439,7 +454,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if isinstance(body, str):
         return _usage(body)
     try:
-        kinds, rows, known, notes = asyncio.run(_read(args, base_url, body))
+        kinds, rows, known, sha256_of, notes = asyncio.run(_read(args, base_url, body))
     except NotAppliedError:
         # A server a release behind answers every row unfiltered: no verdict from them.
         print(NOT_YET, file=sys.stderr)
@@ -454,7 +469,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     if len(rows) >= MAX_ROWS:
         print(f"Only the newest {MAX_ROWS} matching rows are listed.", file=sys.stderr)
     if args.value is None:
-        lines = _by_day(args, rows, kinds)
+        lines = _by_day(args, rows, kinds, sha256_of)
     else:
         lines = _of_document(args, rows, kinds, known)
     print("\n".join(lines))
@@ -464,10 +479,12 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 async def _read(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
-) -> tuple[dict[str, str], list[dict[str, Any]], Known, list[str]]:
+) -> tuple[dict[str, str], list[dict[str, Any]], Known, dict[str, str], list[str]]:
     """(the name -> kind map, the matching rows newest first, the hashes the server matched
-    them on, the notes of the pages): one source list, then up to five pages of the audit
-    log. The SDK raises `NotAppliedError` on a page that ignored the document fields."""
+    them on, for a day the sha256 of each keyed hash that names a transcript a row of an
+    earlier server names by it, the notes of the pages): one source list, then up to five
+    pages of the audit log. The SDK raises `NotAppliedError` on a page that ignored the
+    document fields."""
     async with _session(args, base_url) as agent:
         kinds = await _kinds(agent)
         rows: list[dict[str, Any]] = []
@@ -487,7 +504,11 @@ async def _read(
                     for h in page.get(field) or ()
                     if isinstance(h, str)
                 )
-                return kinds, rows[:MAX_ROWS], known, notes
+                pairs = page.get("document_sha256_of") or {}
+                sha256_of = {
+                    k: v for k, v in pairs.items() if isinstance(k, str) and isinstance(v, str)
+                }
+                return kinds, rows[:MAX_ROWS], known, sha256_of, notes
 
 
 async def _kinds(agent: Any) -> dict[str, str]:
@@ -518,11 +539,15 @@ def _of_document(
     return [verdict[1], *(_timeline_line(e) for e in timeline(rows, kinds, known))]
 
 
-def _by_day(args: argparse.Namespace, rows: Sequence[Row], kinds: Mapping[str, str]) -> list[str]:
-    groups = _day_groups(rows)
+def _by_day(
+    args: argparse.Namespace,
+    rows: Sequence[Row],
+    kinds: Mapping[str, str],
+    sha256_of: Mapping[str, str],
+) -> list[str]:
+    groups = _day_groups(rows, sha256_of)
     lines: list[str] = []
-    for address, started, members in groups:
-        known = frozenset({address})
+    for _, started, members, known in groups:
         verdict = _verdict(members, kinds, known)
         if verdict is None:
             continue

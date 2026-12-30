@@ -43,11 +43,16 @@ type Fixture = {
   now: string;
   kinds: SourceKinds;
   cases: Case[];
-  day: {
-    rows: FixtureRow[];
-    groups: { address: string; item_time: string; sentence: string; until?: string; timeline: Line[] }[];
-  };
+  day: Day;
+  /** The same day with its removal and deferral rows as an earlier server wrote them. */
+  day_earlier: Day;
   zoom_links: [string, boolean][];
+};
+type Day = {
+  rows: FixtureRow[];
+  /** What `audit.list` answers in `document_sha256_of`. */
+  sha256_of?: Record<string, string>;
+  groups: { address: string; item_time: string; sentence: string; until?: string; timeline: Line[] }[];
 };
 // null in a frontend-only checkout, which has no tests tree.
 const text = await repositoryText("tests/fixtures", "document_verdicts.json");
@@ -84,15 +89,16 @@ describe("documentVerdict over the shared fixtures", () => {
     }
   });
 
-  it("groups a day's rows by transcript in meeting order", () => {
+  it("groups a day's rows by transcript in meeting order, across both hash forms", () => {
     if (fixture === null) return;
-    const groups = dayGroups(wire(fixture.day.rows));
-    expect(groups.map((g) => [g.address, g.itemTime])).toEqual(fixture.day.groups.map((g) => [g.address, g.item_time]));
-    groups.forEach((g, i) => {
-      const known = new Set([g.address]);
-      expect(documentVerdict(g.rows, fixture.kinds, known, WHEN, NOW)?.sentence).toBe(drawn(fixture.day.groups[i]));
-      expect(lines(g.rows, fixture.kinds, known)).toEqual(fixture.day.groups[i].timeline);
-    });
+    for (const day of [fixture.day, fixture.day_earlier]) {
+      const groups = dayGroups(wire(day.rows), day.sha256_of);
+      expect(groups.map((g) => [g.address, g.itemTime])).toEqual(day.groups.map((g) => [g.address, g.item_time]));
+      groups.forEach((g, i) => {
+        expect(documentVerdict(g.rows, fixture.kinds, g.hashes, WHEN, NOW)?.sentence).toBe(drawn(day.groups[i]));
+        expect(lines(g.rows, fixture.kinds, g.hashes)).toEqual(day.groups[i].timeline);
+      });
+    }
   });
 
   it("tells a Zoom link apart from the stored recording address", () => {

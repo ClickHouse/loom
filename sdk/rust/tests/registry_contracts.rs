@@ -13928,6 +13928,11 @@ fn audit_list() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.list:document_sha256s"
     );
+    assert_eq!(
+        encoded["document_sha256_of"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.list:document_sha256_of"
+    );
 }
 #[test]
 fn audit_reads() {

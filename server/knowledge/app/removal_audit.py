@@ -18,6 +18,7 @@ from typing import Any
 from server.core.errors import BadConfigError
 from server.knowledge.domain.removal_request import names_an_address, requester_of
 from server.knowledge.domain.removals import Removal, decision_subject
+from server.knowledge.store import document_removals as removals_store
 from server.observability import audit
 
 PURGED = "knowledge.document.purged"
@@ -74,6 +75,15 @@ def requester_hmac(org: str, namespace: str, address: str) -> str:
     that names them. A guess hashed in one namespace matches no row of another, so one
     requester's rows in two namespaces hold two values."""
     return _scoped_hmac(REQUESTER_AUDIT_LABEL, org, namespace, address)
+
+
+async def keyed_of_earlier(org: str, namespace: str, sha256s: Sequence[str]) -> dict[str, str]:
+    """For each address sha256 a row of an earlier build names a document of `namespace`
+    by, the keyed hash (`address_hmac`) rows of this build name it by, as {keyed hash:
+    sha256}. The address is read from the namespace's removal records, so a sha256 no
+    record holds any more, as once its records finished `FINISHED_KEPT` ago, is left out."""
+    uris = await removals_store.addresses_of(org, namespace, sha256s)
+    return {address_hmac(org, namespace, uri): h for h, uri in uris.items()}
 
 
 def _scoped_hmac(label: bytes, org: str, namespace: str, value: str) -> str:
