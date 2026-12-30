@@ -123,6 +123,7 @@ def computed(monkeypatch: pytest.MonkeyPatch) -> Calls:
             "_label": None,
             "_refusal": None,
             "_set_chunks": SetChunks(),  # each value here is short
+            "_row": {},  # the stored row, which `MemorySetOutput._row` defaults to empty
         }
         if refusal is not None:
             rejected = {"conflict_verdict": "rejected", "next": "verdict=rejected"}

@@ -3274,7 +3274,7 @@ writer's second retirement finds a link the capture's recheck read too early to 
 the recheck finds a version the writer's retirements came too early to see. A recheck that
 fails is recorded for the repair as a failed link is. The rechecks read with sequential
 consistency whatever `LOOM_CH_READ_YOUR_WRITES` says. The call's recheck compares versions
-exactly, so another write of the key landing first, a reinforcement or the entity
+exactly, so another write of the key landing first, a `memory.pin` or the entity
 extractor's version among them, retires the call's links too: the row loses that evidence,
 and no reader is served a turn under a label it was not read under.
 
