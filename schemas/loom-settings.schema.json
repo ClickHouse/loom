@@ -6031,7 +6031,7 @@
           "default": 1000,
           "minimum": 10,
           "type": "integer",
-          "description": "A page of a mirrored Drive source's permission feed in a content namespace gives each corpus the source reads an even share of this many changes, at least 1, and reads it up to the request that passes the share: at most the share and one request's 1,000."
+          "description": "A page of a mirrored Drive source's permission feed in a content namespace gives each corpus the source reads (each shared drive item's, and the account's own for its other items) an even share of this many changes, at least 1, and reads it up to the request that passes the share: at most the share and one request's 1,000 from each corpus."
         },
         "knowledge_source_feed_listing_max_age_seconds": {
           "default": 604800,
