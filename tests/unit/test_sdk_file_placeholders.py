@@ -519,3 +519,25 @@ def test_regular_expression_arguments_need_literal_placeholder_boundaries(
     )
     rows = _selected({"notice.ts": source}, "Where are $2 and $5 used?")
     assert (2 in rows.get("notice.ts", set())) is expected
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected"), [(r"/\$2/", False), (r"/^\$2$/", False), (r"/^\$7$/", True)]
+)
+def test_an_isolated_identifier_cannot_bring_back_an_anchored_placeholder(
+    monkeypatch: pytest.MonkeyPatch, pattern: str, expected: bool
+) -> None:
+    monkeypatch.setattr(file_reading, "_BYTES", 275)
+    script = (
+        "function calculate(input) {\n"
+        '  value = parcel.amount + negative.checked + "' + "x" * 300 + '";\n'
+        f"  return input.replace({pattern}, amount);\n"
+        "}\n"
+    )
+    sources = {"notice.py": _SUBSTITUTIONS, "calculate.ts": script}
+    for paths in permutations(sources):
+        rows = _selected({p: sources[p] for p in paths}, _QUERY)
+        if expected:
+            assert {2, 3} <= rows["notice.py"] and rows["calculate.ts"] == {3}
+        else:
+            assert not rows

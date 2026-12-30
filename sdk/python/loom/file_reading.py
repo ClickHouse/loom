@@ -14,6 +14,7 @@ from loom.file_passage_terms import (
     _PLACEHOLDER,
     _ROUTINES,
     _invocation,
+    _literal_placeholders,
     _placeholder_group,
     _placeholders,
     _query_words,
@@ -435,18 +436,24 @@ def _reservations(
     return dict(zip(paths, best, strict=True)) if best else {}
 
 
-def _identifier_rows(root: Node | None, matches: list[set[str]]) -> list[int]:
+def _identifier_rows(root: Node | None, matches: list[set[str]], markers: set[str]) -> list[int]:
     """An isolated line needs a match in code. Comments can describe another line."""
     if root is None:
         return []
     rows = set()
+    marked = set()
     for node in _nodes(
-        root, "identifier", "property_identifier", "field_identifier", "type_identifier"
+        root, "identifier", "property_identifier", "field_identifier", "type_identifier", "regex"
     ):
         i = node.start_point.row
-        if matches[i] and _words(_text(node)) & matches[i]:
+        if not matches[i]:
+            continue
+        if node.type == "regex":
+            if not markers.isdisjoint(_literal_placeholders(node)):
+                marked.add(i)
+        elif _words(_text(node)) & matches[i]:
             rows.add(i)
-    return sorted(rows)
+    return sorted(rows - marked)
 
 
 def _plan(
@@ -483,7 +490,7 @@ def _plan(
         for p in sorted({w.path for w in windows}):
             independent = (
                 i
-                for i in _identifier_rows(roots[p], matches[p])
+                for i in _identifier_rows(roots[p], matches[p], markers)
                 if i not in groups.get(p, ())
                 and markers.isdisjoint(_PLACEHOLDER.findall(lines[p][i]))
             )

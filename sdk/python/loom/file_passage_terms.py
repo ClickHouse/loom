@@ -277,6 +277,14 @@ def _literal_arguments(root: Node) -> Iterator[tuple[Node, Node]]:
                     yield owner, child
 
 
+def _literal_placeholders(node: Node) -> list[str]:
+    text = _text(node)
+    if node.type == "regex":
+        # Pair backslashes before distinguishing literal dollars from end anchors.
+        text = _REGEX_PUNCTUATION.sub(lambda m: m[1] or " ", text)
+    return _PLACEHOLDER.findall(text)
+
+
 def _placeholder_group(
     root: Node | None, lines: list[str], names: set[str]
 ) -> tuple[Node | None, tuple[int, ...]]:
@@ -296,11 +304,7 @@ def _placeholder_group(
             or not lines[row].strip().replace("\t", "").isprintable()
         ):
             continue
-        text = _text(node)
-        if node.type == "regex":
-            # Pair backslashes before distinguishing literal dollars from end anchors.
-            text = _REGEX_PUNCTUATION.sub(lambda m: m[1] or " ", text)
-        found = names.intersection(_PLACEHOLDER.findall(text))
+        found = names.intersection(_literal_placeholders(node))
         if found:
             literals.append((node.end_byte, owner, row, found))
     # Routines on one line compete in the order their arguments complete the group.
