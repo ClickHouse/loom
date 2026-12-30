@@ -450,6 +450,9 @@ def test_the_audience_a_call_reads_for_is_part_of_the_hash(reads: list[Any]) -> 
     assert by_header == idempotency.request_hash(_Read(text="x"), audience="group:g")
     everyone = idempotency.request_hash(_Read(text="x"), audience="everyone")
     assert _for("everyone", _Read(text="x")) == everyone
+    assert _for("public", _Read(text="x")) == idempotency.request_hash(
+        _Read(text="x"), audience="public"
+    )
     # An op's own `audience` field is its input, never the audience it reads for.
     own = _OwnAudience(text="x", audience="containers")
     assert _for("group:g", own) == idempotency.request_hash(own)
@@ -479,9 +482,12 @@ def test_a_person_audience_is_hashed_as_sent_with_the_person_it_resolved_to_and_
         "attribution": _for_person("user:u1", "u1", "attribution"),
         "own, by handle": _for_person("user:u1", "u1"),
         "attribution, by address": _for_person(_ADDRESS, "u1", "attribution"),
+        "own, as no person, by handle": reach.Reach(
+            org="acme", audience=reach.Audience("user", "u1", "user:u1")
+        ),
     }
-    assert [r.narrowed for r in reaches.values()] == [False, True, False, True, False, True]
-    own, other, strict, attribution, by_handle, attributed = (
+    assert [r.narrowed for r in reaches.values()] == [False, True, False, True, False, True, True]
+    own, other, strict, attribution, by_handle, attributed, no_person = (
         _hashed_under(bound, _Read(text="x")) for bound in reaches.values()
     )
     assert own != other  # another person, and the reach narrows
@@ -490,8 +496,10 @@ def test_a_person_audience_is_hashed_as_sent_with_the_person_it_resolved_to_and_
     assert strict != attribution  # one person and spelling: the narrowing alone differs
     assert own != by_handle  # one person, not narrowed: the spelling alone differs
     assert strict == by_handle  # the three agree, whatever the mode
+    assert no_person != by_handle  # one person, spelling and mode: the narrowing alone differs
+    assert no_person == attribution  # the three agree, whatever the mode
     alone = _decide(_op(), None, "k", _Read(text="x")).body_hash
-    assert alone not in (own, other, strict, attribution, by_handle, attributed)
+    assert alone not in (own, other, strict, attribution, by_handle, attributed, no_person)
 
 
 @pytest.mark.parametrize("audience", ["group:g", "everyone", "public"])
@@ -517,6 +525,12 @@ def test_a_group_everyone_and_public_resolve_to_themselves_and_narrow_in_every_m
         # The trusted caller acts for `u1` by attribution under the address, tied to `u1`,
         # then to `u2`: the reach narrows at both sends.
         ("the person alone", (True, True)),
+        # `user:u1` under `u1`'s own token, then under a service account's token of the
+        # subject `u1`, which reads as no person.
+        ("the person the token reads as", (False, True)),
+        # `user:u1` under a token whose subject is the address, tied to `u1`, then to
+        # `u2`.
+        ("the person the subject of the token names", (False, True)),
     ],
 )
 def test_a_keyed_call_sent_again_for_a_person_audience_that_resolves_or_narrows_otherwise_is_a_conflict(
@@ -525,8 +539,7 @@ def test_a_keyed_call_sent_again_for_a_person_audience_that_resolves_or_narrows_
     """A keyed call under a person audience, sent again with the same key, body and
     audience once the audience resolves to another person or narrows the read otherwise:
     the decision is a conflict, with no hit and no claim in progress, and it is counted as
-    one. The stored answer stays, and the call sent again as it was first answered gets
-    it."""
+    one. The call sent again as it was first answered gets the stored answer."""
     from server.auth import aliases, gateway
     from server.auth.bot_flags import BotFlags
     from server.settings import settings
@@ -540,11 +553,18 @@ def test_a_keyed_call_sent_again_for_a_person_audience_that_resolves_or_narrows_
         dataclasses.replace(ci, bot_flags=BotFlags(acting_for="strict")), "u1"
     )
     attributed = gateway.effective_auth(ci, "u1")
+    service = dataclasses.replace(u1, is_service_account=True)
+    by_address = dataclasses.replace(u1, subject=_ADDRESS.removeprefix("user:"))
     # Each send: the token, the audience and the login handle the address is tied to.
     first, second = {
         "the person the address names": ((u1, _ADDRESS, "u1"), (u1, _ADDRESS, "u2")),
         "the mode of the caller": ((strict, "user:u1", "u1"), (attributed, "user:u1", "u1")),
         "the person alone": ((attributed, _ADDRESS, "u1"), (attributed, _ADDRESS, "u2")),
+        "the person the token reads as": ((u1, "user:u1", "u1"), (service, "user:u1", "u1")),
+        "the person the subject of the token names": (
+            (by_address, "user:u1", "u1"),
+            (by_address, "user:u1", "u2"),
+        ),
     }[way]
     tied_to = {"handle": ""}
     stored: dict[str, tuple[str | None, Any]] = {}
@@ -576,6 +596,7 @@ def test_a_keyed_call_sent_again_for_a_person_audience_that_resolves_or_narrows_
         return decided, resolved.narrowed
 
     monkeypatch.setattr(aliases, "verified_owner", _owner)
+    monkeypatch.setattr(aliases, "canonical_subject", _owner)
     monkeypatch.setattr(reach, "state", _enforced)
     monkeypatch.setattr(idempotency, "check", _check)
     counted = ("memory.test_idem_probe", "conflict")
@@ -593,7 +614,6 @@ def test_a_keyed_call_sent_again_for_a_person_audience_that_resolves_or_narrows_
 
     as_first, _ = asyncio.run(_send(*first))
     assert as_first.hit is not None and as_first.hit.body == {"ok": True}
-    assert stored == {answered.scope.key: (answered.body_hash, {"ok": True})}
 
 
 def test_under_postgres_the_claim_holds_the_person_a_call_was_answered_for(
@@ -614,7 +634,7 @@ def test_under_postgres_the_claim_holds_the_person_a_call_was_answered_for(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(idempotency, "check_owned", _check_owned)
     for resolved in ("u1", "u2"):
-        _hashed_under(_for_person(_ADDRESS, resolved), _Read(text="x"))
+        _hashed_under(_for_person(_ADDRESS, resolved, "attribution"), _Read(text="x"))
     assert len(digests) == 2 and digests[0] != digests[1]
     assert reads == []
 

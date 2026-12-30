@@ -93,7 +93,8 @@ TTL = timedelta(hours=24)
 # The label of the key a body that holds a credential is hashed under (`request_hash`).
 _CREDENTIAL_LABEL = b"loom-idempotency-credential-body"
 # The message of IDEMPOTENT_CONFLICT, whichever transport or step answers it: the key was
-# sent before with another body or other tool arguments.
+# sent before with another body or other tool arguments, or with the same ones for a
+# person audience that resolves to another person or narrows the read otherwise.
 CONFLICT_MESSAGE = "Idempotency key reused with different arguments"
 
 
@@ -269,7 +270,7 @@ def request_hash(
     payload: Any,
     *,
     unset: tuple[str, ...] = (),
-    audience: str | Mapping[str, str | bool] = "",
+    audience: str | dict[str, str | bool] = "",
     sent: Mapping[str, str] | None = None,
 ) -> str:
     """The hash an idempotency row keys a request's body on: the op's
