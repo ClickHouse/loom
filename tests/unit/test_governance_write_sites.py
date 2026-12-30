@@ -49,6 +49,9 @@ JOURNALLED_ELSEWHERE = {
     "server.cli.instance_import._links": _IMPORT,
     "server.cli.instance_import._insert_admitted": _IMPORT,
     "server.erasure.store.steps_ledgers.scrub_released_holds_by_namespace": _ERASURE,
+    "server.erasure.store.org_scope:DROP_NAMESPACES_PARTITION": (
+        "org.delete records the removal before _drop_partitions drops the org's partition"
+    ),
     "server.knowledge.store.source_rules.delete_namespaces": _ERASURE,
     "server.knowledge.store.sources.erase_connected_owner": _ERASURE,
     "server.knowledge.store.sources.erase_worker_owner": (
@@ -97,6 +100,15 @@ def _sites(module: str, src: str) -> dict[str, set[str]]:
     consts = _imported(src) | module_strings(tree)
     if not any(f"loom.{t}" in text for text in (src, *consts.values()) for t in TABLES):
         return {}
+    # A listed SQL constant covers just that statement. Other writes in its module
+    # still need a journal path of their own.
+    statements: dict[ast.AST, str] = {}
+    for stmt in tree.body:
+        match stmt:
+            case ast.Assign(targets=[ast.Name(id=key)], value=ast.Constant() as value):
+                site = f"{module}:{key}"
+                if site in JOURNALLED_ELSEWHERE:
+                    statements[value] = site
     parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
     found: dict[str, set[str]] = {}
     for node in ast.walk(tree):
@@ -111,7 +123,7 @@ def _sites(module: str, src: str) -> dict[str, set[str]]:
             up = parents.get(up)
         if any(_governs(f) for f in chain):
             continue
-        name = f"{module}.{chain[-1].name}" if chain else f"{module}:<module>"
+        name = f"{module}.{chain[-1].name}" if chain else statements.get(node, f"{module}:<module>")
         found.setdefault(name, set()).update(tables)
     return found
 
@@ -188,6 +200,26 @@ def test_every_governance_write_runs_inside_governed_write() -> None:
 def test_every_listed_site_still_writes() -> None:
     stale = sorted(set(JOURNALLED_ELSEWHERE) - set(_write_sites()))
     assert not stale, f"listed sites that no longer write a governance table: {stale}"
+
+
+def test_the_org_deletion_record_covers_only_the_partition_drop() -> None:
+    from server.erasure.store import org_scope
+
+    sql = org_scope.DROP_NAMESPACES_PARTITION
+    assert sql == (
+        "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
+        "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0"
+    )
+    src = (
+        f"DROP_NAMESPACES_PARTITION = {sql!r}\n"
+        "OTHER = \"ALTER TABLE loom.namespaces UPDATE visibility = 'public' WHERE 1\"\n"
+    )
+    module = org_scope.__name__
+    assert _sites(module, src) == {
+        f"{module}:DROP_NAMESPACES_PARTITION": {"namespaces"},
+        f"{module}:<module>": {"namespaces"},
+    }
+    assert f"{module}:<module>" not in JOURNALLED_ELSEWHERE
 
 
 SEEDED = """
