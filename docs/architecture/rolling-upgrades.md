@@ -28292,7 +28292,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_model_call_recovery.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1100. **A labelled memory's instruction-file refs are its namespace's, stored under the
+1104. **A labelled memory's instruction-file refs are its namespace's, stored under the
       name its key had when first synced and read where the key lives now** (no migration;
       no wire field added or removed; no stored row changes shape). A ref copies its
       memory's identity when a sync first records it, so both builds store a labelled
