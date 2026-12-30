@@ -41,7 +41,7 @@ import numpy as np
 import pytest
 
 from server.cli import restore as cli_restore
-from server.core import ch, ch_params, pg
+from server.core import ch, ch_params, content_directory, pg
 from server.core.content_directory import Entry, ShardRange
 from server.erasure.app import content_masking
 from server.erasure.store import content_passes
@@ -872,8 +872,6 @@ async def test_a_change_of_model_deletes_the_old_space_once_no_set_holds_it(
 async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.core import content_directory
-
     calls: list[str] = []
 
     async def writer_client(shard: int) -> Any:
@@ -889,7 +887,7 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
         return content_masking.Placements([_entry(NS, ("m",))], [])
 
     async def get_shard(shard_id: int) -> content_directory.Shard:
-        return content_directory.Shard(shard_id, "dedicated", ORG, "w", "db", "", 0)
+        return content_directory.Shard(shard_id, "dedicated", "o", "w", "db", "active", 1)
 
     async def now(c: Any) -> datetime:
         return datetime(2026, 6, 1, tzinfo=UTC)
@@ -967,8 +965,6 @@ async def test_a_relist_starts_again_when_the_slices_training_replaces_its_sourc
 
     async def drop_versions(c: Any, *a: Any, summed: bool) -> None:
         gone_dropped.append((sorted(a[-1]), summed))
-
-    from server.core import content_directory
 
     inserted = Inserted()
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
@@ -1214,8 +1210,6 @@ async def test_a_check_deletes_what_a_cut_deletion_left_and_counts_a_shard_left_
 
     async def drop_generation(org: str, org_id: int, model: str, n: int) -> None:
         done.append(("generation", n))
-
-    from server.core import content_directory
 
     inserted = Inserted()
     monkeypatch.setattr(content_directory, "org_entries", org_entries)
