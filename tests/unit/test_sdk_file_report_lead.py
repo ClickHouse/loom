@@ -213,7 +213,12 @@ def test_a_short_function_can_span_partial_sections(offset: int) -> None:
 )
 @pytest.mark.parametrize(
     "statement",
-    ["widget.surcharge = amount", "setattr(widget, 'surcharge', amount)"],
+    [
+        "widget.surcharge = amount",
+        "widget.surcharge: int = amount",
+        "widget.surcharge += amount",
+        "setattr(widget, 'surcharge', amount)",
+    ],
 )
 def test_a_write_and_a_call_can_explain_separate_operations(statement: str, query: str) -> None:
     source = (
@@ -227,6 +232,9 @@ def test_a_write_and_a_call_can_explain_separate_operations(statement: str, quer
     for text, expected in (
         (source, (_PATH,)),
         (source.replace(statement, "log(widget.surcharge)"), ()),
+        (source.replace(statement, "widget.surcharge: int"), ()),
+        (source.replace(statement, "log_setattr(widget, 'surcharge', amount)"), ()),
+        (source.replace(statement, "log.setattr(widget, 'surcharge', amount)"), ()),
         (source.replace("get_receipt", "get_quote"), ()),
         (source.replace(statement, "setattr(widget, 'color', amount)"), ()),
         (source.replace(statement, "setattr(other, 'surcharge', widget.surcharge)"), ()),

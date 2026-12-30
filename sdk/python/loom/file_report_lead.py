@@ -80,11 +80,23 @@ class _Write(NamedTuple):
     line: int
 
 
-def _write(node: ast.Attribute | ast.Call, digest: _Digest) -> _Write | None:
-    if isinstance(node, ast.Attribute):
-        owner, attribute = node.value, node.attr
+def _write(
+    node: ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Call, digest: _Digest
+) -> _Write | None:
+    # An annotation without a value also gives its attribute a Store context.
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target = node.targets[0]
+    elif isinstance(node, (ast.AugAssign, ast.AnnAssign)) and node.value is not None:
+        target = node.target
+    else:
+        target = None
+    if isinstance(target, ast.Attribute):
+        owner, attribute = target.value, target.attr
     elif (
-        len(node.args) == 3
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "setattr"
+        and len(node.args) == 3
         and not node.keywords
         and isinstance(node.args[1], ast.Constant)
         and isinstance(node.args[1].value, str)
@@ -98,8 +110,8 @@ def _write(node: ast.Attribute | ast.Call, digest: _Digest) -> _Write | None:
     receiver = owner.id if isinstance(owner, ast.Name) else owner.attr
     if len(receiver) + len(attribute) > 128:
         return None
-    target = _Write(_name_words(receiver, digest), _name_words(attribute, digest), node.lineno)
-    return target if target.owner and target.attribute else None
+    write = _Write(_name_words(receiver, digest), _name_words(attribute, digest), node.lineno)
+    return write if write.owner and write.attribute else None
 
 
 class Body(NamedTuple):
@@ -145,7 +157,6 @@ def body(
     guards: list[tuple[frozenset[bytes], int, int]] = []
     writes: list[_Write] = []
     controls = set()
-    setter = digest("setattr")
     for stmt in stmts:
         for node in ast.walk(stmt):
             if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -174,7 +185,7 @@ def body(
                 condition = node.test.id if isinstance(node.test, ast.Name) else node.test.attr
                 if last := node.body[-1].end_lineno:
                     guards.append((frozenset(terms.terms(condition, digest)), node.lineno, last))
-            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Call)):
                 if target := _write(node, digest):
                     writes.append(target)
             if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
@@ -182,8 +193,6 @@ def body(
                 words = terms.terms(name, digest)
                 if len(words) >= 2:
                     calls.append((frozenset(words), node.func.lineno))
-                if setter in words and (target := _write(node, digest)):
-                    writes.append(target)
             if len(calls) + len(guards) + len(writes) > 128:
                 return None
     # The preview contains at most three numbered lines. Store no source text.
