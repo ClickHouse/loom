@@ -701,6 +701,9 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # An erased user's experiment keys by namespace (the user erasure's `kinds.recompute`).
     await reads.experiment_keys_of_user(ORG, "u1", ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
+    # `memory.chain`'s ladder, each name's list apart with its label columns, and beside it
+    # the oldest version of each row the scope admits.
+    await upstream_reads.ladder_versions_by_name(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
     await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
     await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
     await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
