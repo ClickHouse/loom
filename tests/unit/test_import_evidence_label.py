@@ -298,6 +298,23 @@ async def test_a_chunk_bound_to_a_user_or_stored_in_the_target_does_not_wait_for
     assert label_scope.IMPORT_CHUNKS_MIGRATION not in before_import_gate
 
 
+async def test_a_call_mixing_a_bound_chunk_and_one_with_no_user_is_refused_whole(
+    bound: Bound, world: World, before_import_gate: list[int]
+) -> None:
+    """Fails when the gate refuses only the chunk with no user, or stores the bound one: a
+    refusal before anything is stored covers the whole call."""
+    world.records[TOKEN_RUN] = _reads("vault")
+    chunks = [
+        EvidenceChunk(session_id="s1", chunk_index=0, content=TEXT, user_id="u1"),
+        EvidenceChunk(session_id="s1", chunk_index=1, content=TEXT, user_id="-"),
+    ]
+    body = MemoryImportEvidenceInput(org=ORG, namespace=NS, agent="a", chunks=chunks)
+    with pytest.raises(OverloadedError) as refused:
+        await evidence_transfer.handle_memory_import_evidence(body)
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert bound.ch.inserts == {} and bound.recorded == []
+
+
 async def test_a_label_wider_than_the_setting_refuses_the_call_with_nothing_written(
     bound: Bound, world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

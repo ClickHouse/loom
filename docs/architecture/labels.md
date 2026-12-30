@@ -859,9 +859,10 @@ chunk's identity in the namespace the chunk is stored in, where a labelled row's
 are stored with it: a row of the same identity under the other name, such as a person's
 kept version beside the shared one, decides nothing about the chunks of the row a reader
 is served. An imported chunk (`memory.import_evidence`) is stored in the namespace it was
-imported into and judged by its parent there. The query-spelling roll-up counts
-every row of a namespace, so a search reads it only while its scope leaves no row of the
-namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
+imported into, or in its derived shadow when its label is stored apart ([evidence
+imports](#evidence-imports)), and judged by its parent there. The query-spelling roll-up
+counts every row of a namespace, so a search reads it only while its scope leaves no row
+of the namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
 The change watermark of a `memory.list` answer (`namespace_version`) is the later of the
 namespace's newest version and the newest among the rows of its shadow the request's scope
@@ -1670,12 +1671,19 @@ again is stored for that namespace's readers alone:
   the target in `reach_removed`. The label set and removal entries are stored first
   (`labels.record_write`), and each labelled chunk is noted for the request's audit and
   ledger rows before it is sent (`audit_label.note`). A chunk's links to memory keys are
-  stored under the chunk's own name, the shadow for a labelled one, with the chunk's hash.
-  An export reads a served chunk's links under the name the chunk is stored in
-  (`chunk_links.chunk_memory_keys`) and names an imported chunk's by its hash, so two
-  chunks imported at one session and index are each named with their own. A chunk with no
-  user is still held back by every key linked at its position (`evidence_transfer._hold_at`):
-  the link table keeps one row per position and key for such chunks.
+  stored under the chunk's own name, the shadow for a labelled one, with the chunk's hash,
+  and an export reads a served chunk's links under the name the chunk is stored in
+  (`chunk_links.chunk_memory_keys`). Which links name a chunk depends on that name alone
+  (`evidence_transfer._link_at`): a chunk with no user in the target is named with every
+  link at its session and index, each one of the namespace's own rows; one in the shadow
+  is named by its hash, since a position there can hold the links of chunks under label
+  sets the caller's read does not admit. The link table keeps one row per position and key
+  for a chunk with no user, carrying the hash of its last writer, so a chunk in the shadow
+  is exported without the keys a newer chunk at its position shares: an edited
+  re-import's older copy loses the keys its newer copy shares. Such a chunk is held back
+  by its own links and by those of each chunk with no user the caller admits at its
+  position (`evidence_transfer._held_at`): a key its newer copy shares still holds it, and
+  a link of a chunk the caller does not admit holds nothing.
 - A chunk stored in the shadow is checked against the refusals of the shadow and of the
   target, as every write is ([erasure](#erasure)), before the embedder and in the insert's
   fence: a text its writer deleted in the target is left out and named in

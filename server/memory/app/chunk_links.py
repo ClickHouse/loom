@@ -99,7 +99,7 @@ type ChunkAddress = tuple[str, int, str, str]
 # A chunk's address under the name it is stored in, its session, index, bound importer
 # and hash: a labelled chunk and its links are stored in the derived shadow, where the
 # target's chunk of the same address is not theirs. An empty hash addresses every link at
-# the position, as a capture's and an older link's are read, even across edits.
+# the position, as a chunk with no user in the target is named, even across edits.
 type LinkAddress = tuple[str, str, int, str, str]
 
 

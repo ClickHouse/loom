@@ -58,12 +58,12 @@ row or a capture's raw-turn chunk is stored in a shadow. Below the release that 
 chunks an evidence import stores with no user in a derived shadow
 (`label_scope.IMPORT_CHUNKS_MIGRATION`) a build's user erasure leaves such a chunk whose
 parent row lies in the target, and its links, and passes its census, so the check refuses
-while such a chunk is stored. Every line reads with the
-deployment's credentials: ClickHouse, and the registered bots, the memory and document
-rows not yet delivered to ClickHouse, the working-memory blocks, the thread heads, the
-label sets, the item reads, the tasks, the unsent task events and the source registry
-from Postgres under the Postgres authority, which holds them there. It needs no running
-server (docs/operations/upgrades.md).
+while such a chunk is stored. Every line reads with the deployment's credentials:
+ClickHouse, and the registered bots, the memory and document rows not yet delivered to
+ClickHouse, the working-memory blocks, the thread heads, the label sets, the item reads,
+the tasks, the unsent task events and the source registry from Postgres under the Postgres
+authority, which holds them there. It needs no running server
+(docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
