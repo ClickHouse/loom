@@ -976,6 +976,45 @@ async def heads_by_ids(
     return served
 
 
+async def served_heads_by_ids(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    label: LabelScope,
+    *,
+    strong: bool,
+    ch: _CHClient | None = None,
+) -> dict[str, MemoryRow]:
+    """The live head of each of `memory_ids` (dashed UUIDs, at most `LIVE_HEADS_IDS_MAX`)
+    under `namespace` or its derived shadow that `label`, a scope of `namespace` no wider
+    than the request's, admits, keyed by the id: the newest of an id held under both names,
+    each under the name it is stored in, where a write settles it. `strong` reads with
+    sequential consistency, for a write that acts on the heads.
+
+    The heads are found in one statement over the names the request reads (`live_heads`)
+    and only those `label` admits are read whole, under their names
+    (`heads_by_ids_for_write`), so a head the caller may not read costs no statement of its
+    own: the statements depend on the heads served alone. Each head served is noted for
+    the request's audit rows that name it (`audit_label.note`)."""
+    heads = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch)
+    by_name: dict[str, set[str]] = {}
+    for head in heads:
+        if head.tombstoned_at is None and label_scope.admits(head, label, table="loom.memory"):
+            by_name.setdefault(head.namespace, set()).add(head.memory_id)
+    served: dict[str, MemoryRow] = {}
+    for name, ids in sorted(by_name.items()):
+        rows = await heads_by_ids_for_write(org, name, sorted(ids), ch=ch, strong=strong)
+        for mid, row in rows.items():
+            # Judged again: the head may have moved since it was found.
+            if label_scope.admits(row, label, table="loom.memory") and (
+                mid not in served or row.version > served[mid].version
+            ):
+                served[mid] = row
+    for row in served.values():
+        audit_label.note(row)
+    return served
+
+
 async def heads_by_ids_for_write(
     org: str,
     namespace: str,
