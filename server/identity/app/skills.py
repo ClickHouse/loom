@@ -98,12 +98,13 @@ from server.identity.api.models_skills import (
     SkillRow,
     SkillSource,
 )
-from server.identity.app import past_reads, skill_evidence, skill_from_memories
+from server.identity.app import past_reads, skill_descriptions, skill_evidence, skill_from_memories
 from server.identity.app.skill_approvals import reviews_for
 from server.identity.app.skill_publishers import Publishing, publishing_of
 from server.identity.domain import skill_catalog
 from server.identity.domain.skill_arguments import argument_findings
 from server.identity.domain.skill_decide import evidence_of
+from server.identity.domain.skill_descriptions import ListedSkill
 from server.identity.domain.skill_drafts import by_skill
 
 # `_load_frontmatter` is the rules' one frontmatter loader. A read answers the mapping
@@ -240,13 +241,14 @@ def _check(
 
 
 async def checked(
-    files: Sequence[SkillFile], namespace: str
+    files: Sequence[SkillFile], namespace: str, *, org: str = ""
 ) -> tuple[PackageReport, list[SkillOperation]]:
     """The package rules' report on `files`, checked for `namespace`, and the operations
     their text names: what `skill.check` answers and `skill.save` stores by. A package
     with no refusal also carries the findings of `skill_arguments.argument_findings`,
-    and a `SKILL.md` within the limits those of `skill_format.builtin_findings`. Raises
-    when a built-in skill cannot be read: the two findings are never left out."""
+    and a `SKILL.md` within the limits those of `skill_format.builtin_findings` and, when
+    `org` is given, `skill_descriptions.close_description_findings`. Raises when a
+    built-in skill cannot be read: the built-in findings are never left out."""
     # Imported here: the registry imports the op modules, which import this one.
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -258,6 +260,28 @@ async def checked(
     taken = taken_arguments(OPERATIONS_BY_NAME, code_upload_tools=upload)
     builtins = _builtin_lines()
     report, mentions = await asyncio.to_thread(_check, pairs, groups, namespace, taken, builtins)
+    skill = next((f.text for f in files if f.path == SKILL_FILE), None)
+    if (
+        org
+        and skill is not None
+        and _within_package_limits(report.file_count, (report.bytes,))
+        and len(_utf8(skill)) <= FILE_BYTES_MAX
+    ):
+        builtin_listed = [
+            ListedSkill(namespace="", name=b.name, description=b.description, builtin=True)
+            for b in _builtins().values()
+            if asks_to_be_listed(b.content)
+        ]
+        report.findings.extend(
+            await skill_descriptions.close_description_findings(
+                org,
+                namespace,
+                report.name,
+                report.description,
+                listed=asks_to_be_listed(skill),
+                builtins=builtin_listed,
+            )
+        )
     return report, operations_report(mentions, OPERATIONS_BY_NAME, code_upload_tools=upload)
 
 
@@ -296,7 +320,7 @@ async def _drafted(input: SkillCheckInput) -> SkillCheckOutput:
 async def handle_skill_check(input: SkillCheckInput) -> SkillCheckOutput:
     if input.from_memories:
         return await _drafted(input)
-    report, operations = await checked(input.files, input.namespace)
+    report, operations = await checked(input.files, input.namespace, org=input.org)
     content = next((f.text for f in input.files if f.path == SKILL_FILE), "")
     return SkillCheckOutput(
         ok=report.ok,
