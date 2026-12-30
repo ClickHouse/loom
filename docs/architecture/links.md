@@ -1338,8 +1338,15 @@ last applied, what a worklist entry waits since. The index is kept 30 s per repl
 the start of its read. Once it is 15 s old, the next links read starts its next read
 behind it and takes the held one, so a links read waits on the read only when no index
 of the org was read within its life. The reads that miss an org's entry at once share
-one read. A label starts a read of the org's index on the labelling replica behind
-its links reads, which take the held index until that read replaces it: the label counts
+one read. Every read of the index, one that a links read, `knowledge.source.list` or the
+worklist waits on included, runs in a context of its own (`link_audits._shared_read`),
+charged to the org (`quota_key` `<org>:`) under no caller's token, request or deadline.
+Its statements read every source, profile and sample of the org, another namespace's
+too, so they count in no `ch` or `pg` part of a caller's `Server-Timing` and in none of
+its ledger row's statement figures, and carry `knowledge.extractor_serving` and no
+request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out. The time of
+a caller that waits still includes the read. A label starts a read of the org's index on
+the labelling replica behind its links reads, which take the held index until that read replaces it: the label counts
 are read on every replica's writes, so the read holds the label, and no other org's
 entry is dropped. A read of the index already running when the label lands began before
 it, so its answer is not stored over the one read after the label. A source whose links

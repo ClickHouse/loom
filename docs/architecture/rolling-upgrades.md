@@ -29212,6 +29212,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1127. **An org's extractor serving index is read in no request's work** (no migration,
+      no setting, no wire field; no stored row changes shape;
+      `link_audits._shared_read`). N reads an org's serving index in a context of its own
+      whichever caller starts the read: a links read, `knowledge.source.list` or the
+      worklist that misses the index and waits on it, a links read that finds it due, a
+      label, and the governance worker's floor count. The read's statements, which read
+      every source, profile and sample of the org, another namespace's too, count in no
+      `ch` or `pg` part of the caller's `Server-Timing` and in none of its ledger row's
+      statement figures, carry `knowledge.extractor_serving` and no request id in
+      `log_comment`, and send the org's quota key (`<org>:`). N-1 reads an index a caller
+      misses in that caller's context, so it counts those statements in the request of
+      the first caller to miss it and sends that caller's quota key: that request's
+      figures and compute CPU move with the sources and samples of every namespace of the
+      org on N-1 alone. While both serve, a request's figures follow the build that
+      served it; the index, and so every caller's answer, is the same on both. A rollback
+      needs no step. `tests/unit/test_link_audits_app.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
