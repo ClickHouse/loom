@@ -213,6 +213,9 @@ Pass `namespace` and `memory_key` explicitly in each tool call. The org comes fr
 - **Memories linked to the code they are about.** A coding agent's lessons follow the
   definitions they name through renames and edits, and appear when an agent reads that
   code. [Memory linked to code](memory-linked-to-code.md)
+- **A lesson reviewed before a session is served it.** A team skill stays a draft until
+  a person publishes it, and a namespace can require a proposal or a second administrator.
+  [How do you stop AI agents from trusting stale memory?](../guides/stop-ai-agents-from-trusting-stale-memory.md)
 - **Per-user memory for your own agent.** The Python and TypeScript SDKs write and read
   memory per end user. [Your first agent](../getting-started/first-agent.md)
 

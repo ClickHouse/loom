@@ -514,17 +514,22 @@ def note_served() -> None:
 
 
 @contextmanager
-def noted_apart() -> Iterator[None]:
+def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     """The block reads under the bound request's reach, but what it notes there (the
     namespaces its audience cut, an unlisted cut, a reply served) stays in the block, and
     nothing in it ticks `loom.read.audience`: for a count that serves the request nothing.
-    It shares the request's read of what the audience reads. Nothing changes outside a
-    bound request."""
+    It shares the request's read of what the audience reads, one it starts staying in the
+    block. With `reads_apart`, the login handles it reads first (`login_handle`) stay in
+    the block too, which takes those the request read: for work whose reads the rows a
+    caller may not read decide (a write's citation, `namespace_labels.citing`), so a later
+    read of the request reads what it would have had the block not run. Nothing changes
+    outside a bound request."""
     held = _BOUND.get()
     if held is None:
         yield
         return
-    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=held.login_handles)
+    handles = dict(held.login_handles) if reads_apart else held.login_handles
+    apart = _Bound(held.reach, held.delegation, held.namespaces, login_handles=handles)
     token = _BOUND.set(apart)
     quiet = _METERED.set(False)
     try:
