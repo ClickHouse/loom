@@ -375,10 +375,10 @@ class SpeakerMirrorLine(BaseModel):
     sources: list[str]  # the namespace's sources whose copies it holds
     # Of `sources`, those no longer at `mirrored` access, whose copies the switch is retiring.
     retiring: list[str] = Field(default_factory=list)
-    count: int | None = None  # the person's live documents there: for a platform admin only
+    count: int | None = None  # the person's live documents there: with auth off only
     # The rows derived from the person's items behind this mirror that the caller may not
     # see listed (a row stored in a mirror, or one whose label carries, or whose sources
-    # hold, an item the caller's list check does not admit): for a platform admin only.
+    # hold, an item the caller's list check does not admit): with auth off only.
     derived: int | None = None
 
 

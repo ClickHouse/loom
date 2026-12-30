@@ -59,7 +59,7 @@ const SENT = ["audience_grants"];
 const APPLIED = { governance: true };
 
 export const STANDARD_WHO_SETS =
-  "Maintainers add and remove groups. Readable outside the org needs a maintainer who is also an org admin, or a platform admin.";
+  "Maintainers add and remove groups. Readable outside the org needs a maintainer who is also an org admin.";
 export const RESTRICTED_GROUP_REASON = "Only an org admin with a direct grant on this repository adds a group.";
 export const RESTRICTED_WHO_SETS = `${RESTRICTED_GROUP_REASON} Its maintainers remove groups. ${PUBLIC_RESTRICTED_REASON}`;
 export const CONFIG_NOTE = "Set in the deployment's repository configuration";
@@ -170,7 +170,7 @@ export function RepoAudienceGrants({
   const maintainer = admin && !config;
   // On a restricted repository a group is added only by an org admin with a grant of their own.
   const addReason = restricted && !(orgWideAdmin(whoami) && directAdmin) ? RESTRICTED_GROUP_REASON : null;
-  // Read by an org or platform admin, the role the read takes; the server refuses a public
+  // Read by an org admin, the role the read takes; the server refuses a public
   // grant while the switch is off whoever asks.
   const publicSwitch = usePublicGrantsSwitch(trunk.org, hasOrgAdminClaim(whoami));
   const publicOff = publicSwitch === "off";

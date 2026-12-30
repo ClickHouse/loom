@@ -54,7 +54,7 @@ def _routers() -> list[tuple[Any, str]]:
         (org_admin_router, "org_admin"),
         (provider_router, "platform_admin"),
         (accounts, "platform_admin"),
-        (org_accounts, "org_admin"),
+        (org_accounts, "org_admin or platform_admin"),
         # Gated in the handler (`require_org_admin`), not on the router.
         (claim_release.router, "org_admin"),
     ]

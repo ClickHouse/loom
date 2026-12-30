@@ -190,7 +190,7 @@ describe("RepoAudienceGrants: the list every reader sees", () => {
   });
 
   it("reads a configured list as read-only, with the note on where it is set", async () => {
-    signIn("platform_admin");
+    signIn("org_admin");
     render(view({ audience_grants_source: "config" })());
     expect(screen.getAllByText("Configuration")).toHaveLength(2);
     expect(screen.getByText(CONFIG_NOTE)).toBeInTheDocument();
@@ -200,6 +200,15 @@ describe("RepoAudienceGrants: the list every reader sees", () => {
   it("offers no control to an org admin whose token does not cover the trunk, as the gate refuses them", () => {
     const { whoami, myNamespaces } = roleState("org_admin");
     useStore.setState({ whoami: { ...whoami, namespaces: ["team-other"] }, myNamespaces });
+    render(view()());
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  // Fails if the platform admin role counts as a role on the trunk: the operations role
+  // reaches no tenant repository at the gate.
+  it("offers no control to a platform admin, whose claim reaches no repository", () => {
+    signIn("platform_admin");
     render(view()());
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
@@ -376,7 +385,7 @@ describe("movedLine", () => {
 });
 
 describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
-  it.each(["org_admin", "platform_admin", "org_admin_maintainer"] as const)(
+  it.each(["org_admin", "org_admin_maintainer"] as const)(
     "%s: the dry run counts what opens, by namespace name, and Confirm sends its hash",
     async (role) => {
       signIn(role);
@@ -483,7 +492,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
   });
 
   it("previews adding public to the list stored now, never restoring a group another change removed", async () => {
-    signIn("platform_admin");
+    signIn("org_admin");
     const user = userEvent.setup();
     set
       .mockResolvedValueOnce(answer({ audience_grants: [], audience_preview: { ...COUNTS, preview_sha256: "x" } }))
@@ -619,7 +628,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
   });
 
   it("reports a dry run an older server refused as not applied", async () => {
-    signIn("platform_admin");
+    signIn("org_admin");
     const user = userEvent.setup();
     set.mockRejectedValue(
       new ApiError({
@@ -636,7 +645,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
   });
 
   it("shows the server's words when it refuses the dry run", async () => {
-    signIn("platform_admin");
+    signIn("org_admin");
     const user = userEvent.setup();
     set.mockRejectedValue(
       new ApiError({
@@ -656,18 +665,15 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
 describe("RepoAudienceGrants: while the org's public grants are off", () => {
   it("notes the stored public as serving nothing and offers Public disabled to an org admin", async () => {
     switchReads(false);
-    for (const role of ["org_admin", "platform_admin"] as const) {
-      signIn(role);
-      const { unmount } = render(view()());
-      const entry = screen.getByText(PUBLIC_IF_ON).closest("li") as HTMLElement;
-      expect(await within(entry).findByText(PUBLIC_OFF_ROW)).toBeInTheDocument();
-      expect(within(entry).getByText(PUBLIC_IF_ON)).toBeInTheDocument();
-      unmount();
-      render(view({ audience_grants: ["group:eng"] })());
-      await waitFor(() => expect(publicButton()).toHaveAttribute("aria-disabled", "true"));
-      expect(publicButton()).toHaveAccessibleDescription(PUBLIC_OFF_TYPED);
-      cleanup();
-    }
+    signIn("org_admin");
+    const { unmount } = render(view()());
+    const entry = screen.getByText(PUBLIC_IF_ON).closest("li") as HTMLElement;
+    expect(await within(entry).findByText(PUBLIC_OFF_ROW)).toBeInTheDocument();
+    expect(within(entry).getByText(PUBLIC_IF_ON)).toBeInTheDocument();
+    unmount();
+    render(view({ audience_grants: ["group:eng"] })());
+    await waitFor(() => expect(publicButton()).toHaveAttribute("aria-disabled", "true"));
+    expect(publicButton()).toHaveAccessibleDescription(PUBLIC_OFF_TYPED);
     expect(set).not.toHaveBeenCalled();
   });
 
@@ -683,10 +689,12 @@ describe("RepoAudienceGrants: while the org's public grants are off", () => {
   });
 
   it("reads no switch for a caller who is not an org admin, nor notes one that could not be read", async () => {
-    signIn("viewer");
-    render(view()());
+    for (const role of ["viewer", "platform_admin"] as const) {
+      signIn(role);
+      render(view()());
+      cleanup();
+    }
     expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
-    cleanup();
     vi.mocked(guardrails.getOrgPublicGrants).mockRejectedValue(new Error("unavailable"));
     signIn("org_admin");
     render(view()());
