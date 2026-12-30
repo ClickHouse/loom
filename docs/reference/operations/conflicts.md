@@ -108,7 +108,7 @@ List unresolved conflicts and the memory IDs in each row's `conflict_with`.
 
 ## `conflicts.propose_revision`
 
-Get a conflict suggestion based on pins and matching keys without changing any memories.
+Get a suggestion for `memory_id` and `peer_id` without changing memory and check both sources and dates before deciding.
 
 `POST /v1/conflicts.propose_revision` · MCP `loom_conflicts_propose_revision` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 

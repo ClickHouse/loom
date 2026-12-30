@@ -516,7 +516,7 @@ Fields for every `conflicts` op: [operations/conflicts.md](operations/conflicts.
 | [`conflicts.allowlist_remove`](operations/conflicts.md#conflictsallowlist_remove) | Revoke an allow decision; the pair will re-flag on future writes. | admin | idempotent | hidden | yes |
 | [`conflicts.bulk_accept`](operations/conflicts.md#conflictsbulk_accept) | Accept reviewed update suggestions, each on its own. | admin | idempotent | hidden | yes |
 | [`conflicts.list`](operations/conflicts.md#conflictslist) | List unresolved conflicts and the memory IDs in each row's `conflict_with`. | viewer | read | yes |  |
-| [`conflicts.propose_revision`](operations/conflicts.md#conflictspropose_revision) | Get a conflict suggestion based on pins and matching keys without changing any memories. | viewer | read | no |  |
+| [`conflicts.propose_revision`](operations/conflicts.md#conflictspropose_revision) | Get a suggestion for `memory_id` and `peer_id` without changing memory and check both sources and dates before deciding. | viewer | read | no |  |
 | [`conflicts.resolve`](operations/conflicts.md#conflictsresolve) | Settle one pair with `peer_id` or omit it for all flagged peers of `memory_id`. | admin | idempotent | yes | yes |
 
 ### connection

@@ -18129,6 +18129,7 @@ class ConflictCandidateMemory(TypedDict, total=False):
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
+    source_class: NotRequired[str]
 
 
 class ConflictRevisionSuggestion(TypedDict, total=False):

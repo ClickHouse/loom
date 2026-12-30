@@ -767,8 +767,15 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     in Loom, whole and under `fields`, where each row keeps its `memory_id`.
     Fails when the write answers `active` for the row it stored as `conflicted`, or when
     the listing names a class for the row written in Loom, none for the copied row, or
-    leaves `memory_id` out under `fields`."""
+    leaves `memory_id` out under `fields`, or when the advice serves the copied text to
+    an agent without a fence."""
+    import json
+
+    import httpx
     from loom import Agent
+
+    from tests.integration._catalog import mcp_request
+    from tests.integration._mcp_revisions import SESSION, stateless
 
     ns = f"conf-{uuid.uuid4().hex[:6]}"
     tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
@@ -818,6 +825,49 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
         named = {r["memory_id"]: r.get("source_class") for r in page["rows"]}
         assert named == {written["memory_id"]: "external", held["memory_id"]: None}
     assert all("value" in r and "version" not in r for r in lean["rows"])
+    # A copied value needs a fence whether the caller targets it or its peer.
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as client:
+        plugin = {"name": "claude-code", "version": "1"}
+        query = "?toolset=coding"
+        opened = await mcp_request(
+            client,
+            tok,
+            "initialize",
+            {"protocolVersion": SESSION, "capabilities": {}, "clientInfo": plugin},
+            query,
+        )
+        for target, peer in ((held, written), (written, held)):
+            pair = {
+                "org": ORG,
+                "namespace": ns,
+                "memory_id": target["memory_id"],
+                "peer_id": peer["memory_id"],
+            }
+            call = {"op": "conflicts.propose_revision", "arguments": pair}
+            params = {"name": "loom_op", "arguments": call}
+            replies = (
+                await mcp_request(
+                    client,
+                    tok,
+                    "tools/call",
+                    params,
+                    query,
+                    session=opened.headers["mcp-session-id"],
+                ),
+                await stateless(client, tok, "tools/call", params, client=plugin, query=query),
+            )
+            for reply in replies:
+                result = reply.json()["result"]
+                assert not result["isError"], result
+                text = json.loads(result["content"][0]["text"].splitlines()[-1])
+                for body in (text, result["structuredContent"]):
+                    rows = {r["memory_id"]: r for r in body["memories"]}
+                    copied = rows[written["memory_id"]]
+                    assert copied["value"].startswith("<<data value ")
+                    assert "\nDeploys go out on Thursday\n<</data " in copied["value"]
+                    assert copied["source_class"] == "external"
+                    assert rows[held["memory_id"]]["value"] == "Deploys go out on Tuesday"
+    assert {r["memory_id"]: r.get("source_class") for r in advice["memories"]} == named
 
 
 @pytest.mark.asyncio

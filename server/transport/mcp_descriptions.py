@@ -1926,10 +1926,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Check one pair with conflicts.propose_revision before settling it with conflicts.resolve."
     ),
     "conflicts.propose_revision": (
-        "Get a conflict suggestion based on pins and matching keys without changing any memories. "
-        "Pass `memory_id` and `peer_id` from conflicts.list to compare one pair. "
-        "Omit `peer_id` to consider all the memory's visible peers. "
-        "Check both sources and dates before deciding. "
+        "Get a suggestion for `memory_id` and `peer_id` without changing memory "
+        "and check both sources and dates before deciding. "
+        "Use IDs from conflicts.list. Omit `peer_id` to consider all visible peers. "
+        "Suggestions use pins and matching keys. "
         "Read `note` if there is no suggestion. Ask the owner which fact stands."
     ),
     "conflicts.resolve": (

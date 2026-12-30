@@ -241,6 +241,7 @@ def test_an_agent_can_ask_for_suggestions_before_settling_a_conflict(toolset: st
     row = next(r for r in mcp_op.catalog(name, toolset=toolset)["ops"] if r["op"] == name)
     assert "memory_id" in row["required"] and "peer_id" in row["optional"]
     assert "suggestion" in row["purpose"] and "without" in row["purpose"]
+    assert all(term in row["purpose"] for term in ("peer_id", "sources", "dates"))
     assert name in {r["op"] for r in mcp_op.catalog("conflict suggestion", toolset=toolset)["ops"]}
     assert _tool_annotations(OPERATIONS_BY_NAME[name]) == {
         "readOnlyHint": True,
