@@ -857,7 +857,7 @@ async def test_an_orgs_deletion_deletes_each_token_before_its_batches(fleet: _Fl
         assert await fleet.accounts() == {team["bob"], unreached["dave"]}
         fleet.worker.silent = set()
         await run_pass()
-        assert (record.step, record.rounds) == ("erase", 1)
+        assert (record.step, record.rounds) == ("content_shards", 1)
         assert await fleet.accounts() == set() and fleet.tokens() == set()
         assert await org_scope.pg_counts(fleet.org) == {}
     finally:
