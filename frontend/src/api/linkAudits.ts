@@ -56,8 +56,9 @@ export interface LinkAudit {
   upper_bound?: number | null;
   floor: number;
   min_labels: number;
-  /** More correct labels after which its links serve strong; null when they do already
-   *  or no number of correct labels would. */
+  /** More correct labels the samples you can read would need to pass; null when the
+   *  version's links serve strong, when your own labels already pass while they serve
+   *  leads, or when no number of correct labels would. */
   labels_to_promote?: number | null;
   samples: LinkAuditSample[];
 }

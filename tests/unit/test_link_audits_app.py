@@ -11,8 +11,9 @@ labelled under a per-item scope that serves no copy, a label of a sample the cal
 not read answered otherwise than a missing one, an answer's counts that take a sample
 the caller may not read or one whose check could not verify, or that stop short of the
 version's last page, an interval or labels to promote that move with such a sample, or a
-serving state and verdict that leave its label out, a label of a sample whose text changed, a
-sample or label of a version the profile no longer runs, a label written as its version
+serving state and verdict that leave its label out, labels to promote answered where the
+caller's own labels already pass, a label of a sample whose text changed, a sample or label
+of a version the profile no longer runs, a label written as its version
 stops running left counting, a mirrored source left out of its audit, waiting samples
 read past those a call answers, a sample whose owner or match is gone read again by every
 call, a link of a retired sample that a later draw cannot take again, a draw that keeps
@@ -21,13 +22,14 @@ leaves the samples past an even share to a later round, or opens the same starts
 every call, draw positions kept past the hour from the first draw or moved by a draw whose
 samples were not stored, a serving index read per source or with no source to list, a due
 index read on a links read's path or answering past its life, an index read counted in the
-request of the first caller to miss it, an audit's figures that move with another
-namespace's labels when its call misses the index, an index read begun before a label
+request of the first caller to miss it, an audit's figures that move with a hidden label
+of its own namespace when its call misses the index, an index read begun before a label
 answering the read after it, an index that cannot be read serving extractor rows strong
 or saying nothing of it, a downgrade bound past what one parameter holds as it is
 rendered, a floor count a deadline leaves short of some org at every pass, a source list
-or worklist that names a version's audit wrongly, and a mirrored sample call run again
-that draws or stores a sample a second time."""
+or worklist that names a version's audit wrongly or answers anything a hidden label moves
+but its serving state and verdict, and a mirrored sample call run again that draws or
+stores a sample a second time."""
 
 from __future__ import annotations
 
@@ -1380,6 +1382,29 @@ async def test_the_serving_state_and_the_verdict_count_every_label_of_the_versio
     assert (hidden.labels_to_promote, alone.labels_to_promote) == (None, 1)
 
 
+async def test_no_label_is_left_to_promote_where_the_caller_s_own_labels_pass(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `labels_to_promote` answers a number where the caller's own labels already
+    pass an inline rule while a hidden label keeps the version's links leads: at two
+    labels and a floor of 0.3, the caller's two correct labels pass and the version's three,
+    one of them a hidden incorrect label, leave it undecided. The answer serves leads, its
+    interval passes the floor, and no label is left for the samples the caller reads."""
+    monkeypatch.setattr(settings, "knowledge_extractor_audit_min_labels", 2)
+    monkeypatch.setattr(settings, "knowledge_extractor_precision_floor", 0.3)
+    _labelled(world, [A, B, C])
+    world.rows["0000000000000021"]["label"] = "incorrect"
+    world.removed = {B: (FINANCE,)}
+    world.labels = LabelScope(targets=(NS,), unheld={NS: (FINANCE,)})
+
+    got = await link_audits.handle_knowledge_links_audit(_input())
+
+    assert (got.serving, got.verdict) == ("lead", "undecided")
+    assert [getattr(got, f) for f in _COUNTS] == [2, 2, 0, 0]
+    assert got.lower_bound is not None and got.lower_bound >= 0.3
+    assert got.labels_to_promote is None
+
+
 def _labelled(world: World, owners: Sequence[str]) -> None:
     """A sample of each of `owners`' links to OPS-7, labelled correct, each owner one the
     caller reads."""
@@ -2404,7 +2429,7 @@ async def test_a_mirrored_source_is_audited_under_its_mirror(
     assert (due.audited.ref, due.audited.owner_namespace, due.state) == (
         "tickets/ticket_refs@2",
         MIRROR,
-        "too_few_labels",
+        "undecided",
     )
     link_audits._serving.clear()
     IndexReads(monkeypatch, [], sources=(MIRRORED,))
@@ -2786,13 +2811,14 @@ async def test_a_below_floor_default_is_due_and_counted(
     assert due == {
         "board/closing_references@1": (
             "below_floor",
-            "board: closing_references v1: 120 more correct labels to promote",
+            "board: closing_references v1: below the floor; label more samples, or change the "
+            "rule and apply a new version",
         )
     }
     [fresh_inline] = await link_audits.due_versions(ORG, NS)
     assert (fresh_inline.state, fresh_inline.label) == (
-        "too_few_labels",
-        "tickets: ticket_refs v2: 73 more correct labels to promote",
+        "undecided",
+        "tickets: ticket_refs v2: undecided; label samples to decide it",
     )
 
     async def labelled_orgs() -> list[str]:
@@ -2868,7 +2894,7 @@ async def test_a_version_no_label_can_promote_says_so(
     monkeypatch.setattr(settings, "knowledge_extractor_precision_floor", 1.0)
     [due] = await link_audits.due_versions(ORG, NS)
     assert (due.state, due.label) == (
-        "too_few_labels",
+        "undecided",
         "tickets: ticket_refs v2: no number of correct labels promotes it at this floor",
     )
 
@@ -2889,6 +2915,34 @@ async def test_source_list_fills_each_extractor_audit(
     await link_audits.fill_serving(ORG, NS, [entry])
 
     current, earlier = entry.extractors
-    assert (current.serving, current.labels, current.labels_to_promote) == ("lead", 50, 23)
-    assert current.lower_bound == pytest.approx(0.92865, abs=1e-5)
-    assert (earlier.serving, earlier.labels) == (None, None)
+    assert (current.serving, earlier.serving) == ("lead", None)
+
+
+@pytest.mark.parametrize("minimum", [50, 2])
+async def test_the_source_list_and_the_worklist_move_with_no_hidden_label(
+    monkeypatch: pytest.MonkeyPatch, fresh: None, minimum: int
+) -> None:
+    """Fails when the source list or the worklist answers a count of the version's labels,
+    which a namespace admin is listed whatever samples it may read: one label of a sample
+    it cannot read, beside the 49 it reads (or one, at two labels), would move the source
+    list's labels, lower bound and labels to promote, the worklist's labels to promote, and
+    whether its state reads too few labels. Both answer the version's serving state and
+    verdict alone, the same with or without the hidden label, while a label of the caller's
+    own would leave both as they are too."""
+    monkeypatch.setattr(settings, "knowledge_extractor_audit_min_labels", minimum)
+    readable = 49 if minimum == 50 else 1
+
+    async def listed(labels: int) -> tuple[Any, Any]:
+        link_audits._serving.clear()
+        IndexReads(monkeypatch, [_counts(NS, "tickets", "ticket_refs", 2, labels, 0)])
+        return await _source_list(), await _worklist()
+
+    without, hidden = await listed(readable), await listed(readable + 1)
+
+    assert hidden == without
+    [extractor] = without[0]["extractors"]
+    assert extractor["serving"] == "lead"
+    assert not {"labels", "lower_bound", "labels_to_promote"} & extractor.keys()
+    [(ref, state, label)] = without[1]
+    assert (ref, state) == ("tickets/ticket_refs@2", "undecided")
+    assert label == "tickets: ticket_refs v2: undecided; label samples to decide it"

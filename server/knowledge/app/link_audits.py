@@ -14,9 +14,10 @@ their profiles and the labels, the profiles in one statement for each batch of s
 its life old is read again behind the links reads that still take it, so only a missing
 one is read on their path. Every read runs in a context of its own, charged to the org
 and counted in no caller's request (`_shared_read`). Namespace admins are listed the
-lead-serving versions in their worklist (`due_versions`) and in the source list
-(`fill_serving`), and the governance worker counts the versions below the floor across
-the deployment (`below_floor_count`).
+lead-serving versions in their worklist (`due_versions`) and each version's serving
+state in the source list (`fill_serving`), with no count of its labels, and the
+governance worker counts the versions below the floor across the deployment
+(`below_floor_count`).
 """
 
 from __future__ import annotations
@@ -355,31 +356,26 @@ async def downgrade_for(org: str, namespaces: Collection[str]) -> Downgraded:
     return StrongOnly(frozenset(pairs))
 
 
-def _due_word(s: Serving) -> str:
-    """Why a lead-serving version waits: too few labels, below the floor, or neither
-    passing nor below it."""
-    if s.verdict is Verdict.BELOW_FLOOR:
-        return "below_floor"
-    if s.labels < settings.knowledge_extractor_audit_min_labels:
-        return "too_few_labels"
-    return "undecided"
-
-
 def due_label(a: Audited) -> str:
-    """A lead-serving version as its worklist entry names it: with the correct labels that
-    would promote it, or that no number of them can."""
+    """A lead-serving version as its worklist entry names it, from its verdict and the floor
+    alone: no count of its labels, which every admin of the namespace is listed and which
+    counts samples a reader may not read (docs/architecture/links.md#extractor-audits).
+    Their own counts are on `knowledge.links.audit`."""
     head = f"{a.source.name}: {a.extractor} v{a.version}"
-    k = a.serving.labels_to_promote
-    if k is not None:
-        return f"{head}: {k} more correct label{'' if k == 1 else 's'} to promote"
+    if settings.knowledge_extractor_precision_floor >= 1.0:
+        return f"{head}: no number of correct labels promotes it at this floor"
     if a.serving.verdict is Verdict.BELOW_FLOOR:
-        return f"{head}: below the floor; change the rule and apply a new version"
-    return f"{head}: no number of correct labels promotes it at this floor"
+        return (
+            f"{head}: below the floor; label more samples, or change the rule and apply a "
+            "new version"
+        )
+    return f"{head}: undecided; label samples to decide it"
 
 
 @dataclass(frozen=True, slots=True)
 class Due:
-    """A lead-serving version of a namespace's source, as its worklist entry lists it."""
+    """A lead-serving version of a namespace's source, as its worklist entry lists it: why
+    it waits, its verdict (`below_floor` or `undecided`), and its label (`due_label`)."""
 
     audited: Audited
     state: str
@@ -403,13 +399,15 @@ async def due_versions(org: str, namespace: str) -> list[Due]:
         ),
         key=lambda a: (a.source.name, a.extractor),
     )
-    return [Due(a, _due_word(a.serving), due_label(a)) for a in due]
+    return [Due(a, a.serving.verdict.value, due_label(a)) for a in due]
 
 
 async def fill_serving(org: str, namespace: str, entries: Sequence[KnowledgeSourceEntry]) -> None:
-    """Each listed extractor's serving state, labels, lower bound and labels to pass, from
-    the serving index, for a namespace admin. A version the index does not list keeps
-    them null, and so does every version when it cannot be read, which is noted."""
+    """Each listed extractor's serving state, from the serving index, for a namespace admin:
+    no label count, interval or labels to pass, which count every label of the version,
+    those of samples the caller may not read too; their own are on `knowledge.links.audit`.
+    A version the index does not list keeps it null, and so does every version when it
+    cannot be read, which is noted."""
     index = await serving_index(org)
     if index is None:
         degradations.partial("knowledge.source.list", "extractor_serving_unread")
@@ -422,8 +420,7 @@ async def fill_serving(org: str, namespace: str, entries: Sequence[KnowledgeSour
     for entry in entries:
         for x in entry.extractors:
             if (s := audits.get((entry.name, x.id, x.version))) is not None:
-                x.serving, x.labels = s.serving, s.labels
-                x.lower_bound, x.labels_to_promote = s.lower, s.labels_to_promote
+                x.serving = s.serving
 
 
 @dataclass(slots=True)

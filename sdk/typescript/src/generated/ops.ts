@@ -16541,9 +16541,6 @@ export interface SourceExtractor {
   dropped?: Record<string, number>;
   read_in_part?: number;
   serving?: "strong" | "lead" | null;
-  labels?: number | null;
-  lower_bound?: number | null;
-  labels_to_promote?: number | null;
 }
 
 export interface KnowledgeSourceUnresolved {

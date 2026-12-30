@@ -9,17 +9,14 @@ export function pct(x: number): string {
   return `${Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1)}%`;
 }
 
-/** "N more correct labels to promote". */
-export const toPromote = (k: number) => `${fmtInt(k)} more correct label${k === 1 ? "" : "s"} to promote`;
+/** "N more correct labels the samples you can read would need to pass". */
+export const toPromote = (k: number) =>
+  `${fmtInt(k)} more correct label${k === 1 ? "" : "s"} the samples you can read would need to pass`;
 
 /** An extractor's audit in words, as the source list answers it to a namespace admin: how
- *  its links are read, its labels, the lower bound of their precision and the correct
- *  labels that would promote it; null when the list answers none. */
+ *  its links are read, and no count, which the Link audits screen gives over the samples
+ *  the admin can read; null when the list answers none. */
 export function auditWords(x: SourceExtractor): string | null {
   if (!x.serving) return null;
-  const parts = [x.serving === "strong" ? "links are strong" : "links are leads"];
-  parts.push(`${fmtInt(x.labels ?? 0)} label${x.labels === 1 ? "" : "s"}`);
-  if (x.lower_bound != null) parts.push(`precision at least ${pct(x.lower_bound)}`);
-  if (x.serving === "lead" && x.labels_to_promote != null) parts.push(toPromote(x.labels_to_promote));
-  return parts.join(", ");
+  return x.serving === "strong" ? "links are strong" : "links are leads";
 }

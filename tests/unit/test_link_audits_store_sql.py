@@ -10,9 +10,10 @@ that a sample drawn again replaces, a retired sample answered, labelled or count
 one a later draw cannot take again, counts read across extractor versions or from
 unlabelled samples, a removed source's label counted for a source added again under its
 name, a stopped version's label counted for a rule that takes its id and version, the
-samples an answer's counts judge read out of sample-id order, from before a page's start,
-past its limit or with a retired sample, and an audit-table read that misses another replica's writes, or a draw
-that waits on them."""
+samples an answer's counts judge read out of sample-id order, from before a page's
+start, past its limit or with a retired sample, a page that reads every sample past its
+start, and an audit-table read that misses another replica's writes, or a draw that
+waits on them."""
 
 from __future__ import annotations
 
@@ -292,6 +293,51 @@ async def test_the_counts_read_the_live_samples_of_the_version_a_page_at_a_time(
         )
     ]
     assert pages == [judged[:1], judged[1:], []]
+
+
+class _Sent:
+    """A client that keeps each statement it is sent and answers it with no row."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        self.sent.append((sql, params))
+        return []
+
+
+async def test_a_page_of_the_counts_reads_near_its_limit(tmp_path: Path) -> None:
+    """Fails when a page's read reads every sample of the version past its start, as a
+    `FINAL` read in key order does on several threads and in blocks wider than a granule:
+    of 4,096 samples, the page of 256 after the 2,048th reads at most a few granules more
+    than the samples it takes."""
+    ch = item_link_rows.kept(tmp_path)
+    audit = (ORG, NS, "tickets", "ticket_refs", 2)
+    await ch.execute(
+        "INSERT INTO loom.link_audit_labels (org, namespace, source_name, extractor_id, "
+        "extractor_version, sample_id, owner_namespace, owner_uri, from_address, to_address, "
+        "label, version) SELECT {org:String}, {ns:String}, 'tickets', 'ticket_refs', 2, "
+        "leftPad(lower(hex(number)), 16, '0'), {ns:String}, concat('o', toString(number)), "
+        "concat('o', toString(number)), 't', 'unlabelled', 1 FROM numbers(4096)",
+        {"org": ORG, "ns": NS},
+    )
+    after = f"{2047:016x}"
+    page = await store.counted_samples(*audit, after=after, limit=256, ch=ch)
+    sent = _Sent()
+    await store.counted_samples(*audit, after=after, limit=256, ch=sent)  # type: ignore[arg-type]
+    [(sql, params)] = sent.sent
+
+    assert [r["sample_id"] for r in page] == [f"{i:016x}" for i in range(2048, 2304)]
+    assert ch.rows_read(sql, params) <= 5 * 256
+
+
+def test_a_page_of_the_counts_merges_in_blocks_of_one_granule_of_the_audit_table() -> None:
+    """Fails when the audit table's granule changes and the page's block does not: a wider
+    block reads past the page's limit, a narrower one only adds blocks."""
+    block = re.search(r"max_block_size = (\d+)", store._COUNTED_IN_ORDER)
+    assert block is not None
+    granule = re.findall(r"index_granularity = (\d+)", clickhouse_local.ddl("link_audit_labels"))
+    assert granule == [block[1]]
 
 
 async def test_a_retired_source_leaves_no_sample_or_label(tmp_path: Path) -> None:

@@ -419,13 +419,17 @@ describe("The Review queue's Link audits tab", () => {
 });
 
 describe("the audit's words", () => {
-  // Fails if the interval or what promotes a version reads wrongly in any state.
-  it("names the interval and what promotes the version", () => {
+  // Fails if the interval or what the samples the admin can read need reads wrongly in any
+  // state, or if it says the version is promoted by that many labels.
+  it("names the interval and what the samples you can read would need to pass", () => {
     expect(intervalWords({ lower_bound: null, upper_bound: null })).toBe("no labels yet");
     expect(intervalWords({ lower_bound: 0.9286, upper_bound: 1 })).toBe("92.9% to 100%");
     expect(promoteWords({ serving: "strong", verdict: "passing", labels_to_promote: null })).toBeNull();
-    expect(promoteWords({ serving: "lead", verdict: "undecided", labels_to_promote: 73 })).toMatch(/73/);
+    expect(promoteWords({ serving: "lead", verdict: "undecided", labels_to_promote: 73 })).toBe(
+      "73 more correct labels the samples you can read would need to pass",
+    );
     expect(promoteWords({ serving: "lead", verdict: "below_floor", labels_to_promote: null })).toMatch(/new version/);
+    // The admin's own labels already pass while the version's links serve leads.
     expect(promoteWords({ serving: "lead", verdict: "undecided", labels_to_promote: null })).toBeNull();
   });
 

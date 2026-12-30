@@ -1298,12 +1298,14 @@ with `strong` leaves it out, and `all` answers it as `lead`. An earlier version 
 the profile no longer runs serves leads until the backfill derives its owners again; its
 `status` answers no `origin`, since the profile names the current version's alone.
 
-The answer's `labels_to_promote` is the number of further correct labels after which the
-version's links serve strong: those that pass an inline rule, and those that lift a
-shipped rule's share of correct labels to the floor, which ends `below_floor` well before
-a pass (from 51 correct of 60 at the default floor, 120 rather than 277). It is null when
-the links serve strong already, for an earlier version, and when no number does (a floor
-of 1.0).
+The answer's `labels_to_promote` is the number of further correct labels the samples the
+caller can read would need to pass: those that pass an inline rule, and those that lift
+a shipped rule's share of correct labels to the floor, which ends `below_floor` well
+before a pass (from 51 correct of 60 at the default floor, 120 rather than 277). It counts
+from the caller's own labels (**Counts** below), so it is not what promotes the version
+when labels the caller cannot read exist. It is null when the version's links serve
+strong, for an earlier version, when the caller's own labels already pass while the
+version's links serve leads, and when no number does (a floor of 1.0).
 
 **A version names one rule.** A version's links and labels are told apart by the source,
 the extractor id and the version alone, whichever origin the rule has, so
@@ -1476,13 +1478,17 @@ verify, which marks the answer the server's. The counts read every live sample o
 version, 2,000 at a time in sample-id order (`COUNT_PAGE`), each page after the last
 sample id of the page before, and check each page's owners and ends in the reads
 `label`'s check makes, so the private work grows with the samples the version holds. A
-version holds about as many samples as it has labels, and one draw's waiting samples
-more, since a draw answers the waiting samples before it draws others. On
+page's read runs on one thread in blocks of one granule of the table, so under `FINAL` it
+reads the samples it takes and a few granules around them, not every sample past its
+start. A version holds about as many samples as it has labels, and one draw's waiting
+samples more, since a draw answers the waiting samples before it draws others. On
 clickhouse-local, over rows generated on the tables' schema with every sample readable,
-the private work of a `status` call read 9,204 rows (819 KB) in 7 statements at 2,000
-samples, and 157,876 rows (14.0 MB) in 31 statements at 10,000: under `FINAL`, each page's
-read reads the version's samples from the page's first to the last, and each page's head
-reads read the `documents` granules that hold its owners and ends. Since every call takes
+the private work of a `status` call read 8,228 rows (761 KB) in 7 statements at 2,000
+samples, and 124,212 rows (12.1 MB) in 31 statements at 10,000, each page's read taking
+about 4,900 rows. A page's head reads read about one 64-row granule of `documents` for
+each owner and each end, so they also grow with the documents stored around them: at
+2,000 samples among 200,000 documents of the namespace, the same call read 277,972 rows
+(12.3 MB), 4,000 of them in the page's read. Since every call takes
 the caller's link scope, a `status` answer also carries what building it notes: the
 request is marked mirrored when the caller's reads hold a mirrored source it is admitted
 to, and it carries the `mirror_unread` and `extractor_links_lead` notes.
@@ -1494,14 +1500,21 @@ the extractor version, not of the rows one caller reads. The interval and
 `labels_to_promote` stay the caller's, since an interval over every label, or a count of
 labels to promote from it, gives back how many labels the caller may not read and how
 many of those are correct. So the interval an answer shows can lie on the other side of
-the floor from its verdict, and `labels_to_promote` is null unless the version's links
-serve leads.
+the floor from its verdict. `labels_to_promote` is the further correct labels the samples
+the caller can read would need to pass, null unless the version's links serve leads and
+null when the caller's own labels already pass while they do.
 
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
-admin, each current version of the namespace's sources that serves leads, with the labels
-it still needs (`state`: `too_few_labels`, `undecided` or `below_floor`).
-`knowledge.source.list` answers each extractor's `serving`, `labels`, `lower_bound` and
-`labels_to_promote` to a namespace admin. Each `knowledge_source_governance` pass counts
+admin, each current version of the namespace's sources that serves leads, with its
+verdict as its `state` (`undecided`, too few labels included, or `below_floor`) and a
+label that names what settles it (`link_audits.due_label`). `knowledge.source.list`
+answers each extractor's `serving` to a namespace admin. Neither answers a count of the
+version's labels, an interval or labels to promote: those would count every label of the
+version, so an admin who may not read some samples could read back how many labels those
+hold and how many are correct, and giving each admin its own would read the version's
+samples for every version listed. An admin's own counts are `knowledge.links.audit`'s
+(**Counts** above), and the dashboard's source page links each extractor to the Link
+audits screen for them. Each `knowledge_source_governance` pass counts
 the versions below the floor across the deployment, over the orgs that hold labels, into
 `loom.extractors.below_floor`. A pass reads the orgs in turn from the one past the org the
 last pass read, and counts an org its deadline leaves unread as the last pass that read it
@@ -3407,7 +3420,7 @@ build writes is erased by this one.
   `labels_to_promote`, `Serving`, `serving_of`.
 - `server/knowledge/store/link_audits.py`: `candidates`, `live_samples`, `sample_row`,
   `recut_row`, `retired_row`, `insert_samples`, `samples`, `sample`, `label_row`,
-  `insert_label`, `label_counts`, `org_label_counts`, `audited_versions`,
+  `insert_label`, `counted_samples`, `org_label_counts`, `audited_versions`,
   `retire_sources`, `retire_versions`, `labelled_orgs`.
 - `server/knowledge/app/link_audits.py`: `handle_knowledge_links_audit`, `serving_index`,
   `downgrade_for`, `due_versions`, `fill_serving`, `below_floor_count`.

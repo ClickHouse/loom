@@ -431,9 +431,9 @@ async def extractors_due(
     most `limit` of them. The kind's listing role already asked the caller for admin, the
     role that labels samples; every admin is answered the same, from the labels alone, so
     a version leaves the list at the read after it passes. An entry names the version as
-    `<source>/<id>@<version>`, why it waits (`too_few_labels`, `below_floor` or
-    `undecided`) and the correct labels that would promote it, and waits since its
-    profile was last applied."""
+    `<source>/<id>@<version>` and why it waits, its verdict (`below_floor` or
+    `undecided`), with no count of its labels (`link_audits.due_label`), and waits since
+    its profile was last applied."""
     # Imported here: the audit reads links, whose readers import the source handlers.
     from server.knowledge.app import link_audits
 

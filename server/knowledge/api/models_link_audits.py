@@ -128,10 +128,11 @@ class KnowledgeLinksAuditOutput(AudienceEcho):
     upper_bound: float | None = None
     floor: float
     min_labels: int
-    # More correct labels after which the caller's own labels would pass an inline rule,
-    # or lift a shipped rule's share of correct labels to the floor. Null unless the
-    # version's links serve leads, for an earlier version, and when no number does (a
-    # floor of 1.0).
+    # More correct labels the samples the caller may read would need to pass: an inline
+    # rule's verdict, or a shipped rule's share of correct labels at the floor. Null unless
+    # the version's links serve leads, for an earlier version, when the caller's own labels
+    # already pass while the version's links serve leads, and when no number does (a floor
+    # of 1.0).
     labels_to_promote: int | None = None
     # The samples the caller may read: every owner and end readable.
     samples: list[LinkAuditSample] = Field(default_factory=list)

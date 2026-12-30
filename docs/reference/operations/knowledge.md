@@ -1207,7 +1207,7 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | `upper_bound` | `float \| None` |  |
 | `floor` | `float` |  |
 | `min_labels` | `int` |  |
-| `labels_to_promote` | `int \| None` | More correct labels after which the caller's own labels would pass an inline rule, or lift a shipped rule's share of correct labels to the floor. |
+| `labels_to_promote` | `int \| None` | More correct labels the samples the caller may read would need to pass: an inline rule's verdict, or a shipped rule's share of correct labels at the floor. |
 | `samples` | `list[LinkAuditSample]` | The samples the caller may read: every owner and end readable. |
 
 ## `knowledge.links.confirm`

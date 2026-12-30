@@ -322,6 +322,13 @@ _LABELLED: Final = (
 )
 
 
+# A FINAL read of the version's samples in sample-id order stops near its LIMIT only on one
+# thread and in blocks of one granule of the table (index_granularity 256): by default its
+# merge emits blocks of max_block_size rows, about 65,000, and its threads read their
+# ranges ahead, so each page would read every sample of the version past its start.
+_COUNTED_IN_ORDER = " SETTINGS max_threads = 1, max_block_size = 256"
+
+
 async def counted_samples(
     org: str,
     namespace: str,
@@ -336,12 +343,14 @@ async def counted_samples(
     """One page of an extractor version's samples, labelled or not: the first `limit` in
     sample-id order past `after` ('' for the first), with the columns that decide whether
     a caller may read one and its label. A page of fewer than `limit` is the last. What an
-    answer's counts and its verdict are taken over."""
+    answer's counts and its verdict are taken over. A page reads the samples it takes and
+    up to a few granules of each part around them (`_COUNTED_IN_ORDER`), so the pages of a
+    version read its samples about once."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT sample_id, owner_namespace, owner_uri, from_address, to_address, label "
             f"FROM {AUDIT_TABLE} FINAL WHERE {_VERSION} AND sample_id > {{after:String}} "
-            "ORDER BY sample_id LIMIT {limit:UInt32}",
+            f"ORDER BY sample_id LIMIT {{limit:UInt32}}{_COUNTED_IN_ORDER}",
             params={
                 **_version_params(org, namespace, source, extractor, version),
                 "after": after,

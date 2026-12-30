@@ -29236,29 +29236,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not check this rule.
 
 1128. **An extractor audit's counts, interval and labels to promote are of the samples its
-      caller may read** (no migration, no setting, no wire field; no stored row changes
-      shape; `link_audits._counted`, `link_audits.counted_samples`). N's
-      `knowledge.links.audit` answers `labels`, `correct`, `incorrect`, `unlabelled`,
-      `lower_bound`, `upper_bound` and `labels_to_promote` over the samples whose owner
-      and both ends the caller may read, every live sample of the version read 2,000 at a
-      time and judged as private work, and `labels_to_promote` is null unless the
-      version's links serve leads; N-1 answers them over every sample of the version.
-      Both compute `serving` and `verdict` over every label of the version, so those
-      agree. N takes the caller's link scope at the start of every call, `status`
-      included and before `sample`'s home and compile checks, and counts it in the
-      request; N-1 takes it in `label`, and in `sample` only past those checks. So on N
-      alone a `status` call's figures carry the scope's statements, a `status` of a caller
-      whose reads hold a mirrored source it is admitted to is marked mirrored (no `ch` or
-      `pg` part in `Server-Timing`, its ledger row delivered as marked), a `status` answer
-      can carry the scope's `mirror_unread` and `extractor_links_lead` notes, and a
-      `sample` of a source with no home, or of a rule this build cannot compile, takes
-      the scope before it answers no sample. While both serve, a caller who may not read some of the version's samples reads smaller counts,
-      and an interval and labels to promote of its own, from N than from N-1; the
-      dashboard shows the figures of the build that answered. The samples stored, the
-      labels written and the draw's positions are the same on both. A rollback needs no
-      step. `tests/unit/test_link_audits_app.py` and
-      `tests/unit/test_link_audits_store_sql.py` check N's side; the mixed-version gate
-      does not check this rule.
+      caller may read, and the source list and the worklist answer none of them** (no
+      migration, no setting; `knowledge.source.list` answers three fields fewer; no stored
+      row changes shape; `link_audits._counted`, `link_audits.counted_samples`,
+      `link_audits.fill_serving`, `link_audits.due_label`). N's `knowledge.links.audit`
+      answers `labels`, `correct`, `incorrect`, `unlabelled`, `lower_bound`, `upper_bound`
+      and `labels_to_promote` over the samples whose owner and both ends the caller may
+      read, every live sample of the version read 2,000 at a time, on one thread in blocks
+      of one granule, and judged as private work. Its `labels_to_promote` is null unless
+      the version's links serve leads, and null when the caller's own labels already pass;
+      N-1 answers them over every sample of the version. Both compute `serving` and
+      `verdict` over every label of the version, so those agree. N takes the caller's link
+      scope at the start of every call, `status` included and before `sample`'s home and
+      compile checks, and counts it in the request; N-1 takes it in `label`, and in
+      `sample` only past those checks. So on N alone a `status` call's figures carry the
+      scope's statements, a `status` of a caller whose reads hold a mirrored source it is
+      admitted to is marked mirrored (no `ch` or `pg` part in `Server-Timing`, its ledger
+      row delivered as marked), a `status` answer can carry the scope's `mirror_unread`
+      and `extractor_links_lead` notes, and a `sample` of a source with no home, or of a
+      rule this build cannot compile, takes the scope before it answers no sample. N's
+      `knowledge.source.list` answers each extractor's `serving` alone; N-1 also answers
+      its `labels`, `lower_bound` and `labels_to_promote` over every label of the version.
+      So N-1's dashboard reading N's answer shows an audited extractor's links with
+      "0 labels" and no bound, and N's dashboard reading N-1's shows the serving state
+      alone. N's `extractor_audit_due` entries take the verdict as their `state`,
+      `undecided` where N-1 answers `too_few_labels` for a version with fewer labels than
+      `knowledge_extractor_audit_min_labels`, and a label that counts no label; N's
+      dashboard shows `too_few_labels` in its own words. While both serve, a caller who may
+      not read some of the version's samples reads smaller counts, and an interval and
+      labels to promote of its own, from N than from N-1; the dashboard shows the figures
+      of the build that answered. The samples stored, the labels written and the draw's
+      positions are the same on both. A rollback needs no step.
+      `tests/unit/test_link_audits_app.py` and `tests/unit/test_link_audits_store_sql.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

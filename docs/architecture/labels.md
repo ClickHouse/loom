@@ -2675,6 +2675,11 @@ among the samples counted ([extractor audits](links.md#extractor-audits)). `serv
 `verdict` are the exception: they count every label of the version, those of samples the
 caller may not read too, since they set the authority the version's links serve at for
 every reader. A label on such a sample can move those two fields and no other.
+`knowledge.source.list` answers each extractor's `serving` alone, and an
+`extractor_audit_due` worklist entry the verdict as its `state` (`undecided` or
+`below_floor`) with a label that counts no label (`link_audits.due_label`): neither
+answers a count, an interval or labels to promote, which would count every label of the
+version, so such a label moves only what `serving` and `verdict` show there too.
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
