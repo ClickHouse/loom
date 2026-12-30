@@ -5099,16 +5099,16 @@ async def test_the_status_reports_the_newest_request_and_its_state(
         row = _request(900, "completed", json.dumps(_closed("done", model=code)))
         said = await _served_request(monkeypatch, row, mode="assist")
         assert (said.model, said.model_title) == ("", "")
-    # A row whose metadata cannot be read still answers, with its figures unreadable:
-    # zeros would read as a request that asked about nothing.
+    # A row whose metadata cannot be read still answers, with its figures withheld as
+    # unreadable: each 0, not computed, which says nothing of what the request asked.
     for unread in ("not json", "[1, 2]", '{"asked": "3", "taken_s": true, "priced": 1}'):
         said = await _served_request(monkeypatch, _request(900, "completed", unread))
         assert (said.state, said.asked, said.answered, said.calls, said.usd) == (
             "done",
-            None,
-            None,
-            None,
-            None,
+            0,
+            0,
+            0,
+            0.0,
         )
         assert (said.model, said.unavailable) == ("", "unreadable")
 
@@ -5118,17 +5118,19 @@ async def test_a_request_on_a_proposal_the_caller_does_not_read_serves_no_figure
 ) -> None:
     """Fails when the figures of a request reach a caller whose labels leave out one of
     the proposals it names: `asked`, `answered`, the calls and their cost count that
-    proposal. The id, the state and the time are served whatever the caller reads."""
+    proposal, so each is 0 and `unavailable` is `unreadable`. The id, the state and the
+    time are served whatever the caller reads, and the figures to a caller who reads the
+    three proposals."""
     row = _request(900, "completed", json.dumps(_closed("done", 3, model="unavailable")))
     said = await _served_request(monkeypatch, row, mode="assist", hidden=frozenset({_id(2)}))
     assert said.model_dump() == {
         "request_id": request_run_id(NOW - 900),
         "state": "done",
         "filed_at": "2027-01-15T07:45:00.000Z",
-        "asked": None,
-        "answered": None,
-        "calls": None,
-        "usd": None,
+        "asked": 0,
+        "answered": 0,
+        "calls": 0,
+        "usd": 0.0,
         "model": "",
         "model_title": "",
         "unavailable": "unreadable",
@@ -5137,7 +5139,7 @@ async def test_a_request_on_a_proposal_the_caller_does_not_read_serves_no_figure
     said = await _served_request(
         monkeypatch, _request(10), mode="assist", hidden=frozenset({_id(3)})
     )
-    assert (said.state, said.asked, said.unavailable) == ("queued", None, "unreadable")
+    assert (said.state, said.asked, said.unavailable) == ("queued", 0, "unreadable")
     # Read alike, the figures are served to a caller who reads the three.
     said = await _served_request(monkeypatch, row, mode="assist")
     assert (said.asked, said.answered, said.calls, said.unavailable) == (3, 3, 3, "")

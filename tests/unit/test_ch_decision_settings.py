@@ -335,6 +335,7 @@ from server.memory.store import (
     review_gate,
     withheld_writer_keys,
 )
+from server.memory.store import curator as curator_store
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
 from server.memory.store import shared as shared_repo
@@ -3336,6 +3337,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision sample admitted documents": _decision_sample_admitted_documents,
     "per-item review reads": _per_item_review_reads,
     "derived purge reads": _derived_purge_reads,
+    # Whether the caller reads every proposal the newest curator request names: the
+    # request's figures are served on it.
+    "curator request figures": lambda c: curator_store.readable_ids(
+        "acme",
+        "team",
+        ["00000000-0000-0000-0000-000000000001"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
     "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),

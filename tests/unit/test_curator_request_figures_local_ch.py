@@ -6,10 +6,12 @@ they reach a viewer only when that viewer reads every proposal the request's row
 The namespace holds a plain proposal, a labelled one in the derived shadow and one that
 carries a removal. A viewer who reads every row and an admin whose labels leave out the
 proposal with the removal, who filed the request on the other two, are served the
-figures. A viewer whose labels leave out the labelled proposal is served none of them,
-the same whether that proposal is still held or no row holds it, and the statements the
-check sends are the same for every viewer: one, run as private work that no part of
-`Server-Timing` counts."""
+figures, also once those proposals are accepted, rejected or deleted. A viewer whose
+labels leave out the labelled proposal is served each figure as 0 with `unavailable`
+`unreadable`, the same answer whether that proposal is still held or no row holds it.
+Each viewer sends one statement for the check, run as private work that no part of
+`Server-Timing` counts, and the viewer whose labels leave out the labelled proposal
+sends the same statement, with the same parameters, whether it is held or not."""
 
 from __future__ import annotations
 
@@ -49,7 +51,7 @@ LEFT_OUT = LabelScope(targets=(NS,))
 
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value, "
-    "status, content_sha256, version, reach_removed, label_set_id"
+    "status, content_sha256, version, reach_removed, label_set_id, tombstoned_at"
 )
 
 
@@ -73,12 +75,21 @@ def _viewer(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> None:
     monkeypatch.setattr(label_scope, "_loader", load)
 
 
-def _proposal(memory_id: str, key: str, *, namespace: str = NS, removed: bool = False) -> str:
+def _proposal(
+    memory_id: str,
+    key: str,
+    *,
+    namespace: str = NS,
+    removed: bool = False,
+    status: str = "proposed",
+    version: int = 1,
+) -> str:
     reach = f"['{ENTRY}']" if removed else "[]"
     label_set = LABEL_SET if namespace == SHADOW else 0
+    tombstoned_at = "'2026-01-01 00:00:00'" if status == "tombstoned" else "NULL"
     return (
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{key}', '{memory_id}', 'fact', 'v', "
-        f"'proposed', '{'c' * 64}', 1, {reach}, {label_set})"
+        f"'{status}', '{'c' * 64}', {version}, {reach}, {label_set}, {tombstoned_at})"
     )
 
 
@@ -103,14 +114,27 @@ def _closed(named: list[str], **stored: Any) -> dict[str, Any]:
 
 
 async def _world(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any], *, held: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    metadata: dict[str, Any],
+    *,
+    held: bool,
+    decided: str,
 ) -> _Sent:
     """The namespace's three proposals and its newest request row, closed with `metadata`.
-    With `held` false no row holds `LABELLED`: erased, or a viewer's labels hide it."""
+    With `held` false no row holds `LABELLED`: erased, or a viewer's labels hide it. With
+    `decided`, each proposal's newest version, written after the request closed, has that
+    status instead of `proposed`."""
     ch = _Sent(tmp_path, ddl("memory"))
-    rows = [_proposal(PLAIN, "k1"), _proposal(REMOVED, "k3", removed=True)]
+    named = [(PLAIN, "k1", NS, False), (REMOVED, "k3", NS, True)]
     if held:
-        rows.append(_proposal(LABELLED, "k2", namespace=SHADOW))
+        named.append((LABELLED, "k2", SHADOW, False))
+    rows = [_proposal(i, key, namespace=ns, removed=rm) for i, key, ns, rm in named]
+    if decided:
+        rows += [
+            _proposal(i, key, namespace=ns, removed=rm, status=decided, version=2)
+            for i, key, ns, rm in named
+        ]
     await ch.execute(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {', '.join(rows)}")
     row = {
         "org": ORG,
@@ -139,9 +163,11 @@ async def _request(
     metadata: dict[str, Any],
     *,
     held: bool = True,
+    decided: str = "",
 ) -> tuple[dict[str, Any], list[tuple[str, str, bool]]]:
     _viewer(monkeypatch, scope)
-    ch = await _world(tmp_path / f"{id(scope)}-{held}", monkeypatch, metadata, held=held)
+    where = tmp_path / f"{id(scope)}-{held}-{decided}"
+    ch = await _world(where, monkeypatch, metadata, held=held, decided=decided)
     said = await curator_status.newest_request(ORG, NS)
     assert said is not None
     return said.model_dump(), ch.sent
@@ -165,10 +191,10 @@ _SERVED = {
 }
 _WITHHELD = {
     **_SERVED,
-    "asked": None,
-    "answered": None,
-    "calls": None,
-    "usd": None,
+    "asked": 0,
+    "answered": 0,
+    "calls": 0,
+    "usd": 0.0,
     "model": "",
     "model_title": "",
     "unavailable": codes.UNREADABLE,
@@ -180,12 +206,13 @@ async def test_a_viewer_whose_labels_leave_out_a_chosen_proposal_reads_no_figure
 ) -> None:
     """The narrowed admin filed the request on `PLAIN` and `LABELLED`. Fails when the
     figures reach a viewer whose labels leave out `LABELLED`: `asked` then counts a row
-    that viewer cannot read. Fails too when the narrowed admin is not served their own
-    request's figures, or when the check's statements depend on the viewer or on whether
-    the hidden row is held."""
+    that viewer cannot read. Fails too when that viewer's answer, or the statement and
+    parameters it sends, differ between `LABELLED` held and no row holding it; when the
+    viewer of every row or the narrowed admin is not served the figures; or when any of
+    the three sends other than one statement, run as private work."""
     metadata = _closed([PLAIN, LABELLED])
     left_out, sent_left_out = await _request(tmp_path, monkeypatch, LEFT_OUT, metadata)
-    assert _figures(left_out) == (None, None, None, None)
+    assert _figures(left_out) == (0, 0, 0, 0.0)
     gone, sent_gone = await _request(tmp_path, monkeypatch, LEFT_OUT, metadata, held=False)
     # A row the viewer's labels hide answers as one no row holds.
     assert left_out == gone == _WITHHELD
@@ -194,7 +221,7 @@ async def test_a_viewer_whose_labels_leave_out_a_chosen_proposal_reads_no_figure
     assert every == filer == _SERVED
     assert sent_left_out == sent_gone
     # One statement for each viewer, sent as private work: no part of `Server-Timing`
-    # counts it, so a viewer of every row and one whose labels hide a row read alike.
+    # counts what it reads.
     for sent in (sent_every, sent_filer, sent_left_out):
         assert [private for _, _, private in sent] == [True]
 
@@ -203,10 +230,10 @@ async def test_a_removal_the_viewer_does_not_hold_withholds_the_figures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A request on `PLAIN` and `REMOVED`, which carries a removal the narrowed admin does
-    not hold. Fails when the figures reach that admin, who did not file it."""
+    not hold. Fails when the figures reach that admin, who did not file it, or do not
+    reach the viewer of every row."""
     metadata = _closed([PLAIN, REMOVED])
     narrowed, _ = await _request(tmp_path, monkeypatch, FILER, metadata)
-    assert _figures(narrowed) == (None, None, None, None)
     assert narrowed == _WITHHELD
     every, _ = await _request(tmp_path, monkeypatch, EVERY, metadata)
     assert every == _SERVED
@@ -228,9 +255,25 @@ async def test_a_row_that_does_not_name_its_proposals_serves_no_viewer_its_figur
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any]
 ) -> None:
     """Fails when a row whose id list cannot tell which proposals its figures count serves
-    them: no viewer can be shown to read them, a viewer of every row included. No
-    statement is sent for it."""
+    them to the viewer of every row, or when the check sends a statement for it."""
     said, sent = await _request(tmp_path, monkeypatch, EVERY, metadata)
-    assert _figures(said) == (None, None, None, None)
+    assert _figures(said) == (0, 0, 0, 0.0)
     assert said["unavailable"] == codes.UNREADABLE
     assert sent == []
+
+
+@pytest.mark.parametrize("decided", ["active", "rejected", "tombstoned"])
+async def test_a_proposal_decided_after_the_request_keeps_its_figures_for_a_full_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decided: str
+) -> None:
+    """Each proposal is accepted, rejected or deleted after the request closed: its newest
+    version has that status. Fails when the viewer whose labels leave out `LABELLED` is
+    served the figures then, or when the viewer of every row or the narrowed admin who
+    filed the request is not."""
+    metadata = _closed([PLAIN, LABELLED])
+    left_out, _ = await _request(tmp_path, monkeypatch, LEFT_OUT, metadata, decided=decided)
+    assert _figures(left_out) == (0, 0, 0, 0.0)
+    assert left_out == _WITHHELD
+    every, _ = await _request(tmp_path, monkeypatch, EVERY, metadata, decided=decided)
+    filer, _ = await _request(tmp_path, monkeypatch, FILER, metadata, decided=decided)
+    assert every == filer == _SERVED

@@ -2227,9 +2227,9 @@ def test_status_prints_the_newest_request(wire: _Wire, capsys: pytest.CaptureFix
 def test_status_prints_a_request_whose_figures_are_withheld_with_no_count(
     wire: _Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a request whose figures the server withheld prints counts: the nulls
+    """Fails when a request whose figures the server withheld prints counts: its zeros
     would read as `0 of 0 answered`, a request that asked about nothing."""
-    withheld = _request(answered=None, asked=None, calls=None, usd=None, unavailable="unreadable")
+    withheld = _request(answered=0, asked=0, calls=0, usd=0.0, unavailable="unreadable")
     assert _request_lines(wire, capsys, withheld) == [
         f"request {REQUEST_ID}: done, counts not shown: they may count proposals you can't read"
     ]

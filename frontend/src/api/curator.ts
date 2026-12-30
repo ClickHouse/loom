@@ -224,20 +224,19 @@ export interface CuratorRequest {
   state: string;
   /** When the request was filed. */
   filed_at: string;
-  /** The proposals the request names, and the opinions it stored. Null, with `calls` and
-   *  `usd`, when the server withholds the figures (`unavailable`). */
-  asked: number | null;
-  answered: number | null;
-  calls: number | null;
+  /** The proposals the request names, and the opinions it stored. */
+  asked: number;
+  answered: number;
+  calls: number;
   /** What the calls cost; null when a call's model has no listed price. */
   usd: number | null;
   /** Why the model work stopped before the last proposal, and the server's words for it;
    *  "" when it did not. */
   model: string;
   model_title: string;
-  /** `unreadable` when the server withholds the figures: they count proposals the viewer
-   *  does not read. "" or absent when they are served; a server one release behind sends
-   *  none. */
+  /** `unreadable` when the server withheld the figures: they may count proposals the
+   *  viewer does not read, and each is then 0, not computed. "" or absent when they are
+   *  served; a server one release behind sends none. */
   unavailable?: string;
 }
 

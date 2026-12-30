@@ -41,17 +41,15 @@ const modelCalls = (calls: number): string => `${fmtInt(calls)} model ${calls ==
 const usd = (amount: number): string => `$${amount.toFixed(4)}`;
 
 /** What a finished request's calls cost, as the clause after "got an opinion": it starts
- *  with the comma and ends before the full stop. "" for a request that made no call, and
- *  for one whose figures the server withheld. */
+ *  with the comma and ends before the full stop. "" for a request that made no call. */
 export function requestCost(request: CuratorRequest): string {
-  if (request.calls == null || !(request.calls > 0)) return "";
+  if (!(request.calls > 0)) return "";
   return request.usd == null ? ", cost unknown" : `, ${usd(request.usd)} for ${modelCalls(request.calls)}`;
 }
 
 /** What the calls a request made before the namespace left assist mode cost, as the
- *  sentence after that line: it starts with a space. "" for a request that made no call,
- *  and for one whose figures the server withheld. */
+ *  sentence after that line: it starts with a space. "" for a request that made no call. */
 export function requestMade(request: CuratorRequest): string {
-  if (request.calls == null || !(request.calls > 0)) return "";
+  if (!(request.calls > 0)) return "";
   return ` It made ${modelCalls(request.calls)}, ${request.usd == null ? "cost unknown" : usd(request.usd)}.`;
 }

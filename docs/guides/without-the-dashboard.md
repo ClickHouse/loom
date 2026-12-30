@@ -1236,7 +1236,8 @@ The curator's worker serves the request at its next check, within 5 minutes.
 `loom curator status` prints the namespace's newest request after the opinions: its id,
 its [state](../features/memory/writing.md#a-models-opinion-on-a-proposal), how many of
 the proposals it names were answered and what its calls cost, with why when the model
-work stopped early. When the request names a proposal your labels leave out, the server
+work stopped early. When the request names a proposal your labels leave out or one no
+row of the namespace holds any more, or an older build's worker closed it, the server
 withholds those counts and the line says `counts not shown` in their place. `--json`
 holds it under `opinions.request`.
 

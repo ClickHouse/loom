@@ -4839,7 +4839,8 @@ proposals got an opinion, $0.0123 for 4 model calls.", or ", cost unknown"); tha
 request was not started within 20 minutes and was dropped,
 or stopped before it finished, with what to do; or that the namespace left `assist` mode
 before it finished, with the calls the request made and their cost. When the request
-names a proposal the viewer's labels leave out, the server withholds its counts, and the
+names a proposal the viewer's labels leave out or one no row of the namespace holds any
+more, or an older build's worker closed it, the server withholds its counts, and the
 line says the model is reading the proposals the request names, or that the request is
 done or left `assist` mode, with "Its counts are not shown to you: they may count
 proposals you can't read." in place of a count or a cost. The line comes with

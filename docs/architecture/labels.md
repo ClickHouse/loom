@@ -2769,11 +2769,12 @@ a row of each id for, at the id's newest version under a name the condition read
 decided or deleted row included (`curator.readable_ids`). An id no such row holds counts
 as one the caller does not read, so a proposal the caller's labels hide answers as one no
 row holds. A narrowed admin who filed the request on proposals they read is served its
-figures; a caller whose labels leave out one of them reads the figures null, with no model
-work, and `unavailable` `unreadable`, as does every caller of a row that does not name
-every proposal it asked about ([opinions](curator.md#opinions)). The check is one
-statement for every caller of a row that names its proposals, run as private work, so the
-statements counted and the `Server-Timing` of the answer do not depend on a hidden row.
+figures; a caller whose labels leave out one of them reads each figure as 0, not
+computed, with no model work, and `unavailable` `unreadable`, as does every caller of a
+row that does not name every proposal it asked about ([opinions](curator.md#opinions)).
+The check is one decision statement for every caller of a row that names its proposals,
+run as private work, so the statements counted and the `Server-Timing` of the answer do
+not depend on a hidden row.
 
 ### The request ledger of labelled rows
 

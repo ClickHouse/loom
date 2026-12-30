@@ -356,9 +356,9 @@ async def newest_request(org: str, ns: str, *, figures: bool = True) -> CuratorR
     none. Its state is derived now, from the row's status and two times, so a row no
     worker closed reads as one a worker closed. Its figures count the proposals its filer
     chose, so they are served only to a caller who reads each proposal the row names
-    (`_figures_readable`), and otherwise withheld: null, with no model work, and
-    `unavailable`. A metadata that is no JSON object names none. With `figures` false,
-    for a caller that reads the id and the state alone, they are withheld unread."""
+    (`_figures_readable`), and otherwise withheld: each 0, not computed, with no model
+    work, and `unavailable`. A metadata that is no JSON object names none. With `figures`
+    false, for a caller that reads the id and the state alone, they are withheld unread."""
     rows = await run.request_rows(org, [ns], 0, 1)
     if not rows:
         return None
@@ -376,10 +376,6 @@ async def newest_request(org: str, ns: str, *, figures: bool = True) -> CuratorR
             now_s=int(time.time()),
         ),
         filed_at=_at(datetime.fromtimestamp(filed_s, UTC)),
-        asked=None,
-        answered=None,
-        calls=None,
-        usd=None,
         unavailable=codes.UNREADABLE,
     )
     if not (figures and await _figures_readable(org, ns, facts)):

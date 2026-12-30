@@ -923,8 +923,8 @@ def _request(section: Mapping[str, Any]) -> list[str]:
     many of the proposals it names were answered, and what its calls cost, which a
     `queued` request has none of. The model's words follow for a request that stopped
     before its last proposal. A request whose figures the server withheld says so, with
-    no count or cost: they count proposals the caller does not read. No line for a
-    namespace with no request, and none from a server that sends none."""
+    no count or cost: they may count proposals the caller does not read, and read 0. No
+    line for a namespace with no request, and none from a server that sends none."""
     request = section.get("request")
     if not isinstance(request, Mapping):
         return []

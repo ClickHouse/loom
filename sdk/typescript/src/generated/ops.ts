@@ -6888,9 +6888,9 @@ export interface CuratorRequest {
   request_id: string;
   state: string;
   filed_at: string;
-  asked?: number | null;
-  answered?: number | null;
-  calls?: number | null;
+  asked?: number;
+  answered?: number;
+  calls?: number;
   usd?: number | null;
   model?: string;
   model_title?: string;

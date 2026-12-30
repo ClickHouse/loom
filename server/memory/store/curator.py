@@ -27,7 +27,7 @@ from itertools import groupby
 from typing import Any
 
 from server.core import audit_label, label_scope, org_registry, pg, pg_registry
-from server.core.ch import op_named
+from server.core.ch import decision_reads, op_named
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.diagnostics import private_work
@@ -1042,8 +1042,10 @@ async def readable_ids(
     """How many of `ids`, each a UUID, name a row of the namespace the request's label
     condition admits (`_READABLE_IDS_SQL`). The statement runs as private work under the
     op's name (`private_work`, `op_named`): what it reads follows rows the caller may not
-    read, so no part of `Server-Timing` or of the request's ledger row counts it. The
-    condition is rendered before, as the request's own read of its scope."""
+    read, so no part of `Server-Timing` or of the request's ledger row counts it. It is a
+    decision statement (`decision_reads`): its count decides whether the figures are
+    served, so no cached condition may answer it. The condition is rendered before, as the
+    request's own read of its scope."""
     if not ids:
         return 0
     params: dict[str, Any] = {"org": org, "ids": sorted(set(ids))}
@@ -1055,7 +1057,7 @@ async def readable_ids(
         table="loom.memory",
         requested=False,
     )
-    with private_work(), op_named():
+    with private_work(), op_named(), decision_reads():
         row = await (ch or _default_client()).query_one(sql, params=params)
     return int(row["readable"]) if row else 0
 

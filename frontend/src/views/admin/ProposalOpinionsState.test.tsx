@@ -111,10 +111,10 @@ describe("The state of a request for opinions", () => {
   });
 
   it("a request whose counts the server withheld says so, with no count or cost", () => {
-    // Fails when withheld figures read as numbers: "null of null", or zeros that read as a
-    // request that asked about nothing. The server withholds them from a viewer whose
-    // labels leave out a proposal the request names.
-    const held = { asked: null, answered: null, calls: null, usd: null, unavailable: "unreadable" };
+    // Fails when withheld figures read as counts: their zeros would read as a request that
+    // asked about nothing. The server withholds them from a viewer whose labels leave out
+    // a proposal the request names.
+    const held = { asked: 0, answered: 0, calls: 0, usd: 0, unavailable: "unreadable" };
     const withheld = "Its counts are not shown to you: they may count proposals you can't read.";
     const { line, redraw } = show(request({ ...held, state: "running" }));
     expect(line().textContent).toBe("The model is reading the proposals the request names.");

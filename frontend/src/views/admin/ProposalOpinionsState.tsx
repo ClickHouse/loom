@@ -25,10 +25,10 @@ export const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "propos
 /** What the tab says of a request in each state; null for a state it has no words for. A
  *  request that made model calls says what they cost once it is done, and once the
  *  namespace left assist mode under it. A request whose figures the server withheld says
- *  so, with no count or cost: they count proposals the viewer does not read. */
+ *  so, with no count or cost: they may count proposals the viewer does not read. */
 function lineOf(request: CuratorRequest): string | null {
-  const { asked, answered } = request;
-  const withheld = Boolean(request.unavailable) || asked == null || answered == null;
+  // Withheld figures read 0, so this is checked before any count is said.
+  const withheld = Boolean(request.unavailable);
   switch (request.state) {
     case "queued": {
       const at = timeOfDay(request.filed_at);
@@ -37,12 +37,12 @@ function lineOf(request: CuratorRequest): string | null {
     case "running":
       return withheld
         ? "The model is reading the proposals the request names."
-        : `The model is reading ${counted(asked)}.`;
+        : `The model is reading ${counted(request.asked)}.`;
     case "done": {
       if (withheld) return `The request is done. ${WITHHELD}`;
-      const said = `${answered.toLocaleString()} of ${counted(asked)} got an opinion${requestCost(request)}.`;
+      const said = `${request.answered.toLocaleString()} of ${counted(request.asked)} got an opinion${requestCost(request)}.`;
       // Why the model work stopped early, in the server's words.
-      return answered < asked && request.model_title ? `${said} ${request.model_title}.` : said;
+      return request.answered < request.asked && request.model_title ? `${said} ${request.model_title}.` : said;
     }
     case "expired":
       return `The request was not started within ${QUEUED_AGE_MS / 60_000} minutes and was dropped. ${ASK_AGAIN}`;

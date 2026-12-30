@@ -1915,6 +1915,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_curator:CuratorQuestionCount.title": "server_text",
     "server.memory.api.models_curator:CuratorReports.unavailable": "enum",
     "server.memory.api.models_curator:CuratorRequest.model_title": "server_text",
+    "server.memory.api.models_curator:CuratorRequest.unavailable": "enum",
     "server.memory.api.models_curator:CuratorSetup.changed_by": "enum",
     "server.memory.api.models_curator:CuratorSetup.code": "enum",
     "server.memory.api.models_curator:CuratorSetup.needed_for": "enum",
