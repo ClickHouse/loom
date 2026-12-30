@@ -32,6 +32,7 @@ import contextlib
 import logging
 import os
 import threading
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -41,6 +42,7 @@ from typing import Any
 
 from server.cli import absorb_objects, consolidate_people
 from server.cli._apply import add_apply_flags
+from server.cli.instance_wait import add_erasure_wait
 from server.core import absorbs_here
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.lite_command import lite_flags
@@ -111,6 +113,7 @@ class Request:
     dry_run: bool = True
     actor: str = ACTOR
     as_org: str | None = None
+    wait_for_erasures: int = 0
 
 
 @dataclass
@@ -154,6 +157,7 @@ def add_absorb_parser(isub: Any) -> None:
         metavar="NAME",
         help="Land a single --org under a new name, history included (ClickHouse only)",
     )
+    add_erasure_wait(p, requires="With --as-org. ")
     p.add_argument(
         "--source-secret-file",
         type=Path,
@@ -255,6 +259,7 @@ def run_absorb(args: argparse.Namespace) -> int:
                 ("--from-postgres", args.from_postgres),
                 ("--org", args.orgs),
                 ("--as-org", args.as_org),
+                ("--wait-for-erasures", args.wait_for_erasures),
                 ("--source-secret-file", args.source_secret_file),
                 ("--live", args.live),
             )
@@ -276,6 +281,8 @@ def run_absorb(args: argparse.Namespace) -> int:
         return 0
     if args.from_clickhouse is None:
         raise AbsorbRefused("name the source with --from-clickhouse, or an absorb with --abandon")
+    if args.wait_for_erasures and not args.as_org:
+        raise AbsorbRefused("--wait-for-erasures needs --as-org")
     request = Request(
         clickhouse=args.from_clickhouse,
         clickhouse_password=os.environ.get(PASSWORD_ENV, ""),
@@ -283,6 +290,7 @@ def run_absorb(args: argparse.Namespace) -> int:
         postgres_password=os.environ.get(PG_PASSWORD_ENV) or None,
         orgs=tuple(args.orgs),
         as_org=args.as_org,
+        wait_for_erasures=args.wait_for_erasures,
         source_root=_root(args.source_secret_file),
         live=args.live,
         dry_run=args.dry_run,
@@ -578,6 +586,8 @@ def _absorb_checked(
             _refuse_beside_named(checked, orgs, own=absorb_id)
     copied = _committed(checked, absorb_id)
     _check_pass(request, copied)
+    if request.as_org and request.wait_for_erasures:
+        _wait_for_erasures(src, source.database, orgs[0], request.wait_for_erasures, stop)
     owed = _preflight(request, checked, orgs, done, copied, say, own=absorb_id)
     copy = _Landing(
         checked,
@@ -1371,6 +1381,29 @@ def _preflight(
     return side.plan(orgs, request.live, copied) if side is not None else {}
 
 
+def _wait_for_erasures(
+    src: Any, database: str, org: str, seconds: int, stop: Callable[[], bool]
+) -> None:
+    """The normal preflight checks the ledger again after the wait."""
+    from server.cli import consolidate_ch as cc
+    from server.cli import move_ch
+
+    until = time.monotonic() + seconds
+    while not stop():
+        pending = src.query(
+            f"SELECT 1 FROM {move_ch.quoted(database)}.erasure_requests FINAL "
+            "WHERE org = {org:String} AND status != 'completed' LIMIT 1",
+            parameters={"org": org},
+            settings=dict(cc.FRESH_READS),
+        ).result_rows
+        if not pending:
+            return
+        if (left := until - time.monotonic()) <= 0:
+            raise AbsorbRefused(f"--as-org: timed out waiting for erasures of {org} on the source")
+        time.sleep(min(left, 1.0))
+    raise AbsorbRefused("the absorb stopped while waiting for source erasures")
+
+
 def _check_rename(src: Any, database: str, org: str) -> None:
     """An org-salted digest cannot be moved by changing its row's org. Fail before
     claiming the name, including on the final pass after a live copy."""
@@ -1389,9 +1422,6 @@ def _check_rename(src: Any, database: str, org: str) -> None:
     checks = {
         "speaker_suppressions": " OR ".join(
             f"notEmpty({column})" for column in consolidate_people.OTHER_IDENTIFIERS
-        ),
-        "speaker_erasure_items": (
-            "kind NOT IN ('preview_namespace', 'preview_person_keys', 'preview_person')"
         ),
         "speaker_outside_rows": (
             "empty(removed_by) OR notEmpty(person_sha256) OR notEmpty(runs_sha256)"

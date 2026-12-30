@@ -17,11 +17,14 @@ def test_an_older_activity_reader_cannot_treat_restricted_turns_as_plain() -> No
     assert bundle.sections(8) - bundle.sections(7) == {"mirrored_turns"}
     assert bundle.carries_activity({"version": 8})
     assert bundle.carries_history({"version": 8, "with_memory_history": True})
+    assert bundle.sections(9) == bundle.sections(8)
+    assert bundle.carries_activity({"version": 9})
 
 
 def _run() -> Any:
     return SimpleNamespace(
         ch=None,
+        bundle=SimpleNamespace(manifest={"version": 8}),
         plan=SimpleNamespace(
             namespaces=[NsDecision("a", "docs", "b", "west", "merge")], mirrors={}
         ),
@@ -47,7 +50,7 @@ async def test_a_mapped_turn_keeps_both_the_item_and_the_person(monkeypatch) -> 
 
     async def bind(ch, org, names, items):
         assert (org, names) == ("b", {"docs": "west"})
-        return (target,)
+        return {target: ""}
 
     async def persist(org, items):
         calls.append(items)
@@ -77,6 +80,35 @@ async def test_a_mapped_turn_keeps_both_the_item_and_the_person(monkeypatch) -> 
     run.plan.mirrors.clear()
     with pytest.raises(bundle.TransferRefused, match="mirror changed"):
         await m.restore(run, d, _record(), dry=False)
+
+
+@pytest.mark.asyncio
+async def test_a_narrower_list_still_pins_the_grants_reviewed_in_the_plan(monkeypatch):
+    from server.cli import instance_mirrored as m
+
+    target = label_scope.ItemRef("acl-" + "a" * 24, "doc:one")
+    grants = "initial"
+
+    async def bind(ch, org, names, items):
+        return {target: grants}
+
+    async def persist(org, items):
+        return label_scope.item_set_id(items)
+
+    monkeypatch.setattr(m, "_bind", bind)
+    monkeypatch.setattr(m.labels, "item_set_for", persist)
+    run = _run()
+    run.bundle.manifest["version"] = 9
+    d = NsDecision("a", "chat", "b", "chat", "merge")
+    row = {**_record(), "input_namespaces": []}
+    with pytest.raises(bundle.TransferRefused):
+        await m.restore(run, d, row, dry=True)
+    row["items"][0].append(["a" * 64, "b" * 64])
+    label = await m.restore(run, d, row, dry=True)
+    assert label == await m.restore(run, d, row, dry=False)
+    grants = "changed"
+    with pytest.raises(bundle.TransferRefused, match="mirror changed"):
+        await m.restore(run, d, row, dry=False)
 
 
 @pytest.mark.asyncio
@@ -123,6 +155,8 @@ async def test_matching_copies_can_have_different_registration_ids(monkeypatch) 
                     namespace=i.mirror,
                     source_uri=i.source_uri,
                     proof=proof,
+                    body=proof,
+                    access_json=access,
                     tags=["source-id:" + ids[index]],
                 )
             ]
@@ -152,10 +186,22 @@ async def test_matching_copies_can_have_different_registration_ids(monkeypatch) 
     monkeypatch.setattr(m.labels, "whole_item_sets", whole)
     row = dict(org="a", namespace="chat~derived", label_set_id=key, input_namespaces=[])
     ch = Documents()
+    access = '{"unread":false,"emails":["jo@example.test","ana@example.test"]}'
     exported = await m.portable(ch, row, {old: "docs"})
     assert exported[0][:3] == ["docs", "manual", "doc:one#fragment"]
     target = {"docs": "west"}
-    assert await m._bind(ch, "b", target, exported) == (items[1],)
+    assert tuple(await m._bind(ch, "b", target, exported)) == (items[1],)
+    legacy = [[*exported[0][:3], m._proof(dict(name="manual"), proof)]]
+    assert legacy[0][3] != exported[0][3]
+    assert await m._bind(ch, "b", target, legacy) == {items[1]: ""}
+    access = '{"unread":false,"emails":["jo@example.test"]}'
+    assert tuple(await m._bind(ch, "b", target, exported)) == (items[1],)
+    access = '{"unread":false,"anyone":true}'
+    with pytest.raises(bundle.TransferRefused, match="additional destination grants"):
+        await m._bind(ch, "b", target, exported)
+    access = '{"unread":false,"unexpected":true}'
+    assert await m.portable(ch, row, {old: "docs"}) == []
+    access = '{"unread":false,"emails":["jo@example.test"]}'
     assert await m.portable(ch, row, {}) == []
     proof = "changed"
     with pytest.raises(bundle.TransferRefused, match="reader lists"):
@@ -174,3 +220,24 @@ async def test_malformed_entry_list_never_means_shared(entries) -> None:
     d = NsDecision("a", "chat", "b", "chat", "merge")
     with pytest.raises(bundle.TransferRefused, match="private label"):
         await m.restore(_run(), d, {**_record(), "input_namespaces": entries}, dry=True)
+
+
+def test_reader_proofs_accept_independent_syncs_without_widening_the_list():
+    from server.cli import instance_mirrored as m
+    from server.knowledge.domain.access_list import AccessList
+
+    allowed = ("ana@example.test", "jo@example.test")
+    old = AccessList(emails=allowed, checked_at="2026-01-02T00:00:00Z")
+    newer = AccessList(emails=allowed, checked_at="2026-01-03T00:00:00Z")
+    readers = m._readers(old, "body")
+    assert m._readers(newer, "body") == readers
+    assert m._readers(AccessList(emails=allowed[:1]), "body") < readers
+    for wider in (
+        AccessList(anyone=True),
+        AccessList(groups=allowed),
+        AccessList(domains=("example.test",)),
+        AccessList(owner=allowed[0]),
+    ):
+        assert not m._readers(wider, "body") <= readers
+    assert m._readers(old, "other").isdisjoint(readers)
+    assert not any(email in str(readers) for email in allowed)
