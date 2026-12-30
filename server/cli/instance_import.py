@@ -41,6 +41,7 @@ from server.cli.instance_bundle import (
     Bundle,
     BundleError,
     TransferRefused,
+    carries_activity,
     carries_history,
 )
 from server.cli.instance_export import (
@@ -289,6 +290,12 @@ def build_plan(
     for r in rows:
         if not is_account(r) and r.get("owner_email"):
             add(r, "owner", r["owner_email"])
+    if bundle.manifest.get("version") == ACTIVITY_VERSION:
+        for turn in bundle.records("turns"):
+            if not is_anonymous_user(user := str(turn.get("user_id") or "")):
+                add(turn, "user", USER + user)
+            if who := subject_of(str(turn.get("writer") or "")):
+                add(turn, "turn_writer", who)
     for m in bundle.records("memories"):  # an end user's rows follow their decision
         if not is_anonymous_user(str(m.get("user_id") or "")):
             add(m, "user", f"{USER}{m['user_id']}")
@@ -2334,7 +2341,7 @@ def _content_lines(bundle: Bundle) -> list[str]:
             f"This bundle carries {n} earlier memory revision(s). "
             "A merge adds history to live keys and keeps the destination value current."
         ]
-    if bundle.manifest.get("version") == ACTIVITY_VERSION:
+    if carries_activity(bundle.manifest):
         if not carries_history(bundle.manifest):
             lines = ["Memory history stays on the source."]
         lines.append(
@@ -2342,6 +2349,11 @@ def _content_lines(bundle: Bundle) -> list[str]:
             f"{bundle.rows('todos')} unclaimed task(s). The import opens separate threads "
             "and inboxes. Tasks follow the inbox owner, including posts from outside."
         )
+        if bundle.manifest.get("version") == ACTIVITY_VERSION:
+            lines.append(
+                f"{bundle.rows('review_tasks')} task(s) land in triage for review. "
+                "No claim transfers. Check the source before accepting unfinished work."
+            )
     elif carries_history(bundle.manifest):
         lines.append("Conversations and tasks stay on the source.")
     return lines
@@ -2421,9 +2433,7 @@ def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> lis
 
 # The tables whose rows of a created namespace keep the source's created_at, which their
 # TTL reads: its memories land as a restore writes them, and their search documents and
-# vectors copy the memory's created_at. Every other row the import writes carries the
-# import's own time, which no table default (a day at least) reaches before the reconcile
-# pass.
+# vectors copy the memory's created_at. An activity bundle also preserves turn timestamps.
 _SOURCE_TIMED = (
     "loom.memory",
     "loom.memory_versions",
@@ -2436,7 +2446,7 @@ _clock = time.monotonic
 
 
 async def _await_clauses(
-    run: _Run, landed: list[tuple[NsDecision, int]], *, owns_store: bool
+    run: _Run, landed: list[tuple[NsDecision, int]], *, owns_store: bool, activity: bool = False
 ) -> None:
     """On a ClickHouse-only deployment, wait until the installed TTL of each table in
     `_SOURCE_TIMED` gives each created namespace in `landed` whose retention_days lengthens
@@ -2453,9 +2463,12 @@ async def _await_clauses(
     if retention_state.stamped_clauses() or not landed:
         return
     states = await retention_state.table_states(run.ch)
+    timed = set(_SOURCE_TIMED)
+    if activity:
+        timed.add("loom.conversations")
     waits: dict[str, list[tuple[NsDecision, int]]] = {}
     for target in retention_overrides.TARGETS:
-        if target.table not in _SOURCE_TIMED:
+        if target.table not in timed:
             continue
         # The default as this process's settings say and as the leader's last pass recorded
         # it: a CLI may run with settings other than the servers'.
@@ -2588,9 +2601,9 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     """The plan of importing `bundle` by `rules`, checked against the target: the CLI's
     and the transfer worker's, which write it with `apply`."""
     check_source_version(bundle.manifest["source"])
-    if (
-        carries_history(bundle.manifest) or bundle.manifest.get("version") == ACTIVITY_VERSION
-    ) and bundle.manifest["source"]["shape"] != "clickhouse":
+    if (carries_history(bundle.manifest) or carries_activity(bundle.manifest)) and bundle.manifest[
+        "source"
+    ]["shape"] != "clickhouse":
         raise TransferRefused("memory history and activity require ClickHouse alone")
     # The orgs the plan reads: the manifest's namespaces name them.
     orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["namespaces"]})
@@ -2598,7 +2611,7 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     # A scan of the bundle's sections, which holds no await: off the event loop.
     p = await in_thread(build_plan, bundle, rules, targets, signs_in)
     await check(ch, bundle, p, targets)
-    if bundle.manifest.get("version") == ACTIVITY_VERSION:
+    if carries_activity(bundle.manifest):
         from server.cli import instance_activity
 
         await instance_activity.transfer(_Run(ch, bundle, p, targets), dry=True)
@@ -2665,12 +2678,14 @@ async def _apply(
     await _grants(run)
     if p.sso_same_issuer:
         await _links(run)
-    await _await_clauses(run, landed, owns_store=owns_store)
+    await _await_clauses(
+        run, landed, owns_store=owns_store, activity=carries_activity(bundle.manifest)
+    )
     await _load_labels(run, bump=True)
     await _memories(run)
     await _merged_history(run)
     await _documents(run)
-    if bundle.manifest.get("version") == ACTIVITY_VERSION:
+    if carries_activity(bundle.manifest):
         from server.cli import instance_activity
 
         await instance_activity.transfer(run, dry=False)

@@ -1353,12 +1353,51 @@ The label is gathered from:
   and the entries and removals of the item's own label. An item the writer may not read
   adds what a missing one does: nothing. An item named twice is read once, the items of
   one namespace are read together, by their namespace and label columns alone, and
-  `knowledge.upsert` refuses a list longer than `knowledge_derived_from_max` before reading
-  any of it. A document is read at its live head, whatever revision the write names:
-  documents keep no label per revision, so the head's is the one label Loom holds for the
-  address, and a deleted source, which `knowledge.get` no longer serves, adds nothing. An
-  address left out only because what its namespace withholds could not be read refuses
-  the write, as an item that cannot be read does;
+  `knowledge.upsert` refuses a list longer than `knowledge_derived_from_max` before
+  reading any of it. A document is read at its live head, whatever revision the write
+  names: documents keep no label per revision, so the head's is the one label Loom holds
+  for the address, and a deleted source, which `knowledge.get` no longer serves, adds
+  nothing. The head is the one `knowledge.get` serves the writer: the newest under the
+  namespace or its derived shadow that the writer's label scope admits, else a copy that a
+  mirror the namespace marks holds and the writer's access admits
+  (`document_reads.readable_heads`). So a document stored under a label passes that label
+  on, and one whose label the scope does not admit adds what a missing one does. Of the
+  label sets that carry items, that scope checks only those the cited heads carry in the
+  derived shadow, read under any label, as a read that serves rows checks them under no
+  collection limit (`namespace_labels.citing`): whether a cited row is read never depends
+  on the shadow's other sets or on what the request's other reads loaded, which decide the
+  bounds of a read's own check, so a row a read of the writer's own rows served is read
+  here too. A cited head that a lapsed removal the writer does not hold hides is left out
+  before a cited set is read by its id or an item is checked. The scope is built again
+  over the sets of the cited heads it admits until those hold, so it holds what a citation
+  without a hidden head holds: no set read by id, and no set with items, that only a
+  hidden head carries. Under removals past `label_removals_max`, which hide a row that
+  carries an entry whose namespace the writer does not hold, the scope judges the head by
+  the namespaces, named by the shadow's loaded sets or the cited sets read by id, that the
+  gate admits. A cited set the shadow's loaded sets lack, one stored since this process
+  cached them, which the label set watermark has not dropped yet, the shadow's first among
+  them, or one past the 50,000 sets one read loads, is read by its id and judged as a
+  loaded one: one whose entries the writer lacks adds what a missing row does, one of no
+  items whose entries it holds is read, and the items of one that carries them are loaded
+  and checked. An address left out only because what its namespace withholds could not be
+  read refuses the write, as an item that cannot be read does, and so does a memory or
+  document read under a scope that may leave out a cited row: the namespace's label sets,
+  a grant one names, an item's check or load, the removals or the gate check that holds a
+  lapsed removal went unread, a cited set the loaded sets lack could not be read by its
+  id, a memory whose cited head was stored again as the write read it, or more than 20,000
+  heads of the cited memories in one shadow (503 `derivation_pending`). Cited sets whose
+  entries the writer holds that carry items, more than 1,000 of them in one shadow or more
+  than 20,000 item rows together, refuse the write 503 `label_state_unavailable`, which
+  the same write meets again; a cited set the writer lacks refuses nothing. Such a refusal
+  can depend on a cited head the writer may not read, one hidden under removals past
+  `label_removals_max` included: the read by id of its set; a gate check of a namespace
+  its set names, or the read of whom the writer reads as, that cannot verify, which
+  refuses 503 `derivation_pending` even where another namespace already hides the head;
+  for a set whose entries the writer holds that carries items, the set's item load and
+  check and the 1,000-set and 20,000-row bounds they count toward, whose
+  `label_state_unavailable` the same write meets again; and a read that the build over a
+  hidden head's set repeats, which a citation without that head does not run, such as the
+  incarnation reads each build makes, when it fails (503 `derivation_pending`);
 - the namespaces `labels` names, with those their default labels name when the writer
   reads the namespace. One it does not read adds only itself, and no removal drops it, so
   neither a refusal nor the width says what its settings or grants hold. `labels: []`
@@ -1439,10 +1478,38 @@ it, that bot's row, never from a cache (`run_reads.companion_of`). A person's wr
 target that labels people's writes also reads its run's incomplete markers
 (`run_reads.marked_reads`), since a run that lost reads refuses it. The heads of the items
 of each namespace the write cites are read together, eight namespaces at a time, as
-decision statements. The incarnations of the namespaces `labels` declares and of the cited
-items' namespaces are read in one statement, and one more only when a default label names a
-namespace outside them. The target's default label, whether it labels people's writes, and
-the grants to everyone in the org come from the org's cached values.
+decision statements. Each cited namespace's memories take two reads more, of the key,
+version and label columns of the cited heads in its derived shadow under any label, at
+most 20,000 rows each, one before the heads and one after them: a head the second finds
+that the first did not, one stored meanwhile, may carry a set the scope did not check, so
+it refuses the write. Its documents take one read of the shadow's heads, without their
+text, and the scope judges those same heads. When heads are cited, a scope over no cited
+set comes first: it reads the shadow's loaded sets and checks their entries at the gate,
+but reads no cited set by its id and checks no item, and it leaves out the heads a lapsed
+removal the writer does not hold hides. A cited set the shadow's loaded sets lack then
+takes one read by id, and the scope the heads are read under checks the items of the cited
+sets alone. Those reads and those checks run as private work, with memos of their own for
+their scopes, gate checks and item loads, counted in no part of `Server-Timing` or of the
+request's ledger row. They note nothing as served, no namespace its audience cut and no
+check a repeat of the call must pass, and they read copies of the request's memos
+(`request_work.memos_apart`), of those binding its principal binds, such as a delegated
+token's creator grants and its caller's reach of each label namespace
+(`context.request_memos_apart`), and of the login handles its reach reads, so no later
+read of the request takes an answer they read, and a hidden row there changes no count or
+note the writer is served. The scope is then built again over the sets of the cited heads
+it admits, which checks their items again, until those are the sets it was built over: at
+most one build more while the removals are read, and, under removals past
+`label_removals_max`, where the namespaces the sets read name decide which heads' removals
+the writer holds, at most one more for each cited set. So the last scope holds what a
+citation without a hidden head holds: no set read by id, and no set with items, that only
+a hidden head carries. Only the grants that admit the last build's checks leave their
+`namespace.platform_access` rows, with those of the first scope, whose checks every build
+makes (`namespace_labels.citing`): a hidden cited row leaves none. The sets the last scope
+lets in are noted for the request as a read under it notes them. The incarnations of the
+namespaces `labels` declares and of the cited items' namespaces are read in one statement,
+and one more only when a default label names a namespace outside them. The target's
+default label, whether it labels people's writes, and the grants to everyone in the org
+come from the org's cached values.
 
 A write whose label is empty is stored in its target, with the label's removals in
 `reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one

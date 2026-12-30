@@ -639,6 +639,17 @@ async def _export_knowledge(
     return _page(rows, limit, erasure_exports.KNOWLEDGE_KEY)
 
 
+async def _refuse_hidden_classes(org: str, rows: list[dict[str, object]]) -> None:
+    """403 `field_class_not_granted`, or 503 `field_classes_unavailable` where the classes
+    cannot be read, for a page of chunks when a field class is hidden from the request in
+    a namespace that stores one of them (`speaker_added.refuse_hidden_classes`): a chunk
+    is exported with its text and metadata whole. A page that holds no chunk reads no
+    declaration."""
+    stored = {str(row["namespace"]) for row in rows}
+    if stored:
+        await speaker_added.refuse_hidden_classes(org, sorted(stored), export_pages.OP)
+
+
 def _label_high(rows: list[dict[str, object]], fields: tuple[str, ...]) -> None:
     """Set `sensitivity` to 'high' on each row whose text reads as high, as a
     labelled memory row carries it, so the export audits it the same way."""
@@ -926,9 +937,11 @@ async def _user_rows(
             after=after,
         )
     if section == "knowledge":
-        return await _export_knowledge(
+        page = await _export_knowledge(
             org, scope_type, scope_value, limit=limit, shown=shown, after=after
         )
+        await _refuse_hidden_classes(org, page[0])
+        return page
     if section == "conversations":
         return await _export_conversations(export, scope_type, scope_value, after)
     if section == "conversation_threads":
@@ -1180,9 +1193,12 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     issued = int(time.time())
     carried = person.loom_users if person is not None else ()
     pages: dict[str, ErasureExportSection] = {}
-    # The receipts first: their directory read can refuse the export (`_receipts_page`),
-    # before another section's rows are read or its high rows audited as read.
-    for section in sorted(sections, key=lambda name: name != export_pages.RECEIPTS):
+    # The receipts first, then the chunks: each can refuse the export, the receipts by
+    # their directory read (`_receipts_page`) and the chunks where a field class is hidden
+    # in a namespace that stores one (`_refuse_hidden_classes`), before another section's
+    # rows are read or its high rows audited as read.
+    order = sorted(sections, key=lambda name: (name != export_pages.RECEIPTS, name != "knowledge"))
+    for section in order:
         rows, nxt = await _section_page(export, section, cursor.after if cursor else None)
         follow = None
         if nxt is not None:
