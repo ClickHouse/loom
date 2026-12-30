@@ -40,8 +40,15 @@ class ClassedWorld:
         self.counted: list[tuple[str, str, int]] = []
         self.reads: list[tuple[Any, Any, int]] = []
 
-    def value(self, uri: str, value: str, ns: str = "support", field: str = "customer") -> None:
-        self.values.append(store.ItemValue(ns, uri, field, value, "keyword"))
+    def value(
+        self,
+        uri: str,
+        value: str,
+        ns: str = "support",
+        field: str = "customer",
+        value_type: str = "keyword",
+    ) -> None:
+        self.values.append(store.ItemValue(ns, uri, field, value, value_type))
 
 
 def classed_world(monkeypatch: pytest.MonkeyPatch, declared: Iterable[Declaration]) -> ClassedWorld:

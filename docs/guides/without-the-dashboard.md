@@ -800,6 +800,41 @@ exit code and leaves the receipt available.
 
 ### Route lessons into a team
 
+Registering a shared memory namespace starts Curator in **Findings only**.
+The worker checks it daily by default. Personal capture stays private.
+An administrator can switch the mode off. The deployment setting
+`LOOM_CURATOR_ENABLED` accepts `findings` (default), `false` (off) or
+`true` (also allow Assist). A team setting alone cannot start model calls.
+
+#### Share future project lessons
+
+Open a team for the first time in the namespace picker or go to
+**Memories → Copy rules**. A signed-in writer with one personal memory
+namespace can choose **Enable automatic sharing**. **Keep private** closes the
+invitation without saving anything. The dashboard previews a fresh key prefix
+and schedules an hourly check only when the preview matches nothing. The team
+can read each full proposal. Pause the rule in **Copy rules** to stop future
+copies. Existing team copies stay.
+
+When closing work for a team the user named, a connected agent calls
+`memory.copy_rule.list` on that team without a rule id. A nonempty
+`project_rule_id` names the caller's active rule. Use its `from_namespace` for
+`memory.set`, its `key_prefix` followed by a stable key, `memory_type: semantic`,
+all of `tags_all` and the matching tag from `tags_any`. Loom checks the
+`project-team:<namespace>` tag and the rule id in the key so another team's
+rule cannot copy the lesson. The topics cover investigations,
+decisions, system limits, runbooks and recurring gotchas. Keep the text to one
+supported conclusion and its evidence. Never copy the conversation. An absent
+or empty id, an unclear destination or a recording restriction leaves the lesson
+out of the sharing flow. Sign in as the member or use their personal token.
+
+An administrator who trusts the grading process can choose **Project lessons**
+under **Automatic publication**. The preset asks for two distinct contributors,
+two passing grades and no failures. Until a trusted trial reports outcomes,
+proposals wait for review. Ordinary recall omits them.
+
+#### Advanced rules
+
 Keep your personal namespace as the default for capture. Each member can
 opt their own memory namespace into a copy rule or use a separate contribution
 namespace to keep their home out of scheduled reads. Curator only reads the team
@@ -809,8 +844,8 @@ the private workflow. Grant each contributor read access to their own source and
 write access to the team. The team reviewer only needs access to the team.
 
 1. Open **Memories → Copy rules → Share team lessons** in the
-   team namespace. Choose your source and a topic. The presets cover investigations,
-   decisions, limits and runbooks. Use **Custom topic** for a different key path and tag.
+   team namespace. Choose your source and a topic. The presets include investigations,
+   decisions, limits, recurring gotchas and runbooks. Use **Custom topic** for a different key path and tag.
 2. **Save paused and preview** lists matching keys and explains refusals. Review who
    can read the destination. Team readers can inspect proposals even though ordinary
    search omits them. **Enable and schedule** consents to that revision. Each member
@@ -876,7 +911,7 @@ for `namespace.register`. For example, this policy requires two contributors.
 }
 ```
 
-Each participating member must choose **Only contribute lessons marked for
+For a custom rule, choose **Only contribute lessons marked for
 automatic publication**. This adds `auto-publish` to `conditions.tags_all`. The
 source fact must also carry that tag. Use different member keys for independent
 contributions. A key collision leaves the existing proposal intact. Curator groups

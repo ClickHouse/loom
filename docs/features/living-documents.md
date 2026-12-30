@@ -1324,6 +1324,8 @@ text when their stored text matches, hidden passages included.
 The full report compares up to 5,000 sections and otherwise skips the rule, saying so;
 `finding: near_duplicate_sections` compares up to 20,000, and past that `skipped` names
 the documents left out. A report of one document lists only that document's sections.
+A person's kept version of a document and the shared one are compared apart, never with
+each other, and a place names their address.
 `skipped` also says when more than 2,000 sections were candidates or more than 10,000
 texts are each in several documents; the count is then a floor.
 

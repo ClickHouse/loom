@@ -45,6 +45,7 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
 | 1.5.0 | `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `604800` | `21600` | A mirrored source assigned to a worker trusts a copy's access list for at most 6 hours unless the cap is raised, so a permission removed upstream stops admitting a reader within hours. A source stored with a longer bound is read at the cap and keeps its own value, which applies again once the cap is raised above it. A sync interval above 3 hours needs the cap raised to at least twice the interval, or every bound is refused. |
+| 1.5.0 | `LOOM_CURATOR_ENABLED` | `False` | `'findings'` | Schedule team findings without opting a deployment into model calls. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `262144` | `1048576` | Parallel legs under the broker's per-leg deadline read up to 1 MiB from each provider response, room for the larger hit count. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `10` | `100` | Parallel legs under the broker's per-leg deadline return more hits in the same time; a request still asks fewer with top_k. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES` | `3` | `16` | Live legs now run in parallel, each under the broker's per-leg deadline, so searching more connected sources no longer adds their times together, up to the org's in-flight share of live legs in each process (at least 4 at once). |
@@ -2014,7 +2015,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CURATOR_ENABLED` | `bool` | `False` |  | The deployment's switch for the curator's scheduled pass, which records what curator.status counts in each namespace whose curator mode is not `off`. Off, no namespace's mode runs a pass. |
+| `LOOM_CURATOR_ENABLED` | `Union[bool, Literal['findings']]` | `'findings'` |  | Scheduled Curator passes. `findings` runs model-free reviews only. True also permits namespaces in `assist` mode to run and call a model. False stops all passes. |
 | `LOOM_CURATOR_CADENCE_SECONDS` | `int` | `86400` | live | Seconds between two passes of one namespace (at least 3600). The worker checks every 300 s which namespaces are due. |
 | `LOOM_CURATOR_CAP_SHARE` | `float` | `0.25` | live | The share of a namespace's daily LLM cost cap the curator may spend on the model calls of a pass in `assist` mode, counted over its own calls; the rest stays for the requests. |
 

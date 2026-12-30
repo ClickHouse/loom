@@ -4019,9 +4019,17 @@
           "description": "The share of a namespace's daily LLM cost cap the curator may spend on the model calls of a pass in `assist` mode, counted over its own calls; the rest stays for the requests."
         },
         "curator_enabled": {
-          "default": false,
-          "type": "boolean",
-          "description": "The deployment's switch for the curator's scheduled pass, which records what curator.status counts in each namespace whose curator mode is not `off`. Off, no namespace's mode runs a pass."
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "const": "findings",
+              "type": "string"
+            }
+          ],
+          "default": "findings",
+          "description": "Scheduled Curator passes. `findings` runs model-free reviews only. True also permits namespaces in `assist` mode to run and call a model. False stops all passes."
         },
         "dashboard_redirect_url": {
           "default": "",
