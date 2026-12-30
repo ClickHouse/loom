@@ -22,7 +22,12 @@ from server.auth.directory import ClassificationUnavailable
 from server.clients import linear
 from server.code.app.index.pass_budget import PassBudget
 from server.core import background, instances
-from server.core.errors import ChecksRequiredError, LegalHoldError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    ErasureUnfinished,
+    LegalHoldError,
+    ValidationError,
+)
 from server.core.fresh import Fresh, FreshUnavailable
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
@@ -39,7 +44,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, failures
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import linear as kind
@@ -328,6 +333,27 @@ def test_folded_changes_are_counted_once_their_issue_is_written(
     assert folded == [] and _uri(1) not in world.docs
     _sync()
     assert folded == [2]
+
+
+def test_an_issue_an_unfinished_erasure_holds_back_waits_as_a_dependency_s_failure(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    world.sources = [_teams_source(_team(eng))]
+
+    async def _waits(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        raise ErasureUnfinished(
+            "A document write waits for an unfinished erasure that may reach it",
+            whole_namespace=True,
+        )
+
+    monkeypatch.setattr(source_sync_linear_teams.native_write, "write_native", _waits)
+    _sync()
+    [[_revision, passes, reason]] = _detail(world)["file_waits"].values()
+    assert (passes, reason) == (1, failures.ERASURE_WAIT)
+    assert failures.reason_class(reason) == "dependency"
+    assert _uri(1) not in world.docs
 
 
 @pytest.mark.parametrize("off", ["gate", "no_fields"])

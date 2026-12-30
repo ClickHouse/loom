@@ -1342,6 +1342,42 @@ async def test_a_text_the_provider_refuses_spends_the_walks_try(
     assert row["embed_attempts"] == 1
 
 
+@pytest.mark.asyncio
+async def test_the_walks_embed_waits_for_an_unfinished_erasure_before_its_call(
+    store, embedder, monkeypatch
+) -> None:
+    """Fails when the walk embeds a turn an unfinished erasure may reach: the call is
+    spent, and the vector's insert refuses it after the call. The ledger is read for the
+    turn's namespace and thread before the embed, and nothing is stored."""
+    from server.core.errors import ErasureUnfinished
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.knowledge.store import erasure_hold
+
+    _lose_the_vector(monkeypatch)
+    await h.handle_conversation_append(_turn("the deploy moved to friday"))
+    await after_write.drain(timeout_s=1.0)
+    monkeypatch.setattr(conversation_repo, "insert_embedding", store.insert_embedding)
+    calls: list[list[str]] = []
+    asked: list[tuple[object, ...]] = []
+
+    async def embeds(texts):
+        calls.append(list(texts))
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
+    async def held(org, namespace, *, what, sessions=(), conn=None, ch=None):
+        asked.append((org, namespace, sessions))
+        raise ErasureUnfinished(f"{what} waits", whole_namespace=True)
+
+    monkeypatch.setattr(embedder, "embed_many", embeds)
+    monkeypatch.setattr(erasure_hold, "hold", held)
+    with pytest.raises(ErasureUnfinished):
+        await h.finish_turn_embedding(h.TurnKey("dev", "x", "a", "t", "m4"))
+    assert asked == [("dev", "x", ("t",))]
+    assert calls == []
+    assert store.embeddings == []
+
+
 def _probe_failures() -> list[tuple[Exception, Exception, str]]:
     """A turn's failure that a probe is sent after, the probe's own failure, and the failure
     the walk's embed raises for them."""

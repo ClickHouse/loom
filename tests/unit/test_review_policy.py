@@ -222,9 +222,7 @@ async def test_a_correction_to_a_hidden_versions_text_is_answered_as_any_other(
     monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
     monkeypatch.setattr(suite_gate, "read", suites)
     monkeypatch.setattr(amend, "get_client", object)
-    monkeypatch.setattr(
-        amend, "live_rows_for_key", lambda *_a: answer([{"memory_id": head.memory_id}])
-    )
+    monkeypatch.setattr(amend, "live_rows_for_key", lambda *_a: answer([head.model_dump()]))
     monkeypatch.setattr(amend, "refuse_blacklisted", lambda *_a: answer(None))
     monkeypatch.setattr(amend, "update_sensitivity", lambda *_a: answer(("low", [])))
     monkeypatch.setattr(amend, "_mirror_start", lambda *_a, **_k: answer(None))

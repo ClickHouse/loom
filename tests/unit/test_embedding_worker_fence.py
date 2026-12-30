@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import ErasureUnfinished
+from server.memory.store.refusals import RefusalLocked
 from server.memory.workers import embedding as w
 from server.memory.workers.embedding import EmbeddingWorkerConfig, _carry_signals, _fenced_version
 
@@ -175,16 +177,15 @@ async def test_a_stub_naming_no_customer_is_given_up_on_without_a_model_call(
     assert [r["memory_key"] for r in rows if r["embedding_dim"] == 3] == ["k2"]
 
 
-@pytest.mark.parametrize("held", ["RefusalLocked", "ErasureUnfinished"])
+@pytest.mark.parametrize("held", [RefusalLocked, ErasureUnfinished])
 @pytest.mark.asyncio
 async def test_an_erasure_holding_one_org_holds_back_only_its_vectors(
-    worker_env, monkeypatch, held: str
+    worker_env, monkeypatch, held: type[Exception]
 ) -> None:
     """A pass sends every org's vectors together. When an erasure holds one org, by its
     refusal lock or its unfinished ledger row, the others' vectors are sent again a
     namespace at a time and land, and the held org's stub waits for the next pass."""
     from server.memory import store as memory_repo
-    from server.memory.store import refusals
 
     worker_env["stubs"].append(_stub(org="held", memory_key="k2"))
     sent: list[set[str]] = []
@@ -192,7 +193,7 @@ async def test_an_erasure_holding_one_org_holds_back_only_its_vectors(
     async def insert_rows(rows, *a, **kw):
         sent.append({r["org"] for r in rows})
         if any(r["org"] == "held" for r in rows):
-            raise getattr(refusals, held)("an erasure holds the organization")
+            raise held("an erasure holds the organization")
         return rows
 
     monkeypatch.setattr(memory_repo, "insert_embedding_rows", insert_rows)
@@ -209,7 +210,6 @@ async def test_a_session_erasure_holds_back_only_its_sessions_vectors(
     rows is of the erased session: the namespace is sent again a session at a time, so
     the other sessions' vectors land and only the erased session's stub waits."""
     from server.memory import store as memory_repo
-    from server.memory.store import refusals
 
     worker_env["stubs"][:] = [
         _stub(session_id="s1", memory_key="k1"),
@@ -221,7 +221,7 @@ async def test_a_session_erasure_holds_back_only_its_sessions_vectors(
     async def insert_rows(rows, *a, **kw):
         sent.append([r["memory_key"] for r in rows])
         if any(r["session_id"] == "s1" for r in rows):
-            raise refusals.ErasureUnfinished("an erasure may reach session s1")
+            raise ErasureUnfinished("an erasure may reach session s1")
         return rows
 
     monkeypatch.setattr(memory_repo, "insert_embedding_rows", insert_rows)
@@ -242,7 +242,6 @@ async def test_an_erasure_of_the_whole_namespace_sends_no_session_alone(
     a full page of them) refuses each session's send too: the namespace's stubs wait for the
     next pass, and no session is sent alone."""
     from server.memory import store as memory_repo
-    from server.memory.store import refusals
 
     worker_env["stubs"][:] = [
         _stub(session_id="s1", memory_key="k1"),
@@ -252,7 +251,7 @@ async def test_an_erasure_of_the_whole_namespace_sends_no_session_alone(
 
     async def insert_rows(rows, *a, **kw):
         sent.append([r["memory_key"] for r in rows])
-        raise refusals.ErasureUnfinished("an erasure holds the namespace", whole_namespace=True)
+        raise ErasureUnfinished("an erasure holds the namespace", whole_namespace=True)
 
     monkeypatch.setattr(memory_repo, "insert_embedding_rows", insert_rows)
     result = await w.run_pass(EmbeddingWorkerConfig(batch_size=10))
@@ -268,7 +267,6 @@ async def test_an_erasure_of_the_whole_namespace_opened_mid_pass_stops_the_sessi
     opens and refuses the first session sent alone: the namespace's other sessions are not
     sent, since none of their sends can land."""
     from server.memory import store as memory_repo
-    from server.memory.store import refusals
 
     worker_env["stubs"][:] = [
         _stub(session_id="s1", memory_key="k1"),
@@ -280,7 +278,7 @@ async def test_an_erasure_of_the_whole_namespace_opened_mid_pass_stops_the_sessi
     async def insert_rows(rows, *a, **kw):
         sent.append([r["memory_key"] for r in rows])
         whole = len(rows) == 1
-        raise refusals.ErasureUnfinished("an erasure holds rows", whole_namespace=whole)
+        raise ErasureUnfinished("an erasure holds rows", whole_namespace=whole)
 
     monkeypatch.setattr(memory_repo, "insert_embedding_rows", insert_rows)
     result = await w.run_pass(EmbeddingWorkerConfig(batch_size=10))
