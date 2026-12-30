@@ -21,7 +21,7 @@ from server.core.naming import shadow_of
 from server.knowledge.app import near_duplicates as app
 from server.knowledge.domain import near_duplicates as nd
 from server.knowledge.domain.section_split import SEPARATOR
-from server.knowledge.domain.sections import DocSection
+from server.knowledge.domain.sections import DocSection, SectionCol
 from server.knowledge.store import document_parses
 from server.knowledge.store.near_duplicates import SectionCount, SectionSpan, page_widths
 
@@ -321,6 +321,9 @@ class FakeStore:
         self.docs: dict[str, list[nd.Floats]] = {}
         self.kept: dict[str, list[nd.Floats]] = {}
         self.held: dict[tuple[str, str], list[nd.Floats]] = {}
+        # each document's parse record by (namespace, source_uri); none names a section
+        # by its heading path
+        self.records: dict[tuple[str, str], list[SectionCol]] = {}
         self.same: list[document_parses.IdenticalBody] = []
         self.more = False
         self.other = 0
@@ -427,8 +430,9 @@ class FakeStore:
 
     async def sections_of_many(
         self, org: str, keys: list[tuple[str, str]]
-    ) -> dict[tuple[str, str], list[object]]:
-        return {}  # no record: each section is named by its heading path
+    ) -> dict[tuple[str, str], list[SectionCol]]:
+        self._call("sections_of_many", keys=list(keys))
+        return {k: self.records[k] for k in keys if k in self.records}
 
 
 @pytest.fixture
@@ -576,6 +580,29 @@ async def test_a_kept_document_and_the_shared_one_at_one_address_are_compared_ap
     fake.docs, fake.kept = {"a.md": [E1], "c.md": [E3]}, {"a.md": [E1]}
     assert (await _find()).groups == []
     assert "section_vectors" not in fake.calls
+
+
+@pytest.mark.asyncio
+async def test_a_verified_section_is_named_by_its_own_documents_record(fake: FakeStore) -> None:
+    """A section of a person's kept document is named by that document's parse record,
+    stored under the derived shadow, and a same text's place, which names no namespace,
+    by the target's record. Fails when every verified section is named from the target's
+    record, which names the kept section by the shared document's."""
+    shadow = shadow_of("docs")
+    fake.docs = {"a.md": [E1], "b.md": [E2]}
+    fake.kept = {"a.md": [E2]}
+    fake.records = {
+        ("docs", "a.md"): [SectionCol("k-shared", ["S0"], 0, 1, 0, 500, "h", "", "", "")],
+        (shadow, "a.md"): [SectionCol("k-kept", ["S0"], 0, 1, 0, 500, "h", "", "", "")],
+    }
+    places = [("a.md", "k-shared"), ("c.md", "k-shared")]
+    fake.same = [document_parses.IdenticalBody(body_sha256="h", documents=2, places=places)]
+    out = await _find()
+    assert _found(out) == [[("a.md", "k-kept"), ("b.md", '#0:["S0"]')], places]
+    assert out.addresses[("a.md", "k-shared")] == out.addresses[("a.md", "k-kept")] == "S0"
+    assert fake.calls["sections_of_many"] == [
+        {"keys": [("docs", "a.md"), ("docs", "b.md"), ("docs", "c.md"), (shadow, "a.md")]}
+    ]
 
 
 @pytest.mark.asyncio

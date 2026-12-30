@@ -133,10 +133,14 @@ class _Bound(LocalCH):
 
 def _reader(monkeypatch: pytest.MonkeyPatch, *, reads_shadow: bool) -> None:
     """A caller who reads the target and, with `reads_shadow`, the shadow's `READ_SET`."""
+    _reads_sets(monkeypatch, (READ_SET,) if reads_shadow else ())
+
+
+def _reads_sets(monkeypatch: pytest.MonkeyPatch, sets: tuple[int, ...]) -> None:
+    """A caller who reads the target and the shadow's label sets `sets`."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        shadows = {SHADOW: (READ_SET,)} if reads_shadow else {}
-        return LabelScope(targets=targets, shadows=shadows)
+        return LabelScope(targets=targets, shadows={SHADOW: sets} if sets else {})
 
     monkeypatch.setattr(label_scope, "_loader", load)
 
@@ -288,3 +292,52 @@ def test_a_kept_document_and_the_shared_one_at_one_address_are_answered_apart(
         "spans": [("ns", 16)],
         "names": [("ns", 1, 0)],
     }
+
+
+# The kept document of `KEPT_PAIR` kept out of the content checks: by its own switch, a
+# newer row of it with `check_off`, or by its parse record's `loom-check: false`.
+KEPT_OUT = {
+    "switch": (
+        "INSERT INTO loom.documents (org, namespace, source_uri, title, content, version, "
+        f"label_set_id, check_off) VALUES ('o', '{SHADOW}', 'docs/k.md', 'docs/k.md', 'text', "
+        f"7, {READ_SET}, 1)"
+    ),
+    "frontmatter": (
+        "INSERT INTO loom.document_parses (org, namespace, source_uri, fm_check, version) "
+        f"VALUES ('o', '{SHADOW}', 'docs/k.md', 0, 1)"
+    ),
+}
+
+
+@pytest.mark.parametrize("kept_out", sorted(KEPT_OUT))
+def test_a_kept_document_kept_out_of_the_checks_leaves_the_shared_one_compared(
+    monkeypatch: pytest.MonkeyPatch, kept_out: str
+) -> None:
+    """A person's kept document kept out of the content checks leaves the near-duplicate
+    rule, and the shared document at its address stays compared, for a reader of the
+    kept set and for a reader of another set of the shadow: fails when a document kept
+    out is matched by its address alone, which leaves the shared one out too."""
+    for sets in ((READ_SET,), (HIDDEN_SET,)):
+        _reads_sets(monkeypatch, sets)
+        ch = LocalCH(*TABLES, *KEPT_PAIR, KEPT_OUT[kept_out])
+        sections = asyncio.run(near.section_counts("o", "ns", model=MODEL, ch=ch))
+        assert [(s["namespace"], s["doc_version"], s["sections"]) for s in sections] == [
+            ("ns", 4, 1)
+        ], sets
+
+
+def test_a_kept_pair_under_another_model_counts_as_two_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The near-duplicate rule's count of documents under another model counts a person's
+    kept document and the shared one at one address apart, as its comparison does: fails
+    when it counts addresses."""
+    _reader(monkeypatch, reads_shadow=True)
+    older = [
+        _chunk("ns", "docs/k.md", 4, "The shared text.", model=OLD_MODEL),
+        _chunk(SHADOW, "docs/k.md", 6, "The kept text.", label=READ_SET, model=OLD_MODEL),
+    ]
+    ch = LocalCH(*TABLES, *KEPT_PAIR, *older)
+    assert asyncio.run(near.other_model_documents("o", "ns", model=MODEL, ch=ch)) == 2
+    _reader(monkeypatch, reads_shadow=False)
+    assert asyncio.run(near.other_model_documents("o", "ns", model=MODEL, ch=ch)) == 1

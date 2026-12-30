@@ -403,13 +403,14 @@ async def section_vectors(
 
 async def other_model_documents(org: str, namespace: str, *, model: str, ch: Any = None) -> int:
     """How many of the namespace's documents have live chunks under another model, hidden
-    passages' chunks left out as the comparison leaves them."""
+    passages' chunks left out as the comparison leaves them: a person's kept document and
+    the shared one at one address count as two, as the comparison counts them."""
     scope = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {"org": org, "nss": label_scope.read_names(scope), "model": model}
     names = label_scope.namespaces_sql(scope, params)
     row = await (ch or _default_client()).query_one(
         f"""
-        SELECT uniqExact(source_uri) AS documents FROM loom.chunks
+        SELECT uniqExact(namespace, source_uri) AS documents FROM loom.chunks
         WHERE org = {{org:String}} AND {names}
           AND embedding_model != {{model:String}} AND {live_chunk_sql(namespaces="nss")}
           AND hidden = 0

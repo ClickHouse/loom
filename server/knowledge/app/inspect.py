@@ -44,7 +44,7 @@ from datetime import date, datetime
 from typing import Any, cast
 
 from server.core import label_scope, pg
-from server.core.background import gather_or_cancel
+from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc_second
 from server.core.diagnostics import private_work
 from server.core.document_formats import serves_documents
@@ -1163,7 +1163,7 @@ class _Inspect:
         named = self.guarded("listed.names", lambda: self.names_at(uris), None)
         # Without the server's model, nothing says which chunks search reads.
         if model:
-            chunks, names = await asyncio.gather(
+            chunks, names = await gather_pair_or_cancel(
                 self.guarded(
                     "listed.chunks",
                     lambda: store.document_chunks(i.org, i.namespace, uris, model),
@@ -1260,7 +1260,7 @@ class _Inspect:
         capped shadow's loader did not read read by id (`labels.with_capped_kept`). That
         read's 503 fails the report, as a store that is down does (`guarded`)."""
         i = self.inp
-        rows, scope = await asyncio.gather(
+        rows, scope = await gather_pair_or_cancel(
             store.stored_names(i.org, i.namespace, uris), label_scope.scope(i.org, [i.namespace])
         )
         scope = await write_labels.with_capped_kept(i.org, scope, rows)
@@ -1292,10 +1292,8 @@ class _Inspect:
             rows = await past_store.document_ingestions(i.org, i.namespace, uris)
             retired = await past_store.retirements(i.org, i.namespace, uris)
             # The live revision's note from its row, by the name that stores it; earlier
-            # ones from the drafts kept. Every draft is the target's (a write stored in the
-            # shadow is never held as one, `writes._verdict`) and its publish writes the
-            # draft's namespace (`drafts._body`), so a draft's note is the target's
-            # revision's, never a shadow revision's of the same number.
+            # ones from the drafts kept. A draft is always the target's (`writes._verdict`),
+            # so its note keys to the target's revision.
             published, head = await asyncio.gather(
                 document_drafts.published_notes(i.org, i.namespace, uris),
                 store.head_notes(i.org, i.namespace, uris),
@@ -1367,7 +1365,7 @@ class _Inspect:
         i = self.inp
         if not await self.named([i.source_uri]):
             return []
-        rows, names = await asyncio.gather(
+        rows, names = await gather_pair_or_cancel(
             self.guarded(
                 "listed", lambda: store.one_document(i.org, i.namespace, i.source_uri), None
             ),

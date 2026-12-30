@@ -487,11 +487,12 @@ async def stored_names(
     beside the shared one, or when a write moved the document between them."""
     if not source_uris:
         return []
-    params: dict[str, Any] = {"org": org, "uris": source_uris}
+    # The target and its derived shadow each hold at most one document an address.
+    params: dict[str, Any] = {"org": org, "uris": source_uris, "n": 2 * len(source_uris)}
     docs = await _docs(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"SELECT namespace, source_uri, superseded_at IS NULL AS live, label_set_id {docs}"
-        " AND source_uri IN {uris:Array(String)}",
+        " AND source_uri IN {uris:Array(String)} LIMIT {n:UInt32}",
         params=params,
     )
 

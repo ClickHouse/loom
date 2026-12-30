@@ -12,7 +12,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from server.core import label_scope
 from server.core.ch_params import FIELD_BYTES
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.knowledge.domain import near_duplicates as nd
 from server.knowledge.store import near_duplicates as store
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, KeptCH, ddl
@@ -49,20 +52,25 @@ async def _chunk(
     gone: bool = False,
     hidden: bool = False,
     headed: bool = True,
+    namespace: str = "docs",
+    label: int = 0,
 ) -> None:
     """One embedded chunk: `head` its first values, the rest 0; `headed=False` for a chunk
-    of a document with no headings, whose metadata holds no section keys."""
+    of a document with no headings, whose metadata holds no section keys. `namespace` and
+    `label` place it under a derived shadow's label set."""
     sectioned = {"section_idx": section, "section_path": path or ["Guide"]} if headed else {}
     meta = json.dumps({**sectioned, "char_start": start})
     await ch.execute(
         "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, tags,"
         " chunk_metadata, doc_superseded_at, embedding_model, embedding_dim, embedding,"
-        " doc_version, hidden) SELECT 'acme', 'docs', {uri:String}, {idx:UInt32},"
-        " repeat('x', {chars:UInt32}), [], {meta:String},"
+        " doc_version, hidden, label_set_id) SELECT 'acme', {ns:String}, {uri:String},"
+        " {idx:UInt32}, repeat('x', {chars:UInt32}), [], {meta:String},"
         f" {'now()' if gone else 'NULL'}, {{model:String}}, {DIM},"
         f" arrayMap(i -> if(i <= {len(head)}, {{head:Array(Float32)}}[i], 0),"
-        f" range(1, {DIM + 1})), {{version:UInt64}}, {int(hidden)}",
+        f" range(1, {DIM + 1})), {{version:UInt64}}, {int(hidden)}, {{label:UInt64}}",
         {
+            "ns": namespace,
+            "label": label,
             "uri": uri,
             "idx": idx,
             "chars": chars,
@@ -236,6 +244,47 @@ async def test_the_full_vectors_are_each_sections_sum(ch: KeptCH) -> None:
     found = {int(i): v[n, :2].tolist() for n, i in enumerate(o)}
     # a section with no live chunk has no row
     assert found == {0: [3.0, 1.0], 1: [1.5, 0.5]}
+
+
+async def test_a_kept_pair_s_vectors_are_read_by_document(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's kept document in the derived shadow and the shared one in the target
+    at a.md, each one chunk of section 0 at the same version: a page gives each chunk
+    its own document's ordinal, and each section's sum is its own document's vector.
+    Fails when a read keys a document by its address and version alone."""
+    shadow = shadow_of("docs")
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await _chunk(ch, "a.md", 0, [1.0, 0.0])
+    await _chunk(ch, "a.md", 0, [0.0, 1.0], namespace=shadow, label=7)
+    counts = await store.section_counts("acme", "docs", model=MODEL, ch=ch)
+    docs = [(c["namespace"], c["source_uri"], c["doc_version"], c["idx_end"]) for c in counts]
+    assert docs == [("docs", "a.md", 1, 1), (shadow, "a.md", 1, 1)]
+    (page,) = nd.vector_pages(docs, 8, widths=store.page_widths, field_bytes=FIELD_BYTES)
+    data = await store.section_vectors_page("acme", "docs", model=MODEL, dim=DIM, page=page, ch=ch)
+    d, _, v = nd.decode_vectors(data, DIM)
+    assert sorted((int(page.doc_ords[o]), v[i, :2].tolist()) for i, o in enumerate(d)) == [
+        (0, [1.0, 0.0]),
+        (1, [0.0, 1.0]),
+    ]
+    data = await store.section_vectors(
+        "acme",
+        "docs",
+        model=MODEL,
+        dim=DIM,
+        sections=[(shadow, "a.md", 0, '["Guide"]'), ("docs", "a.md", 0, '["Guide"]')],
+        versions={("docs", "a.md"): 1, (shadow, "a.md"): 1},
+        ch=ch,
+    )
+    o, v = nd.decode_section_vectors(data, DIM)
+    assert {int(i): v[n, :2].tolist() for n, i in enumerate(o)} == {
+        0: [0.0, 1.0],
+        1: [1.0, 0.0],
+    }
 
 
 MANY = 1_400  # single-chunk documents of 117-character addresses: about 180 KB of versions

@@ -262,6 +262,11 @@ def _section(span: SectionSpan) -> tuple[str, str, int, str]:
     return span["namespace"], span["source_uri"], span["section_idx"], span["path_raw"]
 
 
+def _key(span: SectionSpan) -> tuple[str, str]:
+    """The document of a compared section: the namespace that stores it, its address."""
+    return span["namespace"], span["source_uri"]
+
+
 def _path(span: SectionSpan) -> tuple[str, ...]:
     """The heading path the chunks hold, as JSON text; () for none or for text that is
     not a list of strings."""
@@ -305,16 +310,18 @@ async def _grouped(
 ) -> tuple[list[Group], dict[Node, str]]:
     """The groups of the verified pairs and the same texts, and the address of each of
     their nodes. In a report of one document every pair and every text holds a section of
-    it, so every group does."""
-    uris = {r.span["source_uri"] for pair in verified for r in pair[:2]}
-    uris |= {uri for b in same for uri, _ in b["places"]}
-    read = await document_parses.sections_of_many(org, [(namespace, u) for u in sorted(uris)])
-    records = {uri: Record(from_record(cols)) for (_, uri), cols in read.items()}
+    it, so every group does. A verified section is named by the parse record of its own
+    document, under the namespace that stores it; a same text's place, which names no
+    namespace, by the target's."""
+    keys = {_key(r.span) for pair in verified for r in pair[:2]}
+    keys |= {(namespace, uri) for b in same for uri, _ in b["places"]}
+    read = await document_parses.sections_of_many(org, sorted(keys))
+    records = {key: Record(from_record(cols)) for key, cols in read.items()}
     addresses: dict[Node, str] = {}
     pairs: list[tuple[Node, Node, float | None]] = []
     for a, b, cosine in verified:
-        na, addr_a = node_of(a.span, records.get(a.span["source_uri"], _NO_RECORD))
-        nb, addr_b = node_of(b.span, records.get(b.span["source_uri"], _NO_RECORD))
+        na, addr_a = node_of(a.span, records.get(_key(a.span), _NO_RECORD))
+        nb, addr_b = node_of(b.span, records.get(_key(b.span), _NO_RECORD))
         addresses[na], addresses[nb] = addr_a, addr_b
         pairs.append((na, nb, cosine))
     shared: dict[Node, int] = {}
@@ -323,7 +330,8 @@ async def _grouped(
         for n in nodes:
             shared[n] = max(shared.get(n, 0), body["documents"])
             if n not in addresses:
-                addresses[n] = records.get(n[0], _NO_RECORD).lookup.address(n[1])
+                record = records.get((namespace, n[0]), _NO_RECORD)
+                addresses[n] = record.lookup.address(n[1])
         pairs += _same_text_pairs(nodes)
     return nd.groups(pairs, shared=shared), addresses
 

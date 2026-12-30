@@ -2189,6 +2189,34 @@ async def test_a_kept_document_takes_no_history_of_the_deleted_shared_one(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("one", [False, True], ids=["listed", "one"])
+async def test_a_failed_read_of_the_stored_names_stops_the_read_beside_it(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, one: bool
+) -> None:
+    """The stored names' read failing as a store that is down does fails the report, and
+    the read beside it, the listed documents' chunks or the one document's row, is
+    cancelled before the error escapes: fails when that read outlives the report."""
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def hang(*args: Any, **kw: Any) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def down(*args: Any, **kw: Any) -> None:
+        await started.wait()
+        raise BackendUnavailableError("down")
+
+    monkeypatch.setattr(store, "one_document" if one else "document_chunks", hang)
+    monkeypatch.setattr(store, "stored_names", down)
+    with pytest.raises(BackendUnavailableError):
+        await ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md") if one else _inp())
+    assert stopped.is_set()
+
+
+@pytest.mark.asyncio
 async def test_a_labelled_document_keeps_the_note_of_a_draft_published_before_it_moved(
     stubs: Stubs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
