@@ -29,12 +29,14 @@ or keys only name what the ladder then judges. The rule reads a key's versions a
 in time, so a version the request may not read is not dropped from the run, which would
 give its time to the version below it: the identity's list ends above it and reads as cut
 there, and the rule answers unknown where it would need the versions below. An identity's
-list under the target and its list under the derived shadow are judged apart: a list
-whose head is hidden answers as missing, on label state read whole, and leaves the other
-as it reads alone, so another person's kept version beside the shared one decides nothing
-for a reader who may not read it. Under the Postgres authority the heads read beside the
-ladder are judged the same way, so a list whose head is hidden answers as missing even
-before the history holds that head.
+list under the target and its list under the derived shadow are judged apart. A list
+whose newest version is hidden answers as missing, on label state read whole, and leaves
+the other as it reads alone, so another person's newer kept version beside the shared one
+decides nothing for a reader who may not read it. A hidden version below a readable one
+ends its list there and cuts the identity under both names: the versions of both at or
+below it are left out. Under the Postgres authority the heads read beside the ladder are
+judged the same way, so a list whose head is hidden answers as missing even before the
+history holds that head.
 """
 
 from __future__ import annotations
@@ -204,12 +206,12 @@ async def ladder_versions(
     derived shadow, ends above the newest version `label` leaves out there, or past
     `LADDER_VERSIONS`; the lists are judged apart, since a kept version and the shared one
     beside it can hold one identity and one memory id. A list that a hidden head ends, on
-    label state the scope read whole (`_read_whole`), answers as missing: the version is
-    one the request may not read, and the identity reads as its list under the other name
-    reads. Any other end cuts the identity there under both names, its versions at or
-    below that version left out: a hidden version below a readable one never lets the
-    version below it stand for its time, under either name, and a version left out under
-    a label state read short, which the request may read, is never taken for missing. The
+    label state the scope read whole (`_read_whole`), answers as missing, and the identity
+    reads as its list under the other name reads. Any other end cuts the identity there
+    under both names, its versions at or below that version left out: a hidden version
+    below a readable one never lets the version below it stand for its time, under either
+    name, and a version left out under a label state read short, which the request may
+    read, is never taken for missing. The
     state statement is sent for the kind versions each name's list holds, so a version a
     list never reaches sends none. A scope with nothing to leave out selects and judges no
     label column."""
@@ -249,7 +251,8 @@ async def ladder_versions(
         hidden = judged and not label_scope.admits(r, label)
         if hidden or len(listed) >= LADDER_VERSIONS:
             ended.add(held)
-            if not (hidden and not listed and _read_whole(label, held[0])):
+            missing = hidden and not listed and _read_whole(label, held[0])
+            if not missing:
                 cut_at[key_id] = max(cut_at.get(key_id, 0), int(r["version"]))
             continue
         listed.append(_version(r))
@@ -275,10 +278,13 @@ async def ladder_versions(
 
 def _read_whole(label: LabelScope, name: str) -> bool:
     """Whether `label` judges the versions stored under `name`, a target or its derived
-    shadow, on label state it read whole, so a version it leaves out there is one the
-    request may not read: no removal went unread (`summary_unread`) and, for a shadow, no
-    label set, grant or item check either (`shadows_unread`, `capped`, `items_unchecked`,
-    `items_past_bound`)."""
+    shadow, on label state it read whole: no removal went unread (`summary_unread`) and,
+    for a shadow, no label set, grant or item check either (`shadows_unread`, `capped`,
+    `items_unchecked`, `items_past_bound`). A version left out there is then one the
+    request may not read, or one it reads only on its own rows or by an open publication
+    request (`LabelScope.own_only`, `LabelScope.requested`): the ladder judges fetched rows
+    with no writer or table named (`label_scope.admits`), which admits neither, so it reads
+    such a version as missing too, as a reader of the readable sets alone reads it."""
     if label.summary_unread:
         return False
     if not naming.is_shadow(name):

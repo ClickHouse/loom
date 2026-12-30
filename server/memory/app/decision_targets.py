@@ -12,8 +12,9 @@ through this module.
 
 Liveness and departures follow the upstream rule (`server.memory.domain.upstream`): a
 row is live while standing and neither ended nor expired, and under the Postgres
-authority a head the history does not hold yet counts as live (`lagging`). Records and
-their history are read from ClickHouse under both authorities.
+authority a head the history does not hold yet counts as live (`lagging`), as does an
+identity whose versions a label state read short left unread (`upstream.unread_ids`).
+Records and their history are read from ClickHouse under both authorities.
 """
 
 from __future__ import annotations
@@ -125,7 +126,8 @@ _UNKNOWN: Final = Resolution("unknown")
 
 class _KeyRead(NamedTuple):
     """One key of a read: its state, and the identities holding a row at it (live or
-    not) and a live row, a lagging Postgres head counted as both."""
+    not) and a live row, a lagging Postgres head and an identity a label state read short
+    left unread (`upstream.unread_ids`) counted as both."""
 
     state: KeyState
     held: frozenset[KeyId]
@@ -169,12 +171,17 @@ async def _read(
     lagging: dict[str, set[KeyId]] = {}
     for i in upstream.lagging_ids(read.versions, read.heads):
         lagging.setdefault(i[3], set()).add(i)
+    unread: dict[str, set[KeyId]] = {}
+    for i in upstream.unread_ids(read):
+        unread.setdefault(i[3], set()).add(i)
     heads: dict[str, list[tuple[KeyId, int]]] = {}
     for i, (_memory_id, version) in read.heads.items():
         heads.setdefault(i[3], []).append((i, version))
     current = _current(active)
     rows = {k: upstream.key_rows(read, k) for k in wanted}
-    live = {k: _live_ids(rows[k], lagging.get(k, set()), at) for k in wanted}
+    # An identity read short counts as live, as a lagging head does: its row was not read.
+    unseen = {k: lagging.get(k, set()) | unread.get(k, set()) for k in wanted}
+    live = {k: _live_ids(rows[k], unseen[k], at) for k in wanted}
     left = {k: _departure(k, rows[k], at) if not live[k] else None for k in wanted}
     # A superseded key's successor row, by id: its key is read in the same namespace.
     via = {k: c.successor_id for k, c in left.items() if c and c.kind == "superseded"}
@@ -194,7 +201,7 @@ async def _read(
             fingerprint=_fingerprint(read.versions.get(k, []), heads.get(k, []), history.get(k)),
             now=at,
         )
-        held = {vs[-1].identity for vs in rows[k].values()} | lagging.get(k, set())
+        held = {vs[-1].identity for vs in rows[k].values()} | unseen[k]
         out[k] = _KeyRead(state, frozenset(held), frozenset(live[k]))
     return out
 
@@ -207,10 +214,11 @@ def _current(active: Sequence[DecisionRecord]) -> dict[str, DecisionRecord]:
     return out
 
 
-def _live_ids(rows: Mapping[str, list[Version]], lagging: set[KeyId], now: datetime) -> set[KeyId]:
-    """The identities live at a key: a row whose newest state is alive, or a Postgres head
-    the history does not hold yet (`upstream.live_identities`, over one key's rows)."""
-    return {vs[-1].identity for vs in rows.values() if alive(vs[-1], now)} | lagging
+def _live_ids(rows: Mapping[str, list[Version]], unseen: set[KeyId], now: datetime) -> set[KeyId]:
+    """The identities live at a key: a row whose newest state is alive, or one whose row
+    the read did not see (`unseen`: a Postgres head the history does not hold yet, as
+    `upstream.live_identities` counts it over one key's rows, or an identity read short)."""
+    return {vs[-1].identity for vs in rows.values() if alive(vs[-1], now)} | unseen
 
 
 def _departure(key: str, rows: Mapping[str, list[Version]], now: datetime) -> Change | None:
