@@ -1,6 +1,13 @@
-import { ApiError, getNamespace, listOrgNamespaces, type MyNamespaceEntry, type OrgNamespace } from "../api";
-import { isCollectionName, landableClaims, reachableNamespaces } from "./namespace";
-import { readsOrg } from "./role";
+import {
+  ApiError,
+  getNamespace,
+  listOrgNamespaces,
+  type MineRows,
+  type MyNamespaceEntry,
+  type OrgNamespace,
+} from "../api";
+import { isCollectionName, landableClaims, reachableNamespaces, sameAnswer } from "./namespace";
+import { hasOwnReach, readsOrg } from "./role";
 import { shared } from "./sharedReads";
 import { useStore } from "./state";
 
@@ -84,8 +91,20 @@ export function sharedOrgNamespaces(org: string): Promise<{ rows: OrgNamespace[]
 export async function reachOrg(org: string): Promise<void> {
   const { whoami } = useStore.getState();
   const listed = await sharedOrgNamespaces(org).catch(() => null);
-  if (!listed || useStore.getState().whoami !== whoami) return;
-  useStore.getState().setOrgNamespaces(
+  const now = useStore.getState();
+  if (!listed || now.whoami !== whoami || !hasOwnReach(whoami)) return;
+  // A previously restricted grant stays capped until we know this namespace is standard.
+  const rows: MineRows | null = now.myNamespaces;
+  if (now.identity?.org === org && !now.sessionExpired && rows?.grantOnly?.size) {
+    const grantOnly = new Set(rows.grantOnly);
+    for (const n of listed.rows) {
+      if (n.kind === "memory" && n.classification === "standard" && n.namespace !== now.reachRefused)
+        grantOnly.delete(n.namespace);
+    }
+    if (grantOnly.size !== rows.grantOnly.size)
+      now.setMyNamespaces(Object.assign(sameAnswer(rows, [...rows]), { grantOnly }));
+  }
+  now.setOrgNamespaces(
     listed.rows.map((n) => ({
       namespace: n.namespace,
       role: "jwt",

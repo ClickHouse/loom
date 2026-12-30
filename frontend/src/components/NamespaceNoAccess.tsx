@@ -26,7 +26,13 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
     const row = rows.find((m) => m.namespace === namespace);
     // An unread claim cannot override the refusal from namespace.get.
     if (s.reachRefused === namespace && row?.role === "jwt") return false;
-    if (rows.token_roles_read === false && rows.denied?.has(namespace) && row?.status === "active" && !row.added)
+    if (
+      !rows.token_roles_read &&
+      !row?.token_role &&
+      rows.denied?.has(namespace) &&
+      row?.status === "active" &&
+      !row.added
+    )
       return true;
     return (
       !!s.whoami &&

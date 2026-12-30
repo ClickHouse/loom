@@ -22,7 +22,7 @@ export function PendingRequestBanner() {
     who: typeof whoami;
     org: string;
   } | null>(null);
-  const [withdrawn, setWithdrawn] = useState<string | null>(null);
+  const [withdrawn, setWithdrawn] = useState<MyNamespaceEntry | null>(null);
   const org = identity?.org;
   const namespace = identity?.namespace;
 
@@ -52,7 +52,7 @@ export function PendingRequestBanner() {
   const rows = latest?.org === org && latest.who === whoami && currentMine(org, latest.request) ? latest.rows : mine;
   const entry = rows?.find((r) => r.namespace === namespace);
   if (!entry || !(entry.pending_role || entry.status === "pending")) return null;
-  // Invalidation can reveal a different copy of the same request.
+  // A new request can have the same role and timestamp. Hide only the withdrawn row.
   const requestKey = JSON.stringify([
     org,
     namespace,
@@ -60,11 +60,11 @@ export function PendingRequestBanner() {
     entry.pending_since,
     entry.pending_role ?? entry.role,
   ]);
-  if (requestKey === withdrawn) return null;
+  if (entry === withdrawn) return null;
   return (
     <Suspense fallback={null}>
       {/* Keyed by namespace: a Dismiss holds until the namespace changes. */}
-      <PendingRequestNotice key={requestKey} org={org} entry={entry} onWithdrawn={() => setWithdrawn(requestKey)} />
+      <PendingRequestNotice key={requestKey} org={org} entry={entry} onWithdrawn={() => setWithdrawn(entry)} />
     </Suspense>
   );
 }

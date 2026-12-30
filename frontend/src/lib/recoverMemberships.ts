@@ -1,5 +1,5 @@
 import type { MyNamespaceEntry } from "../api";
-import { rolePerRow } from "./role";
+import { hasOwnReach, rolePerRow } from "./role";
 import { sameAnswer } from "./namespace";
 import { keepRoleLimits } from "./namespaceRole";
 import { reachRow } from "./ownReach";
@@ -65,7 +65,9 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
     // A reach decision can change while list_mine is cached. Preserve
     // the shared answer and give subscribers a new list in that case.
     const checked = reachRefused ? sameAnswer(rows, [...rows]) : rows;
-    keepRoleLimits(org, whoami, checked, confirmed?.namespace);
+    const standardAdmin =
+      confirmed?.restricted === false && (confirmed.kind ?? "memory") === "memory" && hasOwnReach(whoami);
+    keepRoleLimits(org, whoami, checked, confirmed?.namespace, standardAdmin);
     // A missing or refused row returns null. A failed check can be retried.
     if (confirmed === undefined && reachRefused) checked.reachUnread = reachRefused;
     now.setMyNamespaces(checked, rows);

@@ -83,17 +83,24 @@ describe("NamespaceNoAccess", () => {
     expect(history.length).toBe(before);
   });
 
-  it.each(["partial", "pending"])("retries a previously limited link when its list is %s", (kind) => {
+  it.each(["partial", "pending", "older"])("retries a previously limited link when its list is %s", (kind) => {
     const namespace = pending.namespace;
     const rows =
-      kind === "partial"
+      kind !== "pending"
         ? Object.assign([{ ...pending, status: "active" as const, role: "viewer" as const }], {
-            token_roles_read: false,
+            ...(kind === "older" ? {} : { token_roles_read: false }),
             denied: new Set([namespace]),
           })
         : Object.assign([], { listUnread: true, denied: new Set(["other"]), token_roles_read: false });
     useStore.setState({
-      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
+      whoami: {
+        authenticated: true,
+        subject: "ada",
+        org: "dev",
+        roles: ["ORG_ADMIN"],
+        reads_org: true,
+        ...(kind === "older" ? { ns_roles: { [namespace]: "viewer" } } : {}),
+      },
       myNamespaces: rows,
     });
     render(<NamespaceNoAccess namespace={namespace} />);

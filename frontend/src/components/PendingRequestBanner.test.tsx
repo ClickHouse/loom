@@ -68,12 +68,12 @@ describe("PendingRequestBanner", () => {
     expect(listMine).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["same", "older"])(
+  it.each(["same", "older", "same second"])(
     "withdraws the same request after a switch with a %s stored copy and still shows its successor",
     async (stored) => {
       const here = { org: "dev", namespace: "other", agent: "loom-ui" };
       const first = { ...pending, pending_since: "2021-01-01T00:00:00Z" };
-      const next = { ...first, pending_since: "2021-01-02T00:00:00Z" };
+      const next = { ...first, pending_since: stored === "same second" ? first.pending_since : "2021-01-02T00:00:00Z" };
       vi.mocked(confirmAction).mockResolvedValue(true);
       vi.mocked(cancelNamespaceRequest).mockResolvedValue({ cancelled: true } as never);
       vi.mocked(listMine).mockResolvedValue([{ ...first }]);

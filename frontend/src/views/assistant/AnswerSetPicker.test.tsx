@@ -218,20 +218,27 @@ describe("the Reads chip", () => {
     expect(heldRole(who, useStore.getState().myNamespaces, "sealed")).toBe("none");
   });
 
-  it("sends no set after the list failed, and Try again reads the list again", async () => {
-    signIn(null);
-    show();
-    const user = await open();
-    await within(popover()).findByText("Couldn't load namespaces; answering from the default set.");
-    expect(settingsReads).toBe(0);
-    await user.keyboard("{Escape}");
-    expect((await ask(user)).loom).toEqual(LOOM);
+  it.each(["missing", "unread"])(
+    "sends no set after the list failed (%s), and Try again reads the list again",
+    async (mode) => {
+      signIn(
+        mode === "missing"
+          ? null
+          : Object.assign([], { listUnread: true, denied: new Set(["other"]), token_roles_read: false }),
+      );
+      show();
+      const user = await open();
+      await within(popover()).findByText("Couldn't load namespaces; answering from the default set.");
+      expect(settingsReads).toBe(0);
+      await user.keyboard("{Escape}");
+      expect((await ask(user)).loom).toEqual(LOOM);
 
-    mineAgain = async () => json({ rows: [row("docs"), row("docs-public")] });
-    await open(user);
-    await user.click(within(popover()).getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(box("docs-public")).toBeChecked());
-  });
+      mineAgain = async () => json({ rows: [row("docs"), row("docs-public")] });
+      await open(user);
+      await user.click(within(popover()).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(box("docs-public")).toBeChecked());
+    },
+  );
 
   it("disables every unchecked box at the limit, the home counted", async () => {
     settings = { assistant_default_namespaces: [], assistant_max_namespaces: 3 };

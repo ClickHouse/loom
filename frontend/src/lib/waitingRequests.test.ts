@@ -105,6 +105,46 @@ describe("the waiting list", () => {
     await expect(request("beta", "writer")).rejects.toThrow("unavailable");
     expect(saved()).toBeNull();
   });
+  it.each(["renewed", "new request"] as const)("matches a withdrawal across a %s", async (mode) => {
+    await request("alpha", "writer");
+    const identity = { org: "acme", namespace: "alpha", agent: "loom-ui" };
+    const old = useStore.getState();
+    const pending: MyNamespaceEntry = {
+      namespace: "alpha",
+      role: "viewer",
+      status: "active",
+      pending_role: "writer",
+      kind: "memory",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+    };
+    let finish!: () => void;
+    cancelNamespaceRequest.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return { cancelled: true, namespace: "alpha", cleared_role: null, cancelled_at: "2026-01-01 00:00:00" };
+    });
+    try {
+      useStore.setState({ identity, myNamespaces: [pending] });
+      const done = withdrawRequest("acme", "alpha");
+      if (mode === "new request") await request("alpha", "writer");
+      const expected = mode === "new request" ? saved() : [];
+      useStore.setState({
+        whoami: mode === "renewed" ? { authenticated: true, subject: "alice", org: "acme" } : old.whoami,
+        myNamespaces: [{ ...pending }],
+      });
+      finish();
+      await done;
+      expect(saved()).toEqual(expected);
+      expect(useStore.getState().myNamespaces?.[0]?.pending_role).toBe(mode === "new request" ? "writer" : null);
+    } finally {
+      useStore.setState(old);
+    }
+  });
+
   it("drops a request the server withdrew, and keeps one it did not", async () => {
     await request("alpha", "writer");
     await request("beta", "writer");

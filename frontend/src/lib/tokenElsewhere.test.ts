@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { useRepositoryRoleRead } from "./useGrantRows";
 import { act, renderHook, waitFor } from "../test/rtl";
 import { useTrackerSources } from "../views/TrackerSources";
-import { getNamespace, listMine, type MyNamespaceEntry, storedToken, type WhoAmI } from "../api";
+import { reachOrg } from "./ownReach";
+import { getNamespace, listOrgNamespaces, listMine, type MyNamespaceEntry, storedToken, type WhoAmI } from "../api";
 import { reloadPage } from "./navigation";
 import { recoverMemberships } from "./recoverMemberships";
 import { whoamiWhenReady } from "./session";
@@ -48,6 +49,63 @@ const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntr
 });
 
 describe("tokenChangedElsewhere", () => {
+  it.each(["picker", "org list", "restricted", "unknown"] as const)(
+    "uses an org admin's reach only for confirmed standard memory (%s)",
+    async (via) => {
+      const saved = useStore.getState();
+      const whoami = { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true };
+      const listed = via !== "picker";
+      const classification = via === "unknown" ? undefined : via === "restricted" ? "restricted" : "standard";
+      const mine = vi
+        .mocked(listMine)
+        .mockResolvedValueOnce(Object.assign([row("team", "viewer")], { token_roles_read: true }));
+      const get = vi.mocked(getNamespace);
+      if (!listed)
+        get.mockResolvedValueOnce({ active: true, kind: "memory", classification } as NonNullable<
+          Awaited<ReturnType<typeof getNamespace>>
+        >);
+      const list = vi.mocked(listOrgNamespaces);
+      if (listed)
+        list.mockResolvedValueOnce({
+          rows: [
+            {
+              namespace: "team",
+              kind: "memory",
+              owner_email: "",
+              description: "",
+              tags: [],
+              visibility: "private",
+              classification,
+            },
+          ],
+          truncated: false,
+        });
+      try {
+        invalidateShared();
+        useStore.setState({
+          identity: { org: "dev", namespace: "open", agent: "loom-ui" },
+          whoami,
+          sessionExpired: false,
+          reachRefused: listed ? null : "team",
+          reachedNamespaces: [],
+          orgNamespaces: [],
+          myNamespaces: Object.assign([row("team", "viewer")], { grantOnly: new Set(["team"]) }),
+        });
+        await recoverMemberships("dev");
+        if (listed) await reachOrg("dev");
+        expect(heldRole(whoami, useStore.getState().myNamespaces, "team")).toBe(
+          classification === "standard" ? "admin" : "viewer",
+        );
+      } finally {
+        invalidateShared();
+        mine.mockReset();
+        get.mockReset();
+        list.mockReset();
+        useStore.setState(saved);
+      }
+    },
+  );
+
   it.each(["viewer", "writer", "no grant", "failed read", "later admin"] as const)(
     "retains only the restriction across renewal on another namespace (%s)",
     async (outcome) => {

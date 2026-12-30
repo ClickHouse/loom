@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Popover } from "@clickhouse/click-ui/Popover";
-import { getNamespace, type NamespaceInfo } from "../../api";
+import { getNamespace, type MineRows, type NamespaceInfo } from "../../api";
 import { AnswerSetChecklist } from "../../components/AnswerSetChecklist";
 import { CHIP_OUTLINE_CLASS } from "../../components/ui/Chip";
 import { PopoverTrigger } from "../../components/ui/Menu";
@@ -50,7 +50,8 @@ const FRESH_MS = 30_000;
  */
 export function AnswerSetPicker({ home }: { home: string }) {
   const org = useStore((s) => s.identity?.org ?? "");
-  const mine = useStore((s) => s.myNamespaces);
+  const rows: MineRows | null = useStore((s) => s.myNamespaces);
+  const mine = rows?.listUnread ? null : rows;
   const settled = useStore((s) => s.membershipSettled);
   const owner = useChat((s) => s.owner);
   const homeOnlyServer = useChat((s) => s.homeOnly);

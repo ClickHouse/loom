@@ -117,29 +117,53 @@ export async function joinMembership(
 export async function withdrawRequest(org: string, ns: string): ReturnType<typeof cancelNamespaceRequest> {
   const before = useStore.getState();
   const pending = before.myNamespaces?.find((row) => row.namespace === ns);
+  const key = pendingKey(before.whoami?.subject, org);
+  const marker = () => {
+    const entries = readWaiting(key);
+    return Array.isArray(entries) ? entries.find((e) => typeof e === "string" && namespaceOf(e) === ns) : undefined;
+  };
+  const request = marker();
   const out = await cancelNamespaceRequest(org, ns);
   const now = useStore.getState();
-  if (now.whoami !== before.whoami) return out;
+  if (
+    now.whoami !== before.whoami &&
+    (!before.whoami?.subject ||
+      now.whoami?.subject !== before.whoami.subject ||
+      now.whoami?.org !== before.whoami.org ||
+      now.identity?.org !== org)
+  )
+    return out;
   forgetShared(`mine:${org}`);
-  if (out.cancelled) {
+  if (out.cancelled && marker() === request) {
     editWaiting(org, (entries) => without(entries, ns));
     // Browse can have a newer request than the stored list. Drop its older
     // copy too, but leave a request filed during the withdrawal alone.
     const rows = now.myNamespaces;
-    if (now.identity?.org === org && pending && rows?.includes(pending)) {
-      if (pending.status === "pending")
+    const current = rows?.find((r) => r.namespace === ns);
+    if (
+      now.identity?.org === org &&
+      rows &&
+      current &&
+      pending &&
+      (current === pending ||
+        (current.pending_since === pending.pending_since &&
+          current.pending_role === pending.pending_role &&
+          current.status === pending.status &&
+          current.role === pending.role))
+    ) {
+      if (current.status === "pending")
         now.setMyNamespaces(
           sameAnswer(
             rows,
-            rows.filter((r) => r !== pending),
+            rows.filter((r) => r !== current),
           ),
         );
-      else if (pending.pending_role)
+      else if (current.pending_role)
         now.setMyNamespaces(
           sameAnswer(
             rows,
             rows.map((r) =>
-              r === pending ? { ...r, pending_role: null, pending_since: null, pending_admins: [] } : r,
+              r === current ? { ...r, pending_role: null, pending_since: null, pending_admins: [] } : r,
             ),
           ),
         );
