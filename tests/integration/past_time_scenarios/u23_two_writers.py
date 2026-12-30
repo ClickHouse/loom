@@ -4,11 +4,13 @@ dry run leave no version of their own, and an earlier text written back is a new
 from __future__ import annotations
 
 import asyncio
+import functools
 import shlex
 import uuid
 from collections.abc import Sequence
 from typing import Any
 
+from tests.integration._resources import past_admission_contention
 from tests.integration.past_time_scenarios._harness import (
     Place,
     Scenario,
@@ -49,8 +51,13 @@ async def _write(store: Store, place: Place, order: Sequence[int]) -> dict[str, 
     first = await store.set(place, KEY, FIRST)
     body = {**store.key(place, KEY), "memory_type": "semantic"}
     precondition = {"if_match_sha256": first["content_sha256"]}
+    # The write that loses the race may be told to try again before it is refused.
+    rivals = [{**body, "value": text, **precondition} for text in RIVALS]
     answers = await asyncio.gather(
-        *(store.post("memory.set", {**body, "value": text, **precondition}) for text in RIVALS)
+        *(
+            past_admission_contention(functools.partial(store.post, "memory.set", rival))
+            for rival in rivals
+        )
     )
     assert sorted(r.status_code for r in answers) == [200, 409], [r.text for r in answers]
     won = next(r.json() for r in answers if r.status_code == 200)

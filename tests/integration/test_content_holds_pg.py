@@ -360,6 +360,10 @@ async def test_the_read_of_the_holds_let_go_starts_where_its_number_picks_and_wr
             # A start past the number of holds wraps round it, and the limit bounds the read.
             assert await hold_keys.let_go(conn, 2, len(ring) + at) == turned[:2]
             assert await hold_keys.let_go(conn, 2, len(ring) - 1) == [ring[-1], ring[0]]
+            # The largest start a pass sends: the ring turned at its remainder.
+            top = 2**63 - 1
+            at = top % len(ring)
+            assert await hold_keys.let_go(conn, 2, top) == (ring[at:] + ring[:at])[:2]
     finally:
         await pg.execute(
             "DELETE FROM loom.content_hold_keys WHERE org = ANY($1::text[])", [first, second]

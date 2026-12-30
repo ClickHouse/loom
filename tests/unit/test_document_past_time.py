@@ -2022,7 +2022,8 @@ async def test_an_inspect_report_dates_a_shadow_ingestions_retirement(
     ) -> list[tuple[int, datetime | None]]:
         report = ki._Inspect(KnowledgeInspectInput(org=ORG, namespace=NS))
         doc = InspectDocument.model_construct(source_uri=URI)
-        await report.revisions([doc], [stored_in], {URI: names})
+        doc._stored_in = stored_in
+        await report.revisions([doc], {URI: names})
         assert not report.skipped and doc.revisions is not None
         return [(r.doc_version, r.retired_at) for r in doc.revisions]
 

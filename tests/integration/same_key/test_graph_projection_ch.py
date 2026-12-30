@@ -1805,15 +1805,22 @@ async def test_a_late_projection_whose_cleanup_failed_is_closed_by_the_repair(
         org=org, projection="entity_edges_close", status="active", ch=ch
     )
     await _mutations_done(ch, org)
-    assert "london" in await _walked(
-        org, [], labeled=False, seed="alice", until=lambda w: "london" in w
+    # A walk follows only the links of the row's value now, so the open edge is read stored.
+    open_edge = (
+        "SELECT count() AS n FROM loom.entity_edges WHERE org = {org:String}"
+        " AND 'london' IN (entity_a, entity_b) AND valid_to IS NULL"
+        " SETTINGS select_sequential_consistency = 1"
     )
+    before = await ch.query_one(open_edge, params={"org": org})
+    assert int(before["n"]) > 0
     await retry_projection_failures(org=org, projection="entity_edges_close", ch=ch)
     await _mutations_done(ch, org)
     walked = await _walked(
         org, [], labeled=False, seed="alice", until=lambda w: "jazz" in w and "london" not in w
     )
     assert "jazz" in walked and "london" not in walked
+    after = await ch.query_one(open_edge, params={"org": org})
+    assert int(after["n"]) == 0
     assert not await list_projection_failures(
         org=org, projection="entity_edges_close", status="active", ch=ch
     )

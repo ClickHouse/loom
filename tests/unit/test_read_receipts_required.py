@@ -1,6 +1,6 @@
 """Required read receipts (`audit_reads_required`): which reads commit their receipts
-before the reply, the one insert each sends, and the refusal of a read whose receipts are
-not committed, directly and under a reply budget."""
+before the reply, the one insert each store's share sends, and the refusal of a read whose
+receipts are not committed, directly and under a reply budget."""
 
 from __future__ import annotations
 
@@ -557,6 +557,71 @@ def test_a_private_answer_commits_to_the_private_table(stored: SimpleNamespace) 
 
     _read(auth_shapes("b1")["own"], _op(note))
     assert [table for table, _ in stored.committed] == [store.PRIVATE_TABLE]
+
+
+def test_a_covered_answer_commits_each_item_to_the_store_its_name_goes_to(
+    stored: SimpleNamespace,
+) -> None:
+    """Fails when a read that commits its receipts files the answer's ordinary item in the
+    private table because the answer also carried an item of a derived shadow."""
+
+    def note() -> None:
+        rr.note_memory("n~derived", "s", version=2, sha256=SHA)
+        _note_k()
+
+    _read(auth_shapes("b1")["own"], _op(note))
+    assert [(table, _keys(rows)) for table, rows in stored.committed] == [
+        (store.PRIVATE_TABLE, ["s"]),
+        (store.TABLE, ["k"]),
+    ]
+    assert stored.queued == [] and stored.refused == []
+
+
+def test_a_covered_answer_whose_private_rows_are_not_stored_sends_no_ordinary_row(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The private store's share is committed first, so a refusal it causes leaves no row
+    in the table every reader counts."""
+    sent: list[str] = []
+
+    async def private_down(table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        sent.append(table)
+        if table == store.PRIVATE_TABLE:
+            raise RuntimeError("quorum not reached")
+
+    def note() -> None:
+        rr.note_memory("n~derived", "s", version=2, sha256=SHA)
+        _note_k()
+
+    monkeypatch.setattr(store, "insert_committed", private_down)
+    with pytest.raises(ReceiptsUnavailable):
+        _read(auth_shapes("b1")["own"], _op(note))
+    assert sent == [store.PRIVATE_TABLE]
+    assert stored.queued == [] and stored.refused == [store.PRIVATE_TABLE]
+
+
+def test_a_covered_answer_whose_ordinary_rows_are_not_stored_is_refused_after_its_private_rows(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the ordinary share's failure does not refuse the read once the private
+    share is committed, or the second commit is skipped or run beside the first: the
+    answer would leave with no ordinary receipt."""
+    sent: list[str] = []
+
+    async def ordinary_down(table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        sent.append(table)
+        if table == store.TABLE:
+            raise RuntimeError("quorum not reached")
+
+    def note() -> None:
+        rr.note_memory("n~derived", "s", version=2, sha256=SHA)
+        _note_k()
+
+    monkeypatch.setattr(store, "insert_committed", ordinary_down)
+    with pytest.raises(ReceiptsUnavailable):
+        _read(auth_shapes("b1")["own"], _op(note))
+    assert sent == [store.PRIVATE_TABLE, store.TABLE]
+    assert stored.queued == [] and stored.refused == [store.TABLE]
 
 
 def test_a_read_whose_receipts_are_not_stored_is_refused_and_queues_nothing(

@@ -1,7 +1,7 @@
 """Translate an absorbed org's known contacts without storing a directory of aliases.
 
-The identity directory and verified participants supply addresses. Only their
-stored identifiers are kept for the pass. Anything else needs the original org.
+An unverified participant can supply the address for its own matching key.
+Only stored identifiers are kept for the pass.
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ def _participants(raw: str) -> list[dict[str, Any]]:
     return people
 
 
-def _contacts(src: Store, org: str) -> Iterator[str]:
+def _contacts(src: Store, org: str, *, referenced: set[str] | None = None) -> Iterator[str]:
     # Use the same verified account and alias rows as the directory. A
     # password account alone does not vouch for the address it names.
     verified = VERIFIED_EMAIL_SQL
@@ -109,6 +109,29 @@ def _contacts(src: Store, org: str) -> Iterator[str]:
     for (email,) in _rows(src, org, "sso_links FINAL", "email", "linked = 1"):
         if email.strip():
             yield email
+
+    def matches(address: str) -> bool:
+        # An unproved address can translate an existing identifier. It never
+        # establishes the account owner or changes the alias's verification.
+        return bool(
+            referenced
+            and address.strip()
+            and not account_address_refusal(address.strip())
+            and person_hash.person_hash(org, "email", address) in referenced
+        )
+
+    if referenced:
+        for table, column, predicate in (
+            ("person_aliases FINAL", "address", "state = 'pending'"),
+            (
+                "namespaces FINAL",
+                "contact_email",
+                "active AND password_hash != '' AND contact_email != ''",
+            ),
+        ):
+            for (address,) in _rows(src, org, table, column, predicate):
+                if matches(address):
+                    yield address
     for raw, keyed in _rows(
         src, org, "discussion_turns", "participants, notEmpty(person_keys)", "participants != '[]'"
     ):
@@ -116,7 +139,11 @@ def _contacts(src: Store, org: str) -> Iterator[str]:
             if not keyed and p.get("person_keys"):
                 raise move_ch.MoveRefused("discussion_turns: participant keys missing from the row")
             email = p.get("email")
-            if p.get("email_verified") is True and isinstance(email, str) and email.strip():
+            if (
+                isinstance(email, str)
+                and email.strip()
+                and (p.get("email_verified") is True or matches(email))
+            ):
                 yield email
 
 
@@ -152,13 +179,19 @@ class People:
             "scope_type = 'speaker' AND status = 'completed'",
         ):
             scope = scopes.read_speaker_scope(raw)
-            if scope and scope.hashed:
-                self.completed.add(str(rid))
-            if scope and scope.hashed and scope.preview_id:
+            if not scope or not scope.hashed:
+                continue
+            self.completed.add(str(rid))
+            contacts.update(dict.fromkeys(scope.emails, ""))
+            if scope.preview_id:
                 for key in (str(rid), scope.preview_id):
                     wanted[key] = sorted(scope.emails)
-                contacts.update(dict.fromkeys(scope.emails, ""))
-        for email in _contacts(src, org):
+        referenced = set(contacts)
+        for table in ("person_address_history", "org_identity_people"):
+            referenced.update(h for (h,) in _rows(src, org, table, "address_sha256"))
+        for (hashes,) in _rows(src, org, "speaker_suppressions", "email_sha256"):
+            referenced.update(hashes)
+        for email in _contacts(src, org, referenced=referenced):
             self.add(org, target, email)
             address = person_hash.person_hash(org, "email", email)
             if address in contacts:
@@ -191,10 +224,35 @@ class People:
                 if list(_rows(src, org, table, "1", where, first=True)):
                     if reseal is None:
                         raise move_ch.MoveRefused("person keys require --source-secret-file")
-                    self.bind(_entity_key(src, reseal), _entity_key(dst, None))
+                    old, new = _entity_key(src, reseal), _entity_key(dst, None)
+                    self.bind(old, new)
+                    if table == "discussion_turns":
+                        self._participant_keys(src, org, target, old, new)
                     keyed = True
             for row in _rows(src, org, table, ", ".join(columns), where):
                 self.translate(table, dict(zip(columns, row, strict=True)))
+
+    def _participant_keys(self, src: Store, org: str, target: str, old: bytes, new: bytes) -> None:
+        """A turn can carry the only record of an address. Check the participant's own
+        keys before translating any rows, since an earlier turn may refer to it too.
+        This match supplies no contact, title or suppression identifiers."""
+        for (raw,) in _rows(src, org, "discussion_turns", "participants", "notEmpty(person_keys)"):
+            for participant in _participants(raw):
+                email = participant.get("email")
+                keys = participant.get("person_keys")
+                if (
+                    not isinstance(keys, list)
+                    or not keys
+                    or not isinstance(email, str)
+                    or not email.strip()
+                    or account_address_refusal(email.strip())
+                ):
+                    continue
+                before = person_hash.person_hash(org, "email", email)
+                key = keyed_hash.person_key(before, entity_key=old)
+                if key in keys and key not in self.keys:
+                    after = person_hash.person_hash(target, "email", email)
+                    self.keys[key] = keyed_hash.person_key(after, entity_key=new)
 
     def bind(self, old: bytes, new: bytes) -> None:
         self.keys = {
