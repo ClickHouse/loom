@@ -22,7 +22,8 @@ with what it is:
   `pg` statement changes the head's;
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
   function runs, after a `;` the tables it reads beside when that function reads the mirror;
-  `mention`: a table list or a view's text, no read of the rows.
+  `mention`: a table list, a view's text or the table's name as a value or in a message, no
+  statement of its own on the rows.
 
 A new site or a new caller of a `BRANCHED_BY` function fails until it is listed, and `skip`
 is a closed list (`SKIP`)."""
@@ -241,9 +242,9 @@ SITES = {
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_deletions.py::org_namespaces": "orgs: 503; beside memory and documents",
-    "server/erasure/store/org_scope.py::_drop_partitions": "writer: org deletion's drop of each org's partition, where _pg_batches deletes the head's rows",
+    "server/erasure/store/org_scope.py::_drop_partitions": "writer: org deletion's drop of each org's partition, the mirror's under Postgres, where org_delete._pg_batches deletes the head's rows",
     "server/erasure/store/org_scope.py::_one_partition_an_org": "mention: the table's name in a read of system.tables",
-    "server/erasure/store/org_scope.py::delete_orgs": "mention: the table's name, compared to choose the partition drop",
+    "server/erasure/store/org_scope.py::delete_orgs": "mention: the table's name, compared to choose the partition drop (its own delete names no table)",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/retention_backfill.py::_pair_items": "pg: _head_pair_items under Postgres",
     "server/erasure/store/retention_recalc.py::due": "patch: the pass runs again; beside retention_restamps (and the org defaults, bound from Postgres)",
@@ -1021,21 +1022,52 @@ def test_each_mirror_read_says_why_it_is_not_on_the_head() -> None:
                 )
 
 
-def _publishes(site: str) -> bool:
-    """Whether `site`'s function opens `pg_mirrors.publishing()`."""
+def _function(site: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
     path, name = site.split("::")
-    (fn,) = [f for f in _functions(_modules()[path]) if f.name == name]
-    return bool(_calls(_own_nodes(fn), "pg_mirrors", "publishing"))
+    found = [f for f in _functions(_modules()[path]) if f.name == name]
+    assert len(found) == 1, f"{site}: {len(found)} functions of that name, so no scope to read"
+    return found[0]
+
+
+def _publishing(fn: ast.AST) -> set[int]:
+    """The ids of the nodes of `fn` inside a `with pg_mirrors.publishing():` of its own."""
+    held: set[int] = set()
+    for node in _own_nodes(fn):
+        if isinstance(node, ast.With | ast.AsyncWith) and any(
+            _calls([item.context_expr], "pg_mirrors", "publishing") for item in node.items
+        ):
+            held |= {id(n) for statement in node.body for n in ast.walk(statement)}
+    return held
+
+
+def _named(fn: ast.AST, name: str) -> list[ast.AST]:
+    """The nodes of `fn` that name `name`, bare or as an attribute."""
+    return [
+        n
+        for n in _own_nodes(fn)
+        if (isinstance(n, ast.Name) and n.id == name)
+        or (isinstance(n, ast.Attribute) and n.attr == name)
+    ]
 
 
 def test_each_writer_runs_as_a_writer_of_the_mirror() -> None:
     """Under Postgres a statement that changes the mirror's rows raises outside
-    `pg_mirrors.publishing()`: a `writer` opens it, or every function that calls it does."""
+    `pg_mirrors.publishing()`: a `writer` opens it, or every function that calls it names it
+    inside one and nowhere else."""
     for site, entry in SITES.items():
         if not entry.startswith("writer:"):
             continue
+        if _publishing(_function(site)):
+            continue
+        name = site.split("::")[1]
         callers = _callers(site)
-        assert _publishes(site) or (callers and all(map(_publishes, callers))), site
+        assert callers, f"{site}: nothing opens pg_mirrors.publishing() for it"
+        for caller in sorted(callers):
+            fn = _function(caller)
+            held, named = _publishing(fn), _named(fn, name)
+            assert named and all(id(n) in held for n in named), (
+                f"{caller} names {name} outside a `with pg_mirrors.publishing():`"
+            )
 
 
 def test_the_skip_list_is_closed() -> None:
