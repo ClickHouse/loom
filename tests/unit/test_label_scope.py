@@ -211,23 +211,23 @@ def test_the_rows_own_label_columns_refuse_an_alias(hides: bool) -> None:
 def test_the_newest_writer_is_selected_only_on_a_table_that_names_it() -> None:
     """Fails when `/*newest_writer*/` selects no writer for a HAVING whose own-row term tests
     it, selects one while the condition reads no label column, or renders on a table that
-    names no writer, where the term it feeds is never rendered."""
-    sql = "SELECT k/*newest_label*//*newest_writer*/, j/*newest_writer:newest*/ FROM loom.memory"
+    names no writer, where the term it feeds is never rendered, or by a column of its own."""
+    sql = "SELECT k/*newest_label*//*newest_writer*/ FROM loom.memory"
     plain = label_scope.fill(sql, LabelScope(targets=("t",)), {}, table="loom.memory")
-    assert plain == "SELECT k, j FROM loom.memory"
+    assert plain == "SELECT k FROM loom.memory"
     own = LabelScope(
         targets=("t",), own_only={"t~derived": frozenset({5})}, own_actor="human:a@x.io"
     )
     assert own.reads_labels
-    filled = label_scope.fill(sql, own, {}, table="loom.memory")
-    assert filled == (
+    assert label_scope.fill(sql, own, {}, table="loom.memory") == (
         "SELECT k, argMax(reach_removed, version) AS reach_removed,"
-        " argMax(label_set_id, version) AS label_set_id, argMax(actor, version) AS actor,"
-        " j, argMax(actor, newest) AS actor FROM loom.memory"
+        f" argMax(label_set_id, version) AS label_set_id, {label_scope.NEWEST_WRITER}"
+        " FROM loom.memory"
     )
-    assert label_scope.NEWEST_WRITER in filled
-    with pytest.raises(ValueError, match="names its writer"):
+    with pytest.raises(ValueError, match="table that names its writer"):
         label_scope.fill(sql, own, {}, table="loom.memory_embeddings")
+    with pytest.raises(ValueError, match="table that names its writer"):
+        label_scope.fill("SELECT k/*newest_writer:newest*/", own, {}, table="loom.memory")
 
 
 @pytest.mark.parametrize("place", ["/*embedded_label*/", "/*newest_kept*/", "/*kept_label:m*/"])

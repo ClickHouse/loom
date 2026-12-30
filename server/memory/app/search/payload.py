@@ -893,27 +893,23 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
 async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
     oldest link whose evidence row the request's scope admits, with the class that row
-    stores and whether probation holds the memory. A labelled row is named by the shadow it
-    is stored in, and read under its target's scope, which admits only the label sets the
-    request holds there, on any row or on the rows the caller wrote alone: the condition is
-    rendered on the memory rows the links read, which name their writer, with no version an
-    open publication request lets in, which no search serves (`named_memories.fill_terms`).
-    A link's turn is read under the name its memory is stored in, in one read keyed by name
-    and id: a link of the namespace can name a turn a capture stored in the shadow under a
-    label set the request does not read, which only a link of the shadow opens."""
+    stores and whether probation holds the memory. A memory's links and turns are read
+    under the name it is stored in, under its target's label scope
+    (`named_memories.fill_terms`), the turns of every name in one read keyed by name and
+    id."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     params: dict[str, Any] = {"org": input.org, "nss": namespaces}
     in_scope = scope_and(request_scope(), params)
     by_key, by_id, _ = memory_terms(hits, input, params)
-    held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in namespaces}))
+    labels = await label_scope.scope(input.org, sorted({target_of(ns) for ns in namespaces}))
     # No FINAL on either read. A link is written once per (memory_key, evidence_id) and an
     # evidence row's id is minted per insert, so there is nothing for FINAL to collapse except
     # a tombstone re-insert; FINAL still merges every selected granule across parts and reads
     # the extra key columns (ClickHouse, SELECT … FINAL). Measured over the same 8 granules:
     # 20.28 MiB → 2.71 MiB for the evidence read, 161 KiB → 69 KiB for the links. GROUP BY
     # does the collapse; the latest version (created_at) decides the tombstone.
-    links_sql = fill_terms(_source_links_sql([*by_key, *by_id], in_scope), held, params)
+    links_sql = fill_terms(_source_links_sql([*by_key, *by_id], in_scope), labels, params)
     links = await ch.query_all(links_sql, params)
     if not links:
         return {}

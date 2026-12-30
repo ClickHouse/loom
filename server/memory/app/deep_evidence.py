@@ -460,7 +460,7 @@ async def _joined_under(
     search_input: MemorySearchInput,
     name: str,
     hits: Sequence[Any],
-    held: label_scope.LabelScope,
+    labels: label_scope.LabelScope,
     read_scope: ReadFilters,
     *,
     held_out: bool,
@@ -474,7 +474,7 @@ async def _joined_under(
     in_scope = scope_and(read_scope, base)
     linked = dict(base)
     by_key, by_id, cited = memory_terms(hits, search_input, linked)
-    links_sql = fill_terms(_links_sql(by_key, by_id, in_scope, held_out=held_out), held, linked)
+    links_sql = fill_terms(_links_sql(by_key, by_id, in_scope, held_out=held_out), labels, linked)
     links = await client.query_all(links_sql, params=linked)
     ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
     evidence = (
@@ -502,15 +502,8 @@ async def fetch_raw_evidence(
     still counts for the scoped-first rule, so a memory whose scoped turn is held opens no
     window turn in its place.
 
-    A capture stores a labelled fact, its links and its turns in the namespace's derived
-    shadow, so the hits are read by the name their memory is stored under, each name by
-    its own two reads, and only a name the request's label condition reads
-    (`named_memories.terms_names`): the request's namespace, and the shadow when the
-    caller's labels read a set of it, on any row or on the rows the caller wrote alone. The
-    condition is rendered on the memory rows the links read, which name their writer, with
-    no version an open publication request lets in, which no search serves
-    (`named_memories.fill_terms`). A hit's links are read under its name alone and its
-    turns are joined under it, so no read opens another row of its key.
+    A hit's links and turns are read under the name its memory is stored in, a name the
+    request's labels read (`named_memories.fill_terms`, `terms_names`).
 
     Two keyed reads a name, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(memory_key, evidence_id)` by `LIMIT 1 BY`,
@@ -541,11 +534,11 @@ async def fetch_raw_evidence(
     joined: list[dict[str, Any]] = []
     cited: dict[str, list[str]] = {}
     try:
-        held = await label_scope.scope(org, [namespace])
-        readable = terms_names(held)
+        labels = await label_scope.scope(org, [namespace])
+        readable = terms_names(labels)
         for name, named in _by_stored_name(hits, namespace, readable).items():
             rows, citing = await _joined_under(
-                client, search_input, name, named, held, read_scope, held_out=held_out
+                client, search_input, name, named, labels, read_scope, held_out=held_out
             )
             joined += rows
             for memory_id, keys in citing.items():

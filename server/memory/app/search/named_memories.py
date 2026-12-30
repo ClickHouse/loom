@@ -15,9 +15,7 @@ from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import hit_row_key, names_row
 from server.memory.store.sql import probationary_sql
 
-# The table the terms read, which the request's label condition is rendered on: there it
-# reads a shadow's sets read on the caller's own rows alone (`LabelScope.own_only`), as the
-# search legs that serve such a row read them, by the writer of a memory's newest version.
+# The table the terms read, whose rows name their writer (`fill_terms`).
 MEMORIES: Final = "loom.memory"
 
 
@@ -144,21 +142,27 @@ def links_of(terms: Sequence[MemoryTerm], in_scope: str, *, held: bool = False) 
 
 
 def terms_scope(scope: label_scope.LabelScope) -> label_scope.LabelScope:
-    """`scope` as a read of the terms takes it: with no version an open publication request
-    lets in (`label_scope.without_requested`), which no search serves, and which a read that
-    tests the condition once it has grouped a memory's versions could not name."""
+    """`scope` with no version an open publication request lets in (`fill_terms`)."""
     return label_scope.without_requested(scope)
 
 
 def terms_names(scope: label_scope.LabelScope) -> list[str]:
-    """The names a read of the terms under `scope` reads memories of
-    (`label_scope.read_names`): the targets, and each shadow whose sets it reads, on any row
-    or on the rows the reader wrote alone, as `fill_terms` renders the condition."""
+    """The names a read of the terms under `scope` reads memories of, as `fill_terms`
+    renders its condition (`label_scope.read_names`): the targets, and each shadow whose
+    sets the request reads, on any row or on the rows the reader wrote alone. A capture
+    stores a labelled fact, its links and its turns in the target's derived shadow, so a
+    hit's links and turns are read under the name its memory is stored in, and a name left
+    out here opens none: a link of the namespace can name a turn stored in the shadow under
+    a set the request does not read, which only a link of the shadow opens."""
     return label_scope.read_names(terms_scope(scope), table=MEMORIES)
 
 
 def fill_terms(sql: str, scope: label_scope.LabelScope, params: dict[str, Any]) -> str:
-    """`sql`, built of the terms, with the request's label condition under `scope`
-    (`terms_scope`) filled on `MEMORIES`, where an own-row term tests each memory's newest
-    writer (`/*newest_writer*/`)."""
+    """`sql`, built of the terms, with the request's label condition under `scope` filled
+    on `MEMORIES`, whose rows name their writer: a shadow's set the request reads on the
+    reader's own rows alone (`LabelScope.own_only`) admits a memory whose newest version the
+    reader wrote, as the search legs that serve such a row admit it, by the writer
+    `/*newest_writer*/` selects. The condition admits no version an open publication
+    request lets in (`terms_scope`): no search serves one, and a read that tests the
+    condition once it has grouped a memory's versions cannot name it."""
     return label_scope.fill(sql, terms_scope(scope), params, table=MEMORIES)

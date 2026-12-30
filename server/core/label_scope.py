@@ -1859,7 +1859,7 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
 # condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`);
 # `/*newest_label*/` for the label columns of an argMax read's newest version (by `version`,
-# or by the column after a colon), `/*newest_writer*/` for its writer, and
+# or by the column after a colon), `/*newest_writer*/` for its writer (`NEWEST_WRITER`), and
 # `/*label_columns*/` for the columns themselves. A place named like one of them that `fill`
 # does not render (`/*<name>_label*/`, `/*newest_<name>*/`) is its statement's own
 # filler's, to render before `fill`: left in, it would stay a comment, and the statement
@@ -1885,12 +1885,13 @@ def fill(
     columns it tests only while the condition reads them (`reads_labels`), so a scope with
     nothing to leave out selects none: `/*newest_label*/` adds each group's newest version
     of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`),
-    `/*newest_writer*/` the writer of that version on a `table` that names its writer
-    (`OWN_ACTOR_COLUMNS`), which an own-row term of the condition tests in the `HAVING`
-    (`NEWEST_WRITER`), and `/*label_columns*/` the columns of the row itself, which take no
-    alias: a place that names one raises ValueError, as do `/*newest_writer*/` on a table
-    that names no writer and a place named like these that `fill` does not render
-    (`_PLACE`). `table` renders both places as `namespaces_sql` does."""
+    `/*newest_writer*/` the writer of the newest version (`NEWEST_WRITER`) on a `table`
+    that names its writer (`OWN_ACTOR_COLUMNS`), which an own-row term of the condition
+    tests in the `HAVING`, and `/*label_columns*/` the columns of the row itself. The last
+    two take no column or alias: a place that names one raises ValueError, as do
+    `/*newest_writer*/` on a table that names no writer and a place named like these that
+    `fill` does not render (`_PLACE`). `table` renders both places as `namespaces_sql`
+    does."""
     rendered: dict[str, str] = {}
 
     def term(place: re.Match[str]) -> str:
@@ -1900,9 +1901,8 @@ def fill(
                 raise ValueError(f"{place[0]}: a place its statement's own filler renders")
             if kind == "label_columns" and arg:
                 raise ValueError(f"{place[0]}: the row's own label columns take no alias")
-            writer = OWN_ACTOR_COLUMNS.get(table, "")
-            if kind == "newest_writer" and not writer:
-                raise ValueError(f"{place[0]}: a place only a table that names its writer has")
+            if kind == "newest_writer" and (arg or table not in OWN_ACTOR_COLUMNS):
+                raise ValueError(f"{place[0]}: no column, on a table that names its writer")
             if kind in ("label", "key"):
                 render = namespaces_sql if kind == "label" else key_sql
                 rendered[place[0]] = render(
@@ -1913,7 +1913,7 @@ def fill(
             elif kind == "newest_label":
                 rendered[place[0]] = f", {newest_label(arg or 'version')}"
             elif kind == "newest_writer":
-                rendered[place[0]] = f", argMax({writer}, {arg or 'version'}) AS {writer}"
+                rendered[place[0]] = f", {NEWEST_WRITER}"
             else:
                 rendered[place[0]] = f", {', '.join(DEPENDENT_COLUMNS)}"
         return rendered[place[0]]
