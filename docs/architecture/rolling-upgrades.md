@@ -29185,13 +29185,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
       `out_pg_wait_ms`. N runs the lookup of the namespaces that hold an id
       (`reads.live_heads` with no namespace, `past_time.namespaces_of_id`) and each
-      holder's reach check (`id_namespace._holders_verdicts`) uncounted in the request, so
-      an op addressed by id (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and
-      `memory.apply_everywhere` among them) reports fewer statements, rows and bytes than
-      N-1 does, and `cost.summary` charges those statements to no call. N-1 counts all of
-      them, so while both builds serve, the figures N-1 reports for such a request still
-      grow with a version at the key or a holder of the id that the caller is not served.
-      Both builds answer the same body and write the same rows. A rollback needs no step.
+      holder's reach check (`id_namespace._holders_verdicts`) apart from the request:
+      uncounted, on copies of its memos, and what the label scopes the lookup builds note
+      stays in the lookup. So an op addressed by id (`memory.get_by_id`,
+      `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` among them)
+      reports other statements, rows and bytes than N-1 does: fewer for the lookup's own,
+      which `cost.summary` charges to no call, and more where N-1 took a gate check, an
+      item load or the publication requests from a scope the lookup built. N also leaves
+      out what such a scope noted, which N-1 keeps: a shadow it let in on the run's record
+      of reads, a failed count in the `include_per_item` entry, a platform grant's
+      `namespace.platform_access` audit row, a handler check on the stored answer and an
+      audience cut. N reads the publication requests naming the caller before the lookup,
+      so a failed read marks the answer the server's on N where N-1 may answer it whole.
+      While both builds serve, what N-1 reports and records for such a request still
+      follows a version at the key or a holder of the id that the caller is not served. A
+      rollback needs no step.
       `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 

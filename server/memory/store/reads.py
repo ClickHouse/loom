@@ -15,12 +15,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import audit_label, label_scope, pg, request_work, usage_counters
-from server.core.ch import (
-    decision_reads,
-    query_step_tag,
-    sequential_reads_active,
-    uncounted_in_request,
-)
+from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.final_reads import keys_holding
@@ -741,13 +736,10 @@ async def live_heads(
 
     What the statements read follows rows the caller may not be served. An org-wide read
     takes every namespace's heads of the ids, a shadow's and those of a namespace the
-    caller cannot reach too, so inside a request it runs uncounted in it, both statements
-    under either authority (`ch.uncounted_in_request`). Its org-wide scope is taken
-    counted before them: it follows the org and the caller alone, and what its build notes
-    for the request, such as a gate check it could not verify
-    (`fail_closed.note_answered_unverified`), stays the request's. The scopes of the
-    namespaces found holding an id are taken inside. A read of `namespaces` under a scope
-    that can leave a head out holds the request's store figures back
+    caller cannot reach too, and builds the label scope of each namespace found holding
+    one, so its caller runs it apart from the request and passes the request's org-wide
+    scope, built before, as `label` (`id_namespace._apart_read`). A read of `namespaces` under a
+    scope that can leave a head out holds the request's store figures back
     (`_hold_figures_under`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
@@ -759,24 +751,6 @@ async def live_heads(
             continue
     if not wanted or (namespaces is not None and not namespaces):
         return []
-    if namespaces is not None:
-        return await _live_heads(org, wanted, namespaces, strong, ch, own_actor, label)
-    if label is None:
-        label = await label_scope.scope(org, None)
-    with uncounted_in_request():
-        return await _live_heads(org, wanted, None, strong, ch, own_actor, label)
-
-
-async def _live_heads(
-    org: str,
-    wanted: set[str],
-    namespaces: Sequence[str] | None,
-    strong: bool,
-    ch: _CHClient | None,
-    own_actor: str,
-    label: LabelScope | None,
-) -> list[IdHead]:
-    """`live_heads`' read of `wanted`, the ids asked in their dashed form."""
     if label is None:
         label = await label_scope.scope(org, namespaces)
     if label.targets is not None:
@@ -859,7 +833,13 @@ async def _readable(org: str, heads: list[IdHead], label: LabelScope) -> list[Id
 
 
 async def namespaces_of_id(
-    org: str, memory_id: str, *, strong: bool, ch: _CHClient | None = None, own_actor: str = ""
+    org: str,
+    memory_id: str,
+    *,
+    strong: bool,
+    ch: _CHClient | None = None,
+    own_actor: str = "",
+    label: LabelScope | None = None,
 ) -> list[str]:
     """The namespaces of `org` whose head of `memory_id` is live (a namespace restored
     from another's snapshot keeps its memory ids), a head in a derived shadow counted as
@@ -867,16 +847,17 @@ async def namespaces_of_id(
     (`id_namespace.namespace_for_id`). A miss is read again with sequential
     consistency, as a point read's is: the id may have been handed out moments ago.
     `strong`: read with sequential consistency at once, for a write that acts on the
-    answer. `own_actor`: a write's writer, whose own derived shadow heads count too."""
+    answer. `own_actor`: a write's writer, whose own derived shadow heads count too.
+    `label`: the request's org-wide scope, as an org-wide `live_heads` takes it."""
     if pg.enabled():
-        heads = await live_heads(org, [memory_id], strong=strong, own_actor=own_actor)
+        heads = await live_heads(org, [memory_id], strong=strong, own_actor=own_actor, label=label)
         return _live_namespaces(heads)
     live = _live_namespaces(
-        await live_heads(org, [memory_id], strong=strong, ch=ch, own_actor=own_actor)
+        await live_heads(org, [memory_id], strong=strong, ch=ch, own_actor=own_actor, label=label)
     )
     if not live and not strong and _reads_a_miss_again():
         live = _live_namespaces(
-            await live_heads(org, [memory_id], strong=True, ch=ch, own_actor=own_actor)
+            await live_heads(org, [memory_id], strong=True, ch=ch, own_actor=own_actor, label=label)
         )
     return live
 

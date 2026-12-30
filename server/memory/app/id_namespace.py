@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Coroutine, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import replace
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 from uuid import UUID
 
 from server.core import label_scope, naming, per_item_scope
@@ -95,15 +95,94 @@ async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "
     """The live namespaces holding a head of `memory_id`, sorted: a shadow's head counted
     as its target's, soft-deleted ones left out. `strong` and `own_actor` as
     `namespace_for_id` takes them. The heads are read across the org, those of a kept
-    version and of a namespace the caller cannot reach too, so the read counts in none of
-    the request's figures (`memory_repo.live_heads`)."""
+    version and of a namespace the caller cannot reach too, so the read runs apart from
+    the request (`_lookup_scope`, `_apart_read`)."""
     import server.memory.store as memory_repo
 
     with checking_id():
-        stored = await memory_repo.namespaces_of_id(
-            org, memory_id, strong=strong, own_actor=own_actor
+        label = await _lookup_scope(org)
+        stored = await _apart_read(
+            memory_repo.namespaces_of_id(
+                org, memory_id, strong=strong, own_actor=own_actor, label=label
+            )
         )
     return await without_soft_deleted(org, sorted({naming.target_of(n) for n in stored}))
+
+
+# The name the lookup's private blocks keep their copies of the request's memos under.
+_LOOKUP: Final = "id_namespace.lookup"
+
+
+async def _lookup_scope(org: str) -> label_scope.LabelScope:
+    """The request's org-wide label scope, which the lookup of an id's holders reads the
+    org's heads under, read counted before the lookup's private block: the scope and the
+    open publication requests naming the caller (`namespace_labels.requested`), which the
+    scopes built inside read, follow the caller alone. So a gate check the scope's build
+    could not verify, or requests that could not be read, mark the request answered
+    unverified whatever the id's holders are."""
+    from server.auth import namespace_labels
+
+    await namespace_labels.requested(org)
+    return await label_scope.scope(org, None)
+
+
+def _apart_blocks(*, scopes: bool) -> tuple[AbstractContextManager[object], ...]:
+    """The blocks the lookup of an id's holders runs in. What it reads follows rows the
+    caller may not read: every namespace's heads of the id, the label scope of each
+    namespace found holding it, a derived shadow's target's among them, and the reach
+    check of each holder, a namespace the caller cannot reach among them. So inside a
+    request its statements count in none of the request's figures
+    (`ch.uncounted_in_request`), and it reads and fills copies of the request's memos and
+    of those bound to its principal, which every lookup of the request shares
+    (`request_work.memos_apart`, `context.request_memos_apart`): a label scope, a gate
+    check, an item load or the publication requests a scope it builds read makes no later
+    read of the request skip a statement, and the item rows its scopes load are charged to
+    the copies' bound. It notes no shadow its scopes let in on the run's record
+    (`request_work.uncollected`), and nothing its scopes count or leave out reaches the
+    answer's per-item entry (`per_item_scope.bound` with `carries` False).
+
+    With `scopes`, for the read of the heads, whose label scopes are built for holders the
+    caller may not reach, nothing those builds note stays on the request either: no check
+    a repeat of the call must pass (`request_work.handler_checks_unnoted`), no platform
+    grant that admitted a gate check (`request_work.platform_access_held`) and no
+    namespace the audience cut (`reach.noted_apart`). The scope of the holder the caller
+    reaches is built again, counted, by the read that serves its row, which notes them.
+    The reach checks of the holders keep what they note of the caller's handler checks,
+    platform grants and audience on the request."""
+    from server.auth import reach
+    from server.auth.context import request_memos_apart
+    from server.core import request_work
+    from server.core.ch import uncounted_in_request
+
+    blocks: tuple[AbstractContextManager[object], ...] = (
+        uncounted_in_request(memos_apart=_LOOKUP),
+        request_memos_apart(_LOOKUP),
+        request_work.uncollected(),
+        per_item_scope.bound(per_item_scope.current(), carries=False),
+    )
+    if not scopes:
+        return blocks
+    return (
+        *blocks,
+        request_work.handler_checks_unnoted(),
+        request_work.platform_access_held(),
+        reach.noted_apart(reads_apart=True),
+    )
+
+
+async def _apart_read[T](read: Coroutine[Any, Any, T]) -> T:
+    """`read`, a read of the heads of ids across the org, inside `_apart_blocks` with
+    `scopes`. A check it could not verify marks nothing, neither the request nor an
+    enclosing `fail_closed.noting_unverified`: the scopes it builds are those of holders
+    the caller may not reach, and the scope the request reads the heads under was read
+    before, counted (`_lookup_scope`)."""
+    from server.auth.fail_closed import noting_unverified
+
+    with ExitStack() as blocks:
+        for block in _apart_blocks(scopes=True):
+            blocks.enter_context(block)
+        answer, _ = await noting_unverified(read, apart=True)
+    return answer
 
 
 async def _requested_holder(org: str, memory_id: str, holders: Sequence[str]) -> str | None:
@@ -199,19 +278,16 @@ async def _holders_verdicts(org: str, holders: Sequence[str], role: Role) -> dic
     """`_verdicts` of `holders`, the namespaces found holding an id. Which namespaces hold
     it follows rows the caller may not read, a copy restored into a namespace it cannot
     reach, and the check of such a namespace reads what the check of a reached one does not
-    (its grant rows). So inside a request the checks run uncounted in it
-    (`ch.uncounted_in_request`), and a check that answered as if refused because a read it
-    needed failed is noted for the request once they end, as it would be there
-    (`fail_closed.noting_unverified`). What a check notes of the caller's handler checks
-    and of its platform grants stays the request's."""
-    from server.auth.fail_closed import note_answered_unverified, noting_unverified
-    from server.core.ch import uncounted_in_request
+    (its grant rows). So the checks run apart from the request, as the lookup that found
+    the holders does (`_apart_blocks`), and a check that answered as if refused because a
+    read it needed failed marks the request answered unverified once they end, as it would
+    there (`fail_closed.noting_unverified_private`). What a check notes of the caller's
+    handler checks and of its platform grants stays the request's."""
+    from server.auth.fail_closed import noting_unverified_private
 
-    with uncounted_in_request():
-        verdicts, heard = await noting_unverified(_verdicts(org, holders, role))
-    if heard:
-        note_answered_unverified()
-    return verdicts
+    return await noting_unverified_private(
+        _verdicts(org, holders, role), *_apart_blocks(scopes=False)
+    )
 
 
 def _only_reached(holders: Sequence[str], verdicts: Mapping[str, bool | None]) -> str | None:
@@ -276,8 +352,9 @@ async def namespaces_for_ids(
     absent, one answer for each; when the directory could not be read every id is absent,
     logged as `without_soft_deleted` logs it. Either failure is noted as the server's, and
     the flag lets a caller that answers many ids say some went unchecked, naming none. One
-    read of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current), and each
-    namespace's reach asked once."""
+    read of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current) and the reach checks,
+    apart from the request as `namespace_for_id`'s are (`_apart_read`, `_holders_verdicts`),
+    and each namespace's reach asked once."""
     import server.memory.store as memory_repo
 
     canonical: dict[str, str] = {}  # each spelling given -> the id its heads carry
@@ -287,7 +364,11 @@ async def namespaces_for_ids(
         except ValueError:
             continue
     holders: dict[str, set[str]] = {}
-    for head in await memory_repo.live_heads(org, sorted(set(canonical.values())), strong=True):
+    label = await _lookup_scope(org)
+    heads = await _apart_read(
+        memory_repo.live_heads(org, sorted(set(canonical.values())), strong=True, label=label)
+    )
+    for head in heads:
         if head.tombstoned_at is None:
             holders.setdefault(head.memory_id, set()).add(head.namespace)
     live = await _live_holders(org, sorted({ns for found in holders.values() for ns in found}))
