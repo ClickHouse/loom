@@ -528,10 +528,11 @@ async def test_knowledge_dedup_list_loads_chunk_clusters_when_requested(
 
 
 def _fake_retirement(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The addresses the resolve retires; the heads it judges first, read under the claim,
-    are none."""
+    """The addresses the resolve retires; the documents it judges first, read under the
+    claim under the namespace and its derived shadow, are none."""
     from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
 
     superseded: list[str] = []
 
@@ -541,8 +542,12 @@ def _fake_retirement(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def no_heads(org: str, ns: str, read: dict[str, None]) -> source_claims.Heads:
         return source_claims.Heads(rows=dict(read), moved=frozenset())
 
+    async def no_document(*_: Any, **__: Any) -> None:
+        return None
+
     monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", fake_supersede)
     monkeypatch.setattr(source_claims, "heads_under_claim", no_heads)
+    monkeypatch.setattr(documents_repo, "get_one", no_document)
     return superseded
 
 
@@ -597,10 +602,10 @@ async def test_knowledge_resolve_swap_supersedes_canonical(
 async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its_readers(
     monkeypatch: pytest.MonkeyPatch, admitted: bool
 ) -> None:
-    """The head the resolve retires is noted when the caller's label scope admits it: the
-    call's audit row, which names its URI, carries the label of a document that carries a
-    removal, and none for a plain one. The read leaves no document out, so one the scope
-    leaves out is noted for none: the caller's own audit row stays listed to it."""
+    """The document the resolve retires is noted when the caller's label scope admits it:
+    the call's audit row, which names its URI, carries the label of a document that carries
+    a removal, and none for a plain one. One the scope leaves out is neither retired nor
+    noted: the caller's own audit row stays listed to it."""
     import json
     from types import SimpleNamespace
 
@@ -608,23 +613,31 @@ async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its
     from server.knowledge.api.models_knowledge import KnowledgeDedupResolveInput
     from server.knowledge.app import document_rules, source_claims
     from server.knowledge.app.dedup import handle_knowledge_dedup_resolve
+    from server.knowledge.store import documents as documents_repo
     from server.observability.audit import audit_row, input_subject
 
     removal = "finance#0:default_label"
     removed = [True]
-    _fake_retirement(monkeypatch)
+    retired = _fake_retirement(monkeypatch)
+
+    def document(org: str, ns: str, uri: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            doc_id="d-1",
+            version=1,
+            superseded_at=None,
+            input_namespaces=[],
+            label_set_id=0,
+            reach_removed=[removal] if removed[0] else [],
+        )
+
+    async def get_one(org: str, ns: str, uri: str, **_: Any) -> SimpleNamespace | None:
+        return document(org, ns, uri) if ns == "finance" else None
 
     async def heads(org: str, ns: str, read: dict[str, None]) -> source_claims.Heads:
-        rows = {
-            uri: SimpleNamespace(
-                org=org,
-                namespace=ns,
-                source_uri=uri,
-                doc_id="d-1",
-                reach_removed=[removal] if removed[0] else [],
-            )
-            for uri in read
-        }
+        rows = {uri: document(org, ns, uri) for uri in read}
         return source_claims.Heads(rows=rows, moved=frozenset())
 
     async def admits(*_: Any, **__: Any) -> None:
@@ -634,6 +647,7 @@ async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its
         return label_scope.LabelScope(targets=targets, unheld={"finance": (removal,)})
 
     monkeypatch.setattr(source_claims, "heads_under_claim", heads)
+    monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(document_rules, "judge", admits)
     if not admitted:
         monkeypatch.setattr(label_scope, "_loader", load)
@@ -660,6 +674,9 @@ async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its
             )
         stored = json.loads(row["subject"])
         assert stored.get("row_labels") == (labels if admitted else None), stored
+    # A plain document is served to every reader; one carrying the removal only to those
+    # the scope admits.
+    assert retired == ["s3://docs/B.pdf"] * (2 if admitted else 1)
 
 
 @pytest.mark.asyncio
