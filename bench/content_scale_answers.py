@@ -357,8 +357,9 @@ async def write_sets(
     """Each set placed under the run's id and written: first dealt over the lists way's
     slices under `training()`, then, once every slice's training settled, whole into the
     exhaustive way's namespace under the settings' `content_exhaustive_rows`, so no training
-    check trains a set below it. The second write reads its vectors from `store`."""
+    check trains a set below it."""
     placed: dict[str, Placed] = {}
+    docs_of: dict[str, list[corpus.Document]] = {}
     async with load.writing():
         with training():
             for s in sets:
@@ -370,13 +371,10 @@ async def write_sets(
                 )
                 await dealt(lists, docs, args)
                 placed[s.name] = Placed(uris, exhaustive, lists, vectors)
+                docs_of[s.name] = docs
             await paths([e for p in placed.values() for e in p.lists], args.training_wait)
         for s in sets:
-            p = placed[s.name]
-            _, docs, _ = await embedded(
-                s, cell, store, embedder, load.width(p.exhaustive), args.org
-            )
-            await dealt([p.exhaustive], docs, args)
+            await dealt([placed[s.name].exhaustive], docs_of[s.name], args)
     return placed
 
 

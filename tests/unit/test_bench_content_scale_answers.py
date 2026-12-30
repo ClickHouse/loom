@@ -1,13 +1,5 @@
-"""bench/content_scale_answers.py: the section it writes is what the answers gate reads and
-judges, the paired bootstrap of identical runs is 0 with no width and a known per-query
-delta gives its mean, each answer asks knowledge.search's page, lexical weight and fusion
-depth with the query's own vector, each way runs only when its namespaces are read as it
-names, today's report is refused unless it searched the same set at the op's defaults, the
-windows read are the live ones under the search's label and those the report searched, each
-document is written once to each way with the lists trained first, the stack is registered
-once and refused under other services, today's windows keep their texts, contexts and
-vectors, and a vector is embedded once. No server, no provider: the search, the training,
-the directory and the embedder are fakes, and the windows' read runs on clickhouse-local."""
+"""bench/content_scale_answers.py with no server or provider: the search, the training, the
+directory and the embedder are fakes, and the windows' read runs on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -87,6 +79,16 @@ def test_a_known_per_query_delta_gives_its_mean_in_points() -> None:
     assert row["lower"] < row["mean"] < row["upper"]
     assert row["wins_losses_ties"] == [2, 1, 1]
     assert answers.compared(shard, today) == row  # a fixed seed
+
+
+def test_the_sections_directory_is_made_before_the_run_spends_anything(tmp_path) -> None:
+    out = tmp_path / "out" / "content_scale" / "answers.json"
+
+    save = answers.saver(out)
+
+    assert out.parent.is_dir()
+    save({"answers": {}})
+    assert json.loads(out.read_text()) == {"answers": {}}
 
 
 def _set() -> answers.BeirSet:
@@ -488,11 +490,10 @@ async def test_each_document_is_written_once_to_each_way_the_lists_trained_first
     documents = 20
     embedder = Embedder()
     store = answers.Vectors(tmp_path / "vectors.sqlite")
+    cell = _Cell(_windows(documents))
     args = SimpleNamespace(org="bench", run="r1", batch=3, in_flight=2, training_wait=60.0)
     try:
-        found = await answers.write_sets(
-            [_toy(documents)], _Cell(_windows(documents)), store, embedder, range(17), args
-        )
+        found = await answers.write_sets([_toy(documents)], cell, store, embedder, range(17), args)
     finally:
         store.close()
 
@@ -522,7 +523,8 @@ async def test_each_document_is_written_once_to_each_way_the_lists_trained_first
     assert {w[3] for w in writes[before:]} == {catalog}
     assert all(w[2] is answers.NAMESPACE_WIDE and w[4] for w in writes)
     assert _training_settings() == catalog
-    assert len(embedder.documents) == 1  # the second write read its vectors from the store
+    # The windows read and embedded once, for both ways.
+    assert (len(cell.asked), len(embedder.documents)) == (1, 1)
     assert embedder.queries == ["first query"]
 
 
