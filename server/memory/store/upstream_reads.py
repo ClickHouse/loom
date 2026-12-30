@@ -106,15 +106,16 @@ _HOLDERS = """(agent, user_id, session_id, memory_key) IN (
                 AND memory_key IN {keys:Array(String)}/*scope*/
           )/*scope*/"""
 
-# `past_time._LADDER_SQL` with the columns the rule reads and, while the condition reads
-# them (`/*label_columns*/`), the label columns `ladder_versions` judges each version by,
-# each identity's newest versions under each name it is held under. The move marker is cut
-# out of the trace here, so no trace leaves the server; a `memory.amend` correction and an
-# event distilled from a run are flagged.
+# `past_time._LADDER_SQL` with the columns the rule reads, each identity's newest versions
+# under each name it is held under: whether the request's label condition admits each
+# version (`readable`), judged as the receipt ladder judges it, and, while the condition
+# reads them (`/*label_columns*/`), the label columns a version carries. The move marker is
+# cut out of the trace here, so no trace leaves the server; a `memory.amend` correction and
+# an event distilled from a run are flagged.
 _LADDER_VERSIONS_SQL = (
     """
         SELECT namespace, agent, user_id, session_id, memory_key,
-               toString(memory_id) AS memory_id/*label_columns*/,
+               toString(memory_id) AS memory_id/*label_columns*/, (/*label*/) AS readable,
                version, toString(status) AS status,
                toStringCutToZero(content_sha256) AS sha256, actor, memory_type,
                tombstoned_at, invalid_at, expires_at, valid_to, on_expire, superseded_by,
@@ -236,8 +237,8 @@ async def ladder_versions(
     older than its oldest listed one may be held. A key the history holds no version of
     maps to an empty list.
 
-    Each version is judged by its label columns under `label`, the request's label scope
-    of the namespace unless a write passes the plain filter of the one it rewrites
+    Each version is judged under `label` in the statement, the request's label scope of
+    the namespace unless a write passes the plain filter of the one it rewrites
     (`label_scope.every_row`). An identity's list under each name, the target and its
     derived shadow, ends above the newest version `label` leaves out there, or past
     `LADDER_VERSIONS`; the lists are judged apart, as the live read resolves a head under
@@ -255,14 +256,16 @@ async def ladder_versions(
     list. The limit counts the versions `label` leaves out too, as a cap on a read by
     the names alone does: in the rare list where they fill it below a hidden version,
     the identity is cut there, where without them it would read whole. Each version is
-    judged with its writer and table named, so the reader's own rows of a set read on
-    those rows alone are listed, as the live read serves them. A version left out under
-    a label state the scope read short (`summary_unread`, `shadows_unread`, `capped`,
-    `items_unchecked`, `items_past_bound`) is judged as any other the scope leaves out,
-    as every read of it serves fewer rows: whether it exists changes no answer a hidden
-    head gives. The state statement is sent for the kind versions each name's list
-    holds, so a version a list never reaches sends none. A scope with nothing to leave
-    out selects and judges no label column."""
+    judged under the whole condition, with its writer and table named, so the reader's
+    own rows of a set read on those rows alone are listed, as the live read serves them,
+    and so is a row of a set judged by its entries (`loom.label_sets`), as the
+    worklist's change read judges it. A version left out under a label state the scope
+    read short (`summary_unread`, `shadows_unread`, `capped`, `items_unchecked`,
+    `items_past_bound`) is judged as any other the scope leaves out, as every read of it
+    serves fewer rows: whether it exists changes no answer a hidden head gives. The
+    state statement is sent for the kind versions each name's list holds, so a version a
+    list never reaches sends none. A scope with nothing to leave out selects and judges
+    no label column."""
     read = await _ladder(
         org, namespace, keys, scope=scope, label=label, states=states, ch=ch, by_name=False
     )
@@ -329,13 +332,12 @@ class _Ended(NamedTuple):
     stated: set[str]
 
 
-def _ended_lists(rows: Sequence[dict[str, Any]], label: LabelScope, per: int) -> _Ended:
-    """`_ladder`'s lists of `rows`, newest first by key, each version judged under `label`:
-    a list ends above its first hidden version, or past `LADDER_VERSIONS`. Its run below
-    the end is not known for the end past `LADDER_VERSIONS`, or a hidden version above a
-    version the request may read or above the last row the statement read of a list it
-    read to its limit (`per` rows)."""
-    judged = label.reads_labels
+def _ended_lists(rows: Sequence[dict[str, Any]], per: int) -> _Ended:
+    """`_ladder`'s lists of `rows`, newest first by key, each version judged by the
+    statement (`readable`): a list ends above its first hidden version, or past
+    `LADDER_VERSIONS`. Its run below the end is not known for the end past
+    `LADDER_VERSIONS`, or a hidden version above a version the request may read or above
+    the last row the statement read of a list it read to its limit (`per` rows)."""
     lists: dict[tuple[str, KeyId], list[Version]] = {}
     ends: dict[tuple[str, KeyId], int | None] = {}
     unknown: set[tuple[str, KeyId]] = set()
@@ -348,7 +350,7 @@ def _ended_lists(rows: Sequence[dict[str, Any]], label: LabelScope, per: int) ->
         key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
         held = (str(r["namespace"]), key_id)
         read_of[held] = read_of.get(held, 0) + 1
-        hidden = judged and not label_scope.admits(r, label, table="loom.memory_versions")
+        hidden = not r["readable"]
         if held in ends:
             if not hidden and ends[held] is not None:
                 unknown.add(held)
@@ -412,7 +414,7 @@ async def _ladder(
         first_sql = label_scope.fill(first_sql, label, first, table="loom.memory_versions")
         reads.append(query_all_sliced(ch, first_sql, first, "keys"))
     rows, *firsts = await gather_or_cancel(*reads)
-    lists, ends, unknown, stated = _ended_lists(rows, label, params["per"])
+    lists, ends, unknown, stated = _ended_lists(rows, params["per"])
     cut: set[tuple[str, KeyId]] = set(ends)
     cut_at: dict[KeyId, int] = {}
     if not by_name:
@@ -557,10 +559,11 @@ _STATE_HOLDERS = """(agent, user_id, session_id, memory_key) IN (
               )/*scope*/"""
 
 
-def _legs(by: str = "") -> str:
+def _legs(*columns: str) -> str:
     """Each version read twice, once under its own name and once under '' for both names,
     and the window that compares each with the one before it in the same row and leg, and
-    in the same value of the columns `by` names, when it names any."""
+    with the same value of each of `columns`."""
+    by = "".join(f"{c}, " for c in columns)
     return f"""
             ARRAY JOIN [toString(namespace), ''] AS leg
             WINDOW w AS (PARTITION BY leg, {by}memory_key, memory_id ORDER BY version
@@ -629,7 +632,7 @@ _CLAIM_CHANGES_SQL = (
                     LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
                 )
                 """
-    + _legs("readable, ")
+    + _legs("readable")
     + """
             )
         )

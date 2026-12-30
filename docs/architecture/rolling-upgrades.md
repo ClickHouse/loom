@@ -28920,45 +28920,57 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_usage_copies.py` and `tests/unit/test_negative_escalation.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1120. **A read at another time judges a key under each name it is held under, and the
-      upstream ladder ends each name's list apart** (no migration, no setting, no wire
-      field; nothing is stored in a new form; `app.past_time.judge_names`,
-      `app.past_time.served_head`, `past_time._changes`, `past_time.ladder`,
-      `upstream_reads.ladder_versions`, `upstream_reads.changed_upstreams`,
-      `pg_memory.key_heads_by_name`). A key the namespace and its derived shadow both
-      hold is one row across the two names. N judges each name apart, over its own
-      versions, bounds and head, and takes `high` and the expiry's anonymize across the
-      names whose head the request may read; it dates a version's `since` against the
-      head a read by key serves today (a live head before one deleted or past its own
-      expiry, then a served one, then the newest), where that head's name answers for
-      the whole key when the head check does not serve it, and its `superseded_at` at
-      the first version above it that ends it: any under its own name, and under another
-      name whose head the check serves the first one a read by key takes over it; it
-      reads at most `VERSIONS_PER_KEY` versions of a key under each name. N-1 judges a
-      key by one head over both names' versions. So for a labelled rewrite, a rollback
-      that left a live head under each name, and another writer's row in the shadow, a
-      read by key, a list, a read by exact version, a search at another time,
-      `memory.history`, the lives `served_lives` names and a run's receipts, whose
-      ladder N judges under the whole condition in SQL, answer by the build that serves
-      them. `memory.changes` (its pages and `counts`) and `namespace.history_coverage`
-      decide each key under each name on N, read a labelled rewrite as `revised` where
-      N-1 reads it as `deleted`, and leave out a key whose served head's name has no
-      history row. A paged read whose pages land on both builds can repeat or skip a
-      key, and takes its counts from the first page's build. On the upstream ladder, a
-      hidden version with nothing readable below it under its name cuts nothing on N,
-      where N-1 answers `history_cut`; N's worklist prefilter compares the readable
-      versions with each other and counts a version where it is readable and the version
-      directly below it under its name is not, or the other way round. The writes that
-      act on the ladder (`memory.link`, the record ops, `decision_targets.key_states`)
-      can store different states on each build while both serve: each build stores what
-      it reads, as rule 1112 says. Under the Postgres authority N keeps a head by
-      (namespace, identity). Nothing is stored in a new form, so a rollback needs no
-      step. `tests/unit/test_past_time_read.py`,
-      `tests/unit/test_past_time_label_sql.py`,
+1120. **A read at another time judges a key under each name it is held under, the upstream
+      ladder ends each name's list apart, and the history and more label reads serve a
+      writer's own labelled rows** (no migration, no setting, no wire field; nothing is
+      stored in a new form; `label_scope.OWN_ACTOR_COLUMNS`, `label_scope.kept_read`,
+      `app.past_time.judge_names`, `app.past_time.served_head`, `past_time._changes`,
+      `past_time.ladder`, `upstream_reads.ladder_versions`,
+      `upstream_reads.changed_upstreams`, `pg_memory.key_heads_by_name`). A key the
+      namespace and its derived shadow both hold is one row across the two names. N judges
+      each name apart, over its own versions, bounds and head, and takes `high` and the
+      expiry's anonymize across the names whose head the request may read; it dates a
+      version's `since` against the head a read by key serves today (a live head before one
+      deleted or past its own expiry, then a served one, then the newest), where that
+      head's name answers for the whole key when the head check does not serve it, and its
+      `superseded_at` at the first version above it that ends it: any under its own name,
+      and under another name whose head the check serves the first one a read by key takes
+      over it; it reads at most `VERSIONS_PER_KEY` versions of a key under each name. N-1
+      judges a key by one head over both names' versions. So for a labelled rewrite, a
+      rollback that left a live head under each name, and another writer's row in the
+      shadow, a read by key, a list, a read by exact version, a search at another time,
+      `memory.history`, the lives `served_lives` names and a run's receipts, whose ladder N
+      judges under the whole condition in SQL, answer by the build that serves them.
+      `memory.changes` (its pages and `counts`) and `namespace.history_coverage` decide
+      each key under each name on N, read a labelled rewrite as `revised` where N-1 reads
+      it as `deleted`, and leave out a key whose served head's name has no history row. A
+      paged read whose pages land on both builds can repeat or skip a key, and takes its
+      counts from the first page's build. On the upstream ladder, whose versions N judges
+      under the whole condition in SQL (N-1 reads a version under a set a capped shadow
+      judges by its entries as hidden), a hidden version with nothing readable below it
+      under its name cuts nothing on N, where N-1 answers `history_cut`; N's worklist
+      prefilter compares the readable versions with each other and counts a version where
+      it is readable and the version directly below it under its name is not, or the other
+      way round. The writes that act on the ladder (`memory.link`, the record ops,
+      `decision_targets.key_states`) can store different states on each build while both
+      serve: each build stores what it reads, as rule 1112 says. N renders the label
+      condition of each memory read with its table named, `loom.memory_versions` among the
+      tables whose rows name their writer, so a writer is served its own rows of a set its
+      scope reads on those rows alone (`LabelScope.own_only`, or a set that carries items
+      under per-item `own`) by `memory.history`, the reads at another time,
+      `memory.changes`, the tallies and counts of the memory rows (`reads.live_tally`,
+      `reads.identity_tally`, `reads.live_row_count`), the upstream ladder, a search at
+      another time and the one-version pick of `memory.list` (`label_scope.kept_read`); N-1
+      leaves those rows out of each, and its list serves the shared version beside such a
+      kept one. While both serve, a writer's own labelled row is listed, counted and dated
+      on N and missing on N-1; neither build serves a row its caller may not read. Under
+      the Postgres authority N keeps a head by (namespace, identity). Nothing is stored in
+      a new form, so a rollback needs no step. `tests/unit/test_memory_label_table.py`,
+      `tests/unit/test_past_time_read.py`, `tests/unit/test_past_time_label_sql.py`,
       `tests/unit/test_memory_label_table_local_ch.py`,
       `tests/unit/test_memory_changes.py`, `tests/unit/test_upstream_name_lists.py` and
-      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
-      gate does not check this rule.
+      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

@@ -1235,7 +1235,8 @@ The other labelled tables follow the same placement:
   read sends no statement. The upstream ladder lists an identity's versions under the
   target and its versions under the shadow apart, at most `LADDER_VERSIONS` under each name
   read, and ends each list above its first hidden version, or past `LADDER_VERSIONS`
-  versions; it selects and judges the label columns only while the condition reads them.
+  versions; it judges each version under the whole condition in SQL, as the worklist's
+  change read does, and selects the label columns only while the condition reads them.
   The rule runs an identity's versions under both names as one history, so an end past
   `LADDER_VERSIONS`, or a hidden version with a readable one below it under its name or a
   list read to its limit, cuts the identity under both names, the versions of both at or
@@ -1257,7 +1258,7 @@ The other labelled tables follow the same placement:
   are listed as readable, as the live read serves them, and so is a row of a set judged by
   its entries. A receipt's version is superseded as a read at another time dates it: under
   its own name at any version above it, and under another name whose head the check serves
-  only at one a read by key takes over it, so another writer's row under the same identity
+  only at one a read by key takes over it, so another writer's row under another name
   that the caller cannot read dates nothing. A version left out under a label state the
   scope read short (`summary_unread`, `shadows_unread`, `capped`, `items_unchecked` or
   `items_past_bound`) is judged as any other the condition leaves out, as every read of it

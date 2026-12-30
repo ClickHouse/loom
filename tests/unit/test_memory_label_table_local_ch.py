@@ -1066,14 +1066,9 @@ def _at(hours: float, row: dict[str, str], **cols: str) -> dict[str, str]:
     return row | {"version": str(_stamp(_START + timedelta(hours=hours))), **cols}
 
 
-async def _worklist_runs(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    own: str,
-    worlds: dict[str, list[dict[str, str]]],
-) -> list[tuple[list[list[str]], int]]:
-    """For each of `worlds`, the rows of the memory and its history, the batches of notes
-    the worklist runs for `_EDGE` and the statements it sends."""
+def _edge_batches(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The batches of notes the worklist runs, once a run fills them: `_EDGE` rests on
+    `k`, and each batch is the keys of the edges it notes."""
     batches: list[list[str]] = []
 
     async def edges_into(_org: str, _ns: str, keys: list[str], **_: Any) -> list[Edge]:
@@ -1085,6 +1080,38 @@ async def _worklist_runs(
 
     monkeypatch.setattr(operator_edges, "edges_into", edges_into)
     monkeypatch.setattr(upstream, "edge_notes", edge_notes)
+    return batches
+
+
+async def _worklist_run(
+    monkeypatch: pytest.MonkeyPatch, kept: _Counted, batches: list[list[str]]
+) -> tuple[list[list[str]], int]:
+    """The batches of notes the worklist runs for `_EDGE` over `kept`, and the statements
+    it sends."""
+    monkeypatch.setattr(upstream_reads, "_default_client", lambda: kept)
+    batches.clear()
+    sent = len(kept.sent)
+    await upstream_worklist.evaluate(
+        ORG,
+        TARGET,
+        scope=WHOLE_NAMESPACE,
+        slice_s=60,
+        mode="count",
+        op="memory.health",
+        upstream_key="k",
+    )
+    return list(batches), len(kept.sent) - sent
+
+
+async def _worklist_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    own: str,
+    worlds: dict[str, list[dict[str, str]]],
+) -> list[tuple[list[list[str]], int]]:
+    """For each of `worlds`, the rows of the memory and its history, the batches of notes
+    the worklist runs for `_EDGE` and the statements it sends."""
+    batches = _edge_batches(monkeypatch)
     runs = []
     for name, held in worlds.items():
         reader, block = own_reader(own)
@@ -1092,19 +1119,8 @@ async def _worklist_runs(
         kept = _Counted(tmp_path / name, ddl("memory"), ddl("memory_versions"))
         await _insert(kept, *held)
         await _versions(kept, *held)
-        monkeypatch.setattr(upstream_reads, "_default_client", lambda kept=kept: kept)
-        batches.clear()
         with block:
-            await upstream_worklist.evaluate(
-                ORG,
-                TARGET,
-                scope=WHOLE_NAMESPACE,
-                slice_s=60,
-                mode="count",
-                op="memory.health",
-                upstream_key="k",
-            )
-        runs.append((list(batches), len(kept.sent)))
+            runs.append(await _worklist_run(monkeypatch, kept, batches))
     return runs
 
 
@@ -1260,21 +1276,27 @@ async def test_the_change_read_lists_the_readers_row_another_writer_later_covere
 
 
 @pytest.mark.parametrize("own", OWN_MODES)
+@pytest.mark.parametrize("there", [False, True], ids=["in the target", "in the shadow"])
 async def test_a_receipts_version_is_superseded_by_the_readers_next_version_not_another_writers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str, there: bool
 ) -> None:
     """A run was served the reader's version of the key in the target; another writer then
     wrote the identity in the shadow, a row the reader cannot read, and the reader later
-    wrote the key again in the target. `run.reliance` dates the receipt's version as
-    superseded where the reader's next version was written, and `changed` against it, as
-    where that row is not there. Fails when the first version above it under either name,
-    whoever wrote it, supersedes it."""
+    wrote the key again, in the target or in the shadow above that writer's row, where a
+    read by key serves its own row as the shadow's head. `run.reliance` dates the
+    receipt's version as superseded where the reader's next version was written, and
+    judges it against that version (`changed` for new text, `current` for the same), as
+    where the other writer's row is not there. Fails when the first version above it under
+    either name, whoever wrote it, supersedes it: in the target, by its name; in the
+    shadow, by its readability."""
     from server.tasks.app import run_as_served
     from server.tasks.domain.reliance import Served, reliance
 
     # Microseconds apart: a version's time is read to the microsecond.
     first = _row(MINE, actor=WRITER, agent="a", version=10_000, label_set=0, namespace=TARGET)
     again = first | {"version": "30000", "value": "'x'", "content_sha256": f"'{'e' * 64}'"}
+    if there:
+        again = _row(MINE, actor=WRITER, agent="a", version=30_000)
     theirs = _theirs_later() | {"version": "20000"}
     seen = Served(TARGET, MEMORY, "k", [(TEXT, 10_000, False)], datetime.now(UTC))
 
@@ -1294,8 +1316,58 @@ async def test_a_receipts_version_is_superseded_by_the_readers_next_version_not_
         without, with_theirs = await _with_and_without_theirs(
             tmp_path, [first, again], theirs, served
         )
-    assert without == ("hash", ("10000", "changed", bound_time(30_000)))
+    since = "current" if there else "changed"
+    assert without == ("hash", ("10000", since, bound_time(30_000)))
     assert with_theirs == without
+
+
+async def test_the_worklist_and_the_ladder_judge_a_set_judged_by_its_entries_alike(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader's shadow is capped, so its sets are judged by their entries in SQL
+    (`loom.label_sets`), and the reader holds every entry of two sets there: one the scope
+    names by id too, and one it does not. The reader's row of the identity there was under
+    the first; after the edge the reader writes it again with the same text under the
+    second. The upstream ladder lists both versions and cuts nothing, and the worklist
+    finds no change and runs no batch of notes, with the statements of a world where the
+    new version is under the first set. Fails when the ladder judges a version on the row
+    it read, which carries no entries: the new version reads as hidden and the key as
+    missing, where the worklist's change read sees no change."""
+    named, entries = ["r0#0"], ["r1#0"]
+    held = label_scope.label_identity(entries, 0)
+    reader = LabelScope(
+        targets=(TARGET,),
+        org=ORG,
+        shadows={SHADOW: (LABEL_SET,)},
+        capped=frozenset({SHADOW}),
+        admit=label_scope.AdmitContext(allowed=frozenset(named + entries), reader="r"),
+    )
+    _install(monkeypatch, reader)
+    batches = _edge_batches(monkeypatch)
+    first = _at(0, _mine_there())
+    found = []
+    for name, label_set in (("by id", LABEL_SET), ("by entries", held)):
+        again = _at(2, _mine_there(), label_set_id=str(label_set))
+        kept = _Counted(
+            tmp_path / name,
+            ddl("memory"),
+            ddl("memory_versions"),
+            ddl("label_sets"),
+            "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces)"
+            f" VALUES ('{ORG}', '{SHADOW}', {LABEL_SET}, {named}),"
+            f" ('{ORG}', '{SHADOW}', {held}, {entries})",
+        )
+        await _insert(kept, first, again)
+        await _versions(kept, first, again)
+        run = await _worklist_run(monkeypatch, kept, batches)
+        versions, cut = await upstream_reads.ladder_versions(
+            ORG, TARGET, ["k"], scope=WHOLE_NAMESPACE, ch=kept
+        )
+        listed = [(v.namespace, v.version, v.content_sha256) for v in versions["k"]]
+        found.append((run, listed, cut))
+    stamps = [int(again["version"]), int(first["version"])]
+    assert found[0] == (([], found[0][0][1]), [(SHADOW, v, TEXT) for v in stamps], set())
+    assert found[1] == found[0]
 
 
 async def test_the_receipt_ladder_counts_the_cut_of_a_set_judged_by_its_entries(

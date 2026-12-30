@@ -1480,7 +1480,8 @@ def _changes(
     answers with that name's `pending`, `not_retained` or drop. So a page and the counts
     hold the same keys, which are those a read by key serves. The heads are ClickHouse's
     under either authority; the Postgres authority's can be ahead of them.
-    The heads are read under the range the history is (`_change_range`). The `IN` sets
+
+    The head read takes the range the history read takes (`_change_range`). The `IN` sets
     of touched keys go to the index up to `sql.INDEX_SET_CAP` keys: a few prune the reads
     to their granules, and many take longer to look up than to read unpruned. Measured
     on 2,500,000 version rows and 250,000 heads, the median of three runs: with 100,000

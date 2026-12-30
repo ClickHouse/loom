@@ -283,8 +283,8 @@ async def test_the_last_acts_leave_out_a_skill_an_older_act_of_which_is_hidden(
 
 async def _selecting(ch: RecordingCH) -> list[str]:
     """The statements of the reads that select the label columns they test: each tests the
-    condition on the versions it resolves, or in Python on every act of a skill and every
-    version of the upstream ladder."""
+    condition on the versions it resolves, or in Python on every act of a skill; and the
+    upstream ladder's, whose versions carry them."""
     closed = session_briefs.ListFilters(owner_prefix="", branch="main", state="closed")
     await session_briefs.listing(ch, ORG, NS, filters=closed, limit=5, scope=WHOLE_NAMESPACE)
     await skills.namespace_acts(ORG, [NS], ch=ch)
