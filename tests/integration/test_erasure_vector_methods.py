@@ -62,7 +62,7 @@ ACTOR = "test"
 EXACT, CODES_FIRST = "exact", "codes_first"
 METHODS = (EXACT, CODES_FIRST, vi.HNSW, vi.IVF)
 # What ranks each namespace's search while its method serves.
-RANKED_BY = {EXACT: vi.BRUTE_FORCE, CODES_FIRST: vi.BRUTE_FORCE, vi.HNSW: vi.HNSW, vi.IVF: vi.IVF}
+RANKED_BY = {method: method for method in METHODS}
 # The user step that deletes the memory copies of `ivf` scopes.
 MEMORY_COPIES_STEP = "memory_copies.delete"
 # The erased user writes of every subject, the other user of the first two: a cluster

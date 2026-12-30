@@ -228,8 +228,7 @@ def test_a_transfer_moves_a_label_to_its_landing_and_leaves_an_erased_one(
     # The whole org: `ops` lands, so the row names its landing; the row labelled with the
     # erased incarnation stays behind.
     mapping = tmp_path / "map.yaml"
-    drop = {f"{src_org}/test-suite": "drop"}  # the token that wrote the rows
-    mapping.write_text(yaml.safe_dump({"orgs": {src_org: dst_org}, "subjects": drop}))
+    mapping.write_text(yaml.safe_dump({"orgs": {src_org: dst_org}}))
     dry = _cli("import", "--bundle", str(whole), "--map", str(mapping))
     assert dry.returncode == 0, dry.stdout + dry.stderr
     digest = next(line.split()[1] for line in dry.stdout.splitlines() if line.startswith("plan "))
@@ -248,7 +247,7 @@ def test_a_transfer_moves_a_label_to_its_landing_and_leaves_an_erased_one(
     held_admin = mint_test_token(org=held_org, namespaces=["*"], roles=["writer", "admin"])
     row = {"org": held_org, "namespace": "ops", "agent": "a", "memory_key": "own"}
     ok(control_plane_url, held_admin, "memory.set", {**row, "value": "the target's own note"})
-    mapping.write_text(yaml.safe_dump({"orgs": {src_org: held_org}, "subjects": drop}))
+    mapping.write_text(yaml.safe_dump({"orgs": {src_org: held_org}}))
     refused = _cli("import", "--bundle", str(only_team), "--map", str(mapping))
     assert refused.returncode != 0
     assert "labelled with 'ops'" in refused.stdout + refused.stderr

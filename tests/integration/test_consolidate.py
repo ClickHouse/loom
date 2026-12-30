@@ -485,6 +485,10 @@ async def test_a_narrowing_preview_names_who_loses_reach_and_the_decisions_it_ke
     assert narrow["losing_reach"] == sorted(narrow["losing_reach"])
     assert narrow["losing_reach_truncated"] is False
     assert narrow["readers"] == held.collection_wide_ack["reader_count"]
-    assert narrow["decisions"] == {"move": 1, "retire": 0}
+    decisions = narrow["decisions"]
+    assert (decisions["move"], decisions["retire"]) == (1, 0)
+    (affected,) = decisions["affected"]
+    assert affected["memory_key"] == key and decisions["affected_total"] == 1
+    assert affected["moving"] and not affected["staying"] and not affected["rederive"]
     after = await _stored(w.org, leaf, name)
     assert (after.access, after.version) == (held.access, held.version)

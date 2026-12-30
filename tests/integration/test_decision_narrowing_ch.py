@@ -712,12 +712,12 @@ async def test_a_new_decision_of_the_collection_takes_another_key_than_a_moved_o
     out = await dm.narrow(org)
     assert out.moved == [w.kept]
 
-    async def live_mirror(_org: str, namespace: str) -> str:
+    async def single_live_mirror(_org: str, namespace: str) -> str:
         return dm.STORE if namespace == dm.COLLECTION else ""
 
     # A decision of the whole collection with the moved one's category and scenario
     # derives its key, which the mirror holds: it is stored under another key.
-    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    monkeypatch.setattr(mirrors, "single_live_mirror", single_live_mirror)
     again = await lineage.record_as_extractor(
         org, dm.COLLECTION, f"knowledge:{dm.COLLECTION}/{WIDE}#retries", "retries", "Retry."
     )

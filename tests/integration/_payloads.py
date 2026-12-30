@@ -224,6 +224,9 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "operation": "memory.set",
         "pattern": seed.nonces[0] if seed.nonces else "canary",
         "candidate_id": str(uuid.uuid4()),
+        # Two registrations of one upstream tenant (`knowledge.source.consolidate`).
+        "survivor": {"namespace": namespace, "name": "canary"},
+        "retiring": [{"namespace": namespace, "name": "canary-again"}],
         "queue_ids": [uuid.uuid4().hex],
         "inbox": seed.inbox or "canary-inbox",
         "task_id": seed.task_id or str(uuid.uuid4()),
