@@ -15,7 +15,7 @@ import { asSentence, humanizeError } from "../lib/errorWords";
 import { sentenceCase } from "../lib/format";
 import { ApiError } from "../lib/errors";
 import { isCollectionName, isReferenceKind, NAMESPACE_NAME, roleWord } from "../lib/namespace";
-import { invalidateShared } from "../lib/sharedReads";
+import { forgetShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
 // Letters, digits, `_` and `-`, up to 128: an org as people name one, never a sentence or,
@@ -110,7 +110,7 @@ export function InvitationCard() {
       setLink((s) => (s?.secret === current.secret ? null : s));
       const role = roleWord(out.kind, out.role);
       void joinedName(current.org, out.namespace).then((name) => toast(`Joined ${name} as ${role}`, "ok"));
-      invalidateShared("mine:");
+      forgetShared(`mine:${current.org}`);
       if (!onScreen) return;
       // A collection, repository or tracker opens where a notice links it; any other becomes the
       // namespace in use and the saved pick (a tracker is in use for its board, never saved).
