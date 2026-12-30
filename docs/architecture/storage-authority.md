@@ -1352,19 +1352,21 @@ A caller told not to repeat a write must not lose what follows it, so an op that
   refusal does not say what the write stored, it reads its keys again and links those that
   hold their item. `knowledge.bulk_add` writes the batch's audit row and applies the links of
   the entries it left `unchanged`.
-
-Two things are still left out for a document that is not yet published, whether
-`knowledge.bulk_add` or a single write stored it: its own `derived_from` and `replaces` links,
-with the other effects of its write, and, when it is written alone for its label, its audit
-row and the retirement of the document it replaces under the other name.
+- Every write of a document (`knowledge.upsert`, `knowledge.add`, each entry of
+  `knowledge.bulk_add`, a metadata edit, the publish of a draft) runs the effects of the
+  revision it committed, its `derived_from` and `replaces` links among them: the pass that
+  publishes the row later repairs what the text says, and no text holds the links a call
+  sent. A document written alone for its label also gets its audit row and retires the
+  document it replaces under the other name, and a published draft is recorded `published`.
 
 An entry written alone that fails with a 5xx answers its own error instead, since a retry
 runs the call again. `memory.bulk_set` then restates the committed entries, `memory.import`
 leaves them `unchanged`, and `knowledge.bulk_add` leaves them `unchanged` with `replace` and
-otherwise stores them again as new revisions. A `knowledge.bulk_add` that fails to apply the
-links of an `unchanged` entry answers that error too: the batch's audit row and the labelled
-entries are written first, and a repeat applies the links. Until ClickHouse holds the
-committed rows, a repeat is refused with 409 `head_unpublished`.
+otherwise stores them again as new revisions. A document write that fails to apply the links
+it sent answers that error too, once the rest of the call is written (the batch's audit row,
+the labelled entries, the document replaced under the other name), and a repeat applies the
+links. Until ClickHouse holds the committed rows, a repeat is refused with 409
+`head_unpublished`.
 
 A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
 row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The
@@ -3483,10 +3485,9 @@ ClickHouse under either authority; then:
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
    the head's alone), then deletes the delivery under its token. A writer stopped after
-   the commit answers 503 `PUBLICATION_PENDING` ([a bulk add](#publication) once its other
-   entries are written); the `knowledge_pg_delivery` worker takes
-   the delivery once its lease ran out and publishes it from the stored row, parking it
-   after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
+   the commit answers 503 `PUBLICATION_PENDING` once its other work is done
+   ([publication](#publication)); the `knowledge_pg_delivery` worker takes the delivery
+   once its lease ran out and publishes it from the stored row, parking it after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);
    ClickHouse unavailable counts no attempt.
    Before its first send a pass reads the privacy removal records in state `purged` at

@@ -1244,9 +1244,11 @@ def test_a_write_whose_rows_are_in_answers_its_entries_stored(
 ) -> None:
     """Fails when a documents commit answered PUBLICATION_PENDING, or a retirement of the
     older versions that did not finish (OlderNotRetired), fails the batch: the rows are
-    in, and a worker told otherwise sends them again."""
+    in, and a worker told otherwise sends them again; or when the pending commit's effects
+    do not run."""
     src = world.assign()
     claim = ops._claim().claim
+    derived = _derives(monkeypatch)
     if where == "commit":
 
         async def pending(batch: Any, **kw: Any) -> int:
@@ -1264,6 +1266,7 @@ def test_a_write_whose_rows_are_in_answers_its_entries_stored(
     uris = [assigned_uri(src.source_id, f"page-{n}") for n in (1, 2)]
     assert [(r.status, r.source_uri) for r in answer.results] == [("stored", u) for u in uris]
     assert lane.copies(src.source_id) == sorted(uris)
+    assert derived == uris
 
 
 def test_a_failed_commit_writes_no_entry_and_keeps_no_chunk(

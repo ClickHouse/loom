@@ -1976,7 +1976,11 @@ async def commit_text(
     passing: a person's kept version the request is not served, a shared version under a
     kept write, the caller's own kept version beside a newer version it is served. The
     write is HeadMoved (409), and its retry's read of the address refuses it (422
-    `row_key_held` or `kept_beside_shared`, `labels.refuse_over_other_side`)."""
+    `row_key_held` or `kept_beside_shared`, `labels.refuse_over_other_side`). A write
+    committed but not yet published runs its effects as a published one does, then raises
+    PublicationPending with its result (`pg_lease.answered`) and, when the `derived_from`
+    or `replaces` it sent could not be applied, with that failure
+    (`PublicationPending.unapplied`), which its caller raises in the refusal's place."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -2061,6 +2065,7 @@ async def commit_text(
             at=p.now,
         )
     )
+    unfinished: PublicationPending | documents_repo.OlderNotRetired | None = None
     try:
         await _store_text(
             p,
@@ -2076,24 +2081,39 @@ async def commit_text(
         if body.expected_revision is None:
             raise
         return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
-    except (PublicationPending, documents_repo.OlderNotRetired):  # the row is in
-        metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
-        await discussion_writes.record_turn_map(doc_row, turn_map)
-        await screening.after_stored(org, ns, {uri: (p.screened, head)})
-        raise
+    except (PublicationPending, documents_repo.OlderNotRetired) as e:  # the row is in
+        unfinished = e
     metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
     await discussion_writes.record_turn_map(doc_row, turn_map)
     await screening.after_stored(org, ns, {uri: (p.screened, head)})
+    if isinstance(unfinished, documents_repo.OlderNotRetired):
+        raise unfinished  # a repeat of the write runs the rest
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
-    anchors = await document_effects.after_publish(_stored_context(p, doc_row, seen))
-    return CommitResult(
+    anchors = await _effects_beside(_stored_context(p, doc_row, seen), unfinished)
+    result = CommitResult(
         revision=plan.revision,
         version=int(doc_row["version"]),
         doc_id=str(doc_row["doc_id"]),
         chunk_hashes=[str(r["content_sha256"]) for r in chunk_rows],
         anchors=anchors,
     )
+    return answered(result, unfinished)
+
+
+async def _effects_beside(
+    ctx: WriteContext, unpublished: PublicationPending | None
+) -> AnchorOutcome:
+    """The effects of a stored write. Beside the refusal of a commit not yet published,
+    links that fail to apply are left in its `unapplied`, which the caller raises once the
+    rest of its write is done."""
+    try:
+        return await document_effects.after_publish(ctx)
+    except Exception as e:
+        if unpublished is None:
+            raise
+        unpublished.unapplied = e
+        return AnchorOutcome(deferred=True)
 
 
 def _stored_context(
@@ -2587,38 +2607,55 @@ async def _write_labelled(
     (`labels.record_write`); once it is published, the documents it replaces under the
     other name go (`_supersede_other_name`). A stored write is counted
     (`labels.count_stored`) and leaves one audit row with the label's fields and the
-    documents it cites."""
+    documents it cites. A write committed but not yet published does all of it, then
+    answers its refusal, or the failure of the links it sent
+    (`PublicationPending.unapplied`), which a repeat applies."""
     org, target = w.body.org, naming.target_of(w.body.namespace)
 
     async def record() -> None:
         await write_labels.record_write(org, target, w.label, actor=writer_actor() or "")
 
-    out = await handle_knowledge_upsert(
-        w.body,
-        duplicate_hints=duplicate_hints,
-        review_route=review_route,
-        stamp=w.stamp,
-        before_store=record,
-        scope=await label_scope.scope(org, [target]),
-    )
-    if out.outcome == "published" and w.elsewhere:
-        await _supersede_other_name(org, w.stored_in, w.body.source_uri)
-    if out.written or out.outcome == "draft":
-        write_labels.count_stored(op, w.label)
-        await audit.emit_unawaited(
-            event_type=op,
-            org=org,
-            namespace=target,
-            actor=writer_actor("-"),
-            subject={
-                "source_uri": w.body.source_uri,
-                "revision": out.revision,
-                **write_labels.audit_fields(w.label),
-                # The stored document's label, which decides who is served this row.
-                **audit_label.subject_field(w.body._label_columns, namespace=w.stored_in),
-            },
+    try:
+        out = await handle_knowledge_upsert(
+            w.body,
+            duplicate_hints=duplicate_hints,
+            review_route=review_route,
+            stamp=w.stamp,
+            before_store=record,
+            scope=await label_scope.scope(org, [target]),
         )
+    except PublicationPending as e:
+        if isinstance(e.answer, CommitResult):
+            await _after_labelled(op, w, "published", e.answer.revision)
+        if e.unapplied is not None:
+            raise e.unapplied from e
+        raise
+    if out.written or out.outcome == "draft":
+        await _after_labelled(op, w, out.outcome, out.revision)
     return out
+
+
+async def _after_labelled(op: str, w: _Labelled, outcome: str | None, revision: int | None) -> None:
+    """What follows a labelled write of `op` that stored `revision`, `published` or a
+    `draft`: the documents a published one replaces under the other name go, and either is
+    counted and audited (`_write_labelled`)."""
+    org, target = w.body.org, naming.target_of(w.body.namespace)
+    if outcome == "published" and w.elsewhere:
+        await _supersede_other_name(org, w.stored_in, w.body.source_uri)
+    write_labels.count_stored(op, w.label)
+    await audit.emit_unawaited(
+        event_type=op,
+        org=org,
+        namespace=target,
+        actor=writer_actor("-"),
+        subject={
+            "source_uri": w.body.source_uri,
+            "revision": revision,
+            **write_labels.audit_fields(w.label),
+            # The stored document's label, which decides who is served this row.
+            **audit_label.subject_field(w.body._label_columns, namespace=w.stored_in),
+        },
+    )
 
 
 async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUpsertOutput:
@@ -2991,9 +3028,14 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         screened=screened,
         writer_kind=writer_kind,
     )
-    r = await _commit_or_rebuild(
-        p, input, links, route="knowledge.add", stamp=stamp, writer_kind=writer_kind
-    )
+    try:
+        r = await _commit_or_rebuild(
+            p, input, links, route="knowledge.add", stamp=stamp, writer_kind=writer_kind
+        )
+    except PublicationPending as e:  # the sent links that failed, which a repeat applies, first
+        if e.unapplied is not None:
+            raise e.unapplied from e
+        raise
     if isinstance(r, drafts.DraftStored):
         return await _drafted(KnowledgeAddOutput, input, r, refused=refused)
     if not isinstance(r, CommitResult):
@@ -3773,7 +3815,7 @@ async def _edit_under_claim(
     pending: PublicationPending | None = None
     try:
         await _store_edit(live, row, admission, shown.flags if shown else None)
-    except PublicationPending as e:  # committed: the confirm, the audits and a reindex still run
+    except PublicationPending as e:  # committed: all that follows the row still runs
         pending = e
     except HeadMoved:  # neither the row nor the confirm is written
         if input.expected_revision is None:
@@ -3797,8 +3839,6 @@ async def _edit_under_claim(
             },
         )
     await _audit_shown(input, live, shown)
-    if pending is not None:
-        return _Edit(live, edited, changed, version, pending, confirmed=confirmed, shown=shown)
     anchors = await document_effects.after_publish(
         WriteContext.stored(
             row,
@@ -3809,7 +3849,9 @@ async def _edit_under_claim(
             links=links,
         )
     )
-    return _Edit(live, edited, changed, version, anchors=anchors, confirmed=confirmed, shown=shown)
+    return _Edit(
+        live, edited, changed, version, pending, anchors=anchors, confirmed=confirmed, shown=shown
+    )
 
 
 async def _audit_shown(
@@ -4791,14 +4833,14 @@ async def _store_bulk_under_claim(
     effects of the committed entries and of every entry not judged a draft that settles
     `unchanged` with `derived_from` or `replaces`, which their `published` and `unchanged`
     outcomes answer. Answers the entries committed. The entries of a commit not yet
-    published answer `published` with no effects run, and its refusal is left in
-    `b.unpublished`; a rebuild that fails beside it is left in `b.unapplied`, so the call
-    writes the rest first.
+    published answer `published` with their effects run, and its refusal is left in
+    `b.unpublished`; links that fail to apply beside it are left in `b.unapplied`, so the
+    call writes the rest first.
 
     A source worker's batch (`b.source`) writes none of `writing` after the first entry
     the review refuses here, and answers the entries of a commit whose rows are in, with
-    PUBLICATION_PENDING or OlderNotRetired, `published`: their effects and the older
-    versions' retirement are left as a single write leaves them. Its extraction marks are
+    PUBLICATION_PENDING or OlderNotRetired, `published`: after the second their effects and
+    the older versions' retirement are left as a single write leaves them. Its extraction marks are
     counted once stored (`hidden_reads.count_marked`)."""
     org, ns = b.input.org, b.input.namespace
     every = [e for e, _ in writing] + rebuilding + held
@@ -4933,22 +4975,24 @@ async def _insert_answered(
 ) -> tuple[list[_BulkStored], list[_BulkStored] | None]:
     """`_insert_bulk`: the entries stored, and those of them whose effects are to run. With
     PUBLICATION_PENDING, whose refusal is left in `b.unpublished`, the rows are in: their
-    entries answer `published` and none has its effects run, as after a single write. So do
-    a source worker's, with OlderNotRetired too, and it runs no effect at all (None)."""
+    entries answer `published` and their effects run, as after a single write. So do a
+    source worker's, which holds no refusal, and with OlderNotRetired, after which it runs
+    no effect at all (None)."""
     try:
         committed = await _insert_bulk(b, stored, carried, heads, held)
         return committed, committed
     except (PublicationPending, documents_repo.OlderNotRetired) as e:
+        pending = e if isinstance(e, PublicationPending) else None
         if b.source is None:
-            if not isinstance(e, PublicationPending):
+            if pending is None:
                 raise
-            b.unpublished = e
+            b.unpublished = pending
     # An entry the commit left out has its outcome.
     stored = [s for s in stored if s.entry.source_uri not in b.outcomes]
     for s in stored:
         uri = s.entry.source_uri
         b.outcomes[uri] = _entry_outcome(uri, "published", int(s.doc_row["revision"]))
-    return stored, [] if b.source is None else None
+    return stored, stored if pending is not None else None
 
 
 async def _insert_bulk(
@@ -5108,7 +5152,7 @@ async def handle_knowledge_bulk_add(
     others proceed. The entries written are stored under their sources' claims, held
     together (`_store_bulk_under_claim`); every entry answers its outcome. Each entry is
     screened first (`_screened_entries`). A commit not yet published raises its refusal
-    with the answer (`pg_lease.answered`), and with the failure of a rebuild beside it
+    with the answer (`pg_lease.answered`), and with the failure of the links the call sent
     (`PublicationPending.unapplied`)."""
     b, stored = await _bulk_write(input)
     input = b.input
@@ -5440,8 +5484,8 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     the whole call before any write; a 5xx of an entry written alone fails the call once
     the batch and every other entry written alone have ended, which a retry restates. A
     write committed but not yet published stops no other: once every entry has ended and
-    none failed, the call answers its refusal, which names the entries refused. The links of
-    an `unchanged` entry that failed to apply beside it are such a failure."""
+    none failed, the call answers its refusal, which names the entries refused. Links of
+    an entry that failed to apply beside it are such a failure."""
     _refuse_access_lists(input.entries)
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
