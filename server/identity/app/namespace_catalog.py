@@ -158,7 +158,9 @@ async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]
         "nent": identity.RANKED_PER_LISTED * int(input.top_n_entities),
         "sent": sorted(SENTINEL_ENTITIES),
     }
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    names = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
     sql = f"""
         SELECT 'tag' AS kind, value, total AS count FROM (
             SELECT arrayJoin(tags) AS value, count() AS total

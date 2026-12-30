@@ -28,7 +28,12 @@ async def memory_identity_where(
     org = str(getattr(search_input, "org", ""))
     params: dict[str, Any] = {"org": org}
     names = await label_scope.where(
-        params, org=org, targets=[str(getattr(search_input, "namespace", ""))], alias=alias
+        params,
+        org=org,
+        targets=[str(getattr(search_input, "namespace", ""))],
+        alias=alias,
+        table="loom.memory",
+        requested=False,
     )
     clauses = [f"{col}org = {{org:String}}", names]
     # `*` and the `-` sentinel read across agents, as in memory.search.

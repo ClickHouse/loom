@@ -13,6 +13,8 @@ from typing import Any
 
 from server.cli import move_ch
 from server.core import keyed_hash
+from server.core.grant_sql import VERIFIED_EMAIL_SQL
+from server.core.principals import account_address_refusal
 from server.erasure.domain import person_hash, scopes
 
 Store = tuple[Any, str]
@@ -36,7 +38,7 @@ COLUMNS = {
     "decision_sources": ("speaker_keys",),
     "speaker_suppressions": ("email_sha256", "title_token_sha256", "form_sha256"),
     "erasure_requests": ("scope_value",),
-    "speaker_erasure_items": ("value",),
+    "speaker_erasure_items": ("value", "kind"),
 }
 
 
@@ -92,6 +94,18 @@ def _participants(raw: str) -> list[dict[str, Any]]:
 
 
 def _contacts(src: Store, org: str) -> Iterator[str]:
+    # Use the same verified account and alias rows as the directory. A
+    # password account alone does not vouch for the address it names.
+    verified = VERIFIED_EMAIL_SQL
+    if src[1] != "loom":
+        verified = verified.replace("loom.sso_links", f"{move_ch.quoted(src[1])}.sso_links")
+    for table, column, where in (
+        ("namespaces FINAL", "contact_email", f"active AND contact_email != '' AND {verified}"),
+        ("person_aliases FINAL", "address", "state = 'verified'"),
+    ):
+        for (address,) in _rows(src, org, table, column, where):
+            if address.strip() and not account_address_refusal(address.strip()):
+                yield address
     for (email,) in _rows(src, org, "sso_links FINAL", "email", "linked = 1"):
         if email.strip():
             yield email
@@ -113,6 +127,7 @@ class People:
     titles: dict[str, str] = field(default_factory=dict, repr=False)
     forms: dict[str, str] = field(default_factory=dict, repr=False)
     previews: dict[str, tuple[list[str], str, str]] = field(default_factory=dict, repr=False)
+    completed: set[str] = field(default_factory=set, repr=False)
 
     def add(self, org: str, target: str, email: str) -> None:
         h = person_hash.person_hash
@@ -137,6 +152,8 @@ class People:
             "scope_type = 'speaker' AND status = 'completed'",
         ):
             scope = scopes.read_speaker_scope(raw)
+            if scope and scope.hashed:
+                self.completed.add(str(rid))
             if scope and scope.hashed and scope.preview_id:
                 for key in (str(rid), scope.preview_id):
                     wanted[key] = sorted(scope.emails)
@@ -166,7 +183,7 @@ class People:
                 columns = (*fields, "scope_type")
                 where = "scope_type = 'speaker'"
             elif table == "speaker_erasure_items":
-                columns = (*fields, "kind", "erasure_id")
+                columns = (*fields, "erasure_id")
             elif table in {"discussion_turns", "entity_pairs", "decision_sources"}:
                 where = f"notEmpty({fields[-1]})"
             # The driver cannot read the key on an open stream over the same client.
@@ -207,7 +224,7 @@ class People:
             elif table == "erasure_requests" and row["scope_type"] == "speaker":
                 row["scope_value"] = self._receipt(row["scope_value"])
             elif table == "speaker_erasure_items":
-                row["value"] = self._preview(str(row["erasure_id"]), row["kind"], row["value"])
+                self._work_item(row)
         except (KeyError, ValueError, TypeError, RecursionError):
             raise move_ch.MoveRefused(
                 f"{table}: cannot translate every person identifier. Keep the original org name"
@@ -229,6 +246,43 @@ class People:
         if keys:
             row["participants"] = json.dumps(participants)
             row["person_keys"] = sorted(self.keys[k] for k in keys)
+
+    def _work_item(self, row: dict[str, Any]) -> None:
+        """A preview can authorize a deletion even after a request completed.
+        Archive both the original and the copy. A hold release still uses the
+        completed saga's document list, including the erased document ids."""
+        from server.erasure.store import speaker_items as items
+
+        kind = row["kind"]
+        rid = str(row["erasure_id"])
+        preview = {
+            items.PREVIEW_NAMESPACE,
+            items.PREVIEW_PERSON,
+            items.PREVIEW_PERSON_KEYS,
+            items.PREVIEW_DOC,
+            items.PREVIEW_RUNS,
+            items.PREVIEW_DERIVED,
+            items.PREVIEW_IDS,
+            items.PREVIEW_IDENTIFIED,
+            items.PREVIEW_ADDED,
+        }
+        if kind in preview:
+            if rid in self.previews and kind in {
+                items.PREVIEW_PERSON,
+                items.PREVIEW_PERSON_KEYS,
+                items.PREVIEW_NAMESPACE,
+            }:
+                row["value"] = self._preview(rid, kind, row["value"])
+            row["kind"] = "archived_" + kind
+            return
+        if kind.removeprefix("archived_") in preview:
+            return
+        if rid not in self.completed or kind not in (*items.KINDS, "outside_judged", "derived"):
+            raise ValueError
+        if kind == "derived":
+            value = json.loads(row["value"])
+            if not isinstance(value, dict) or value.get("outside_runs"):
+                raise ValueError
 
     def _preview(self, key: str, kind: str, raw: str) -> str:
         hashes, before, after = self.previews[key]
