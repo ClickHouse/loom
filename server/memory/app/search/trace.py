@@ -3,13 +3,10 @@ memory.search_trace_log (the recorded per-query telemetry)."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
 from contextlib import nullcontext
 from typing import Any
 
-import server.memory.store as memory_repo
 from server.core import pg, request_work, tenant_slots
-from server.core.background import gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import (
     PastTimeUnsupportedError,
@@ -29,7 +26,7 @@ from server.memory.api.models_search import (
     _SearchTraceHit,
     _SearchTraceLogRow,
 )
-from server.memory.app import scan_ceiling
+from server.memory.app import key_holders, scan_ceiling
 from server.memory.app.search import pg_validation
 from server.memory.app.search.filters import read_filters
 from server.memory.app.search.query_spelling import embed_query
@@ -37,7 +34,7 @@ from server.memory.app.search.shared_definitions import without_withheld_definit
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_sql import reads_whole_namespace
-from server.memory.domain.search_types import hit_row, split_chunk_key
+from server.memory.domain.search_types import hit_row
 
 
 async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
@@ -193,14 +190,14 @@ async def reader_actors(org: str, me: str) -> list[str]:
 
 
 async def _served_keys(org: str, namespace: str, rows: list[Any]) -> list[Any]:
-    """`rows` with only the keys the request is served now (`_keys_read`), each with its
-    score, and their counts less the keys left out: one judgment of every key the page
-    lists, none for a page that lists none. A read that fails raises: no row is served
+    """`rows` with only the keys the request is served now (`key_holders.keys_read`), each
+    with its score, and their counts less the keys left out: one judgment of every key the
+    page lists, none for a page that lists none. A read that fails raises: no row is served
     from one."""
     keys = {str(k) for r in rows for k in r.get("returned_keys") or ()}
     if not keys:
         return rows
-    read = await _keys_read(org, namespace, keys)
+    read = await key_holders.keys_read(org, namespace, keys)
     out = []
     for r in rows:
         listed = list(r.get("returned_keys") or ())
@@ -218,40 +215,6 @@ async def _served_keys(org: str, namespace: str, rows: list[Any]) -> list[Any]:
             }
         )
     return out
-
-
-async def _keys_read(org: str, namespace: str, keys: set[str]) -> set[str]:
-    """Of `keys`, those the request's label scope serves: a memory key at which it reads a
-    row in `namespace` or its derived shadow (`HiddenKeys.read`), and a chunk's id
-    (`chunk:<session>:<index>`) at which it reads a live chunk there (`read_chunks`) that
-    follows the row it was cut from, as an evidence export judges a chunk: that row's key
-    is not hidden from the request (`HiddenKeys.hidden`), and the request reads each row of
-    the chunk's writer at the key (`withheld_writer_keys`). A chunk cut from no memory row,
-    a transcript's, is judged by its own labels. It fails closed: a key no row holds, or an
-    id at which the request reads no live chunk, is not served. The chunks are read first,
-    then the keys and the chunks' rows together."""
-    at = {k: split_chunk_key(k) for k in keys if k.startswith("chunk:")}
-    pairs = {(sid, idx) for sid, idx in at.values() if idx is not None}
-    found = await memory_repo.read_chunks(org, namespace, pairs)
-    parents = {c.parent for c in found if c.parent.memory_key}
-    named = (keys - at.keys()) | {p.memory_key for p in parents}
-    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
-    reads: tuple[Awaitable[Any], ...] = (
-        memory_repo.hidden_keys(org, namespace, named),
-        memory_repo.withheld_writer_keys(org, namespace, parents),
-    )
-    held: memory_repo.HiddenKeys
-    withheld: set[memory_repo.WriterKey]
-    held, withheld = await gather_or_cancel(*reads)
-    chunks = {
-        (c.session_id, c.chunk_index)
-        for c in found
-        if not c.parent.memory_key
-        or (c.parent.memory_key not in held.hidden and c.parent not in withheld)
-    }
-    return {k for k in keys - at.keys() if k in held.read} | {
-        k for k, pair in at.items() if pair in chunks
-    }
 
 
 def _empty_reason(*, admin: bool) -> str:
@@ -273,12 +236,13 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     LOOM_SEARCH_TRACE_LOG_ENABLED; an empty answer says why in `empty_reason`.
 
     A row records the keys its search served under the namespace searched, a labelled
-    row's too, whoever asked: each row lists only the keys at which the reader's label
-    scope reads a row now, or, for a chunk's id, a live chunk that follows a row it reads
-    (`_served_keys`), so neither an admin reading another principal's searches nor a
-    reader whose label lapsed is served a key its labels hide, and a key no row it reads
-    holds is not listed. The page is ordered and cut before the keys are judged, by
-    columns other than the keys and their scores."""
+    row's too, whoever asked: each row lists only the keys whose rows, chunks, digests or
+    summaries the reader's label scope reads now (`key_holders.keys_read`), so neither an
+    admin reading another principal's searches nor a reader whose label lapsed is served a
+    key its labels hide, and a key no row holds now is not listed. The page is ordered and
+    cut before the keys are judged, by the columns other than the keys, their scores and
+    their count, then by a hash of the keys and scores, which orders only rows equal in
+    every other column."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -311,9 +275,11 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
         where.append("run_id = {rid:String}")
         params["rid"] = input.run_id
     # `ts` counts whole seconds, and searches often share one, as the legs of one call do.
-    # Rows of one second are ordered by every column served but the keys and their scores,
-    # which may name rows the reader's labels hide, so a `cut.next` that replays the call
-    # serves them in the order the first page did.
+    # Rows of one second are ordered by every column but the keys, their scores and their
+    # count, which may tell of rows the reader's labels hide, then by a hash of the keys
+    # and scores: the table holds no row id, and only rows equal in every other column fall
+    # to the hash, whose order names no key. A `cut.next` that replays the call serves the
+    # rows in the order the first page did.
     rows = await get_client().query_all(
         f"""
         SELECT ts, agent, query, returned_keys, returned_scores, top_k,
@@ -321,8 +287,10 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
                latency_ms, run_id, operation, source_class
         FROM loom.search_trace_log
         WHERE {" AND ".join(where)}
-        ORDER BY ts DESC, agent, query, top_k, result_count, abstain, retrieval_risk,
-                 embedding_model, latency_ms, run_id, operation, source_class
+        ORDER BY ts DESC, agent, actor, query, top_k, abstain, retrieval_risk,
+                 embedding_model, latency_ms, loop_lag_ms, mapKeys(stage_ms),
+                 mapValues(stage_ms), shape_sha256, run_id, operation, source_class,
+                 cityHash64(returned_keys, returned_scores)
         LIMIT {{lim:UInt32}}
         """,
         params=params,

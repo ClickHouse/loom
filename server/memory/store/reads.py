@@ -2686,6 +2686,35 @@ async def read_chunks(
     ]
 
 
+async def read_entity_summaries(
+    org: str, namespace: str, entities: Collection[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `entities`, those with a live summary in the namespace or its derived shadow that
+    the request's label scope reads, under the condition a search's entity summary leg
+    renders (`fetch_entity_summaries`: a summary carries the removals of the rows it was
+    built from), under any agent, user or embedding model. Bound a slice at a time, as a
+    decision read: an entity it leaves out is not served. The request's read scope is not
+    tested, as in `_judged`."""
+    if not entities:
+        return set()
+    params: dict[str, Any] = {"org": org, "entities": sorted(set(entities))}
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    sql = f"""
+        SELECT DISTINCT entity
+        FROM loom.entity_summaries FINAL
+        WHERE org = {{org:String}}
+          AND {in_label}
+          AND entity IN {{entities:Array(String)}}
+          AND tombstoned_at IS NULL
+        LIMIT {{lim:UInt32}}
+        """
+    with query_step_tag("read_entity_summaries"), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(), sql, params, "entities", ceiling=_KEY_LABELS_MAX
+        )
+    return {str(r["entity"]) for r in rows}
+
+
 def _key(row: dict[str, Any]) -> str:
     return str(row["memory_key"])
 

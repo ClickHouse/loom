@@ -1177,6 +1177,12 @@ and `run.list` serve no such key that a stored row holds unless the namespace ho
 it that you read. The plugins send no key served with `access: "per_item"` in
 `recalled_keys` or `memories_likely_used`.
 
+**Labelled rows.** The search trace log and a run's `recalled_keys` list what a search served
+whoever searched, and a label may have lapsed since. `run.get` and `run.list` serve, and
+`run.get` and `run.complete` count in `recalled`, only the recalled keys whose rows, chunks,
+digests or summaries your labels read now, as `memory.search_trace_log` lists them
+([labels](../architecture/labels.md)); a key no row holds any more is left out too.
+
 **Your private notes.** A run's row names the memories of its namespace alone. A key of your
 own [private notes](namespaces-and-sharing.md#private-notes) is taken out of every list
 above, of `metadata.recalled_keys` and of `reflection.evidence`, and so is a key neither the

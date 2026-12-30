@@ -184,31 +184,109 @@ def _chunks_read(
     return asked
 
 
-async def test_a_row_lists_no_key_no_row_the_reader_reads_holds(monkeypatch, keys_asked):
-    """A key no memory row holds, and a chunk's id at which the reader reads no live chunk,
-    say nothing of whom they may be served to: neither is listed, and the page is ordered
-    before any key is judged, by columns other than the keys and their scores."""
+def _digests_withheld(monkeypatch: pytest.MonkeyPatch, withheld: set[str]) -> list[list[str]]:
+    """The read of the sessions whose latest digest the reader is not served answers the
+    digest keys `withheld`; each call's keys are kept."""
+    from server.memory.app import link_ends
+
+    asked: list[list[str]] = []
+
+    async def withheld_digests(org: str, namespace: str, keys) -> set[str]:
+        asked.append(sorted(keys))
+        return withheld & set(keys)
+
+    monkeypatch.setattr(link_ends, "withheld_digests", withheld_digests)
+    return asked
+
+
+async def test_a_row_lists_a_digest_the_reader_is_served_and_no_key_no_row_holds(
+    monkeypatch, keys_asked
+):
+    """Fails when a row leaves out a session digest's key whose latest digest the reader
+    is served, or lists one whose digest it is not served (`withheld_digests`), or one a
+    hidden row holds. A key no row holds now, and a chunk's id at which the reader reads
+    no live chunk, say nothing of whom they may be served to: neither is listed."""
     import server.memory.store as memory_repo
     from server.memory.store import HiddenKeys
 
     async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
         keys_asked.append((org, namespace, sorted(keys)))
-        return HiddenKeys(set(), {"k1"}, {"k1": [{"memory_key": "k1"}]})
+        return HiddenKeys({"summary:s3"}, {"k1", "summary:s3"}, {"k1": [{"memory_key": "k1"}]})
 
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     asked = _chunks_read(monkeypatch, [])
-    listed = ["k1", "chunk:s1:3", "summary:s1", "chunk:no-index"]
-    chunk = {**_ROW, "returned_keys": listed, "returned_scores": [0.9, 0.6, 0.5, 0.4]}
-    fake = _FakeCH([chunk | {"result_count": 4}])
+    digests = _digests_withheld(monkeypatch, {"summary:s2"})
+    listed = ["k1", "gone", "chunk:s1:3", "summary:s1", "summary:s2", "summary:s3", "chunk:x"]
+    scores = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3]
+    fake = _FakeCH(
+        [{**_ROW, "returned_keys": listed, "returned_scores": scores} | {"result_count": 7}]
+    )
     monkeypatch.setattr(ms, "get_client", lambda: fake)
     out = await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
     assert [(r.returned_keys, r.returned_scores, r.result_count) for r in out.rows] == [
-        (["k1"], [0.9], 1)
+        (["k1", "summary:s1"], [0.9, 0.6], 2)
     ]
     assert asked[:1] == [("chunks", [("s1", 3)])]
-    assert keys_asked == [("o", "n", ["k1", "summary:s1"])]
-    order = fake.sql.split("ORDER BY", 1)[1].split("LIMIT", 1)[0]
-    assert "returned_keys" not in order and "returned_scores" not in order
+    named = ["gone", "k1", "summary:s1", "summary:s2", "summary:s3"]
+    assert keys_asked == [("o", "n", named)]
+    assert digests == [named]
+
+
+async def test_a_row_lists_an_observation_or_entity_summary_the_reader_reads(
+    monkeypatch, keys_asked
+):
+    """Fails when a row judges a current-state hit's key (`observation:<key>`) other than
+    by the row at the key it quotes, an entity summary's (`entity_summary:<entity>`) other
+    than by a live summary of the entity the reader reads, or a computed hit's key, which
+    names no row, other than by the rows a key of that name holds."""
+    import server.memory.store as memory_repo
+    from server.memory.store import HiddenKeys
+
+    async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
+        keys_asked.append((org, namespace, sorted(keys)))
+        return HiddenKeys({"k2", "temporal_diff"}, {"k1", "k2"}, {"k1": [{"memory_key": "k1"}]})
+
+    async def read_entity_summaries(org: str, namespace: str, entities, **_kw) -> set[str]:
+        summaries.append(sorted(entities))
+        return {"alice"} & set(entities)
+
+    summaries: list[list[str]] = []
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    monkeypatch.setattr(memory_repo, "read_entity_summaries", read_entity_summaries)
+    listed = [
+        "observation:k1",
+        "observation:k2",
+        "entity_summary:alice",
+        "entity_summary:bob",
+        "derived_aggregate",
+        "temporal_diff",
+    ]
+    scores = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4]
+    fake = _FakeCH(
+        [{**_ROW, "returned_keys": listed, "returned_scores": scores} | {"result_count": 6}]
+    )
+    monkeypatch.setattr(ms, "get_client", lambda: fake)
+    out = await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
+    assert [(r.returned_keys, r.returned_scores, r.result_count) for r in out.rows] == [
+        (["observation:k1", "entity_summary:alice", "derived_aggregate"], [0.9, 0.7, 0.5], 3)
+    ]
+    assert keys_asked == [("o", "n", ["derived_aggregate", "k1", "k2", "temporal_diff"])]
+    assert summaries == [["alice", "bob"]]
+
+
+async def test_the_page_is_ordered_by_no_column_that_tells_of_a_key(monkeypatch):
+    """Fails when the page is ordered by the keys, their scores or their count, which
+    tell of the keys a reader's labels hide, before every other column: the keys and
+    scores order only rows equal in every other column, through a hash, as the last
+    term."""
+    fake = _FakeCH([])
+    monkeypatch.setattr(ms, "get_client", lambda: fake)
+    await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
+    order = " ".join(fake.sql.split("ORDER BY", 1)[1].split("LIMIT", 1)[0].split())
+    hashed = "cityHash64(returned_keys, returned_scores)"
+    assert order.startswith("ts DESC,") and order.endswith(f", {hashed}")
+    head = order.removesuffix(hashed)
+    assert not any(c in head for c in ("returned_keys", "returned_scores", "result_count"))
 
 
 async def test_a_chunk_the_reader_is_served_stays_listed_and_counted(monkeypatch, keys_asked):
@@ -475,3 +553,36 @@ def test_rows_of_one_second_come_in_one_order(
     finally:
         set_current_auth(None)
     assert [r.query for r in out.rows] == ["query a", "query b", "query c"]
+
+
+def _keyed_row(key: str) -> str:
+    # One INSERT a row, every row in the same second and equal in every column but the keys.
+    return (
+        "INSERT INTO loom.search_trace_log (ts, org, namespace, agent, query, returned_keys,"
+        " returned_scores, result_count) VALUES (toStartOfHour(now()), 'o', 'n', 'agent-a',"
+        f" 'q', ['{key}'], [0.5], 1)"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_rows_equal_but_for_their_keys_come_in_one_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when rows of one second equal in every column but their keys come in the
+    order the table stores them in: a cut answer continues by replaying the call, which
+    would serve them in another order."""
+    from server.auth.context import set_current_auth
+
+    _as(monkeypatch, "ops", admin=True)
+    served = []
+    try:
+        for stored in ("a", "b", "c"), ("c", "b", "a"):
+            ch = LocalCH(ddl("search_trace_log"), *(_keyed_row(k) for k in stored))
+            monkeypatch.setattr(ms, "get_client", lambda ch=ch: ch)
+            out = asyncio.run(
+                ms.handle_memory_search_trace_log(
+                    SearchTraceLogInput(org="o", namespace="n", since_hours=2)
+                )
+            )
+            served.append([r.returned_keys for r in out.rows])
+    finally:
+        set_current_auth(None)
+    assert served[0] == served[1] and sorted(served[0]) == [["a"], ["b"], ["c"]]

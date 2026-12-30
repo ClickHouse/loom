@@ -44,10 +44,16 @@ async def judged_ends(org: str, namespace: str, keys: Iterable[str]) -> Ends:
         withheld_digests(org, namespace, asked),
     )
     found: HiddenKeys
-    unserved: set[str]
-    found, unserved = await gather_or_cancel(*reads)
-    # A `summary:` key names a session's digest only when no live row holds it.
-    return Ends(found.hidden | (unserved - found.live), found.read)
+    withheld: set[str]
+    found, withheld = await gather_or_cancel(*reads)
+    return Ends(unserved_of(found, withheld), found.read)
+
+
+def unserved_of(found: HiddenKeys, withheld: set[str]) -> set[str]:
+    """The keys not served, of those `found` judges and of the digest keys `withheld`
+    names (`withheld_digests`): a key whose rows are hidden, and a withheld digest key,
+    since a `summary:` key names a session's digest only when no live row holds it."""
+    return found.hidden | (withheld - found.live)
 
 
 async def withheld_digests(org: str, namespace: str, keys: Iterable[str]) -> set[str]:

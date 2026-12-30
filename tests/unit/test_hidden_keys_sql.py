@@ -6,7 +6,8 @@ judged by is not read. A row stored with '' for no user answers as '-', and the 
 groups both spellings as one writer. Both answer a shadow key's rows of every writer but the
 caller as one row, which `own` judges as another writer's. `read_chunks`, which judges the
 chunk ids a search trace row lists, answers the live chunks the caller reads over the
-production `loom.memory_chunks`."""
+production `loom.memory_chunks`, and `read_entity_summaries` the entities whose live summary
+the caller reads over the production `loom.entity_summaries`."""
 
 from __future__ import annotations
 
@@ -292,3 +293,56 @@ async def test_a_chunk_is_read_while_a_live_chunk_at_its_id_is_read(
         ReadChunk("memory.set:prefs", 0, WriterKey("a", "-", "prefs")),
         ReadChunk("s1", 3, WriterKey("a", "u1", "")),
     ]
+
+
+def _entity_summary(
+    namespace: str,
+    entity: str,
+    *,
+    label_set_id: int = 0,
+    removed: tuple[str, ...] = (),
+    gone: bool = False,
+) -> str:
+    """One entity summary row; a deleted one is a tombstone written a minute after the
+    live row."""
+    version, tomb = (2, "'2026-10-01 10:01:00'") if gone else (1, "NULL")
+    entries = ", ".join(f"'{e}'" for e in removed)
+    return (
+        "INSERT INTO loom.entity_summaries (org, namespace, agent, user_id, entity,"
+        " summary_text, summary_embedding, embedding_model, embedding_dim, label_set_id,"
+        " reach_removed, created_at, tombstoned_at, version) VALUES ('acme',"
+        f" '{namespace}', 'a', 'u1', '{entity}', 'said', {VECTOR}, 'm', 3072,"
+        f" {label_set_id}, [{entries}], '{_AT}', {tomb}, {version})"
+    )
+
+
+async def test_an_entity_is_read_while_a_live_summary_of_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `read_entity_summaries` answers an entity whose only summary carries a
+    label set or a removal the caller does not hold, or is deleted, or misses one whose
+    live summary it reads in the target or the shadow."""
+    held = label_scope.LabelScope(
+        targets=("team",), shadows={_SHADOW: (7,)}, unheld={"team": (_LAPSED,)}
+    )
+
+    async def scope_of(_org: str, targets: Any) -> label_scope.LabelScope:
+        assert list(targets) == ["team"]
+        return held
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("entity_summaries"),
+        _entity_summary("team", "plain"),
+        _entity_summary(_SHADOW, "derived", label_set_id=7),
+        _entity_summary(_SHADOW, "labelled", label_set_id=9),
+        _entity_summary("team", "removed", removed=(_LAPSED,)),
+        _entity_summary("team", "gone"),
+        _entity_summary("team", "gone", gone=True),
+    )
+    asked = ["plain", "derived", "labelled", "removed", "gone", "absent"]
+    found = await reads.read_entity_summaries("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
+    assert found == {"plain", "derived"}
+    assert await reads.read_entity_summaries("acme", "team", [], ch=ch) == set()  # type: ignore[arg-type]

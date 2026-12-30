@@ -246,7 +246,7 @@ def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads
 
     async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
         asked.append(sorted(keys))
-        return HiddenKeys({"secret"}, set(keys))
+        return HiddenKeys({"secret"}, set(keys), {"k1": [{"memory_key": "k1"}]})
 
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     fake, events = env
@@ -263,3 +263,82 @@ def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads
     assert "namespace = {ns:String}" not in sql and params["keys"] == ["k1"]
     assert "n~derived" in json.dumps(params)
     assert [e["memory_id"] for e in events] == ["id-a"]
+
+
+def test_an_outcome_of_a_runs_keys_cuts_them_after_it_leaves_out_hidden_ones(
+    env, monkeypatch
+) -> None:
+    """Fails when memory.outcome_run reads the run's trace keys under `max_keys`, then
+    leaves out the hidden ones: a hidden key inside the cut takes the place of one the
+    caller reads past it, which goes uncredited. The keys are read in key order under a
+    bound of their own, judged, then cut."""
+    from server.memory import store as memory_repo
+    from server.memory.app.ops import handle_memory_outcome_run
+    from server.memory.domain.search_types import TRACE_KEYS_READ_MAX
+    from server.memory.store import HiddenKeys
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
+        read = {k: [{"memory_key": k}] for k in keys if k != "a-secret"}
+        return HiddenKeys({"a-secret"}, set(keys), read)
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    fake, events = env
+    trace = [{"memory_key": k} for k in ("a-secret", "b", "c")]
+    answered = fake.query_all
+
+    async def query_all(sql: str, params: dict[str, Any] | None = None) -> Any:
+        if "loom.search_trace_log" in sql:
+            fake.calls.append((sql, params or {}))
+            return trace[: (params or {})["lim"]]
+        return await answered(sql, params)
+
+    monkeypatch.setattr(fake, "query_all", query_all)
+    fake.all.append([{"memory_id": "id-b", "memory_key": "b", "namespace": "n"}])
+    out = asyncio.run(
+        handle_memory_outcome_run(
+            MemoryOutcomeRunInput(
+                org="o", namespace="n", outcome="positive", run_id="r1", max_keys=1
+            )
+        )
+    )
+    assert (out.applied, out.keys_matched) == (1, 1)
+    sql, params = fake.calls[0]
+    assert "ORDER BY memory_key" in sql and params["lim"] == TRACE_KEYS_READ_MAX
+    assert fake.calls[-1][1]["keys"] == ["b"]
+    assert [e["memory_id"] for e in events] == ["id-b"]
+
+
+def test_an_outcome_credits_the_callers_own_rows_and_no_requested_version(env, monkeypatch) -> None:
+    """Fails when memory.outcome_run reads the recalled rows under a condition other than
+    a read of the live heads with no requested version: the caller's own rows of a set it
+    reads on its own rows alone, which its searches serve it, would take no credit, and
+    the version an open publication request names, which is not yet published, would."""
+    from server.core import label_scope
+    from server.memory.app.ops import handle_memory_outcome_run
+
+    requested = label_scope.RequestedRow(
+        memory_id="00000000-0000-0000-0000-000000000005",
+        label_set_id=5,
+        content_sha256="ab" * 32,
+        target="n",
+    )
+
+    async def load(org, targets):
+        return label_scope.LabelScope(
+            targets=tuple(targets),
+            own_only={"n~derived": frozenset({9})},
+            own_actor="sa:me",
+            requested={"n~derived": (requested,)},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    fake, _ = env
+    asyncio.run(
+        handle_memory_outcome_run(
+            MemoryOutcomeRunInput(org="o", namespace="n", outcome="positive", memory_keys=["k1"])
+        )
+    )
+    sql, params = fake.calls[-1]
+    assert "FROM loom.memory FINAL" in sql and params["keys"] == ["k1"]
+    assert "actor = {ls_o:String}" in sql and params["ls_o"] == "sa:me"
+    assert requested.memory_id not in json.dumps(params)

@@ -1,13 +1,29 @@
 """Which memory keys a namespace holds now, for a caller that serves a key only while
-the namespace holds a row at it."""
+the namespace holds a row at it, and which keys a search hit names a request is served
+(`keys_read`), for a read that lists the keys a search served."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Collection, Sequence
+from typing import Any, Final, NamedTuple
 
 import server.memory.store as memory_repo
-from server.core import label_scope
+from server.core import label_scope, naming
+from server.core.background import gather_or_cancel
+from server.memory.app import link_ends
+from server.memory.app.digest_chain import DIGEST_KEY_PREFIX
 from server.memory.app.search import pg_validation
+from server.memory.domain.search_types import split_chunk_key
+from server.memory.store.reads import HiddenKeys, WriterKey
+
+# The keys of the hits a search computes from the rows it read, which name no row
+# (`search.evidence`).
+COMPUTED_KEYS: Final = frozenset({"derived_aggregate", "temporal_diff"})
+# A current-state hit's key: the prefix, then the key of the row it quotes
+# (`fetch_current_state_observation`).
+OBSERVATION_PREFIX: Final = "observation:"
+# An entity summary hit's key: the prefix, then the entity (`fetch_entity_summaries`).
+ENTITY_SUMMARY_PREFIX: Final = "entity_summary:"
 
 
 async def keys_held(org: str, namespace: str, memory_keys: Sequence[str]) -> set[str]:
@@ -25,10 +41,99 @@ async def keys_held(org: str, namespace: str, memory_keys: Sequence[str]) -> set
     return {str(r["memory_key"]) for r in rows if r["tombstoned_at"] is None}
 
 
-async def keys_hidden(org: str, namespace: str, memory_keys: Collection[str]) -> set[str]:
-    """The keys among `memory_keys` the request's label scope reads none of the rows of, in
-    the namespace or its derived shadow, that it judges them by (`hidden_keys`): a key's
-    live rows, else its newest deleted one. A key no row holds is not hidden. No key, no
-    statement. For a read refused to a request bound below the namespace, since the
-    read scope is not tested."""
-    return (await memory_repo.hidden_keys(org, namespace, {k for k in memory_keys if k})).hidden
+class ChunkParents(NamedTuple):
+    """What decides whether a request is served the chunks cut from some memory rows: the
+    judgment of those rows' keys, and of any other keys asked beside them (`keys`,
+    `hidden_keys`), and the parents of which the request does not read each row of the
+    chunk's writer at the key (`withheld`, `withheld_writer_keys`)."""
+
+    keys: HiddenKeys
+    withheld: set[WriterKey]
+
+    def follows(self, parent: WriterKey) -> bool:
+        """Whether a chunk cut from `parent` is served: one cut from no memory row, a
+        transcript's, is judged by its own labels alone; any other while its row's key is
+        not hidden from the request and the request reads each row of the chunk's writer
+        at the key."""
+        return not parent.memory_key or (
+            parent.memory_key not in self.keys.hidden and parent not in self.withheld
+        )
+
+
+async def chunk_parents(
+    org: str, namespace: str, parents: Collection[WriterKey], keys: Collection[str] = ()
+) -> ChunkParents:
+    """`ChunkParents` of `parents`, with `keys` judged beside their keys in the same read.
+    Both reads run side by side."""
+    named = {p for p in parents if p.memory_key}
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Awaitable[Any], ...] = (
+        memory_repo.hidden_keys(org, namespace, ({p.memory_key for p in named} | set(keys)) - {""}),
+        memory_repo.withheld_writer_keys(org, namespace, named),
+    )
+    judged: HiddenKeys
+    withheld: set[WriterKey]
+    judged, withheld = await gather_or_cancel(*reads)
+    return ChunkParents(judged, withheld)
+
+
+async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]:
+    """Of `keys`, as a search's hits name them, those the request's label scope serves:
+
+    - a memory key while it reads a row there in the namespace or its derived shadow
+      (`HiddenKeys.read`: a live row, else the newest deleted one);
+    - `observation:<key>` while it reads a row at the key, the row the hit quotes;
+    - `summary:<session>` while no row at the key is hidden from it and it is served the
+      session's latest digest or reads a live row at the key (`link_ends.unserved_of`);
+    - `entity_summary:<entity>` while it reads a live summary of the entity
+      (`read_entity_summaries`);
+    - a chunk's id, `chunk:<session>:<index>`, while it reads a live chunk there
+      (`read_chunks`) that follows the row it was cut from (`ChunkParents.follows`), as
+      an evidence export judges a chunk;
+    - a computed hit's key (`COMPUTED_KEYS`), which names no row, unless the rows a key of
+      that name holds are hidden from it.
+
+    It fails closed: a key no row holds now is not served, since nothing tells whether
+    the row retention or an erasure removed was labelled, nor is any key once a read
+    fails. Under the Postgres authority the reads start once ClickHouse holds every
+    revision committed in the namespace and its shadow, or fail (`published_reads`). The
+    chunks are read first, then the rest side by side. No key, no statement."""
+    asked = {k for k in keys if k}
+    if not asked:
+        return set()
+    chunk_at = {k: split_chunk_key(k) for k in asked if k.startswith("chunk:")}
+    observed = {
+        k: k.removeprefix(OBSERVATION_PREFIX) for k in asked if k.startswith(OBSERVATION_PREFIX)
+    }
+    entity_of = {
+        k: k.removeprefix(ENTITY_SUMMARY_PREFIX)
+        for k in asked
+        if k.startswith(ENTITY_SUMMARY_PREFIX)
+    }
+    named = asked - chunk_at.keys() - observed.keys() - entity_of.keys()
+    pairs = {(sid, idx) for sid, idx in chunk_at.values() if idx is not None}
+    async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
+        found = await memory_repo.read_chunks(org, namespace, pairs)
+        # `gather_or_cancel` takes awaitables of one type: the results are typed here.
+        reads: tuple[Awaitable[Any], ...] = (
+            chunk_parents(
+                org, namespace, {c.parent for c in found}, named | set(observed.values())
+            ),
+            link_ends.withheld_digests(org, namespace, named),
+            memory_repo.read_entity_summaries(org, namespace, set(entity_of.values())),
+        )
+        parents: ChunkParents
+        digests: set[str]
+        summarised: set[str]
+        parents, digests, summarised = await gather_or_cancel(*reads)
+    judged = parents.keys
+    unserved = link_ends.unserved_of(judged, digests)
+    chunks = {(c.session_id, c.chunk_index) for c in found if parents.follows(c.parent)}
+    digest_keys = {k for k in named if k.startswith(DIGEST_KEY_PREFIX)}
+    served = {k for k in named - digest_keys - COMPUTED_KEYS if k in judged.read}
+    served |= digest_keys - unserved
+    served |= (named & COMPUTED_KEYS) - judged.hidden
+    served |= {k for k, at in observed.items() if at in judged.read}
+    served |= {k for k, entity in entity_of.items() if entity in summarised}
+    served |= {k for k, pair in chunk_at.items() if pair in chunks}
+    return served

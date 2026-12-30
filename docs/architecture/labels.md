@@ -2176,23 +2176,44 @@ for a memory the rows read serves, so another label set's writer of the key rais
 (`handlers._read_entity_types`): the shadow registers no type.
 
 The search trace log records the keys each search served, whoever asked, so each read of
-it judges them. A row of `memory.search_trace_log` lists only the returned keys at which
-the request's scope reads a row in the namespace or its shadow (`reads.hidden_keys`, its
-`read`), and its `result_count` leaves the others out, so neither an admin reading another
-caller's searches nor a reader whose entry lapsed is served a key its labels hide. A
-chunk's id (`chunk:<session>:<index>`) is listed while the scope reads a live chunk there
-(`reads.read_chunks`, under the condition the chunk leg renders for `memory_chunks`) that
-follows the row it was cut from, as an evidence export judges a chunk: that row's key is
-not hidden, and no row of the chunk's writer at that key is left out
-(`withheld_writer_keys`). A chunk cut from no memory row, a transcript's, is judged by its
-own label columns. It fails closed: a key no row holds, or an id at which the scope reads
-no live chunk, because its label or removal hides it or it is gone, is not listed, and a
-read that fails serves no row. The page is ordered and cut by its other columns before any
-key is judged. `run.get` leaves out of `recalled_keys`, and `run.get` and `run.complete`
-leave out of their `recalled` count, each key of the run's trace the scope reads no row of
-(`key_holders.keys_hidden`); `run.complete` counts under a narrowed request too, as it names
-no key. `memory.outcome_run` neither credits nor counts in `keys_matched` such a key, and
-credits only the rows at the run's keys the scope reads, the shadow's included.
+it judges them, through one rule (`key_holders.keys_read`) that `memory.search_trace_log`,
+`run.get`, `run.list`, `run.complete` and `memory.outcome_run` share. A key is served while
+the request's scope reads what its hit was read from, in the namespace or its shadow:
+
+- a memory key, a row at the key (`reads.hidden_keys`, its `read`: a live row, else the
+  newest deleted one);
+- `observation:<key>`, a row at the key it quotes;
+- `summary:<session>`, the session's latest digest (`link_ends.withheld_digests`), unless a
+  row at the key is hidden;
+- `entity_summary:<entity>`, a live summary of the entity (`reads.read_entity_summaries`,
+  under the condition the entity summary leg renders);
+- a chunk's id (`chunk:<session>:<index>`), a live chunk there (`reads.read_chunks`, under
+  the condition the chunk leg renders for `memory_chunks`) that follows the row it was cut
+  from, as an evidence export judges a chunk (`key_holders.ChunkParents`): that row's key
+  is not hidden, and no row of the chunk's writer at that key is left out
+  (`withheld_writer_keys`). A chunk cut from no memory row, a transcript's, is judged by
+  its own label columns;
+- a computed hit's key (`derived_aggregate`, `temporal_diff`), which names no row, unless
+  the rows a key of that name holds are hidden.
+
+It fails closed: a key no row holds now, such as one whose row retention or an erasure
+removed, is not served, since nothing tells whether that row was labelled, and a read that
+fails serves nothing. Under the Postgres authority the reads start once ClickHouse holds
+every revision committed in the namespace and its shadow (`published_reads`), or the read
+fails. A trace row lists only the served keys, and its `result_count` leaves the others
+out, so neither an admin reading another caller's searches nor a reader whose entry lapsed
+is served a key its labels hide. The page is ordered and cut before any key is judged, by
+its columns other than the keys, their scores and their count, then by a hash of the keys
+and scores, which orders only rows equal in every other column. `run.get` judges the run's
+trace keys and the recalled keys its row stores in one read, and leaves the keys not served
+out of `recalled_keys`, its `recalled` count and the row's metadata; `run.list` leaves them
+out of each row's metadata, and `run.complete` out of its `recalled` count, which it
+counts under a narrowed request too, as it names no key. `run.get`, `run.complete` and
+`memory.outcome_run` read a run's trace keys under a bound of their own, judge them, then
+cut them, so a key left out takes no place in the cut. `memory.outcome_run` neither credits
+nor counts in `keys_matched` a key not served, and credits only the rows at the run's keys
+the scope reads under the condition of a read of the live heads with no requested version,
+the shadow's included.
 
 ### Audit rows of labelled rows
 

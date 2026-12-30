@@ -122,7 +122,7 @@ def env(monkeypatch):
         return []
 
     async def none_hidden(org: str, namespace: str, keys: Any, **_: Any) -> Any:
-        return memory_repo.HiddenKeys(set(), set(keys))
+        return memory_repo.HiddenKeys(set(), set(keys), {k: [{"memory_key": k}] for k in keys})
 
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
     # The caller's labels read a row at every key a run's searches served, unless a case
@@ -418,54 +418,122 @@ def test_run_reads_of_no_per_item_decision_read_no_holder(env, monkeypatch) -> N
     assert asked == []
 
 
-def test_run_get_serves_no_traced_key_the_callers_labels_hide(env, monkeypatch) -> None:
-    """Fails when run.get serves, or counts in `recalled`, a key the trace log recorded
-    under the run that the caller's label scope reads no row of: a trace row lists every
-    key its search served, whoever searched. The keys the run's row stores still join."""
+def _labels_hide(
+    monkeypatch: pytest.MonkeyPatch, hidden: set[str], traced: list[str] | None = None
+) -> list[list[str]]:
+    """The caller's labels read a row at every key but `hidden`, whose rows they read none
+    of; with `traced`, the log is on and the trace log holds those keys under the run.
+    Each label read's keys are kept."""
     from server.memory import store as memory_repo
     from server.memory.store import HiddenKeys
     from server.settings import settings
+    from server.tasks.app import run as h
 
-    monkeypatch.setattr(settings, "search_trace_log_enabled", True)
-    fake, _, h = env
     asked: list[list[str]] = []
-
-    async def traced(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
-        return ["ci:flaky", "secret", "ci:retry"]
 
     async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
         asked.append(sorted(keys))
-        return HiddenKeys({"secret"}, set(keys))
+        read = {k: [{"memory_key": k}] for k in keys if k not in hidden}
+        return HiddenKeys(hidden & set(keys), set(keys), read)
 
-    monkeypatch.setattr(h.runs_store, "traced_recall_keys", traced)
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
-    fake.one.append(_run_row(metadata=json.dumps({"recalled_keys": ["ci:stashed"]})))
+    if traced is not None:
+        monkeypatch.setattr(settings, "search_trace_log_enabled", True)
+
+        async def traced_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
+            return traced
+
+        monkeypatch.setattr(h.runs_store, "traced_recall_keys", traced_keys)
+    return asked
+
+
+def test_run_get_serves_no_traced_key_the_callers_labels_hide(env, monkeypatch) -> None:
+    """Fails when run.get serves, or counts in `recalled`, a key the trace log recorded
+    under the run, or one the run's row stores, that the caller's label scope does not
+    serve: a trace row lists every key its search served, whoever searched, and the row
+    what its session was served. Such a key is left out of `recalled_keys` and of the
+    row's metadata, and every key is judged in one read."""
+    fake, _, h = env
+    asked = _labels_hide(
+        monkeypatch, {"secret", "stashed-secret"}, ["ci:flaky", "secret", "ci:retry"]
+    )
+    stored = {"recalled_keys": ["ci:stashed", "stashed-secret"]}
+    fake.one.append(_run_row(metadata=json.dumps(stored)))
     out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
     assert out.recalled_keys == ["ci:flaky", "ci:retry", "ci:stashed"]
     assert out.recalled == 3
-    assert asked == [["ci:flaky", "ci:retry", "secret"]]
+    assert out.run is not None and out.run.metadata["recalled_keys"] == ["ci:stashed"]
+    assert asked == [["ci:flaky", "ci:retry", "ci:stashed", "secret", "stashed-secret"]]
+
+
+def test_run_list_serves_no_stored_recalled_key_the_callers_labels_hide(env, monkeypatch) -> None:
+    """Fails when run.list serves in a run's metadata a recalled key the caller's label
+    scope does not serve, as run.get leaves it out; the page's keys are judged in one
+    read."""
+    fake, _, h = env
+    asked = _labels_hide(monkeypatch, {"stashed-secret"})
+    stored = json.dumps({"recalled_keys": ["ci:stashed", "stashed-secret"]})
+    fake.all.append([_run_row(run_id="r2"), _run_row(metadata=stored)])
+    fake.one.append({"n": 2})
+    listed = asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
+    assert [r.metadata.get("recalled_keys") for r in listed.runs] == [None, ["ci:stashed"]]
+    assert asked == [["ci:stashed", "stashed-secret"]]
+
+
+def test_run_reads_cut_the_traced_keys_after_they_leave_out_hidden_ones(env, monkeypatch) -> None:
+    """Fails when the run's trace keys are cut before the hidden ones are left out: a
+    hidden key inside the cut takes the place of a key the caller is served past it. The
+    log is read in key order under a bound of its own, then judged, then cut, for
+    run.get's `recalled` and run.complete's alike."""
+    from server.memory.domain.search_types import TRACE_KEYS_READ_MAX
+    from server.settings import settings
+
+    fake, _, h = env
+    _labels_hide(monkeypatch, {"a-secret"})
+    monkeypatch.setattr(settings, "search_trace_log_enabled", True)
+    monkeypatch.setattr(h.runs_store, "DERIVED_LIMIT", 2)
+    trace = [{"memory_key": k} for k in ("a-secret", "b", "c", "d")]
+    answered = fake.query_all
+    bounds: list[tuple[str, int]] = []
+
+    async def query_all(sql: str, params: dict[str, Any] | None = None) -> Any:
+        if "loom.search_trace_log" in sql:
+            bounds.append((sql, (params or {})["lim"]))
+            return trace[: (params or {})["lim"]]
+        return await answered(sql, params)
+
+    monkeypatch.setattr(fake, "query_all", query_all)
+    fake.one.append(_run_row())
+    out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+    assert (out.recalled, out.recalled_keys) == (2, ["b", "c"])
+    fake.one.append(_run_row())
+    close = RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed")
+    assert asyncio.run(h.handle_run_complete(close)).recalled == 2
+    assert [lim for _, lim in bounds] == [TRACE_KEYS_READ_MAX] * 2
+    assert all("ORDER BY memory_key" in sql for sql, _ in bounds)
 
 
 def test_run_complete_counts_no_traced_key_the_callers_labels_hide(env, monkeypatch) -> None:
     """Fails when run.complete counts in `recalled` a key the trace log recorded under the
-    run that the caller's label scope reads no row of, as run.get leaves it out."""
+    run that the caller's label scope does not serve, as run.get leaves it out: a key
+    whose rows it reads none of, or a point write's chunk id, which spells the key of the
+    row it was cut from, when that row is hidden from it."""
     from server.memory import store as memory_repo
-    from server.memory.store import HiddenKeys
-    from server.settings import settings
+    from server.memory.store import ReadChunk, WriterKey
 
-    monkeypatch.setattr(settings, "search_trace_log_enabled", True)
     fake, _, h = env
-    asked: list[list[str]] = []
+    chunk = "chunk:memory.set:secret:0"
+    asked = _labels_hide(monkeypatch, {"secret"}, ["ci:flaky", "secret", chunk, "ci:retry"])
+    cut = WriterKey("a", "-", "secret")
 
-    async def traced(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
-        return ["ci:flaky", "secret", "ci:retry"]
+    async def read_chunks(org: str, namespace: str, chunks: Any, **_: Any) -> list[ReadChunk]:
+        return [ReadChunk("memory.set:secret", 0, cut)]
 
-    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
-        asked.append(sorted(keys))
-        return HiddenKeys({"secret"}, set(keys))
+    async def withheld_writer_keys(org: str, namespace: str, writers: Any, **_: Any) -> set:
+        return set()
 
-    monkeypatch.setattr(h.runs_store, "traced_recall_keys", traced)
-    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    monkeypatch.setattr(memory_repo, "read_chunks", read_chunks)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", withheld_writer_keys)
     fake.one.append(_run_row())
     close = RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed")
     out = asyncio.run(h.handle_run_complete(close))
