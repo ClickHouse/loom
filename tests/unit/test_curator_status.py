@@ -5121,12 +5121,12 @@ async def test_a_joined_excerpt_is_read_against_the_stored_words_of_each_passage
     world = classed_world(
         monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
     )
-    world.value("kb://doc-1.md", "ACME Corp.", ns=NS)
+    world.value("kb://doc-1.md", "ACME Corp", ns=NS)
     world.value("kb://doc-2.md", "ACME North Region West", ns=NS)
-    # Two passages that touch after `Corp.`, cut from `alpha ACME Corp.\u338f beta gamma`.
-    touching = "alpha ACME Corp.kg beta gamma"
+    # Two passages that touch after `Corp`, cut from `alpha ACME Corp\u338f beta gamma`.
+    touching = "alpha ACME Corpkg beta gamma"
     at = touching.index("kg")
-    cuts = [(0, at, "alpha ACME Corp.\u338f"), (at, len(touching), "Corp.\u338f beta gamma")]
+    cuts = [(0, at, "alpha ACME Corp\u338f"), (at, len(touching), "Corp\u338f beta gamma")]
     own = "the plan of ACME North Region West is annual"
     # Three excerpts. The middle one is two passages that overlap on `beta`: the first is
     # its own stored words, the later one was cut from `beta \u2116ACME Corp. gamma`.
