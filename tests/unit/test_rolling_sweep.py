@@ -529,9 +529,9 @@ def _head_tags(monkeypatch: pytest.MonkeyPatch, where: str, tagged: dict[str, st
     return asked
 
 
-# The state keys the decision step stores: its position, the addresses it left, whether
-# it is done, and by revision whether it read every edge, when that read began and the
-# ranges due when it began.
+# The state keys that record the decision step's progress: its position, the addresses
+# it left, whether it is done, and by revision whether it read every edge, when that
+# read began and the ranges due when it began.
 _STEP_KEYS = (
     rolling.DECISIONS_AFTER_KEY,
     rolling.DECISIONS_HELD_KEY,
@@ -2447,8 +2447,8 @@ async def test_holds_unread_beside_a_page_of_decisions_stamp_nothing_of_it_and_e
     """Holds that cannot be read beside a page of edges stamp nothing of that page, whether
     the read that fails is the held set's or, under a hold that names another source, the
     read of the heads at the page's addresses: the sweep ends as a failed one, noted on the
-    pass, and records nothing of the step and no sweep time, so the next pass takes the
-    source again and reads from the stored position."""
+    pass, and records nothing of the step's progress and no sweep time, so the next pass
+    takes the source again and reads from the stored position."""
     if later:
         monkeypatch.setattr(decision_lineage, "MARK_PAGE", 1)
     world, src, uris = _stamping(monkeypatch, path)
@@ -2566,7 +2566,7 @@ async def test_holds_unread_beside_the_kept_addresses_stamp_nothing_and_end_the_
 ) -> None:
     """Holds that cannot be read beside the kept addresses, which a sweep reads alone, stamp
     no edge citing them: the sweep ends as a failed one, noted on the pass, and the step's
-    keys and the sweep time stay as stored, so the next pass takes the source again."""
+    progress and the sweep time stay as stored, so the next pass takes the source again."""
     world, src, uris = _stamping(monkeypatch, path)
     world.held = HeldSet({}, {uris[1]: (2,)})
     await world.sweep()
