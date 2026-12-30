@@ -338,6 +338,13 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
     ),
     DefaultChange(
         version="1.5.0",
+        name="curator_enabled",
+        old=False,
+        new="findings",
+        why="Schedule team findings without opting a deployment into model calls.",
+    ),
+    DefaultChange(
+        version="1.5.0",
         name="knowledge_source_permission_lag_max_seconds",
         old=604800,
         new=21600,

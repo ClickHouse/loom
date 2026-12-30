@@ -74181,7 +74181,8 @@
             "orgs",
             "namespaces",
             "out",
-            "with_memory_history"
+            "with_memory_history",
+            "with_activity"
            ]
           }
          ],
@@ -74260,7 +74261,22 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Include eligible revisions of live memories for import into fresh namespaces on ClickHouse alone",
+           "help": "Include eligible revisions of live memories for import on ClickHouse alone",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--with-activity"
+           ],
+           "dest": "with_activity",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Include eligible conversation turns and unclaimed tasks on ClickHouse alone",
            "metavar": null
           }
          ]
@@ -74432,6 +74448,7 @@
             "orgs",
             "namespaces",
             "with_memory_history",
+            "with_activity",
             "map",
             "work",
             "expect_plan",
@@ -74592,7 +74609,22 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "With --from-env on ClickHouse alone, bring eligible revisions of live memories into fresh namespaces in the target org",
+           "help": "With --from-env on ClickHouse alone, bring eligible revisions of live memories and keep the destination value current on a merge",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--with-activity"
+           ],
+           "dest": "with_activity",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "With --from-env on ClickHouse alone, bring eligible turns and unclaimed tasks",
            "metavar": null
           },
           {
