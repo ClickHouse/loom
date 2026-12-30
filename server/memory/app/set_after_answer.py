@@ -552,6 +552,7 @@ async def _document_head(w: _SetWrite, ch: Any) -> dict[str, Any] | None:
     if (
         row is None
         or str(row.memory_id) != w.memory_id
+        or row.applies_when != w.memory_row.get("applies_when", [])
         or not is_embedded(row.memory_type, row.sensitivity)
     ):
         return None

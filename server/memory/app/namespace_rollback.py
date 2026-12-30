@@ -360,6 +360,7 @@ async def apply_rollback(
             expires_at=row.expires_at,
             files=list(row.files),
             concepts=list(row.concepts),
+            applies_when=list(row.applies_when),
             # The reinstated version's attestation, if it still binds its content.
             verified=int(attests(row.verified_by, row.verified_sha256, row.content_sha256)),
             conflict_checked_at=conflict_checked_at,

@@ -700,7 +700,7 @@ async def find_memories_without_embedding_rows(
 
     It returns a memory whose key holds no live embedding row, and one whose live rows in
     the served slot (scope `private`, under `embedding_model`) none carry the head's
-    content hash: search serves that key by the vector and excerpt of another text.
+    content hash and cues: search serves that key by a vector of another text.
 
     Only a head written more than the grace ago is an orphan (`in_flight_cutoff`): a
     write between its memory insert and its embedding insert reads the same as one that
@@ -730,19 +730,15 @@ async def find_memories_without_embedding_rows(
     if namespace_filter is not None:
         extra_where += " AND m.namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
-    # Two reads. Under FINAL every selected column of every row is read, so phase 1 joins
-    # the sort keys only and phase 2 reads the full rows of the few keys that came back,
+    # Two reads. Under FINAL every selected column of every row is read, so phase 1 compares
+    # keys, hashes and cues and phase 2 reads the full rows of the few keys that came back,
     # pruned by the primary index. `length(value) > 0` moves to phase 2: it would have
     # forced the value column into phase 1. The left side is the memories of the window
     # and the right side only the embedding keys of the namespaces they live in: the
     # primary index prunes the rest (2.5 MB for a ten-minute window).
     #
-    # The right side is the served slot alone, each row with the hash of the text it
-    # mirrors, and the join compares that hash with the head's (loom.memory pads its own
-    # with zero bytes): a key whose served slot holds another text's row, or none beside
-    # a row of another scope or model, comes back with the orphans. The hash columns are
-    # read for every row of the recent namespaces: 21 MB against 8 MB for one namespace
-    # of 100,000 memories and as many vectors.
+    # Compare the served slot's answer hash and cues. A cue-only edit leaves the
+    # answer hash alone but changes the text the worker should have embedded.
     orphan_keys = await ch.query_all(
         f"""
         WITH recent AS (
@@ -754,13 +750,15 @@ async def find_memories_without_embedding_rows(
         SELECT m.org, m.namespace, m.agent, m.user_id, m.session_id, m.memory_key
         FROM loom.memory AS m FINAL
         LEFT ANTI JOIN (
-            SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256
+            SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
+                   applies_when
             FROM loom.memory_embeddings FINAL
             WHERE tombstoned_at IS NULL AND (org, namespace) IN recent
               AND scope = 'private' AND embedding_model = {{model:String}}
         ) AS e
         ON  {_ORPHAN_JOIN_ON}
         AND toStringCutToZero(m.content_sha256) = e.content_sha256
+        AND m.applies_when = e.applies_when
         WHERE {_ORPHAN_HEAD_WHERE}
           AND (m.org, m.namespace) IN recent
           AND m.created_at > now() - toIntervalSecond({{since_s:UInt32}})

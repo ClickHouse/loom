@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import naming
+from server.core.hashing import sha256_text
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
@@ -591,7 +592,8 @@ async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time
         (("a", user, session, f"{i:04d}-" + "k" * 115), f"{i:064x}", ["部署" * 80])
         for i in range(500)
     ]
-    versions = [(*key, sha, cues) for key, sha, cues in held]
+    # ClickHouse logs parameters. Only the cue digests may leave the caller here.
+    versions = [(*key, sha, [sha256_text(c) for c in cues]) for key, sha, cues in held]
     assert len(ch_params.format_bind_value(versions).encode()) > 128 * 1024
     ch = RecordingCH(strict=False)
     await store.stored_distances("o", "m", [0.1], held, label=_LABEL, ch=ch)

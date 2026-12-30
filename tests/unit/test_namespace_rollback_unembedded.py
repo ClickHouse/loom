@@ -324,6 +324,7 @@ async def test_a_reinstated_stub_mirrors_its_version(
         tags=["audit"],
         files=["vault.py"],
         concepts=["rotation"],
+        applies_when=["rotate a key"],
         valid_at=_NOW - timedelta(days=90),
         valid_to=_NOW + timedelta(days=90),
         expires_at=_NOW + timedelta(days=365),

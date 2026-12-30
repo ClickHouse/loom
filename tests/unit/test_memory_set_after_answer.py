@@ -2039,8 +2039,12 @@ async def test_under_postgres_the_graph_projection_waits_for_the_publication(mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "edit", [{"value": "Releases ship on Mondays."}, {"applies_when": ["shipping"]}]
+)
 async def test_under_postgres_a_row_replaced_before_its_document_is_owed_nothing(
     monkeypatch,
+    edit,
 ) -> None:
     """The step reads the authority's head, which a revision moves before the lanes publish
     it: no document of the content replaced, no verdict on it."""
@@ -2051,7 +2055,7 @@ async def test_under_postgres_a_row_replaced_before_its_document_is_owed_nothing
     async def revised_while_embedding(w: Any, embedder: Any) -> None:
         await embed(w, embedder)
         [head] = authority.heads.values()
-        head.update(value="Releases ship on Mondays.", version=head["version"] + 1)
+        head.update(edit, version=head["version"] + 1)
 
     monkeypatch.setattr(set_after_answer, "_set_embed", revised_while_embedding)
     queued = _queued(monkeypatch)

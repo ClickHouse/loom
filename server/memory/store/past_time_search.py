@@ -30,6 +30,7 @@ from typing import Any
 
 from server.core import label_scope
 from server.core.ch_params import chunks, chunks_multi, rendered_width
+from server.core.hashing import sha256_text
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tag_sql import TagFilter, tag_where
@@ -245,6 +246,14 @@ def vector_leg(
     return sql, params
 
 
+def _held_version(
+    version: tuple[KeyId, str, list[str]],
+) -> tuple[str, str, str, str, str, list[str]]:
+    # ClickHouse records parameter values in its query log. Keep the saved phrases out.
+    key, sha, cues = version
+    return (*key, sha, [sha256_text(cue) for cue in cues])
+
+
 def stored_vectors(
     org: str,
     model: str,
@@ -266,7 +275,7 @@ def stored_vectors(
         "model": model,
         "q": vector,
         "keys": [key for key, _, _ in held],
-        "held": [(*key, sha, cues) for key, sha, cues in held],
+        "held": [_held_version(version) for version in held],
         "leg_limit": len(held),
     }
     names_key = label_scope.key_sql(label, params, alias="e")
@@ -281,7 +290,8 @@ def stored_vectors(
              AND (e.agent, e.user_id, e.session_id, e.memory_key)
                  IN {{keys:Array(Tuple(String, String, String, String))}}
         WHERE {names} AND e.embedding_dim > 0 AND e.content_sha256 != ''
-          AND (e.agent, e.user_id, e.session_id, e.memory_key, e.content_sha256, e.applies_when)
+          AND (e.agent, e.user_id, e.session_id, e.memory_key, e.content_sha256,
+               arrayMap(c -> lower(hex(SHA256(c))), e.applies_when))
               IN {{held:Array(Tuple(String, String, String, String, String, Array(String)))}}
         LIMIT 1 BY e.agent, e.user_id, e.session_id, e.memory_key
         LIMIT {{leg_limit:UInt32}}
@@ -308,7 +318,7 @@ async def stored_distances(
         list(held),
         widths=lambda version: (
             rendered_width(version[0]),
-            rendered_width((*version[0], version[1], version[2])),
+            rendered_width(_held_version(version)),
         ),
     ):
         sql, params = stored_vectors(org, model, vector, part, label=label)

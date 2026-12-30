@@ -30,6 +30,7 @@ from server.core.vectors.index import class_index
 from server.embedding.documents import fit_inputs
 from server.llm import customer
 from server.memory.app.model_attribution import attribution_for, memory_writers
+from server.memory.domain.embed_text import with_cues
 from server.memory.domain.import_keys import IMPORT_KEY_MATCH
 from server.memory.domain.sensitivity import without_high
 from server.settings import settings
@@ -181,7 +182,10 @@ def _database_projection(
             continue  # newer created_at wins the merge; let DEFAULT now() fill it
         insert_cols.append(c)
         if c == cfg["vec"]:
-            select.append(emb(cfg["text"]))
+            text = cfg["text"]
+            if table == "memory_embeddings" and "applies_when" in cols:
+                text = r"arrayStringConcat(arrayPushBack(applies_when, content_excerpt), '\n')"
+            select.append(emb(text))
         elif cfg.get("key_vec") and c == cfg["key_vec"]:
             # An import key (`is_import_key`) gets no key vector, as on every write path: the
             # zero placeholder an insert pads `[]` to, which a coded column also accepts.
@@ -510,6 +514,8 @@ async def _read_again(
     # The text the vector is made from, and the row's agent and user; a change to a key
     # column reads as gone, so only the non-key ones can differ here.
     same = [text, "agent", "user_id"]
+    if table == "memory_embeddings" and "applies_when" in cols:
+        same.append("applies_when")
     kept = {i: row for i, row in present.items() if all(row[c] == read[i][c] for c in same)}
     rewritten = [i for i in present if i not in kept]
     return kept, rewritten
@@ -541,7 +547,12 @@ async def _rewrite_page(
         try:
             with customer.attributed(who):
                 if vecs is not None:
-                    texts = [str(chunk[i].get(cfg["text"]) or "") for i in positions]
+                    texts = [
+                        with_cues(
+                            str(chunk[i].get(cfg["text"]) or ""), chunk[i].get("applies_when")
+                        )
+                        for i in positions
+                    ]
                     vectors = await embedder.embed_many(
                         await fit_inputs(embedder, texts, path="memory")
                     )
