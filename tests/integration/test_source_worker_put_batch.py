@@ -110,6 +110,7 @@ def test_a_batch_sent_again_with_its_key_answers_the_first_answer(
 
     again = _batch(control_plane_url, worker, body, key)
     assert again.status_code == 200, again.text[:300]
+    # The answer is stored as JSON, which does not keep the order of the first reply's keys.
     assert again.json() == first.json()
     uris = [r["source_uri"] for r in first.json()["results"]]
     versions = _versions(ch_client, org, uris)
