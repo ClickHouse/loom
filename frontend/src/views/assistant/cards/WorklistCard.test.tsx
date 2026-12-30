@@ -381,6 +381,11 @@ const rowsOf = (card: HTMLElement, heading: string) => within(section(card, head
 const cutLine = (card: HTMLElement, heading: string) =>
   section(card, heading).querySelector<HTMLElement>("[data-cut] [role=status]");
 
+/** A kind's List all or Retry button, wherever its section draws one, by the start of its
+ * name: a query by role computes the role of every node of up to a hundred rows. */
+const readButton = (card: HTMLElement, heading: string) =>
+  section(card, heading).querySelector<HTMLElement>('button[aria-label^="List all"], button[aria-label^="Retry"]');
+
 /** The card's block of notes, by its lead-in; null for an answer that carries none. */
 const MISSING = "Part of this answer is missing:";
 const notesOf = (root: HTMLElement) => within(root).queryByText(MISSING)?.closest<HTMLElement>("[role=status]") ?? null;
@@ -1984,8 +1989,7 @@ describe("Assistant: the worklist card", () => {
       });
       expect(unlistedLine(card)?.textContent ?? null).toBe(unlisted);
       expect(cutLine(card, SUGGESTED)?.textContent ?? null).toBe(cutAt);
-      // By attribute: a query by role computes the role of every node of up to a hundred rows.
-      expect(section(card, SUGGESTED).querySelector("[data-cut] button")).toBeNull();
+      expect(readButton(card, SUGGESTED)).toBeNull();
       // A hundred rows take jsdom longer to draw than the default allows on a busy runner.
     },
     20_000,
@@ -3035,7 +3039,7 @@ describe("Assistant: the worklist card", () => {
       expect(cutLine(card, "Conflicts")?.textContent).toBe(
         `Showing the first 100 of ${total}. Settle these to list the rest.`,
       );
-      expect(section(card, "Conflicts").querySelector("[data-cut] button")).toBeNull();
+      expect(readButton(card, "Conflicts")).toBeNull();
       if (capped) expect(section(card, "Conflicts")).toHaveTextContent("at least 250");
       else expect(section(card, "Conflicts")).toHaveTextContent("250 conflicts");
       // The button left with the focus on it: the first row the read added takes it.

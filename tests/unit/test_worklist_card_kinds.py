@@ -80,8 +80,11 @@ def test_the_card_and_its_page_hold_the_scan_of_the_suggestions_list_read() -> N
     dashboard page still gives the old count: past the scan a suggestion the caller may be
     shown can wait unlisted, which the card's cut line says and its count line does not."""
     m = re.search(r"^const SUGGESTIONS_SCAN = (\d+);$", CARD_TSX, re.M)
-    assert m, f"{_CARD} declares no SUGGESTIONS_SCAN"
+    assert m, (
+        f"{_CARD} has no line `const SUGGESTIONS_SCAN = <digits>;`, the one form this case "
+        "reads the card's count in"
+    )
     assert int(m[1]) == LIST_SCAN
     page = _flat(PAGE)
     assert f"under a count of at most {LIST_SCAN}, the pending suggestions one list read" in page
-    assert f"lists fewer than 100 of a count of at most {LIST_SCAN}" in page
+    assert f"fewer than 100 of a count of at most {LIST_SCAN}, or none of a larger one" in page
