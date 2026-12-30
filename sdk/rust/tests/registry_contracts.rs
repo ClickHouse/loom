@@ -2909,6 +2909,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:review_text"
     );
     assert_eq!(
+        encoded["review_record_version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:review_record_version"
+    );
+    assert_eq!(
         encoded["memory_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.get_by_id:memory_id"

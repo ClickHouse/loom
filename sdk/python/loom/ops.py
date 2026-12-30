@@ -9420,7 +9420,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "supersedes": "",
         "audience": "audience",
     },
-    "decision.review": {"dry_run": "dry_run", "audience": "audience"},
+    "decision.review": {
+        "dry_run": "dry_run",
+        "if_version": "",
+        "if_record_version": "",
+        "audience": "audience",
+    },
     "delegation.consent_link": {
         "audiences": "audiences",
         "client_state": "",
@@ -20817,6 +20822,8 @@ class DecisionReviewInput(TypedDict, total=False):
     memory_id: Required[str]
     action: Required[Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]]
     if_match_sha256: NotRequired[str]
+    if_version: NotRequired[Union[int, str, None]]
+    if_record_version: NotRequired[Optional[str]]
     fields: NotRequired[Optional["CorrectFields"]]
     reason: NotRequired[str]
     note: NotRequired[str]
@@ -20843,6 +20850,8 @@ class DecisionReviewBody(TypedDict, total=False):
     memory_id: Required[str]
     action: Required[Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]]
     if_match_sha256: NotRequired[str]
+    if_version: NotRequired[Union[int, str, None]]
+    if_record_version: NotRequired[Optional[str]]
     fields: NotRequired[Optional["CorrectFields"]]
     reason: NotRequired[str]
     note: NotRequired[str]
@@ -39824,6 +39833,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     status: NotRequired[Optional[str]]
     review_text: NotRequired[Optional["DecisionReviewText"]]
+    review_record_version: NotRequired[Optional[str]]
     memory_id: NotRequired[str]
     namespace: NotRequired[str]
     access: NotRequired[str]

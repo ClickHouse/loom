@@ -8,6 +8,7 @@ import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
@@ -865,6 +866,7 @@ async def write_record(
     raise_pending: bool = True,
     removals: Sequence[str] | None = None,
     label_removals: Sequence[str] = (),
+    decision_locked: bool = False,
 ) -> MemoryRecordWriteOutput:
     """Write a record of an active schema over the key's active record (its writer's own,
     for a requirement, hypothesis or experiment), any field the schema holds. A hypothesis
@@ -896,7 +898,9 @@ async def write_record(
     write answers its record and the publish loop sends the job. On ClickHouse a write
     that sends `if_record_version` holds the key's record lock from its read of the active
     record to its insert, so two writers that sent the same version cannot both pass the
-    check."""
+    check. A direct write of a decision takes the reviewer's record lock on either
+    store. A decision writer already holds it across both writes (`decision_locked`).
+    """
     schema_id, field_defs, field_map, link_json = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
@@ -910,8 +914,11 @@ async def write_record(
 
         # Every check of the link runs before the write: a refusal stores nothing.
         finding = await findings.prepare(input, link_json, memory_key)
-    if pg.enabled():
-        out = await _write_in_postgres(
+    postgres = pg.enabled()
+    write: Callable[[], Awaitable[MemoryRecordWriteOutput]]
+    if postgres:
+        write = functools.partial(
+            _write_in_postgres,
             input,
             schema_id=schema_id,
             field_map=field_map,
@@ -922,23 +929,27 @@ async def write_record(
             removals=removals or (),
             label_removals=label_removals,
         )
-        return await _linked(out, finding)
-    write = functools.partial(
-        _write_in_clickhouse,
-        input,
-        schema_id=schema_id,
-        field_map=field_map,
-        memory_key=memory_key,
-        key_source=key_source,
-        removals=removals,
-        label_removals=label_removals,
-    )
-    if input.if_record_version is None or not memory_key:
-        return await _linked(await write(), finding)
-    name = key_write_lock.record_lock_name(
-        input.org, input.namespace, input.schema_name, memory_key
-    )
-    async with key_write_lock.key_write_locks.hold_name(name):
+    else:
+        write = functools.partial(
+            _write_in_clickhouse,
+            input,
+            schema_id=schema_id,
+            field_map=field_map,
+            memory_key=memory_key,
+            key_source=key_source,
+            removals=removals,
+            label_removals=label_removals,
+        )
+    guard: AbstractAsyncContextManager[None] = nullcontext()
+    if memory_key and input.schema_name == decision_schema.SCHEMA_NAME:
+        if not decision_locked:
+            guard = record_store.decision_record_lock(input.org, input.namespace, memory_key)
+    elif not postgres and input.if_record_version is not None and memory_key:
+        name = key_write_lock.record_lock_name(
+            input.org, input.namespace, input.schema_name, memory_key
+        )
+        guard = key_write_lock.key_write_locks.hold_name(name)
+    async with guard:
         out = await write()
     return await _linked(out, finding)
 

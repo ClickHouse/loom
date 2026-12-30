@@ -19530,6 +19530,9 @@ fn default_memory_get_by_id_output_status() -> Option<String> {
 fn default_memory_get_by_id_output_review_text() -> Option<DecisionReviewText> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_get_by_id_output_review_record_version() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_get_by_id_output_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }

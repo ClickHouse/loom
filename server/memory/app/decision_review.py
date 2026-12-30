@@ -196,7 +196,12 @@ from server.memory.store.decision_proposals import Proposal
 from server.memory.store.lifecycle import reject_by_identity, reopen_by_id
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
 from server.memory.store.reads import heads_by_ids, heads_by_ids_for_write
-from server.memory.store.records import WriterRecord, active_decision_records, live_writer_record
+from server.memory.store.records import (
+    WriterRecord,
+    active_decision_records,
+    decision_record_lock,
+    live_writer_record,
+)
 from server.memory.store.rows import MemoryRow
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -835,6 +840,7 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise AuthInsufficientError(
             refusal_text(input.action, reason, origin="recorded"), reason=reason
         )
+    _check_version(input, row)
     if input.action in HASHED_ACTIONS:
         _check_hash(row, input.if_match_sha256)  # refused early; decided under the lease
         _check_lock(row, input.action)
@@ -853,7 +859,14 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
     lease = nullcontext() if input.dry_run else review_lease(row.org, str(row.memory_id))
-    async with lease:
+    # A new decision can change the owner without changing the statement. Keep the
+    # record steady from the version check through a confirm or its repeated restamp.
+    guard = (
+        decision_record_lock(row.org, row.namespace, row.memory_key)
+        if _versioned(input) and not input.dry_run
+        else nullcontext()
+    )
+    async with lease, guard:
         out, rule = await _review(input, row, actor, collection)
     if collection:  # every answer, an accept's, a decline's and a dry run's included
         out.namespace, out.review_rule = collection, rule
@@ -905,6 +918,16 @@ def _changed(row: MemoryRow | None) -> PreconditionFailedError:
     audit row, so it carries no hash of a `high` row."""
     sha = "" if row is None or row.sensitivity == "high" else served_content_sha256(row.value)
     return PreconditionFailedError(CHANGED, current_sha256=sha)
+
+
+def _versioned(input: DecisionReviewInput) -> bool:
+    return input.if_version is not None or input.if_record_version is not None
+
+
+def _check_version(input: DecisionReviewInput, row: MemoryRow) -> None:
+    """An owner, decision maker or due date can change without changing the statement."""
+    if input.if_version is not None and row.version != int(input.if_version):
+        raise _changed(row)
 
 
 def _check_hash(row: MemoryRow, if_match: str) -> str:
@@ -1104,6 +1127,14 @@ async def _checked_sha(input: DecisionReviewInput, head: MemoryRow) -> str:
     the caller's, checked against the head and its lock (`_check_hash`, `_check_lock`);
     else the head's. Then the 409 of a decision being stated again
     (`_unless_rederiving`)."""
+    _check_version(input, head)
+    if input.if_record_version is not None:
+        # A record write or the retirement of a revision can change the owner
+        # without changing the memory row. Check before recording any review.
+        active = await _active_record(head)
+        stamp = str(active.version) if active is not None else "absent"
+        if stamp != input.if_record_version:
+            raise _changed(head)
     if input.action in HASHED_ACTIONS:
         sha = _check_hash(head, input.if_match_sha256)
         _check_lock(head, input.action)
@@ -1533,7 +1564,8 @@ async def _write_reviewed(
     own_class: DeclaredSourceClass | None = None,
 ) -> tuple[ReviewRecord, MemoryRow, PublicationPending | None]:
     """Write `payload` as the decision's next version by the reviewer, under its writer
-    `writer`'s identity, only over the content they read (`sha`), taking effect at
+    `writer`'s identity, only over the content they read (`sha`) and the version they
+    named, when given. The version takes effect at
     `valid_at` (None: when the decision did), stored with the class of the source's
     statement it writes (`own_class`, None for a correction, which writes none) beside
     the decision's (`rewrite_decision`); then their `correct` record naming `fields`,
@@ -1550,6 +1582,7 @@ async def _write_reviewed(
             payload,
             tags=tags,
             if_match_sha256=sha,
+            reviewed_head=(mid, head.version) if _versioned(input) else None,
             valid_at=valid_at,
             own_class=own_class,
         )

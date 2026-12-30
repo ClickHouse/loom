@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -28,7 +29,7 @@ from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, current_record_sql
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.temporal_sql import served_status_sql
-from server.memory.store import pg_records
+from server.memory.store import key_write_lock, pg_records
 from server.memory.store.sql import _SEQUENTIAL
 
 # The active records of a schema.
@@ -1007,6 +1008,14 @@ async def writer_versions(
             Version(int(r["version"]), str(r["sha"]), str(r["actor"] or ""))
         )
     return out
+
+
+def decision_record_lock(org: str, namespace: str, key: str) -> AbstractAsyncContextManager[None]:
+    """Serialize a decision's row and record across both commits, on either authority.
+    The record belongs to the key, even when two agents write it.
+    """
+    name = key_write_lock.record_lock_name(org, namespace, SCHEMA_NAME, key)
+    return key_write_lock.key_write_locks.hold_name(name, for_review=True)
 
 
 async def active_decision_records(

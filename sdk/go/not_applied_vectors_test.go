@@ -125,7 +125,7 @@ func TestNotAppliedVectors(t *testing.T) {
 			if !reflect.DeepEqual(fields, vector.Raises.Fields) {
 				t.Fatalf("missing = %v, want %v", fields, vector.Raises.Fields)
 			}
-			stored := !vector.ReadOnly
+			stored := !vector.ReadOnly && !decisionPreview(vector.Op, vector.Payload, answer)
 			if stored != vector.Raises.Stored {
 				t.Fatalf("stored = %v, want %v", stored, vector.Raises.Stored)
 			}
