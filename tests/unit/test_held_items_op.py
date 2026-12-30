@@ -544,8 +544,9 @@ async def test_a_purge_a_hold_covers_before_its_delete_keeps_every_version_and_a
 
 async def test_holds_unread_before_a_purges_delete_keep_every_version(world: World) -> None:
     """Holds that cannot be read at the purge's second read refuse the call as held, in
-    words that hold once the decision is stored: the decision and the masked head are
-    stored and audited, and no version is deleted."""
+    words that hold once the decision is stored, with the default retry hint and no other
+    key in the detail: the decision and the masked head are stored and audited, and no
+    version is deleted."""
     held = row(1)
     world.rows = {held["item_id"]: held}
     world.heads = {URI: head(f"use {PLACEHOLDER} here")}
