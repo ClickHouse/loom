@@ -454,4 +454,16 @@ fn blocking_targets_read_and_delete_the_selected_row() {
         runtime.block_on(call(&bound, "memory.get", json!({"memory_key": "delete"})))["value"],
         "bound delete orchid evidence"
     );
+    // A write is a session-content call: a deployment that holds a mirror admits it only
+    // from a client that declares session protection.
+    client
+        .memory_set(MemorySetInput::new(
+            "written",
+            json!("bound written orchid evidence"),
+        ))
+        .unwrap();
+    assert_eq!(
+        runtime.block_on(call(&bound, "memory.get", json!({"memory_key": "written"})))["value"],
+        "bound written orchid evidence"
+    );
 }

@@ -584,9 +584,14 @@ def _made_from_set_chunk(row_tags: tuple[str, ...]) -> _MemorySearchHit:
         source="chunk",
         parent_memory_key="k",
         identity=("a", "u", "memory.set:k"),
+        row_namespace="ns",
         chunk_sha256="sha",
     )
-    rows = {ChunkId("a", "u", "k", 0, "sha"): SetChunkRow(("a", "u", "s1"), 3, row_tags, "", False)}
+    rows = {
+        ChunkId("a", "u", "k", 0, "sha", "ns"): SetChunkRow(
+            ("a", "u", "s1"), 3, row_tags, "", False
+        )
+    }
     (made,) = fold_set_chunks([chunk], rows)
     return _stamp_row_fields(made, _hit("k"))
 

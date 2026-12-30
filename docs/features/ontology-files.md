@@ -383,6 +383,7 @@ With `--create-only`, the plan refuses a row such as a type with more than three
 ## Related
 
 - [Team vocabulary](team-vocabulary.md)
+- [Ontology for AI coding agents](../guides/ontology-for-ai-coding-agents.md)
 - [Team vocabulary internals](../architecture/team-vocabulary.md#ontology-files)
 - [`namespace` operations](../reference/operations/namespace.md)
 - [CLI reference](../reference/cli.md)

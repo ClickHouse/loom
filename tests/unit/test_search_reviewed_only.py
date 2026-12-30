@@ -94,6 +94,7 @@ class _World:
             return hits
 
         patch_handler_name(monkeypatch, "guidance_heads", _heads)
+        patch_handler_name(monkeypatch, "judged_heads", _heads)
         monkeypatch.setattr(retrieval, "vector_search", _leg)
 
     def row(
@@ -523,7 +524,10 @@ async def test_under_the_postgres_authority_a_review_withdrawn_at_the_head_is_no
     }
     asked: list[tuple[str, ...]] = []
 
-    async def authority_heads(keys: Any, columns: tuple[str, ...]) -> dict[IdentityKey, Any]:
+    # The heads the request may read, under its label condition (`reads.guidance_heads`).
+    async def authority_heads(
+        org: str, keys: Any, columns: tuple[str, ...], **_: Any
+    ) -> dict[IdentityKey, Any]:
         asked.append(columns)
         return {k: heads[k] for k in keys}
 
@@ -531,7 +535,7 @@ async def test_under_the_postgres_authority_a_review_withdrawn_at_the_head_is_no
         raise AssertionError("the heads are read from the authority, not from ClickHouse")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "guidance_heads", authority_heads)
+    monkeypatch.setattr(pg_memory, "guidance_heads_in", authority_heads)
     monkeypatch.setattr(reads, "_default_client", projection)
     work: dict[str, Any] = {}
     input = MemorySearchInput(org="o", namespace=HOME, agent="a", query="q", reviewed_only=True)
@@ -930,6 +934,7 @@ async def test_a_named_result_must_still_pass_the_independent_review_rule(
         return rows
 
     monkeypatch.setattr(guidance, "guidance_heads", revised)
+    monkeypatch.setattr(guidance, "judged_heads", revised)
     out = await _search(**request)
     assert _keys(out) == ([key] if after in ("retained", "corrected") else [])
 
