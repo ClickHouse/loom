@@ -28357,10 +28357,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       whose rows `loom.memory` holds live N gives up as `no_live_rows` once it is older
       than `OWED_GRACE_S` (600 s), by its row's creation time or its job's, and under
       the Postgres memory authority only when that authority holds none of them live
-      either: none of them is live, and a row that is not live needs no link. Younger,
-      or while the authority holds one live or cannot be read, it stays active, since
-      under that authority `loom.memory` holds a committed row only once its delivery
-      published it. N-1 fails its retry of such a failure on every pass and leaves it
+      either. Younger, or while the authority holds one live or cannot be read, it stays
+      active, since under that authority `loom.memory` holds a committed row only once
+      its delivery published it. A row deleted since takes no link: a delete leaves a
+      row's links in place, so a `memory.restore` or `namespace.rollback` that brings
+      the row back under its id brings it back without the capture's turns as its
+      evidence. N-1 fails its retry of such a failure on every pass and leaves it
       active. A failure N-1 recorded names no adopted row: N links what it names, the
       rows of its keys, and the rows its capture adopted stay without that link, as they
       do on N-1. One that names no key either, from a capture that only adopted, N gives

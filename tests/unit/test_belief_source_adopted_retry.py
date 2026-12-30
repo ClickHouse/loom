@@ -8,9 +8,9 @@ after reading the capture's session as for its own rows. A failure an older buil
 recorded names no adopted row: the retry links what it names, and gives up one that names
 no row at all, since no later pass can tell which rows its capture adopted. A failure none
 of whose rows is live is given up once it is older than `OWED_GRACE_S`, when the Postgres
-memory authority holds no live one either: none of them is live, and a row that is not
-live needs no link. Younger, it stays, since under that authority `loom.memory` holds a
-committed row only once its delivery published it."""
+memory authority holds no live one either. Younger, it stays, since under that authority
+`loom.memory` holds a committed row only once its delivery published it. A row deleted
+since takes no link, and a restore that brings it back brings it back without one."""
 
 from __future__ import annotations
 
@@ -181,9 +181,9 @@ async def test_a_retry_links_no_adopted_row_of_another_agent(tmp_path: Path) -> 
 
 @needs_clickhouse
 async def test_a_deleted_adopted_row_beside_a_written_row_takes_no_link(tmp_path: Path) -> None:
-    """Fails when the repair links an adopted row that is not live since, or gives up the
-    written row beside it: a row that is not live needs no link, and the live one still
-    does."""
+    """Fails when the repair links an adopted row deleted since, or gives up the written
+    row beside it: a row deleted since takes no link, and the live one still needs its
+    link."""
     ch = _rows(tmp_path, ("a", "s1", "k1", MINE, False), ("a", "s0", "k2", ADOPTED, True))
     failure = _failure(["k1"], session_id="s1", adopted=[["k2", ADOPTED]])
     assert (await pf._retry(failure, ch=ch)).resolved
@@ -214,9 +214,8 @@ async def test_a_failure_none_of_whose_rows_is_live_is_given_up_past_the_bound(
     tmp_path: Path, kind: str, held: str
 ) -> None:
     """Fails when the repair keeps retrying, on every pass, a failure none of whose rows is
-    live once it is older than `OWED_GRACE_S`: none of them is live, and a row that is not
-    live needs no link. A failure of rows stored apart is given up alike. Under the Postgres
-    authority the age is the job's."""
+    live once it is older than `OWED_GRACE_S`. A failure of rows stored apart is given up
+    alike. Under the Postgres authority the age is the job's."""
     ch, failure = _gone(tmp_path, kind)
     retried = await pf._retry(_aged(failure, pf.OWED_GRACE_S + 1, held), ch=ch)
     assert (retried.resolved, retried.abandoned, retried.reason) == (
@@ -254,16 +253,17 @@ async def test_a_failure_whose_rows_are_not_live_yet_stays_within_the_bound(
     assert await ch.query_all(_LINKS) == []
 
 
-def _authority(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
-    """The Postgres memory authority, whose head of the adopted row `ADOPTED` and of the
-    written key `k1` is live (`live`), deleted (`gone`), or whose read fails (`fails`)."""
+def _authority(monkeypatch: pytest.MonkeyPatch, answer: str, ns: str = "n") -> None:
+    """The Postgres memory authority, whose head of row `ADOPTED` (key `k2`, in `ns`) and
+    of the written key `k1` is live (`live`), deleted (`gone`), or whose read fails
+    (`fails`)."""
     from server.memory.store import pg_memory
 
     async def heads(ids: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
-        assert ids == [("o", "n", ADOPTED)]
+        assert ids == [("o", ns, ADOPTED)]
         if answer == "fails":
             raise ConnectionError("the authority is unreachable")
-        head = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u1"}
+        head = {"org": "o", "namespace": ns, "agent": "a", "user_id": "u1"}
         head |= {"session_id": "s0", "memory_key": "k2", "memory_id": ADOPTED}
         return [head | {"tombstoned_at": None if answer == "live" else NOW}]
 
@@ -280,7 +280,7 @@ def _authority(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
 
 @needs_clickhouse
 @pytest.mark.usefixtures("_now")
-@pytest.mark.parametrize("kind", ["adopted", "written"])
+@pytest.mark.parametrize("kind", ["adopted", "written", "apart"])
 @pytest.mark.parametrize(
     ("answer", "given_up"), [("live", False), ("fails", False), ("gone", True)]
 )
@@ -288,12 +288,13 @@ async def test_a_failure_past_the_bound_is_given_up_only_when_the_authority_hold
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, answer: str, given_up: bool
 ) -> None:
     """Fails when, under the Postgres memory authority, the repair gives up a failure past
-    `OWED_GRACE_S` whose adopted or written row the authority holds live but ClickHouse
-    does not show yet (publishing off, a parked lane, an outage), or gives it up when the
-    authority read fails. It is given up only when neither store holds a live row of it."""
-    _authority(monkeypatch, answer)
-    if kind == "adopted":
-        ch, failure = _gone(tmp_path, "adopted")
+    `OWED_GRACE_S` whose adopted, written or stored-apart row the authority holds live but
+    ClickHouse does not show yet (publishing off, a parked lane, an outage), or gives it up
+    when the authority read fails. It is given up only when neither store holds a live row
+    of it. A row stored apart is the derived shadow's, named by its id."""
+    _authority(monkeypatch, answer, ns=shadow_of("n") if kind == "apart" else "n")
+    if kind != "written":
+        ch, failure = _gone(tmp_path, kind)
     else:
         ch = _rows(tmp_path, ("a", "s1", "k1", MINE, True))
         failure = _failure(["k1"], session_id="s1")
