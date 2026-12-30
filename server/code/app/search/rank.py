@@ -173,6 +173,7 @@ async def _rank_units(
         prose=prose,
         path_prefix=path_prefix,
         by_score=sort_by == "score" and not min_fan_in,
+        file_preview=file_prior,
         prior_cap=0.0 if file_prior else prior_cap,
     )
 
@@ -288,6 +289,7 @@ async def _fusion_stage(
     prose: bool,
     path_prefix: str,
     by_score: bool,
+    file_preview: bool,
     prior_cap: float,
 ) -> tuple[list[CodeUnit], EntryPrior]:
     """Only unconstrained searches by score can introduce a package entry."""
@@ -304,6 +306,7 @@ async def _fusion_stage(
             prose_penalty=_prose_penalty(eligible=prose),
             generated_penalty=_generated_penalty(eligible=prose),
             prose=prose and not path_prefix,
+            file_preview=file_preview,
             entry_paths=entries.paths,
         )
     return ranked, entries

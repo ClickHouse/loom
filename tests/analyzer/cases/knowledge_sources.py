@@ -256,6 +256,13 @@ async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
         valid_at=at,
         ch=ch,
     )
+    # The mention reads of entity addresses: from the keys' start and past a row, of every
+    # key at once and of each key on its own arm.
+    row = item_links.MentionRow(NS, _PUBLIC_URI, 1, 3, "stated:text")
+    for after in (None, row):
+        await item_links.mention_ends(ORG, [1, 2], [NS], limit=11, after=after, ch=ch)
+    for past in ({}, {2: row}):
+        await item_links.mention_examples(ORG, [1, 2], [NS], per_key=3, after=past, ch=ch)
     await item_links.alias_rows(ORG, [1], [NS], ch=ch)
     await item_links.owned_alias_addresses(ORG, {(NS, _PUBLIC_URI): [_PUBLIC_URI]}, ch=ch)
     # a decision's lineage erase deletes every version of the keys its set no longer keeps

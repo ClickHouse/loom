@@ -441,8 +441,8 @@ def _build_record_query_at(
 # at the key (`hidden_records`): a record carries the removals that row had when it was
 # written, so it lacks one the row took since, and none of its versions is served. At run
 # time the statement reads the records `hidden_records` judges (`_judged_records`) into a
-# set of their writers; reads `loom.memory` under FINAL in the request's namespace alone
-# (`/*key*/`, its names, as a past-time read of that table takes them), keeping each row in
+# set of their writers; reads `loom.memory` under FINAL in the namespace itself and none of
+# its shadows (`/*writers*/`), where each writer's row at the key is, keeping each row in
 # that set whose newest version, deleted or not, carries a removal the request does not
 # hold (`/*removals*/`, `label_scope.removals_and`); and reads the judged records again for
 # the ids of those the kept rows wrote. So it reads the namespace's memory rows at most,
@@ -453,23 +453,26 @@ _HIDDEN_BY_WRITER = f"""
     WHERE {_judged_records("r.")}
       AND (r.namespace, r.identity_agent, r.user_id, r.session_id, r.memory_key) IN (
         SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND /*key*/
+        WHERE org = {{org:String}} AND /*writers*/
           AND (namespace, agent, user_id, session_id, memory_key) IN (
             SELECT w.namespace, w.identity_agent, w.user_id, w.session_id, w.memory_key
             FROM loom.memory_records AS w FINAL WHERE {_judged_records("w.")})
           AND NOT (1/*removals*/)))"""
 
 
-# The most writers whose set the history start hands the primary index, as
-# `sql.INDEX_SET_CAP` caps a key set, but lower: under FINAL each writer's rows in
-# `loom.memory` (granularity 128) are a range of their own, and over 10,000,000 rows of a
-# namespace, 1,000 writers pruned read faster than all the rows, 2,000 took more CPU and
-# 5,000 five times the CPU. A set past it filters the namespace's rows unpruned.
+# The most elements of a set the history start's statement hands the primary index, as
+# `sql.INDEX_SET_CAP` caps a key set, but lower. The setting caps each set of the statement
+# alike: the writer keys of the judged records, one a record (50 agents with 20 keys each
+# make 1,000), the writers' rows among them that carry a removal, and the ids of the
+# records those rows wrote. Under FINAL each writer key's rows in `loom.memory`
+# (granularity 128) are a range of their own, and over 10,000,000 rows of a namespace,
+# 1,000 keys pruned read faster than all the rows, 2,000 took more CPU and 5,000 five
+# times the CPU. A set past the cap still filters, over the rows unpruned.
 # not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
 _WRITER_INDEX_MAX_KEYS = 1_000
 # The settings of a history start that judges the writers' rows: a decision statement's
-# consistency, as `label_heads_by_identity_keys` reads those rows, and the writers' set
-# kept from the primary index past `_WRITER_INDEX_MAX_KEYS`.
+# consistency, as `label_heads_by_identity_keys` reads those rows, and each set the
+# statement hands the primary index kept from it past `_WRITER_INDEX_MAX_KEYS`.
 _WRITER_SETTINGS = (
     f"\n{_SEQUENTIAL}, use_index_for_in_with_subqueries_max_values = {_WRITER_INDEX_MAX_KEYS}"
 )
@@ -477,7 +480,8 @@ _WRITER_SETTINGS = (
 
 def judges_writers(label: label_scope.LabelScope, namespace: str) -> bool:
     """Whether `record_history_start` under `label` judges records by their writers' rows in
-    `loom.memory` (`_HIDDEN_BY_WRITER`): while it leaves out a removal of `namespace`'s."""
+    `loom.memory` (`_HIDDEN_BY_WRITER`): while it leaves out a removal of `namespace`'s.
+    The statement and the barrier a caller waits at before it both ask it."""
     return bool(label_scope.removals_and(label, namespace, {}))
 
 
@@ -510,18 +514,25 @@ async def record_history_start(
     if fenced_users:
         terms = " AND lower(user_id) NOT IN {users:Array(String)}"
         params["users"] = list(fenced_users)
-    removals = label_scope.removals_and(label, namespace, params, prefix="hw")
-    if removals:
-        terms += _HIDDEN_BY_WRITER.replace("/*removals*/", removals)
+    judged = judges_writers(label, namespace)
+    if judged:
+        # A writer's row at a record's key is in the record's namespace, never a shadow.
+        names = label_scope.key_sql(
+            label_scope.without_shadows(label), params, prefix="hw", table="loom.memory"
+        )
+        removals = label_scope.removals_and(label, namespace, params, prefix="hw")
+        terms += _HIDDEN_BY_WRITER.replace("/*writers*/", names).replace("/*removals*/", removals)
     final = " FINAL" if label.reads_labels else ""
     sql = (
         f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "
         f"WHERE org = {{org:String}} AND /*label*/{terms}"
     )
-    if removals:
+    if judged:
         sql += _WRITER_SETTINGS
-    with decision_reads() if removals else nullcontext():
-        row = await ch.query_one(label_scope.fill(sql, label, params), params)
+    # The places left are the record tables', which name no writer column.
+    sql = label_scope.fill(sql, label, params, table="loom.memory_record_versions")
+    with decision_reads() if judged else nullcontext():
+        row = await ch.query_one(sql, params)
     return int(row["oldest"]) if row else 0
 
 

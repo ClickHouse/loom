@@ -1150,7 +1150,8 @@ async def _unpublished(
     waits for none. Such a row is committed and not yet published, or a deleted row whose
     restore or rollback is not published yet, or ClickHouse was restored from a backup
     before `loom reconcile` publishes the head again. A row whose delivery is parked is
-    waited for until an operator retries it or the memory is deleted: ending sooner would
+    waited for until an operator retries it, a later write of its key is published (which
+    keeps the id, so the retry links it) or the memory is deleted: ending sooner would
     lose its link. A failed read raises, and the failure stays."""
     by_id = memory_ids | {mid for _, mid in adopted}
     if by_id:

@@ -732,6 +732,11 @@ def _compared(input: MemorySetInput, pair: Pair[Any]) -> Pair[Any]:
     return dataclasses.replace(pair, served=other)
 
 
+def _needs_key_lock(input: MemorySetInput) -> bool:
+    """Recording a decision again must wait for a review checking the same row."""
+    return bool(input.if_match_sha256 or input.pinned or input.memory_type == "decision")
+
+
 async def _kept_beside(
     input: MemorySetInput,
     ctx: labels.WriteContext | None,
@@ -759,7 +764,7 @@ async def _kept_beside(
         return heads, pair, None, stored
     asked: Pair[Any] | None = None
     if (handle := await labels.kept_user(ctx, stored, input.user_id)) is not None:
-        if (input.if_match_sha256 or input.pinned) and input._locked_person != handle:
+        if _needs_key_lock(input) and input._locked_person != handle:
             raise _FiledUnderPerson(handle)
         asked = pair
         input._asked_user = input._asked_user or input.user_id
@@ -989,7 +994,12 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     if input.if_match_sha256 == "absent" and _absent(existing):
         return
     current_sha = served_sha256(existing)
-    if current_sha != input.if_match_sha256:
+    if current_sha != input.if_match_sha256 or (
+        input._reviewed_head is not None
+        and (
+            existing is None or (str(existing.memory_id), existing.version) != input._reviewed_head
+        )
+    ):
         raise stale_hash_refusal(existing, current_sha)
 
 
@@ -1161,7 +1171,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
 async def _handle_memory_set(
     input: MemorySetInput, *, op: str = "memory.set", retry_what: str = "the write"
 ) -> MemorySetOutput:
-    """memory.set; a conditional write and a pin hold the key's write lock from their read
+    """A conditional write, a pin and a decision hold the key lock from their read
     to their insert, as a resolver write does, so a retirement never lands between them
     unseen: under Postgres, one on another replica sends the write back at its commit."""
     if input.private:
@@ -1178,7 +1188,7 @@ async def _handle_memory_set(
         from server.memory.app import proposal_citations
 
         await proposal_citations.attach(input)
-    if not (input.if_match_sha256 or input.pinned):
+    if not _needs_key_lock(input):
         return await _memory_set_phases(input)
 
     # A pin rewrites the row from its read: a retirement landing between the two would be
@@ -1191,7 +1201,7 @@ async def _handle_memory_set(
     # and lands under the person's: it holds both locks, the named key's first.
     def lock(user_id: str) -> AbstractAsyncContextManager[None]:
         key = (input.org, input.namespace, input.agent, user_id, input.session_id, input.memory_key)
-        if input.if_match_sha256:
+        if input.if_match_sha256 or not input.pinned:
             return key_write_lock.key_write_locks.hold(*key)
         # A pin: busy, the answer says what to retry.
         return key_write_lock.key_lock_for(*key, what=retry_what, operation=op)

@@ -5341,6 +5341,7 @@ export interface ConflictCandidateMemory {
   value: Record<string, unknown> | unknown[] | string | number | boolean | null;
   pinned: boolean;
   created_at: string; // date-time
+  source_class?: string;
 }
 
 export interface ConflictRevisionSuggestion {
@@ -6795,6 +6796,9 @@ export interface CuratorFlagged {
 export interface CuratorFinding {
   memory_id: string;
   memory_key: string;
+  agent?: string | null;
+  user_id?: string | null;
+  session_id?: string | null;
   code: string;
   title: string;
   count?: number;
@@ -7244,6 +7248,8 @@ export interface DecisionReviewInput {
   memory_id: string;
   action: "confirm" | "correct" | "reject" | "withdraw" | "accept" | "decline";
   if_match_sha256?: string;
+  if_version?: number | string | null;
+  if_record_version?: string | null;
   fields?: CorrectFields | null;
   reason?: string;
   note?: string;
@@ -22809,6 +22815,7 @@ export interface MemoryGetByIdOutput {
   coverage?: Coverage | null;
   status?: string | null;
   review_text?: DecisionReviewText | null;
+  review_record_version?: string | null;
   memory_id?: string;
   namespace?: string;
   access?: string;
@@ -35025,7 +35032,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"decision_maker": "", "origin": "", "owner": "", "since": "", "until": "", "namespaces": "", "page": "", "audience": "audience"} },
   { name: "decision.purge_orphaned", group: "decision", method: "purgeOrphaned", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "due": "people", "evidence": "", "owner": "people", "supersedes": "", "audience": "audience"} },
-  { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run", "audience": "audience"} },
+  { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run", "if_version": "", "if_record_version": "", "audience": "audience"} },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "delegation.admin_consent.list", group: "delegation", method: "adminConsentList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "delegation.admin_consent.revoke", group: "delegation", method: "adminConsentRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
@@ -35607,6 +35614,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_collection_move": "collection.move",
   "loom_collection_settings_set": "collection.settings_set",
   "loom_conflicts_list": "conflicts.list",
+  "loom_conflicts_propose_revision": "conflicts.propose_revision",
   "loom_conflicts_resolve": "conflicts.resolve",
   "loom_connection_disconnect": "connection.disconnect",
   "loom_connection_list": "connection.list",
