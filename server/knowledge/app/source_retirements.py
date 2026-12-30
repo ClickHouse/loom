@@ -13,7 +13,9 @@ the copy age scan runs the split again once the entry is gone, until it leaves n
 left for a person included: each pass, or once a SPLIT_HELD_SECONDS while its last run
 left only decisions held for a person, which each pass counts from that run's note
 meanwhile (`SPLIT_HELD`). What the runs leave is counted on the pass
-(`narrowed_for_a_person`, `narrowed_unasked`, `narrowed_unrecorded`).
+(`narrowed_for_a_person`, `narrowed_unasked`, `narrowed_unrecorded`), and the keys of the
+decisions they leave `unrecorded` are noted in the source's sync state while the split is
+owed (`SPLIT_UNRECORDED`), for the namespace's admins.
 
 An imported copy is a cache of an upstream the namespace reads through one connection.
 `knowledge_source_worker_copy_max_age_seconds` after that connection was last verified
@@ -97,14 +99,17 @@ from server.knowledge.domain.source_controls import Change, decode_change, new_p
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
+    SPLIT_UNRECORDED,
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
+    UNRECORDED_KEYS_MAX,
     KnowledgeSource,
     home,
     is_assigned,
     json_object,
     mirror_uri_suffix,
     turn_lease_name,
+    unrecorded_keys,
 )
 from server.knowledge.store import documents
 from server.knowledge.store import source_controls as controls_store
@@ -143,6 +148,10 @@ SPLIT_HELD_SECONDS = 3_600.0
 # its owed split that left only decisions held for a person (`Narrowed.final`): the switch
 # it ran under, when it ran and how many it left (`_split_owed`).
 SPLIT_HELD = "decisions_split_held"
+# The reasons a run leaves a decision before it judges the key its copy goes to: a decision
+# such a run leaves keeps its place among the keys the note of an earlier run of the same
+# switch names (`SPLIT_UNRECORDED`).
+_UNJUDGED = frozenset({"later", "failed"})
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
 # not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
@@ -589,11 +598,13 @@ async def _decisions_split(
     the entry waits, so a decision left while the namespace's mutations were behind, or
     every one while not every live server reads a scoped decision key (`waiting`), is
     split before the copies go; it waits for a split another run holds whatever its age.
-    What the run leaves is counted into `found` (`Expired.add_split`), and a run that
-    raises is noted on the pass. A run that leaves any decision, or raises, marks the
-    split owed when the switch did not (`source_narrowing.owe_split`), before the copies
-    may retire, so the copy age scan runs it again however the copies retire: by this
-    entry, or at once by a build whose retirement runs no split."""
+    What the run leaves is counted into `found` (`Expired.add_split`), the decisions it
+    leaves `unrecorded` noted in the source's sync state (`_note_unrecorded`) at the cost
+    of one read of it, and a run that raises is noted on the pass. A run that leaves any
+    decision, or raises, marks the split owed when the switch did not
+    (`source_narrowing.owe_split`), before the copies may retire, so the copy age scan
+    runs it again however the copies retire: by this entry, or at once by a build whose
+    retirement runs no split."""
     rerun = True  # a run that raised waits as one that left a decision a rerun may split
     try:
         out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
@@ -603,6 +614,7 @@ async def _decisions_split(
         found.add_split(out)
         if out.running:
             return False
+        await _note_unrecorded(src, item.queued_at, out)
         if out.settled:
             return True
         rerun = out.rerun_may_split
@@ -616,8 +628,9 @@ async def _split_owed(
     """Run again, within the scan's time, the split of the kept decisions a narrowing of
     `row`'s source still owes (`source_narrowing.SPLIT_OWED` in its sync state detail
     `detail`) once no retirement entry of the source waits, since a waiting entry runs the
-    split itself (`_decisions_split`); count what it leaves into `found`; and clear the
-    mark once the split leaves no decision, or once the source is read by the whole
+    split itself (`_decisions_split`); count what it leaves into `found`, and note the
+    decisions it leaves `unrecorded` (`_note_unrecorded`); and clear the mark, with its
+    notes, once the split leaves no decision, or once the source is read by the whole
     namespace again, whose widening moves the mirror's decisions back. A decision left for
     a person keeps the mark, so each scan counts it while it stays readable to the whole
     namespace. A run that leaves only such decisions is noted beside the mark
@@ -649,12 +662,15 @@ async def _split_owed(
                 set_worker_identity(WORKER, org=row.org, namespace=row.namespace)
                 out = await source_narrowing.split_decisions(src, queued_at, budget.exhausted)
             found.add_split(out)
+            if not out.settled:
+                await _note_unrecorded(src, queued_at, out, detail)
             if out.final:
                 note = {"switch": queued_at, "ran_at": utc_now().isoformat(), "held": len(out.left)}
                 await _while_owed(src, queued_at, {SPLIT_HELD: note})
             if not out.settled:
                 return
-        await _while_owed(src, queued_at, {}, dropped=(source_narrowing.SPLIT_OWED, SPLIT_HELD))
+        dropped = (source_narrowing.SPLIT_OWED, SPLIT_HELD, SPLIT_UNRECORDED)
+        await _while_owed(src, queued_at, {}, dropped=dropped)
     except Exception:  # noqa: BLE001 — one source's owed split must not stop the scan
         _failure()
 
@@ -667,6 +683,33 @@ def _held(detail: Mapping[str, Any], queued_at: str) -> int | None:
     if not isinstance(note, dict) or note.get("switch") != queued_at:
         return None
     return int(note["held"]) if _age_s(note["ran_at"]) < SPLIT_HELD_SECONDS else None
+
+
+async def _note_unrecorded(
+    src: KnowledgeSource, queued_at: str, out: Narrowed, detail: Mapping[str, Any] | None = None
+) -> None:
+    """Note in `src`'s sync state the decisions the run `out` of the split owed since
+    `queued_at` left `unrecorded` (`SPLIT_UNRECORDED`), while that split is owed
+    (`_while_owed`), with those the note an earlier run of that switch wrote names which
+    `out` left before judging their copy's key (`_UNJUDGED`), and drop the note once there
+    are none. Written only when it changes from the one in `detail`, the sync state detail
+    read before, or read here (without the lease) when None; for a run that judged nothing
+    (`waiting`, `running`) nothing is read or written."""
+    if out.waiting or out.running:
+        return
+    if detail is None:
+        detail = json_object((await source_ops._read_state(src)).get("detail", ""))
+    noted = detail.get(SPLIT_UNRECORDED)
+    earlier = unrecorded_keys(detail, queued_at)
+    keys = {k for k, why in out.left.items() if why == UNRECORDED}
+    keys.update(k for k in earlier if out.left.get(k) in _UNJUDGED)
+    if not keys:
+        if noted is not None:
+            await _while_owed(src, queued_at, {}, dropped=(SPLIT_UNRECORDED,))
+        return
+    note = {"switch": queued_at, "keys": sorted(keys)[:UNRECORDED_KEYS_MAX]}
+    if note != noted:
+        await _while_owed(src, queued_at, {SPLIT_UNRECORDED: note})
 
 
 async def _while_owed(

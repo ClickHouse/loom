@@ -1491,9 +1491,9 @@ def _named_left(left: Mapping[str, str]) -> str:
     """The decisions of `left` (key: why it was left) that wait for a person, not a rerun
     (`decision_narrowing.FINAL_REASONS`), or for a record at their copy's key in the
     mirror that may never land (`decision_narrowing.UNRECORDED`), by reason: `edited:
-    <key>, <key>; refused: <key>; unrecorded: <key>`; '' for none. The admin who made the
-    switch learns from it which source and decisions an anonymous count of the
-    retirement worker's (`narrowed_unrecorded`) stands for."""
+    <key>, <key>; refused: <key>; unrecorded: <key>`; '' for none. Those the retirement
+    worker's later runs leave waiting are noted in the source's sync state instead
+    (`source_retirements._note_unrecorded`), which `knowledge.source.inspect` shows."""
     named = decision_narrowing.FINAL_REASONS | {decision_narrowing.UNRECORDED}
     by_reason: dict[str, list[str]] = {}
     for key, why in sorted(left.items()):

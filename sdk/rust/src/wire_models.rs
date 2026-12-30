@@ -83746,6 +83746,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub cascade: CascadeCounts,
     #[serde(default = "default_knowledge_source_inspect_output_decisions")]
     pub decisions: SourceDecisions,
+    #[serde(default = "default_knowledge_source_inspect_output_decisions_unrecorded")]
+    pub decisions_unrecorded: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_inspect_output_card")]
     pub card: Option<SourceCardSummary>,
     #[serde(default = "default_knowledge_source_inspect_output_contract")]

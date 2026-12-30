@@ -53,6 +53,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import source_covering, source_gates, source_probes
 from server.knowledge.app import sources as app
+from server.knowledge.app.source_narrowing import SPLIT_OWED
 from server.knowledge.domain import mining, rolling
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix
@@ -1654,6 +1655,53 @@ def test_a_mirrored_source_s_retirements_are_shown_to_nobody(
     viewer = app._WorkerViewer(app._Caller())
     asyncio.run(app._fill_retirements(fake.rows[key], output, viewer))  # type: ignore[arg-type]
     assert output.retirements is None and reads == []
+
+
+def test_an_admin_reads_the_decisions_a_narrowed_sources_split_left_unrecorded(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the keys a mirrored source's owed split noted `unrecorded` are shown to a
+    caller who does not administer its namespace, to a read narrowed to an audience, or of
+    a source the whole namespace reads, or on a request that cannot be marked as one that
+    serves the mirror; when a note of a switch whose split is no longer owed is shown, as
+    a build that keeps no note leaves one when it clears the split; when a state the
+    handler did not read is not read here; or when an admin cannot tell no key from none
+    shown."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    whole = fake.rows[key]
+    mirrored = dataclasses.replace(whole, access=domain.MIRRORED_ACCESS)
+    switch = "2026-12-01T09:30:00+00:00"
+    note = {"switch": switch, "keys": ["decision:a", "decision:b~1"]}
+    detail = {SPLIT_OWED: switch, domain.SPLIT_UNRECORDED: note}
+    fake.states["design-decks"] = {"state_value": "ok", "detail": json.dumps(detail)}
+    _, admin_of = _retirement_reads(monkeypatch)
+
+    def fill(
+        src: KnowledgeSource, read: dict[str, Any] | None = None, *, marked: bool = True
+    ) -> list[str] | None:
+        output = SimpleNamespace(decisions_unrecorded=None)
+        viewer = app._WorkerViewer(app._Caller())
+        bag = app.request_work.RequestWork() if marked else None
+        with app.request_work.bind(bag):
+            asyncio.run(app._fill_unrecorded(src, output, viewer, read))  # type: ignore[arg-type]
+        # What tells of the mirror's rows marks its request.
+        assert output.decisions_unrecorded is None or (bag is not None and bag.mirror_marked)
+        return output.decisions_unrecorded
+
+    assert fill(mirrored) is None
+    admin_of[NS] = True
+    with _narrowed():
+        assert fill(mirrored) is None
+    assert fill(whole) is None
+    assert fill(mirrored, marked=False) is None
+    assert fill(mirrored) == ["decision:a", "decision:b~1"]
+    assert fill(mirrored, {SPLIT_OWED: switch}) == []
+    assert fill(mirrored, {domain.SPLIT_UNRECORDED: note}) == []
+    assert fill(mirrored, {**detail, SPLIT_OWED: "2026-12-02T00:00:00+00:00"}) == []
+    many = {"switch": switch, "keys": [f"decision:{i:03}" for i in range(60)]}
+    keys = fill(mirrored, {SPLIT_OWED: switch, domain.SPLIT_UNRECORDED: many})
+    assert keys == many["keys"][: domain.UNRECORDED_KEYS_MAX]
 
 
 def test_a_read_narrowed_to_an_audience_answers_no_retirements(

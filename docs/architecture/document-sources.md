@@ -2648,7 +2648,9 @@ note of a run that left only decisions held for a person says it left
 kept decisions left for a person, which stay readable to the whole collection;
 `narrowed_unasked`, other sources' documents left unasked to be mined again; and
 `narrowed_unrecorded`, kept decisions left waiting on a row of the mirror no record
-states, which also stay readable to the whole collection until a run splits them.
+states, which also stay readable to the whole collection until a run splits them. A
+collection's admins read the keys of those the last run of each source's split left in
+`knowledge.source.inspect` (`decisions_unrecorded`).
 
 The worker's pass is private, so its `loom.worker_status` row holds a code and no
 duration, outcome or error text. The counts are the exception: the pass declares

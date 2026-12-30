@@ -3292,6 +3292,7 @@ async def handle_knowledge_source_inspect(
             # current, which its administrators read. After the titles, as an owner's.
             output.permission_evidence = source_access.listing_state(plan, src)
         await _fill_decisions(src, output)
+        await _fill_unrecorded(src, output, viewer, detail if states else None)
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
         await _fill_inspected_profile(src, output, counts=details and domain.served(src))
@@ -3680,6 +3681,35 @@ async def _fill_decisions(src: KnowledgeSource, output: KnowledgeSourceInspectOu
         return
     output.cascade = CascadeCounts(retired=done.retired, deleted=done.deleted, kept=done.kept)
     output.decisions = SourceDecisions(unfrozen=live.unfrozen, frozen=live.frozen)
+
+
+async def _fill_unrecorded(
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    viewer: _WorkerViewer,
+    detail: Mapping[str, Any] | None,
+) -> None:
+    """The decisions the last run of a mirrored source's owed split left `unrecorded`, as
+    its sync state notes them for the switch whose split it marks owed
+    (`domain.SPLIT_UNRECORDED`), for an admin of its namespace (`viewer`'s check), from
+    `detail`, the state the handler read, or one read of it here when it read none. They
+    tell of rows of the mirror, so the request is marked as one that serves it first, and
+    one that cannot be marked asks no grant. Anyone else, any other source and a failed
+    read leave None."""
+    from server.knowledge.app import source_narrowing  # it imports this module
+
+    if src.access != domain.MIRRORED_ACCESS or not request_work.mark_mirrored():
+        return
+    if not await viewer.admin(src):
+        return
+    try:
+        if detail is None:
+            detail = await sync_detail(src)
+    except Exception as e:  # noqa: BLE001 — the keys must not fail the source's inspect
+        degradations.partial("knowledge.source.inspect", "unrecorded_unread", e)
+        return
+    owed = str(detail.get(source_narrowing.SPLIT_OWED) or "")
+    output.decisions_unrecorded = domain.unrecorded_keys(detail, owed)
 
 
 async def _fill_retirements(
