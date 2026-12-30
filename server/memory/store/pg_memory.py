@@ -3579,21 +3579,26 @@ async def served_key_heads(
     label: LabelScope,
     scope: ReadFilters,
     include_tombstoned: bool,
+    table: str,
     include_expired: bool = True,
 ) -> dict[KeyInNamespace, dict[str, Any]]:
     """The first head of each exact key in the readable namespaces and shadows
     inside `scope`, in `WILDCARD_KEY_ORDER`. History includes deleted heads.
-    Filter deletion and expiry before choosing the head, as `head_by_key` does."""
+    Filter deletion and expiry before choosing the head, as `head_by_key` does.
+    The condition is rendered on the table the caller's ClickHouse statement renders it
+    on (`label_scope.pg_namespaces`), so both authorities read the same heads: on
+    `loom.memory` it keeps the reader's own rows of a set read on those rows alone and
+    the versions a publication request lets in, and with no table neither."""
     ids = [i for i in ids if not pg.unstorable(i)]
     if not ids:
         return {}
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
     bind = label_scope.binder(args)
-    condition = label_scope.pg_namespaces(label, bind, table="loom.memory")
+    condition = label_scope.pg_namespaces(label, bind, table=table)
     # The names alone (`pg_key`) beside the condition, which holds the namespace only
     # inside an OR of a term per name and so bounds no index: each key is then a
     # primary-key lookup per name. They hold every name the condition admits.
-    names = label_scope.pg_key(label, bind, table="loom.memory")
+    names = label_scope.pg_key(label, bind, table=table)
     where = f"c.org = $1 AND {names} AND {condition}"
     where += _live_sql(include_tombstoned, include_expired=include_expired)
     pick = (

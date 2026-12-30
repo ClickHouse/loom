@@ -4202,6 +4202,7 @@ async def live_revisions(
             label=label,
             scope=scope,
             include_tombstoned=False,
+            table="loom.memory",
             include_expired=include_expired,
         )
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]

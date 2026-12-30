@@ -3,8 +3,10 @@ check of a `memory.changes` page judge a key by (`past_time._authority_heads`, w
 `bounds_and_heads` returns) is the one a read by key serves: of the key's heads in the
 namespace and in the shadow the reader reads, inside its read scope, a served head before
 a newer one. A key whose only head is in the shadow has that head, as the ClickHouse
-change statement reads it (`past_time._HEAD_BY_KEY`). The heads are written to a Postgres
-database of the test's own, each as a commit stores it."""
+change statement reads it (`past_time._HEAD_BY_KEY`), and the condition names no table, as
+that statement's does, so neither the reader's own row of a set read on its own rows alone
+nor a requested version is a head. The heads are written to a Postgres database of the
+test's own, each as a commit stores it."""
 
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.core import label_scope, naming, pg
-from server.core.label_scope import LabelScope
+from server.core.label_scope import LabelScope, RequestedRow
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import past_time, pg_memory
 from tests.integration._pg_database import own_database
@@ -77,17 +79,20 @@ async def _write(conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
             expires_at=_DELETED if r.get("expired") else None,
             label_set_id=r.get("label_set", 0),
             reach_removed=list(r.get("removed", ())),
+            actor=r.get("actor", ""),
+            content_sha256=r.get("sha", ""),
         )
         full.pop("value_text")
         await conn.execute(
             "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
             "memory_key, memory_id, version, seq, content_sha256, row) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '', $10)",
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             *(full[c] for c in ("org", "namespace", "agent", "user_id", "session_id")),
             r["key"],
             uuid.UUID(full["memory_id"]),
             r["version"],
             seq,
+            r.get("sha", ""),
             pg_memory.sparse_row(pg_memory.encode_row(full)),
         )
     await seal_as_boot(conn)
@@ -247,6 +252,91 @@ async def test_a_head_carrying_an_entry_the_reader_does_not_hold_is_read_by_none
     assert today == {k: v for k, v in _TODAY.items() if k != "removed"}
     assert kinds == [row for row in _KINDS if row[0] != "removed"]
     assert "removed" not in checked and "kept" in checked
+
+
+# The shadow's label set the reader reads on its own rows alone, the one an open publication
+# request lets it read one version of, the reader, and that version's content hash.
+OWN_ONLY_SET, REQUESTED_SET = 9, 10
+READER = "human:ana"
+ASKED_SHA = "c" * 64
+ASKED_IDS = ("00000000-0000-4000-8000-000000000024", "00000000-0000-4000-8000-000000000025")
+_LIVE_ONLY: list[dict[str, Any]] = [
+    # a shared head and the reader's newer own row at its identity, and that row alone
+    {"key": "own_only", "namespace": NS, "version": 20},
+    {
+        "key": "own_only",
+        "namespace": SHADOW,
+        "version": 21,
+        "label_set": OWN_ONLY_SET,
+        "actor": READER,
+    },
+    {
+        "key": "own_only_alone",
+        "namespace": SHADOW,
+        "version": 22,
+        "label_set": OWN_ONLY_SET,
+        "actor": READER,
+    },
+    # a shared head and a newer requested version at its identity, and one alone
+    {"key": "requested", "namespace": NS, "version": 23},
+    *(
+        {
+            "key": key,
+            "namespace": SHADOW,
+            "version": version,
+            "label_set": REQUESTED_SET,
+            "memory_id": memory_id,
+            "sha": ASKED_SHA,
+        }
+        for key, version, memory_id in zip(
+            ("requested", "requested_alone"), (24, 25), ASKED_IDS, strict=True
+        )
+    ),
+]
+
+
+async def test_the_head_check_reads_no_own_only_row_and_no_requested_version(
+    heads: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reader reads a shadow set on its own rows alone and one version an open
+    publication request lets in. A read of the live heads on `loom.memory`'s rules
+    (`served_key_heads` with that table) keeps both, so they are stored as such rows.
+    Today's row of each key (`rows_today`) and the head the past-time check judges it by
+    (`_authority_heads`) keep neither, as their ClickHouse statements, which name no table,
+    do not: both are the shared head, and a key holding no other head has neither. Fails
+    when the head check renders its condition on `loom.memory`, so `run.reliance` reports
+    a version whose text today's read does not serve."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked = tuple(RequestedRow(m, REQUESTED_SET, ASKED_SHA, NS) for m in ASKED_IDS)
+        return LabelScope(
+            targets=targets,
+            shadows={SHADOW: (READ_SET,)},
+            own_only={SHADOW: frozenset({OWN_ONLY_SET})},
+            own_actor=READER,
+            requested={SHADOW: asked},
+        )
+
+    org = unique_org("live-only-heads-pg")
+    await _write(heads, org, _LIVE_ONLY)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ids = sorted({("a", "-", "-", r["key"]) for r in _LIVE_ONLY})
+    label = await label_scope.scope(org, [NS])
+    live = await pg_memory.served_key_heads(
+        org, ids, label=label, scope=WHOLE_NAMESPACE, include_tombstoned=True, table="loom.memory"
+    )
+    assert {k[3]: int(h["version"]) for k, h in live.items()} == {
+        "own_only": 21,
+        "own_only_alone": 22,
+        "requested": 24,
+        "requested_alone": 25,
+    }
+    today = await past_time.rows_today(org, NS, ids, scope=WHOLE_NAMESPACE)
+    checked = await past_time._authority_heads(org, NS, ids, WHOLE_NAMESPACE)
+    shared = {"own_only": (NS, 20), "requested": (NS, 23)}
+    assert {k[3]: (r.namespace, int(r.version)) for k, r in today.items()} == shared
+    assert {k[3]: h.version for k, h in checked.items()} == {k: v for k, (_, v) in shared.items()}
 
 
 @pytest.mark.parametrize("deleted_shadow", [False, True])

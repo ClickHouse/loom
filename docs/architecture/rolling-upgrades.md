@@ -28293,8 +28293,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not check this rule.
 
 1104. **Today's row of a key and the rows at a kind's keys are read in the shadow the
-      reader reads under either authority, and today's row of a key with a kept version
-      is, of the rows its condition reads, the one a read by key picks** (no migration, no
+      reader reads under either authority, today's row of a key with a kept version is, of
+      the rows its condition reads, the one a read by key picks, and the Postgres head
+      check of a past-time read reads the rows today's row is read from** (no migration, no
       setting, no stored form, no wire field). Under the Postgres memory authority N reads
       `past_time.rows_today` and `reads.kind_heads` from the heads of the namespace and of
       each derived shadow the request's label scope reads, under the condition the
@@ -28305,7 +28306,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       writes no outcome edge to a hypothesis stored in the shadow, `memory.link` stores an
       outcome over a planned experiment stored there that N refuses, `namespace.worklist`
       and `memory.chain` leave such a row out, and `run.reliance` with `include_content`
-      serves no text of today's version of such a key. Under ClickHouse, of a key's live
+      serves no text of today's version of such a key. N reads the head the past-time check
+      judges a key by (`past_time.bounds_and_heads`) under that condition too, with no
+      table, as the ClickHouse heads leg does (`pg_memory.served_key_heads`). N-1 reads it
+      on `loom.memory`'s rules, so there the caller's own row of a set it reads on its own
+      rows alone, or a version an open publication request lets it read, can be a key's
+      head: `run.reliance` reports that version and serves no text of it, and a past-time
+      read by key, `memory.history` and `memory.changes` judge the key by a row no history
+      read serves, where N judges it by the row today's read serves and answers a key that
+      holds no other row as missing. Under ClickHouse, of a key's live
       row in the namespace and a person's kept version in the shadow, N reads today's row
       as, of the rows its condition reads, the one a read by key picks
       (`past_time._HEAD_BY_KEY`): for its person the newer of the two. N-1 keeps whichever

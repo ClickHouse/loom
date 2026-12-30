@@ -1858,11 +1858,12 @@ async def test_under_the_postgres_authority_the_heads_are_read_inside_the_caller
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The authority's heads are read for the exact keys asked, inside the caller's read
-    scope and under its label scope of the namespace, which names the shadows it reads
+    scope and under its label scope of the namespace, which names the shadows it reads,
+    rendered with no table as the ClickHouse heads leg renders it
     (`pg_memory.served_key_heads`, which `tests/integration/test_past_time_heads_pg.py`
     runs on a Postgres); a deleted head answers as one. Fails when the read gets no read
     scope, so a token narrowed to one user would get a head, and a history, of another's
-    key."""
+    key, or when it renders the condition on `loom.memory`."""
     from server.core.label_scope import LabelScope
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import past_time as store
@@ -1870,9 +1871,9 @@ async def test_under_the_postgres_authority_the_heads_are_read_inside_the_caller
     asked: list[Any] = []
 
     async def _served(
-        org: str, ids: Any, *, label: Any, scope: Any, include_tombstoned: bool
+        org: str, ids: Any, *, label: Any, scope: Any, include_tombstoned: bool, table: str
     ) -> dict[Any, Any]:
-        assert include_tombstoned
+        assert include_tombstoned and table == ""
         asked.append((org, list(ids), label, scope))
         return {
             key: {

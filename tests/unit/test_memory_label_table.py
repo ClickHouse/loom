@@ -88,6 +88,9 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.store.pg_memory:live_keys",
         "server.memory.store.pg_memory:live_versions_by_ids",
         "server.memory.store.pg_memory:readable_key_heads",
+        # Renders on the table its caller names: none for the past-time head check, as
+        # the heads leg, and `loom.memory` for `reads.live_revisions`.
+        "server.memory.store.pg_memory:served_key_heads",
         "server.memory.store.pg_memory:update_key_candidates",
         "server.memory.store.pg_records:_hidden",
         "server.memory.store.reads:key_holds_established_fact",
