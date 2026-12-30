@@ -306,7 +306,6 @@ async def assert_not_held(
     prior_names: Mapping[str, frozenset[str]] | None = None,
     holds_of: str = "",
     scope: LabelScope | None = None,
-    unserved: AbstractSet[str] = frozenset(),
 ) -> None:
     """Refuse a call that would delete, move (`verb` 'delete' or 'move') or strip the
     source tags of (`retag`) a held document of `uris`, or move a document over a held
@@ -324,11 +323,7 @@ async def assert_not_held(
     none, so no refusal depends on, or names, a document the caller is not served. A
     mirror's refusal names no hold: nobody administers a mirror. `holds_of`: the
     namespace whose holds apply and whose admin reads them, when it is not the one the
-    documents are stored in (a derived shadow's target); the refusal names it.
-    `unserved`: the documents of `uris` the caller is not served, checked from the same
-    read of the holds as the rest, so the statements do not depend on them: a refusal
-    names the held documents the caller is served, and only when none is held the others,
-    worded as for anyone else (who reads no hold)."""
+    documents are stored in (a derived shadow's target); the refusal names it."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
     uris = list(dict.fromkeys(uris))
     if not uris:
@@ -349,10 +344,6 @@ async def assert_not_held(
     hits = _covered(held, uris, presence)
     if not hits:
         return
-    if served := {uri: nos for uri, nos in hits.items() if uri not in unserved}:
-        hits = served
-    else:  # held only where the caller is not served: worded as for a reader of no hold
-        caller_is_admin = False
     admin = (
         not is_mirror_name(holder)
         and not reach.narrowed()
@@ -377,7 +368,6 @@ async def assert_tags_kept(
     named: int | None = None,
     caller_is_admin: bool | None = None,
     holds_of: str = "",
-    unserved: AbstractSet[str] = frozenset(),
 ) -> None:
     """Refuse a write (address -> its prior row, live or deleted, and the tags it writes)
     that drops a `source:*` tag of a held document: a hold on a source covers the
@@ -385,8 +375,7 @@ async def assert_tags_kept(
     (`assert_not_held` with `verb`: `retag`, or `move_over` for a move's copies over
     deleted documents). Adding a tag is never refused, and a write that keeps every
     source tag of its prior row reads nothing. `named`, the documents the call names, is
-    those of `writes` by default; `holds_of` and `unserved` (addresses whose prior row the
-    caller is not served) as `assert_not_held` takes them."""
+    those of `writes` by default; `holds_of` as `assert_not_held` takes it."""
     dropping = {
         uri: source_names_of(prior.tags)
         for uri, (prior, tags) in writes.items()
@@ -401,7 +390,6 @@ async def assert_tags_kept(
         named=len(writes) if named is None else named,
         prior_names=dropping,
         holds_of=holds_of,
-        unserved=unserved,
     )
 
 

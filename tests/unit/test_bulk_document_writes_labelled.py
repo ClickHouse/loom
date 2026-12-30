@@ -2,15 +2,15 @@
 `knowledge.bulk_add` entry over a head under a removal its caller does not hold settles,
 is judged, inherits and answers as over no document, before its claims and under them,
 and that head goes under the claim before the entry's row lands above it, its revision
-numbered past it: the batch removes every such head at once, one a hold covers kept. A
-hold on such a head is worded as for a caller who reads no hold. `knowledge.bulk_delete`
-deletes the document its caller is served where it is stored, the target's derived shadow
-included and first, and answers a document its caller is not served as a missing one,
-judging, deleting and counting none of it and sending the statements a missing one sends;
-the internal callers that delete whatever a reader may see still delete it. The documents
-live in memory (`document_store_fake` for the writes, a namespace-keyed shelf for the
-deletes) under a label scope that hides a removal entry or serves the shadow's label
-set."""
+numbered past it: the batch removes every such head at once. An entry over such a head
+that a hold keeps, or whose removal is refused, is refused 422 `row_key_held` alone, as a
+single write is, and the other entries land. `knowledge.bulk_delete` deletes the document
+its caller is served where it is stored, the target's derived shadow included and first,
+and answers a document its caller is not served as a missing one, judging, deleting and
+counting none of it and sending the statements a missing one sends; the internal callers
+that delete whatever a reader may see still delete it. The documents live in memory
+(`document_store_fake` for the writes, a namespace-keyed shelf for the deletes) under a
+label scope that hides a removal entry or serves the shadow's label set."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import pytest
 
 from server.auth import authz
 from server.core import ch, governance_journal, label_scope, naming, pg
-from server.core.errors import DocumentLockedError, LegalHoldError
+from server.core.errors import DocumentLockedError, HoldsUnreadableError, LegalHoldError
 from server.core.pg_lease import PublicationPending
 from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput, KnowledgeBulkDeleteInput
@@ -105,7 +105,7 @@ class Removed:
     commits: int = 0  # the commits sent that carried tombstones, refused ones too
     holds_read: int = 0  # the reads of the target's holds, failed ones too
     filed: list[tuple[str, str]] = field(default_factory=list)  # each record's path, name
-    # Whether each read of the holds read with sequential consistency.
+    # Whether each commit of tombstones went with sequential reads.
     sequential: list[bool] = field(default_factory=list)
 
     def of(self) -> list[tuple[str, str, int]]:
@@ -119,27 +119,28 @@ def _removing(
     *,
     held: frozenset[str] = frozenset(),
     holds_unread: bool = False,
-    refused: bool = False,
+    refused: frozenset[str] = frozenset(),
 ) -> Removed:
     """The removal of documents a caller is not served at the stores' seams: the target's
     holds cover each address of `held`, or cannot be read with `holds_unread`; a tombstone
-    lands in `store`, or its commit is refused with `refused` (HeadMoved); and its
-    effects, chunk counts and datasets are none."""
+    lands in `store`, or the store refuses a commit that carries one of an address of
+    `refused` (HeadMoved), writing none of it; and its effects, chunk counts and datasets
+    are none."""
     r = Removed()
     insert_many = documents_repo.insert_many  # the store's
 
     async def tombstones_too(rows: list[Any], **kw: Any) -> int:
         if gone := [DocumentRow(**row) for row in rows if row["superseded_at"] is not None]:
             r.commits += 1
-            if refused:
-                raise HeadMoved(gone[0].source_uri)
+            r.sequential.append(ch.sequential_reads_active())
+            if stays := [t.source_uri for t in gone if t.source_uri in refused]:
+                raise HeadMoved(stays[0])
             r.tombstones.extend(gone)
         return await insert_many(rows, **kw)
 
     async def held_set(org: str, namespace: str) -> Any:
         assert namespace == NS, "the target's holds"
         r.holds_read += 1
-        r.sequential.append(ch.sequential_reads_active())
         if holds_unread:
             raise HoldsUnreadable("the read was cut off")
         return SimpleNamespace(covers=lambda names, uri: uri in held)
@@ -280,41 +281,53 @@ def test_a_head_its_caller_is_not_served_found_under_the_claims_is_written_over_
     assert store.documents[URI].reach_removed == [] and store.documents[URI].content == "new text"
 
 
-def test_a_batch_removes_the_heads_its_caller_is_not_served_at_once_and_a_hold_keeps_one(
+def _held_refusal(uri: str) -> dict[str, Any]:
+    """The outcome of an entry refused as a single write over a document at `uri` that the
+    caller is not served and may not land on or remove is: 422 `row_key_held`, which
+    names no hold."""
+    return kh._refused_as_alone(uri, kh._row_key_held()).model_dump()
+
+
+def test_a_batch_removes_the_heads_its_caller_is_not_served_at_once_and_refuses_a_held_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two entries over heads under a removal their caller does not hold, one of them on
-    legal hold. Fails when the batch reads the holds, commits tombstones or files a
-    record once per head, or removes the held one: the holds are read once, one commit
-    tombstones the other head, and both entries land above what their addresses hold,
-    each revision numbered past its head."""
+    """Three entries over heads under a removal their caller does not hold, a hold
+    covering one of them. Fails when the entry over the held head stores anything or
+    answers other than a single write's `row_key_held`, when the other entries do not
+    land, or when the batch reads the holds, commits tombstones or files a record once per
+    head: the holds are read once before the checks and once under the claims, one commit
+    tombstones the two other heads, and each of their entries lands above what its address
+    holds, its revision numbered past its head."""
     store = DocumentWrites(monkeypatch)
-    _bulk(URI, OTHER)
-    kept, gone = _hide(store), _hide(store, OTHER)
+    third = "docs://third.md"
+    _bulk(URI, OTHER, third)
+    kept, gone = _hide(store), [_hide(store, OTHER), _hide(store, third)]
     removed = _removing(monkeypatch, store, held=frozenset({URI}))
     _lacks_the_removal(monkeypatch)
-    entries = [{"source_uri": u, "content": "new text", "title": "T"} for u in (URI, OTHER)]
+    entries = [{"source_uri": u, "content": "new text", "title": "T"} for u in (URI, OTHER, third)]
     out = asyncio.run(
         kh.handle_knowledge_bulk_add(
             KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
         )
     )
-    assert [(o.source_uri, o.outcome, o.revision) for o in out.outcomes or []] == [
-        (URI, "published", kept.revision + 1),
-        (OTHER, "published", gone.revision + 1),
+    first, *rest = out.outcomes or []
+    assert first.model_dump() == _held_refusal(URI)
+    assert [(o.source_uri, o.outcome, o.revision) for o in rest] == [
+        (g.source_uri, "published", g.revision + 1) for g in gone
     ]
-    assert (removed.holds_read, removed.commits) == (1, 1)
-    assert removed.of() == [(OTHER, gone.doc_id, gone.revision)]
+    assert [w.source_uri for w in out.written] == [OTHER, third]
+    assert (removed.holds_read, removed.commits) == (2, 1)
+    assert removed.of() == [(g.source_uri, g.doc_id, g.revision) for g in gone]
     assert removed.filed == [("knowledge.delete", NS)]
-    assert store.documents[URI].version > kept.version
-    assert store.documents[OTHER].version > removed.tombstones[0].version
+    assert store.documents[URI] == kept
+    assert all(store.documents[g.source_uri].version > g.version for g in gone)
 
 
 def test_a_batch_reads_after_its_own_removal_with_sequential_consistency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The batch removes a head its caller is not served, then reads what the address
-    holds to number the entry's row past it. Fails when the holds read or that read goes
+    holds to number the entry's row past it. Fails when the removal or that read goes
     without sequential consistency (`own_write_reads`): a replica behind the removal's
     commit answers the head the tombstone went over, and the entry's row, numbered past
     that head, lands below the tombstone, so the address reads as deleted."""
@@ -343,24 +356,21 @@ def test_a_batch_reads_after_its_own_removal_with_sequential_consistency(
     assert store.documents[URI].version > removed.tombstones[0].version
 
 
-@pytest.mark.parametrize("failure", ["holds unread", "commit refused"])
-def test_a_batch_whose_removal_fails_leaves_every_head_its_caller_is_not_served(
-    monkeypatch: pytest.MonkeyPatch, failure: str
+@pytest.mark.parametrize("stays", ["one head", "every head"])
+def test_an_entry_whose_head_stays_is_refused_alone_and_the_others_land(
+    monkeypatch: pytest.MonkeyPatch, stays: str
 ) -> None:
-    """The target's holds cannot be read, or the store refuses the tombstones' commit,
-    when the batch removes the heads its caller is not served. Fails when the call is
-    refused or a head is tombstoned: every such head stays, and each entry lands above it,
-    its revision numbered past it, as a single write's removal that fails leaves its
-    head."""
+    """The store refuses the tombstone of a head the caller is not served (HeadMoved), and
+    with it the batch's one commit of them. Fails when an entry over a head that stays
+    stores anything or answers other than `row_key_held`, as a single write whose removal
+    is refused stores nothing, or when that head's refusal refuses an entry whose head
+    the store lets go: each head is removed alone after the refused commit, and the
+    entries over those that went land above their tombstones."""
     store = DocumentWrites(monkeypatch)
     _bulk(URI, OTHER)
-    hidden = [_hide(store), _hide(store, OTHER)]
-    removed = _removing(
-        monkeypatch,
-        store,
-        holds_unread=failure == "holds unread",
-        refused=failure == "commit refused",
-    )
+    hidden = {URI: _hide(store), OTHER: _hide(store, OTHER)}
+    refused = frozenset({URI}) if stays == "one head" else frozenset(hidden)
+    removed = _removing(monkeypatch, store, refused=refused)
     _lacks_the_removal(monkeypatch)
     entries = [{"source_uri": u, "content": "new text", "title": "T"} for u in (URI, OTHER)]
     out = asyncio.run(
@@ -368,23 +378,84 @@ def test_a_batch_whose_removal_fails_leaves_every_head_its_caller_is_not_served(
             KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
         )
     )
-    assert [(o.source_uri, o.outcome, o.revision) for o in out.outcomes or []] == [
-        (h.source_uri, "published", h.revision + 1) for h in hidden
+    by_uri = {o.source_uri: o for o in out.outcomes or []}
+    for uri, head in hidden.items():
+        if uri in refused:
+            assert by_uri[uri].model_dump() == _held_refusal(uri)
+            assert store.documents[uri] == head
+        else:
+            assert (by_uri[uri].outcome, by_uri[uri].revision) == ("published", head.revision + 1)
+            assert store.documents[uri].content == "new text"
+    assert [w.source_uri for w in out.written] == [u for u in hidden if u not in refused]
+    assert removed.commits == 3  # the two together, then each alone
+    assert removed.of() == [
+        (h.source_uri, h.doc_id, h.revision) for u, h in hidden.items() if u not in refused
     ]
-    assert removed.tombstones == []
-    assert (removed.holds_read, removed.commits) == (1, int(failure == "commit refused"))
-    assert all(store.documents[h.source_uri].version > h.version for h in hidden)
 
 
-def _source_hold(hold_no: int, source: str) -> Hold:
-    """An active hold of the target on the source named `source`, for "Matter <hold_no>"."""
+@pytest.mark.parametrize("address", ["over a hidden head", "empty"])
+def test_holds_that_cannot_be_read_refuse_a_labelled_batch_whatever_it_is_over(
+    monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    """The target's holds cannot be read. Fails when the call stores anything, or answers
+    otherwise over a head its caller is not served than at an empty address: every call
+    whose label scope leaves out rows of the target reads the holds before its checks,
+    whatever its entries are over, and answers 503 `HOLDS_UNREADABLE` when it cannot."""
+    store = DocumentWrites(monkeypatch)
+    if address == "over a hidden head":
+        _bulk(URI)
+        _hide(store)
+    before = dict(store.documents)
+    removed = _removing(monkeypatch, store, holds_unread=True)
+    _lacks_the_removal(monkeypatch)
+    with pytest.raises(HoldsUnreadableError) as e:
+        _bulk(URI, OTHER)
+    assert e.value.status_code == 503 and "couldn't check legal holds" in e.value.message
+    assert (store.documents, removed.holds_read, removed.commits) == (before, 1, 0)
+
+
+def test_a_batch_whose_scope_leaves_out_no_document_of_the_target_reads_no_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller's label scope reads a set of the shadow and leaves out no row of the
+    target (`LabelScope.leaves_out`), where the batch writes, and the target's holds
+    cannot be read. Fails when the batch reads the holds or refuses: no head it writes
+    over can be hidden from its caller, so it decides over each as read, and a write that
+    keeps its source tags reads no hold."""
+    store = DocumentWrites(monkeypatch)
+    _bulk(URI)
+    revision = store.documents[URI].revision
+    removed = _removing(monkeypatch, store, holds_unread=True)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows={SHADOW: (LABELLED,)},
+            loaded={SHADOW: frozenset({LABELLED, UNREAD})},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    entries = [{"source_uri": u, "content": "new text", "title": "T"} for u in (URI, OTHER)]
+    out = asyncio.run(
+        kh.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
+        )
+    )
+    answered = {o.source_uri: (o.outcome, o.revision) for o in out.outcomes or []}
+    assert answered == {URI: ("published", revision + 1), OTHER: ("published", 1)}
+    assert store.documents[URI].content == store.documents[OTHER].content == "new text"
+    assert (removed.holds_read, removed.commits) == (0, 0)
+
+
+def _hold(hold_no: int, kind: str, value: str) -> Hold:
+    """An active hold of the target on the `kind` target `value`, for "Matter <hold_no>"."""
     return Hold(
         org=ORG,
         namespace=NS,
         hold_no=hold_no,
         state="active",
         reason=f"Matter {hold_no}",
-        targets=(Target("source", source, f"id-{source}"),),
+        targets=(Target(kind, value, f"id-{value}" if kind == "source" else ""),),
         placed_by=PERSON,
         placed_at=SET_AT,
         updated_by=PERSON,
@@ -396,24 +467,12 @@ def _source_hold(hold_no: int, source: str) -> Hold:
     )
 
 
-@pytest.mark.parametrize("placed", ["before the call", "while it embeds"])
-def test_a_hold_on_a_head_its_caller_is_not_served_is_worded_for_a_reader_of_no_hold(
-    monkeypatch: pytest.MonkeyPatch, placed: str
-) -> None:
-    """An entry drops the held source tag of a head under a removal its caller, a
-    namespace admin, does not hold; another drops an unheld tag of a head it is served.
-    The hold refuses the call before its claims, or under them when placed while the
-    batch embeds. Fails when the refusal names the holds (an admin's wording) of a
-    document the caller is not served, names other than that document or fewer documents
-    than the call, or when a check reads the holds or the heads' names once per group of
-    entries, whose count would then depend on the head the caller is not served."""
-    store = DocumentWrites(monkeypatch)
-    _bulk(URI, OTHER)
-    hidden = _hide(store, tags=["source:wiki"])
-    served = store.documents[OTHER] = store.documents[OTHER].model_copy(
-        update={"tags": ["source:other"]}
-    )
-    _lacks_the_removal(monkeypatch)
+def _holds_placed(
+    monkeypatch: pytest.MonkeyPatch, store: DocumentWrites, holds: list[Hold], placed: str
+) -> list[str]:
+    """`holds`, active before the call or placed while it embeds, for a caller who is a
+    namespace admin; answers each read the hold checks make, in order: of the holds, and
+    of the heads' names."""
     reads: list[str] = []
     hold_on = [placed == "before the call"]
     embed_many = store.embedder.embed_many
@@ -424,7 +483,7 @@ def test_a_hold_on_a_head_its_caller_is_not_served_is_worded_for_a_reader_of_no_
 
     async def active_holds(org: str, namespace: str) -> list[Hold]:
         reads.append("holds")
-        return [_source_hold(9, "wiki")] if hold_on[0] else []
+        return holds if hold_on[0] else []
 
     async def presence(org: str, namespace: str, uris: Any, **_: Any) -> dict[str, Any]:
         reads.append("names")
@@ -437,14 +496,40 @@ def test_a_hold_on_a_head_its_caller_is_not_served_is_worded_for_a_reader_of_no_
     monkeypatch.setattr(legal_holds, "_presence", presence)
     monkeypatch.setattr(authz, "row_reach", an_admin)
     store.embedder.embed_many = placed_while_embedding  # type: ignore[method-assign]
-    with pytest.raises(LegalHoldError) as e:
-        _bulk(URI, OTHER)
-    assert e.value.extra["held"] == [URI] and "hold_ids" not in e.value.extra
-    assert "Matter 9" not in e.value.message and "2 documents" in e.value.message
-    # One read of the holds per check, and of the heads' names once one is held.
-    checks = ["holds", "names"] if placed == "before the call" else ["holds", "holds", "names"]
-    assert reads == checks
-    assert (store.documents[URI], store.documents[OTHER]) == (hidden, served)
+    return reads
+
+
+@pytest.mark.parametrize("placed", ["before the call", "while it embeds"])
+def test_an_entry_over_a_held_head_its_caller_is_not_served_is_refused_as_a_single_write(
+    monkeypatch: pytest.MonkeyPatch, placed: str
+) -> None:
+    """A hold on its address covers a head under a removal the caller, a namespace admin,
+    does not hold; the call's other entry is at an empty address. The same call with that
+    address empty and held is the comparison. Fails when the entry over the held head
+    stores anything or answers other than a single write's `row_key_held`, or when the
+    other entry's answer or the hold reads differ from the comparison's: the head decides
+    its own entry alone."""
+
+    def run(hidden: bool) -> tuple[Any, list[str], DocumentWrites]:
+        store = DocumentWrites(monkeypatch)
+        if hidden:
+            _bulk(URI)
+            _hide(store)
+        _lacks_the_removal(monkeypatch)
+        reads = _holds_placed(monkeypatch, store, [_hold(9, "document", URI)], placed)
+        return _bulk(URI, OTHER), reads, store
+
+    held, held_reads, store = run(hidden=True)
+    head = store.documents[URI]
+    empty, empty_reads, _ = run(hidden=False)
+    (over_held, other), (at_empty, other_too) = held.outcomes or [], empty.outcomes or []
+    assert over_held.model_dump() == _held_refusal(URI)
+    assert over_held.refused.message == write_labels.DOCUMENT_ROW_KEY_HELD_TEXT
+    assert "Matter 9" not in over_held.refused.message
+    assert store.documents[URI] == head and [w.source_uri for w in held.written] == [OTHER]
+    assert (at_empty.outcome, at_empty.revision) == ("published", 1)
+    assert other.model_dump() == other_too.model_dump() and other.outcome == "published"
+    assert held_reads == empty_reads
 
 
 @pytest.mark.parametrize("placed", ["before the call", "while it embeds"])
@@ -452,11 +537,12 @@ def test_an_admins_refusal_names_the_holds_of_the_served_documents_alone(
     monkeypatch: pytest.MonkeyPatch, placed: str
 ) -> None:
     """An entry drops a source tag held by Matter 1 of a head its caller, a namespace
-    admin, is served; another drops a tag held by Matter 9 of a head under a removal the
-    caller does not hold. Fails when the refusal names the document the caller is not
+    admin, is served; another is over a head under a removal the caller does not hold,
+    held by Matter 9. Fails when the call's refusal names the document the caller is not
     served or its hold: its address among the held ones, or Matter 9's id among the hold
-    ids or in the message. The refusal reads as the one the served entry alone would get,
-    worded for an admin."""
+    ids or in the message. That entry is refused alone (`row_key_held`), counted in the
+    refusal's wording as an entry refused at an empty address is: before the call's
+    checks it is left out of them, under the claims it is still among them."""
     store = DocumentWrites(monkeypatch)
     _bulk(URI, OTHER)
     hidden = _hide(store, tags=["source:wiki"])
@@ -464,35 +550,22 @@ def test_an_admins_refusal_names_the_holds_of_the_served_documents_alone(
         update={"tags": ["source:other"]}
     )
     _lacks_the_removal(monkeypatch)
-    hold_on = [placed == "before the call"]
-    embed_many = store.embedder.embed_many
-
-    async def placed_while_embedding(texts: list[str]) -> list[list[float]]:
-        hold_on[0] = True
-        return await embed_many(texts)
-
-    async def active_holds(org: str, namespace: str) -> list[Hold]:
-        return [_source_hold(1, "other"), _source_hold(9, "wiki")] if hold_on[0] else []
-
-    async def presence(org: str, namespace: str, uris: Any, **_: Any) -> dict[str, Any]:
-        return {}  # the names come from the rows the write read
-
-    async def an_admin(*_: Any, **__: Any) -> bool:
-        return True
-
-    monkeypatch.setattr(legal_holds, "_active_holds", active_holds)
-    monkeypatch.setattr(legal_holds, "_presence", presence)
-    monkeypatch.setattr(authz, "row_reach", an_admin)
-    store.embedder.embed_many = placed_while_embedding  # type: ignore[method-assign]
+    _holds_placed(
+        monkeypatch, store, [_hold(1, "source", "other"), _hold(9, "source", "wiki")], placed
+    )
     with pytest.raises(LegalHoldError) as e:
         _bulk(URI, OTHER)
     extra = e.value.extra
     assert (extra["held"], extra["held_count"]) == ([OTHER], 1)
-    assert extra["hold_ids"] == [hold_label(1)] and "Matter 9" not in e.value.message
-    assert e.value.message == (
-        f"1 of these 2 documents is on legal hold ({hold_label(1)}), so nothing was "
-        "written. Keep their source tags in the write."
-    )
+    assert extra["hold_ids"] == [hold_label(1)]
+    assert "Matter 9" not in e.value.message and hold_label(9) not in e.value.message
+    if placed == "before the call":  # the call's checks name its other entry alone
+        assert e.value.message.startswith(f"'{OTHER}' is on legal hold {hold_label(1)} (Matter 1)")
+    else:
+        assert e.value.message == (
+            f"1 of these 2 documents is on legal hold ({hold_label(1)}), so nothing was "
+            "written. Keep their source tags in the write."
+        )
     assert (store.documents[URI], store.documents[OTHER]) == (hidden, served)
 
 

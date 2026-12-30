@@ -179,8 +179,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def scope_of(org: str, names: Any) -> LabelScope:
         state["scopes"].append((tuple(names), diagnostics.codes_only()))
-        assert list(names) in ([NS], [SHADOW])
-        return scope if list(names) == [NS] else LabelScope(targets=(SHADOW,))
+        assert list(names) == [NS]
+        return scope
 
     monkeypatch.setattr(
         documents_repo, "_default_client", lambda: _CH(state["rows"], state["comments"])
@@ -339,31 +339,36 @@ async def test_a_read_inside_private_work_sends_the_comment_that_work_chose() ->
             assert ch.query_settings().get("log_comment", "") == ""
 
 
+@pytest.mark.parametrize("label", [SHARED, HIDDEN], ids=["readable", "hidden"])
 @pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
 async def test_a_shadows_revision_heads_in_a_request_count_no_work(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, postgres: bool
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, postgres: bool, label: int
 ) -> None:
     """Fails when `documents.revision_heads` of a shadow inside a request, read uncounted as
     every read of a shadow's heads by address in the store is, counts its statements on the
-    request, or builds its label scope inside the uncounted read: a scope is built only
-    for a live head found, so its build there would fill the request's memo of scopes, and
-    note what it lets in, only where the shadow holds a head. The scope is taken before
-    the read, outside private work, whatever the shadow holds. The head is one of the set
-    the scope reads, so only the counts and the scope's build are at stake."""
+    request, builds its label scope inside the uncounted read, or judges a head by any
+    scope but its target's: a scope is built only for a live head found, so its build
+    there would fill the request's memo of scopes, and note what it lets in, only where
+    the shadow holds a head. The scope of the target is taken before the read, outside
+    private work, whatever the shadow holds; a head of a set it reads is served, and one
+    of a set it does not answers as missing."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
 
     async def read() -> Any:
         return await documents_repo.revision_heads(ORG, SHADOW, [URI])
 
-    _, empty_work, empty_timing = await _counted(read)
+    empty, empty_work, empty_timing = await _counted(read)
     empty_scopes = list(world["scopes"])
     world["scopes"].clear()
-    world["heads"][(SHADOW, URI)] = pg_documents.Head(_row(SHADOW, 2, SHARED), owed=False)
-    world["rows"][(SHADOW, URI)] = _row(SHADOW, 2, SHARED)
-    _, held_work, held_timing = await _counted(read)
+    row = _row(SHADOW, 2, label)
+    world["heads"][(SHADOW, URI)] = pg_documents.Head(row, owed=False)
+    world["rows"][(SHADOW, URI)] = row
+    held, held_work, held_timing = await _counted(read)
+    served = {URI: documents_repo.RevisionHead(2, 2, 4)} if label == SHARED else {}
+    assert (empty, held) == ({}, served)
     assert held_work == empty_work == (0, 0, 0, 0)
     assert held_timing == empty_timing
-    assert world["scopes"] == empty_scopes == [((SHADOW,), False)]
+    assert world["scopes"] == empty_scopes == [((NS,), False)]
 
 
 @pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])

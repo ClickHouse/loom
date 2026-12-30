@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { NotAppliedError, OlderReplicaError } from "./errors.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
-import { audienceSent, GUARD_FIELD, missingFields, notAppliedError } from "./not-applied.js";
+import { audienceSent, checkApplied, GUARD_FIELD, missingFields, notAppliedError } from "./not-applied.js";
 
 interface Vector {
   name: string;
@@ -25,6 +25,29 @@ const FILE: { description: string; vectors: Vector[] } = JSON.parse(
 );
 const EACH = "entries[].";
 
+function callError(vector: Vector): NotAppliedError {
+  try {
+    checkApplied(
+      vector.op,
+      vector.payload,
+      {
+        data: vector.answer,
+        status: 200,
+        requestId: "rid-1",
+        schemaVersion: "",
+        attempts: 1,
+        serverTimingMs: undefined,
+        rateLimit: undefined,
+      },
+      vector.headers,
+    );
+  } catch (err) {
+    if (err instanceof NotAppliedError) return err;
+    throw err;
+  }
+  throw new Error("The client accepted an answer that ignored a requested field.");
+}
+
 it("the vector file holds named vectors", () => {
   expect(FILE.description).not.toBe("");
   expect(FILE.vectors.length).toBeGreaterThan(0);
@@ -41,7 +64,7 @@ it.each(FILE.vectors.map((v) => [v.name, v] as const))("%s", (_name, vector) => 
     return;
   }
   expect(names).toEqual(vector.raises.fields);
-  const err = notAppliedError(vector.op, names, !vector.read_only);
+  const err = vector.applied === null ? callError(vector) : notAppliedError(vector.op, names, !vector.read_only);
   expect([err.fields, err.stored]).toEqual([vector.raises.fields, vector.raises.stored]);
   expect([err.category, err.retryable]).toEqual(["dependency", !vector.raises.stored]);
   expect(err.constructor).toBe(names.includes(GUARD_FIELD) ? OlderReplicaError : NotAppliedError);

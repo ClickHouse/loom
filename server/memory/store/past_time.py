@@ -14,7 +14,9 @@ key, and the version below it does not answer in its place. A head, a holder's v
 at the bound and the two versions a change compares are judged where the statement
 resolves them, and a version read whole after the caller decided it on its own row. A
 statement that only names keys or versions, or reads a fact of a key's whole history
-(its newest version, whether any version is `high`), reads the names alone.
+(its newest version, whether any version is `high`), reads the names alone. Where the
+namespace's history starts, which a read reports, is read under the whole condition on
+each version (`oldest_version`, `before_retained_history`).
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, holding the head the history had at the record
@@ -1011,34 +1013,78 @@ async def before_retained_history(
     namespace: str,
     record_ns: int,
     *,
+    label: LabelScope,
     scope: ReadFilters,
     fenced_users: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> bool:
-    """Whether `record_ns` is before every version the namespace's history holds inside
-    `scope`, what the fence of `fenced_users` drops aside (`fenced_and`); False for a
-    history that holds none. The first statement reads in key order
-    up to the first key that held a version by the bound: one granule for a recent time,
-    and up to the namespace's whole version range for a time near the start of its
-    history or before it. One thread and one granule per block, so the statement stops
-    after the block that holds the first match. Under a fence each statement first reads
-    `tags` over the namespace's whole version range, for the keys `fenced_and` leaves
-    out. A caller that has read a version at or below the bound inside `scope` knows
-    the answer is False and does not call this. A fact of the namespace's whole history:
-    it is read by the namespace's names alone."""
+    """Whether `record_ns` is before every version of the namespace's history inside
+    `scope` that `label`, the request's label scope of the namespace, admits, what the
+    fence of `fenced_users` drops aside (`fenced_and`); False for a history that holds
+    none it admits (`oldest_version`). The first statement reads in key order up to the
+    first key that held one the caller may read by the bound, and the second, sent when
+    the first finds none, up to the first key that held one the caller may read at all:
+    one granule for a caller who may read most of the namespace and a recent time, and
+    for a caller who may not, such as one who lacks a removal most rows carry, past
+    every row it leaves out before that key, up to the versions written by the bound and
+    then the namespace's range again. One thread and one granule per block, so the
+    statement stops after the block that holds the first match. Under a fence each
+    statement first reads `tags` over the namespace's whole version range, for the keys
+    `fenced_and` leaves out. A caller that has read a version at or below the bound inside
+    `scope` that `label` admits knows the answer is False and does not call this."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "k": int(record_ns)}
     held = f"""
         SELECT 1 AS held
         FROM loom.memory_versions
-        WHERE org = {{org:String}} AND /*key*/{scope_and(scope, params)}"""
+        WHERE org = {{org:String}} AND /*label*/{scope_and(scope, params)}"""
     held += fenced_and(fenced_users, params)
-    held = await label_scope.filled(held, params, org=org, targets=[namespace])
+    held = label_scope.fill(held, label, params)
     first = " LIMIT 1 SETTINGS max_threads = 1, max_block_size = 8192"
     if await ch.query_one(held + " AND version <= {k:UInt64}" + first, params=params):
         return False
     del params["k"]
     return await ch.query_one(held + first, params=params) is not None
+
+
+async def oldest_version(
+    org: str,
+    namespace: str,
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+    fenced_users: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> int:
+    """The oldest version stamp of the namespace's history inside `scope` that `label`,
+    the request's label scope of the namespace, admits, what the fence of `fenced_users`
+    drops aside (`fenced_and`); 0 when it admits none. Where a read of the past says the
+    history starts: a version the request may not read, kept for another person or
+    carrying a removal it does not hold, starts nothing it is served. One aggregate over
+    the namespace's whole version range, the least of two legs that each leave out an
+    empty side's 0: the namespace's own rows under its removals (`without_shadows`), and
+    where the request reads a set of its derived shadow, that shadow's rows of those sets
+    (`shadows_alone`), so only the shadow's range reads `label_set_id`. Each row is judged
+    by its own label columns, with no `FINAL`: a version's row changes in place only by a
+    redaction, which keeps them. The fence's keys are read by every name of the label
+    condition (`/*key*/`), so a key a consolidation wrote under either name is left out
+    of both legs."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    rest = scope_and(scope, params) + fenced_and(fenced_users, params)
+    conditions = [label_scope.namespaces_sql(label_scope.without_shadows(label), params)]
+    if label_scope.reads_shadows(label, [namespace]):
+        shadow = label_scope.shadows_alone(label)
+        conditions.append(label_scope.namespaces_sql(shadow, params, prefix="lh"))
+    legs = "\n        UNION ALL".join(
+        f"""
+        SELECT min(version) AS v FROM loom.memory_versions
+        WHERE org = {{org:String}} AND {condition}{rest}"""
+        for condition in conditions
+    )
+    sql = f"SELECT minIf(v, v > 0) AS v FROM ({legs}\n)"
+    row = await ch.query_one(label_scope.fill(sql, label, params), params=params)
+    return int((row or {}).get("v") or 0)
 
 
 async def key_of_id(
