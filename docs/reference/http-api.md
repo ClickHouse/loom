@@ -269,8 +269,9 @@ not an integration surface. They are not registry ops and can change in any rele
 The `/v1/admin/*` routes sit outside the op registry. Each runs its gate first,
 the role the table names: `platform_admin` for the deployment-wide routes
 (`require_admin`, `server/insights/app/admin_routes.py`), `org_admin` for the ones that
-act inside the one org their body names (a token that wields `platform_admin` passes for
-any org: [who wields platform_admin](../architecture/security.md#who-wields-platform_admin)).
+act inside the one org their body names, which no `platform_admin` passes, and either role
+for `bots.list` ([operators and tenant
+content](../architecture/security.md#operators-and-tenant-content)).
 Every gate refuses a trusted caller's call acting for a subject (`X-Loom-On-Behalf-Of`),
 whatever its token holds, so no route serves it. With auth off, every gate passes, but
 `settings.set` and the model routes still refuse a non-loopback Host and a cross-site
@@ -289,7 +290,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now. |
-| `POST /v1/admin/bots.list` | `org_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`). |
+| `POST /v1/admin/bots.list` | `org_admin or platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`). |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
 | `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget, in the orgs and namespaces the caller may read. |
@@ -309,8 +310,10 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/claim_release` | `org_admin` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it; the name stays reserved. |
 | `POST /v1/admin/consumers` | `platform_admin` | Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name, of the orgs and namespaces the caller may read. |
 | `POST /v1/admin/content_embedding.set` | `platform_admin` | Set or clear an org's content embedding controls on every server process. |
+| `POST /v1/admin/credentials.list` | `platform_admin` | `credentials.list` of the deployment (`scope` deployment), for a platform admin: the deployment's own credentials, never an org's, which its org admins list with the op. |
 | `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read. |
 | `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read. |
+| `POST /v1/admin/model_calls.set` | `platform_admin` | `org.set_model_calls` as the operator sends it, a cost and abuse switch: a platform admin also locks or unlocks the setting (`locked`), and switches a locked org back on. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |
 | `POST /v1/admin/models` | `platform_admin` | Save the LLM and embedding setup as the next configuration; an embedding change queues a rebuild of the vector tables. |
 | `POST /v1/admin/models/discard` | `platform_admin` | Give up a failed model transition that never replaced a live table, keeping the settings in force. |
@@ -338,6 +341,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/tenant_quota.list` | `platform_admin` | Each named org's limits beside what it holds, of the orgs the caller may read (docs/architecture/org-quotas.md). |
 | `POST /v1/admin/tenant_quota.set` | `platform_admin` | Set or clear an org's own limit on what it holds (docs/architecture/org-quotas.md). |
 | `POST /v1/admin/token.mint` | `org_admin` | Mint a Loom JWT. |
+| `POST /v1/admin/vector_search.report` | `platform_admin` | `knowledge.vector_search_report` of every org, or of the one `org` names, for a platform admin: the orgs that refuse the subject the token acts for are left out, and each restricted namespace the caller cannot read, as `fleet.cost` leaves them out. |
 | `GET /v1/admin/workers.status` | `platform_admin` | Each background worker's configuration, state and most recent pass. |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: admin_routes -->

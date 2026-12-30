@@ -917,13 +917,13 @@ settings:
 
   # ===== Authentication, tokens and identity providers =====
 
-  # Comma-separated login handles and emails promoted to platform_admin: a person listed
-  # reads, writes and administers every standard namespace of every org (not restricted
-  # namespaces, nor repository writes) with no grant there, and passes the
-  # platform-admin routes (the cell automation routes take only a cell's key-proof bot).
-  # A handle matches a password account's subject; an email matches only an IdP-verified
-  # (OIDC) email, never the unverified self-signup address. Empty names nobody here;
-  # `oidc_platform_admin_group` also confers the role. [restart]
+  # Comma-separated login handles and emails whose sign-in also carries platform_admin,
+  # the deployment's operations role, beside the person's own role: it runs the org ops
+  # and the platform-admin routes (the cell automation routes take only a cell's
+  # key-proof bot), and reaches a namespace of another org only through a platform grant
+  # there. A handle matches a password account's subject; an email matches only an
+  # IdP-verified (OIDC) email, never the unverified self-signup address. Empty names
+  # nobody here; `oidc_platform_admin_group` also confers the role. [restart]
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
@@ -1040,7 +1040,7 @@ settings:
   # identity_index_reconcile_behind_interval_seconds: 60
 
   # IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when
-  # the token has none) whose members sign in as platform_admin, with the reach
+  # the token has none) whose members' sign-in also carries platform_admin, as
   # `platform_admins` describes; a refresh keeps the role while listed, never adds it.
   # Empty = none. [restart]
   # oidc_platform_admin_group: ""
@@ -1405,9 +1405,8 @@ settings:
   # auth_security_event_transmitters_json: ""
 
   # Kill switch for restricted namespaces. True requires a token naming the namespace
-  # and a live direct grant, except registered-repository viewer reads by a token that
-  # wields platform_admin (docs/architecture/security.md, who wields platform_admin).
-  # False refuses every restricted read while ingest continues. [restart]
+  # and a live direct grant. False refuses every restricted read while ingest continues.
+  # [restart]
   # restricted_serve: true
 
   # Wait for the `namespace.restricted_access` audit row of each admitted restricted
@@ -4623,6 +4622,19 @@ settings:
   # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at
   # least 0.995. The default is an estimate of it. [live]
   # content_exhaustive_rows: 1100000
+
+  # Documents the content tier's cutover copies from main's tables to a namespace's
+  # shard at once, every retained version of each with its chunks and vectors; read at
+  # each namespace (docs/architecture/content-shards.md#the-cutover-copy). It bounds the
+  # copy's memory: each chunk's vector is read cut to the content width. The default is
+  # an estimate. [live]
+  # content_cutover_page_documents: 100
+
+  # Members of a source's sync state the content tier's cutover copies from Postgres to
+  # a namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy);
+  # read at each namespace. It bounds one Postgres read and one shard insert. The
+  # default is an estimate. [live]
+  # content_cutover_page_members: 10000
 
   # JSON: the IVF lists a search probes in a slice
   # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a

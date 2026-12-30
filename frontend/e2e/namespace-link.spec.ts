@@ -5,8 +5,8 @@ import { installApi, NAMESPACE } from "./fixtures";
 // A link names its namespace (`?namespace=`). One the account can read opens for the tab,
 // and the saved pick stays; one it cannot read opens a page that says so, axe-clean, with
 // the picker in the header; Continue opens the page on the namespace the picker shows.
-// The denied account holds no platform admin role (`viewer`). That role's links read
-// namespace.get first: the platform admin test below, and App.boot.test.tsx.
+// The denied account holds no org admin role (`viewer`). An org admin's links read
+// namespace.get first: the org admin test below, and App.boot.test.tsx.
 
 const JOINED = {
   namespace: "group-a-shared",
@@ -64,7 +64,7 @@ test("sidebar navigation drops the denied namespace's task reference", async ({ 
   await expect(page.locator("main h1").first()).toHaveText("Tasks");
 });
 
-test("a platform admin's link opens a namespace only namespace.get finds, and names an unknown one, axe-clean", async ({
+test("an org admin's link opens a namespace only namespace.get finds, and names an unknown one, axe-clean", async ({
   page,
 }) => {
   await installApi(page, { mine: [OWN] });

@@ -900,7 +900,6 @@ type AuditListInput struct {
 	DocumentDay       Optional[string]   `json:"document_day,omitempty"`
 	TermKind          Optional[string]   `json:"term_kind,omitempty"`
 	TermName          Optional[string]   `json:"term_name,omitempty"`
-	MirrorPurges      *bool              `json:"mirror_purges,omitempty"`
 }
 
 // AuditListOutput is the response from audit.list.
@@ -928,6 +927,25 @@ type AuditListRow struct {
 	RowHash   *string `json:"row_hash,omitempty"`
 	Mirror    *bool   `json:"mirror,omitempty"`
 }
+
+// AuditMirrorPurgesInput is the request to audit.mirror_purges.
+type AuditMirrorPurgesInput struct {
+	ReplyChars      Optional[int64]    `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]    `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]    `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string]   `json:"reply_set,omitempty"`
+	Org             string             `json:"org"`
+	Namespace       string             `json:"namespace"`
+	Since           Optional[string]   `json:"since,omitempty"`
+	Until           Optional[string]   `json:"until,omitempty"`
+	Limit           *int64             `json:"limit,omitempty"`
+	Cursor          Optional[string]   `json:"cursor,omitempty"`
+	Fields          Optional[[]string] `json:"fields,omitempty"`
+	Document        Optional[string]   `json:"document,omitempty"`
+}
+
+// AuditMirrorPurgesOutput is the response from audit.mirror_purges.
+type AuditMirrorPurgesOutput = AuditListOutput
 
 // AuditReadsInput is the request to audit.reads.
 type AuditReadsInput struct {
@@ -8765,6 +8783,13 @@ type DecisionReviewQueueOutput struct {
 	NoReviewerCount  *int64             `json:"no_reviewer_count,omitempty"`
 	NoReviewerCapped *bool              `json:"no_reviewer_capped,omitempty"`
 	NextCursor       *string            `json:"next_cursor,omitempty"`
+}
+
+// DecisionReviewText is a model used by Loom operations.
+type DecisionReviewText struct {
+	Outcome      string   `json:"outcome"`
+	Reasoning    string   `json:"reasoning"`
+	Alternatives []string `json:"alternatives"`
 }
 
 // DecisionRow is a model used by Loom operations.
@@ -20211,20 +20236,21 @@ type MemoryForFilePrintedRow struct {
 
 // MemoryGetByIDInput is the request to memory.get_by_id.
 type MemoryGetByIDInput struct {
-	Audience        Optional[string] `json:"audience,omitempty"`
-	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
-	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
-	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
-	ReplySet        Optional[string] `json:"reply_set,omitempty"`
-	Org             string           `json:"org"`
-	MemoryID        string           `json:"memory_id"`
-	KnownAsOf       Optional[string] `json:"known_as_of,omitempty"`
-	AsOf            Optional[string] `json:"as_of,omitempty"`
-	StatedDatesOnly *bool            `json:"stated_dates_only,omitempty"`
-	OmitHighValue   *bool            `json:"omit_high_value,omitempty"`
-	IncludeReviews  *bool            `json:"include_reviews,omitempty"`
-	WithEntityTypes *bool            `json:"with_entity_types,omitempty"`
-	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
+	Audience          Optional[string] `json:"audience,omitempty"`
+	ReplyChars        Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset       Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset   Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet          Optional[string] `json:"reply_set,omitempty"`
+	Org               string           `json:"org"`
+	MemoryID          string           `json:"memory_id"`
+	KnownAsOf         Optional[string] `json:"known_as_of,omitempty"`
+	AsOf              Optional[string] `json:"as_of,omitempty"`
+	StatedDatesOnly   *bool            `json:"stated_dates_only,omitempty"`
+	OmitHighValue     *bool            `json:"omit_high_value,omitempty"`
+	IncludeReviews    *bool            `json:"include_reviews,omitempty"`
+	IncludeReviewText *bool            `json:"include_review_text,omitempty"`
+	WithEntityTypes   *bool            `json:"with_entity_types,omitempty"`
+	IncludePerItem    json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryGetByIDOutput is the response from memory.get_by_id.
@@ -20263,6 +20289,7 @@ type MemoryGetByIDOutput struct {
 	Found                bool                          `json:"found"`
 	Coverage             Optional[Coverage]            `json:"coverage,omitempty"`
 	Status               Optional[string]              `json:"status,omitempty"`
+	ReviewText           Optional[DecisionReviewText]  `json:"review_text,omitempty"`
 	MemoryID             *string                       `json:"memory_id,omitempty"`
 	Namespace            *string                       `json:"namespace,omitempty"`
 	Access               *string                       `json:"access,omitempty"`
@@ -26055,7 +26082,6 @@ type OrgSetModelCallsInput struct {
 	Org            string           `json:"org"`
 	Enabled        bool             `json:"enabled"`
 	Reason         *string          `json:"reason,omitempty"`
-	Locked         Optional[bool]   `json:"locked,omitempty"`
 	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 

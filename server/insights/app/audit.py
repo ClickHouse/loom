@@ -19,7 +19,12 @@ from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.restricted_access import administered_namespaces, note_named_namespace
 from server.identity.domain.label_settings_audit import names_an_admin
-from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
+from server.insights.api.models_audit import (
+    AuditListInput,
+    AuditListOutput,
+    AuditListRow,
+    AuditMirrorPurgesInput,
+)
 from server.insights.app import audit_pages
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, sources
@@ -181,22 +186,29 @@ async def _document_check(input: AuditListInput) -> str | None:
     )
 
 
-async def _document_match(
-    input: AuditListInput, ns: str, mirrors_read: Sequence[str]
+async def _address_match(
+    org: str, namespace: str, value: str, keyed_in: Sequence[str]
 ) -> audit_repo.DocumentMatch:
+    """Every address `value` may name a stored document of `namespace` by, matched by its
+    keyed hash in each namespace of `keyed_in` (a row binds the namespace it is filed
+    under), by its sha256, which rows of an earlier build hold, and by itself, each keyed
+    hash paired with its sha256."""
+    slack = is_slack_message_link(value)
+    teams = await sources.slack_team_ids(org, namespace) if slack else ()
+    addresses = document_addresses(value, slack_team_ids=teams)
+    sha256s = [address_sha256(a) for a in addresses]
+    pairs = {sha256_hmac(org, n, h): h for n in keyed_in for h in sha256s}
+    return audit_repo.DocumentMatch(list(pairs), sha256s, addresses, pairs)
+
+
+async def _document_match(input: AuditListInput, ns: str) -> audit_repo.DocumentMatch:
     """What the document check of namespace `ns`, admitted by `_document_check`, matches
-    rows on. `document` takes each address the value may name, by its keyed hash in `ns`
-    and in each mirror of `mirrors_read`, by its sha256 and by itself. A day takes the
-    hashes its `.removed` and `.deferred` rows name, MAX_DAY_DOCUMENTS documents at most,
-    with the keyed hash this computes from each sha256 among them (`sha256_hmac`). Both
-    pair each keyed hash with its address's sha256."""
+    rows on. `document` takes each address the value may name (`_address_match`). A day
+    takes the hashes its `.removed` and `.deferred` rows name, MAX_DAY_DOCUMENTS
+    documents at most, with the keyed hash this computes from each sha256 among them
+    (`sha256_hmac`), paired with it."""
     if input.document is not None:
-        slack = is_slack_message_link(input.document)
-        teams = await sources.slack_team_ids(input.org, ns) if slack else ()
-        addresses = document_addresses(input.document, slack_team_ids=teams)
-        sha256s = [address_sha256(a) for a in addresses]
-        pairs = {sha256_hmac(input.org, n, h): h for n in (ns, *mirrors_read) for h in sha256s}
-        return audit_repo.DocumentMatch(list(pairs), sha256s, addresses, pairs)
+        return await _address_match(input.org, ns, input.document, (ns,))
     assert input.document_source is not None and input.document_day is not None
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
@@ -383,24 +395,6 @@ def _term(input: AuditListInput) -> tuple[str, str | None] | None:
     return input.term_kind, input.term_name
 
 
-def _check_mirror_purges(input: AuditListInput) -> None:
-    """Refuse `mirror_purges` before any read unless the call names a namespace and comes
-    from a platform admin, with auth on: a mirror's counts and the documents purged there
-    are a platform admin's alone (docs/architecture/document-sources.md, Threat model). The
-    refusal is the same for every namespace, so it tells nothing of the one named."""
-    if not input.mirror_purges:
-        return
-    if not input.namespace:
-        raise ValidationError(
-            "audit.list: mirror_purges reads the mirrors of one namespace; name it",
-            reason="mirror_purges_without_namespace",
-            field="mirror_purges",
-        )
-    authz.require_platform_admin(
-        "Reading the purges in a namespace's mirrors needs a platform admin."
-    )
-
-
 async def _mirrors_of(org: str, namespace: str) -> list[str]:
     """Every mirror `namespace` has had, a forgotten one included, read from every replica's
     writes: a purge in one stays in the audit trail after the mirror is forgotten."""
@@ -421,16 +415,15 @@ def _under_namespace(rows: list[AuditListRow], held: list[str], namespace: str) 
 _NOT_FILTERS = frozenset({"org", "limit", "cursor", "fields", *ReplyResume.model_fields})
 
 
-def list_scope(input: AuditListInput) -> list[str]:
-    """What the cursor of an `audit.list` page is bound to (`audit_pages.scope`): the
-    caller and every argument that decides the rows, so it pages no other listing."""
+def list_scope(input: AuditListInput | AuditMirrorPurgesInput, op: str) -> list[str]:
+    """What the cursor of a page of `op` is bound to (`audit_pages.scope`): the caller and
+    every argument that decides the rows, so it pages no other listing."""
     filters = input.model_dump(mode="json", exclude=set(_NOT_FILTERS))
-    return audit_pages.scope("audit.list", input.org, filters)
+    return audit_pages.scope(op, input.org, filters)
 
 
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     ontology_term = _term(input)
-    _check_mirror_purges(input)
     checked = await _document_check(input)
     # Rows left out count in no part (private work); this keeps the header alike whether or
     # not the page serves a sensitive read. Decided from the filters before any row is read.
@@ -444,7 +437,6 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     ch = get_client()
     scope_where = ""
     params: dict[str, Any] = {}
-    held: list[str] = []
     if input.namespace:
         # The op sets skip_namespace_authz so the org-wide read reaches the
         # handler; a named namespace takes the gate here, as a read of it would
@@ -465,16 +457,6 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             inherited = audit_repo.ORG_ONTOLOGY_MATCH
             params["org_ontology_events"] = list(audit_repo.ORG_ONTOLOGY_EVENTS)
         scope_where = f" AND (namespace = {{ns:String}}{inherited})"
-        if input.mirror_purges:
-            held = await _mirrors_of(input.org, input.namespace)
-        if held:
-            # The mirrors' purge rows beside the namespace's own, in the sort key's ranges
-            # of (org, mirror, event_type).
-            scope_where = (
-                " AND (namespace = {ns:String} OR (namespace IN {mirrors:Array(String)}"
-                f" AND event_type = {{mirror_event:String}}){inherited})"
-            )
-            params.update(mirrors=held, mirror_event=PURGED)
         if input.namespace == "-":
             # The org's own rows, and the erasures that span namespaces (`erasure_rows_shown`)
             # but those naming a namespace an org-wide read leaves out, as the org scope below.
@@ -494,7 +476,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         scope_where, bound = org_wide
         params.update(bound)
     # Read after the scope gate: a call a history rule refuses reads no store.
-    document = await _document_match(input, checked, held) if checked is not None else None
+    document = await _document_match(input, checked) if checked is not None else None
     matched: dict[str, Any] = {}
     if document is not None:
         matched = _matched(document)
@@ -515,7 +497,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         term=ontology_term,
         ch=ch,
     )
-    listing = list_scope(input)
+    listing = list_scope(input, "audit.list")
     before = audit_pages.opened(listing, input.cursor) if input.cursor else None
     # Filled past the rows the caller is not served, so neither the page nor its cursor
     # tells of them.
@@ -530,10 +512,55 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     # Decided before the field projection, so a call that asks for `subject` alone gets the
     # same.
     rows = await _answered(input.org, page)
-    if input.namespace and held:
-        _under_namespace(rows, held, input.namespace)
     next_cursor = audit_pages.seal(listing, after) if after is not None else None
-    # A page that may hold a mirror's rows says which they are whatever the projection.
-    always = frozenset({"ts", "mirror"} if input.mirror_purges else {"ts"})
-    project_rows(rows, AuditListRow, input.fields, always=always)
+    project_rows(rows, AuditListRow, input.fields, always=frozenset({"ts"}))
+    return AuditListOutput(rows=rows, next_cursor=next_cursor, **matched)
+
+
+async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditListOutput:
+    """The `knowledge.document.purged` rows of every mirror `input.namespace` has had, each
+    under the namespace with `mirror: true`: a platform admin's alone, with auth on, as the
+    op's role says (docs/architecture/document-sources.md, Threat model). It reads none of
+    the namespace's own rows, so no namespace gate decides it. With `document`, only the
+    rows about that document, hashed in each of those mirrors, as a mirror's row binds the
+    mirror it is filed under."""
+    authz.require_platform_admin(
+        "Reading the purges in a namespace's mirrors needs a platform admin."
+    )
+    held = await _mirrors_of(input.org, input.namespace)
+    if not held:
+        return AuditListOutput(rows=[], next_cursor=None)
+    document = None
+    matched: dict[str, Any] = {}
+    if input.document is not None:
+        document = await _address_match(input.org, input.namespace, input.document, held)
+        matched = _matched(document)
+    read = partial(
+        audit_repo.list_page,
+        input.org,
+        # In the sort key's ranges of (org, mirror, event_type).
+        scope_where=" AND namespace IN {mirrors:Array(String)}",
+        scope_params={"mirrors": held},
+        event_type=PURGED,
+        since=input.since,
+        until=input.until,
+        document=document,
+        ch=get_client(),
+    )
+    # Filled past the rows the caller is not served and sealed, as `handle_audit_list` pages.
+    listing = list_scope(input, "audit.mirror_purges")
+    before = audit_pages.opened(listing, input.cursor) if input.cursor else None
+    page, after = await audit_pages.filled(
+        input.org,
+        read,
+        partial(audit_pages.served, input.org),
+        audit_pages.first_writes(input.limit),
+        before,
+        size=input.limit,
+    )
+    rows = await _answered(input.org, page)
+    _under_namespace(rows, held, input.namespace)
+    next_cursor = audit_pages.seal(listing, after) if after is not None else None
+    # Every row is a mirror's, whatever the projection.
+    project_rows(rows, AuditListRow, input.fields, always=frozenset({"ts", "mirror"}))
     return AuditListOutput(rows=rows, next_cursor=next_cursor, **matched)

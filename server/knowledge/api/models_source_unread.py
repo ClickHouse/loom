@@ -89,6 +89,6 @@ class KnowledgeSourceUnread(BaseModel):
     )
     private_only: bool = Field(
         default=False,
-        description="Whether every item of the source is private, so only platform admins "
-        "are shown its record and this answer holds nothing else.",
+        description="Whether every item of the source is private, so no one is shown its "
+        "record and this answer holds nothing else.",
     )

@@ -1,8 +1,7 @@
 """An org admin administers every standard namespace of its own org (`authz.org_reach`):
-not a repository, a restricted namespace, a collection or another org's namespace, and
-only on a token its principal uses itself, as platform reach asks. Only such a token, or a
-platform admin's, changes who administers the org or how its people sign in
-(`org_admin.own_authority`)."""
+not a repository, a restricted namespace, a collection or another org's namespace, and only
+on a token its principal uses itself. Only such a token changes who administers the org or
+how its people sign in (`org_admin.own_authority`)."""
 
 from dataclasses import replace
 from unittest.mock import AsyncMock
@@ -78,17 +77,17 @@ async def test_an_op_naming_no_namespace_admits_an_org_admin_of_its_org(
 ):
     """The org's own ops that name no namespace (its settings, accounts and policies) admit
     an org admin's token of the org, its principal's own or a third-party client's session
-    (`authz.org_admin_of`), and a platform admin of any org."""
+    (`authz.org_admin_of`), and never a platform admin, an operations role."""
     auth = _org_admin() if authority == "own" else _not_own(_org_admin(), authority, monkeypatch)
     await authz.check_authorized(auth, Role.ORG_ADMIN, ORG)
     root = principal(Role.PLATFORM_ADMIN, org="*", service_account=False)
-    await authz.check_authorized(root, Role.ORG_ADMIN, ORG)
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(root, Role.ORG_ADMIN, ORG)
 
 
 async def test_an_op_naming_no_namespace_admits_no_org_admin_of_every_org(org):
-    """An org admin administers its own org, and only a platform admin spans orgs: a token
-    of `*` that holds org_admin acts in no org, whatever its claim, so it passes none of an
-    org's ops, at any role."""
+    """An org admin administers its own org: a token of `*` that holds org_admin acts in no
+    org, whatever its claim, so it passes none of an org's ops, at any role."""
     for namespaces in (("personal",), ("*",)):
         wide = _org_admin(org="*", namespaces=namespaces)
         for role in (Role.ORG_ADMIN, Role.ADMIN):
@@ -128,10 +127,10 @@ async def test_a_refused_org_admin_op_says_how_an_org_admin_is_made(org):
 
 
 async def test_a_platform_admin_of_every_org_passes_no_org_op_on_an_org_host(org):
-    """On an org host a platform admin's token counts as org admin of the host's org at
-    most (`AuthInfo.wielded_roles`): one of `*` is the org admin of no org, so the host
-    org's ops that name no namespace refuse it and point it to the deployment's own host,
-    while a platform admin's token of the host's org passes them."""
+    """On an org host the operations role counts as nothing (`AuthInfo.wielded_roles`): the
+    host org's ops that name no namespace refuse a platform admin's token of `*`, pointing
+    it to the deployment's own host, and one of the host's org, which holds no org admin
+    role."""
     from server.auth import org_host
 
     root = principal(Role.PLATFORM_ADMIN, org="*", service_account=False)
@@ -140,7 +139,8 @@ async def test_a_platform_admin_of_every_org_passes_no_org_op_on_an_org_host(org
         with pytest.raises(PermissionError) as refused:
             await authz.check_authorized(root, Role.ORG_ADMIN, ORG)
         assert str(refused.value).endswith(authz.ORG_HOST_NOTE)
-        await authz.check_authorized(replace(root, org=ORG), Role.ORG_ADMIN, ORG)
+        with pytest.raises(PermissionError):
+            await authz.check_authorized(replace(root, org=ORG), Role.ORG_ADMIN, ORG)
     finally:
         org_host.unbind(bound)
 
@@ -242,21 +242,21 @@ def test_an_org_admin_token_of_every_org_reads_no_org_whole():
     assert context.reads_every_namespace(session, ORG)
 
 
-def test_a_platform_admin_of_every_org_reads_no_org_whole_on_an_org_host():
-    """On an org host a platform admin's token counts as org admin of the host's org at
-    most (`AuthInfo.wielded_roles`): one of `*` reads the org-wide rollups there as a
-    member does, `*` claim and all, while one of the host's org reads them whole, as
-    either does off any host."""
+def test_a_platform_admin_reads_no_org_whole_on_any_host():
+    """platform_admin is an operations role: a platform admin's token, of `*` or of the org,
+    `*` claim and all, reads no org's rollups whole, on the deployment's host or the org's
+    own."""
     from server.auth import org_host
 
     root = principal(Role.PLATFORM_ADMIN, org="*", namespaces=("*",), service_account=False)
-    assert context.reads_every_namespace(root, ORG)
-    bound = org_host.bind(ORG)
-    try:
-        assert not context.reads_every_namespace(root, ORG)
-        assert context.reads_every_namespace(replace(root, org=ORG), ORG)
-    finally:
-        org_host.unbind(bound)
+    for host in (None, ORG):
+        bound = org_host.bind(host) if host else None
+        try:
+            assert not context.reads_every_namespace(root, ORG)
+            assert not context.reads_every_namespace(replace(root, org=ORG), ORG)
+        finally:
+            if bound is not None:
+                org_host.unbind(bound)
 
 
 def test_an_org_admin_with_reach_decides_requests_on_every_namespace_with_no_admin():
@@ -273,7 +273,7 @@ _PAST_CLAIMS = {
         lambda mp: _org_admin(session_id="family-1", first_party=True),
         True,
     ),
-    "platform admin": (lambda mp: _PLATFORM, True),
+    "platform admin": (lambda mp: _PLATFORM, False),
     "service account with a `*` claim": (lambda mp: _STAR, True),
     "`*` claim in a third-party session": (lambda mp: replace(_STAR, session_id="family-1"), True),
     "delegated `*` claim": (lambda mp: _not_own(_STAR, "delegated", mp), False),
@@ -298,9 +298,8 @@ async def test_reads_past_claims_answers_as_the_gate_on_a_namespace_no_claim_nam
     org, monkeypatch, who, host
 ):
     """whoami's `reads_org` (`context.reads_past_claims`) is what the gate answers for a
-    viewer read of a standard namespace of the token's org that its claim does not name,
-    on the deployment's host and on the org's own host, where a platform admin's token of
-    the org counts as its org admin."""
+    viewer read of a standard namespace of the token's org that its claim does not name, on
+    the deployment's host and on the org's own host."""
     from server.auth import org_host
 
     bound = org_host.bind(ORG) if host else None
@@ -424,9 +423,8 @@ async def test_an_org_admin_erases_no_namespace_an_org_wide_read_hides_from_it(e
     """A namespace, session or namespace-list erasure naming a restricted namespace or a
     repository its reach does not cover answers as an unknown namespace, before any saga,
     so none is left that it cannot read and the refusal says nothing of why; a standard
-    namespace and a collection are erased, and a platform admin erases the restricted
-    namespace."""
-    from server.core.errors import NamespaceNotFoundError
+    namespace and a collection are erased. A platform admin erases none of them."""
+    from server.core.errors import AuthInsufficientError, NamespaceNotFoundError
     from tests.unit.principals import acting_as
 
     with acting_as(_org_admin()):
@@ -444,7 +442,7 @@ async def test_an_org_admin_erases_no_namespace_an_org_wide_read_hides_from_it(e
             await erase("namespace_list", [STANDARD, "col-team"])
     with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
         for scope_type, named in [("namespace", SECRET), ("namespace_list", [SECRET, REPO])]:
-            with pytest.raises(_Admitted):
+            with pytest.raises(AuthInsufficientError):
                 await erase(scope_type, named)
 
 
@@ -452,7 +450,7 @@ async def test_an_unread_restricted_set_refuses_an_org_admin_erasure_as_retryabl
     erase, monkeypatch
 ):
     """An unread restricted set is a 403 the caller may resend, as the gate answers an
-    unread classification; a platform admin reads none of it."""
+    unread classification."""
     from server.auth.directory import ClassificationUnavailable
     from server.core.errors import AuthInsufficientError
     from tests.unit.principals import acting_as
@@ -464,11 +462,6 @@ async def test_an_unread_restricted_set_refuses_an_org_admin_erasure_as_retryabl
             with pytest.raises(AuthInsufficientError, match="could not tell") as refused:
                 await erase(scope_type, named)
             assert refused.value.extra == {"category": "dependency", "retryable": True}
-    restricted.reset_mock()
-    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
-        with pytest.raises(_Admitted):
-            await erase("namespace_list", [SECRET, STANDARD])
-    restricted.assert_not_awaited()
 
 
 async def test_an_unread_grant_elsewhere_leaves_a_sure_refusal_a_404(erase, monkeypatch):
@@ -599,7 +592,9 @@ async def test_an_admin_of_a_restricted_namespace_erases_it(erase, monkeypatch):
             await erase("namespace", SECRET)
 
 
-def test_an_org_admin_signed_in_itself_or_a_platform_admin_has_the_authority():
+def test_only_an_org_admin_signed_in_itself_has_the_authority():
+    """A platform admin has none of it, of another org or of this one beside a member role:
+    in an open org it makes an account org admin with `org.update` instead."""
     from server.core.errors import AuthInsufficientError
     from server.identity.app.org_admin import own_authority
     from tests.unit.principals import acting_as
@@ -607,9 +602,14 @@ def test_an_org_admin_signed_in_itself_or_a_platform_admin_has_the_authority():
     for auth in (_org_admin(), _org_admin(session_id="family-1", first_party=True)):
         with acting_as(auth):
             own_authority(ORG)
-    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
-        own_authority(ORG)
-    for auth in (_org_admin(org="other"), _org_admin(org="*"), _org_admin(roles=(Role.ADMIN,))):
+    refused = [
+        _org_admin(org="other"),
+        _org_admin(org="*"),
+        _org_admin(roles=(Role.ADMIN,)),
+        principal(Role.PLATFORM_ADMIN, org="ops", service_account=False),
+        _org_admin(roles=(Role.WRITER, Role.PLATFORM_ADMIN)),
+    ]
+    for auth in refused:
         with acting_as(auth), pytest.raises(AuthInsufficientError):
             own_authority(ORG)
 
@@ -671,6 +671,7 @@ async def test_ops_health_counts_the_org_only_for_a_caller_that_reads_it_whole(o
         assert shown == {name: ("warn", {"read": "not_permitted"}) for name in names}
     assert counted == []
     monkeypatch.setattr(classification, "restricted_set", AsyncMock(return_value=frozenset()))
-    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops", service_account=False)):
+    # An org admin whose `*` claim reads every repository too reads the org whole.
+    with acting_as(_org_admin(namespaces=("*",))):
         await ops.handle_ops_health(OpsHealthInput(org=ORG))
     assert counted == names

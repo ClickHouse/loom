@@ -17,15 +17,15 @@ namespace, or a delegated token's reach). With no default, the readable list is
 exactly the named claims the gate lets it read. Both sides run against the same
 fakes.
 
-Platform reach decides no default: a token with no creator gets the default the
-same token gets with `platform_admin` lowered to `writer`, and the readable list that
-token's gate gives. Three checks lower no role. The gate without platform reach admits
-nothing the whole gate refuses. A platform admin's default, and each name it is listed,
-is one a claim covers or a grant or share of the person reaches, from the world alone,
-and a write default whenever one of the candidates is surely theirs to write. With
-`LOOM_CELL` set and the org held nowhere, no default places it unless the token is one
-that places its own org. The assistant toolset reads the first claim
-`readable_named_claims` gives (with the role lowered), else the default, but for the
+An org admin's own reach decides no default: a token with no creator gets the default the
+same token gets with `org_admin` lowered to `writer`, and the readable list that token's
+gate gives; `platform_admin` counts at no tenant check, so it changes neither. Three checks
+lower no role. The gate without own reach admits nothing the whole gate refuses. An org
+admin's default, and each name it is listed, is one a claim covers or a grant or share of
+the person reaches, from the world alone, and a write default whenever one of the candidates
+is surely theirs to write. With `LOOM_CELL` set and the org held nowhere, no default places
+it unless the token is one that places its own org. The assistant toolset reads the first
+claim `readable_named_claims` gives (with the role lowered), else the default, but for the
 personal namespace being given to a delegated token whose creator is its own subject."""
 
 from __future__ import annotations
@@ -402,9 +402,9 @@ async def _expected_default(token: AuthInfo, early: list[str], late: list[str]) 
 
 
 def _without_reach(token: AuthInfo) -> AuthInfo:
-    if not (token.has_role(Role.PLATFORM_ADMIN) or authz.org_reach(token, ORG)):
+    if not authz.org_reach(token, ORG):
         return token
-    roles = (Role.WRITER if r >= Role.ORG_ADMIN else r for r in token.roles)
+    roles = (Role.WRITER if r is Role.ORG_ADMIN else r for r in token.roles)
     return dataclasses.replace(token, roles=tuple(dict.fromkeys(roles)))
 
 
@@ -443,7 +443,7 @@ def _claim_covers(token: AuthInfo, namespace: str, rank: int) -> bool:
 
 def _may_own(token: AuthInfo, namespace: str, rank: int) -> bool:
     """Whether the person's own claims and grants may reach `namespace` at `rank`,
-    restrictions aside, so never less than the gate admits without platform reach."""
+    restrictions aside, so never less than the gate admits without own reach."""
     if _own_rank(token, namespace) >= rank or _claim_covers(token, namespace, rank):
         return True
     return rank == 1 and namespace in CODE and CODE[namespace][1]  # org-readable code
@@ -464,8 +464,8 @@ def _surely_writes(token: AuthInfo, namespace: str) -> bool:
 async def _reach_violation(
     token: AuthInfo, default: str, readable: list[str], candidates: list[str]
 ) -> str:
-    """For a platform or org admin's token with no creator and own reach, what of its
-    default and readable list the person's own claims and grants do not reach."""
+    """For an org admin's token with no creator and own reach, what of its default and
+    readable list the person's own claims and grants do not reach."""
     if default and not _may_own(token, default, 1):
         return f"default {default!r} is no claim's or grant of the person's"
     if any(_surely_writes(token, ns) for ns in candidates) and not _may_own(token, default, 2):
@@ -486,7 +486,7 @@ async def _widening_violation(token: AuthInfo) -> str:
             try:
                 whole = await gate.admits(ns, role)
             except BackendUnavailableError:
-                continue  # the registry platform reach reads cannot answer: nothing to compare
+                continue  # the registry own reach reads cannot answer: nothing to compare
             if not whole:
                 return f"{ns} at {role.name} is admitted without own reach only"
     return ""
@@ -538,8 +538,7 @@ async def _resolve_violation(token: AuthInfo) -> str:
     subject = subject_in(token, ORG)
     subjects = [subject, *([PERSON] if subject == BOT and WORLD.inherits else [])]
     reach = [*_claims(token), *(str(r["namespace"]) for r in _ranked_rows(subjects))]
-    # The search fan-out lists a personal collection for its owner alone; the gate also
-    # admits a platform admin to one by name (`sharing.check`).
+    # The search fan-out lists a personal collection for its owner alone.
     reach = [ns for ns in reach if ns != MINE or token.subject == END_USER]
     missed = [
         ns
@@ -551,7 +550,7 @@ async def _resolve_violation(token: AuthInfo) -> str:
 
 async def _assistant_violation(token: AuthInfo, own: AuthInfo, default: str) -> str:
     """Whether the assistant toolset reads the first claim the whole gate lets the token
-    read (`readable_named_claims`), for a platform admin with the role lowered, else the
+    read (`readable_named_claims`), for an org admin with the role lowered, else the
     default. One more claim may come first: the personal namespace `gates.authorize`
     gives before the gate runs, to a delegated token whose creator is its own subject
     (the gate reads the creator's grants, and the default counts the one being given)."""
@@ -587,7 +586,7 @@ async def _violation(token: AuthInfo) -> str:
     problem = await _resolve_violation(token)
     if problem:
         return problem
-    # A platform admin's token, or an org admin's whose authority reaches past its claim.
+    # An org admin's token whose authority reaches past its claim.
     reaches = not token.creator and _without_reach(token) is not token
     if reaches and (problem := await _widening_violation(token)):
         return problem

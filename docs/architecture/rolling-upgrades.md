@@ -1202,19 +1202,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 56. **Mirror erasure receipts** (migrations `101_erasure_mirror_mark.sql` and
     Postgres `013_erasure_mirror_mark.sql`): N adds a Boolean `mirror_marked`, false
     for ordinary receipts, to both erasure ledgers. Before a namespace step or its
-    failure census reaches mirrors, N persists true. Request replies and namespace
-    audit rows then carry codes only; status and list expose counts only to a freshly
-    authorized flat platform admin. Recovery, reverify resume and restore replay
-    preserve the mark; cross-store copies promote it without replacing terminal
-    state. A replay promotion changes no receipt or pending fence. Marked versions
-    reserve bit 63 of the UInt64 version, so even a later unmarked checkpoint cannot
-    replace one; timestamps order marked writes. N-1 ignores the column and cannot
-    advance a marked saga. Mirrored sources remain refused
-    until every process implements this protection and the later read and session
-    protections. Before N-1 may serve after enablement, the enablement and rollback
-    procedure must settle outstanding marked sagas, remove mirrored content and scrub
-    marked receipts and audit counts while preserving their mark and version priority;
-    a schema downgrade alone provides no privacy protection.
+    failure census reaches mirrors, N persists true. Request, status and list replies
+    and namespace audit rows then carry codes only. Recovery, reverify resume and
+    restore replay preserve the mark; cross-store copies promote it without replacing
+    terminal state. A replay promotion changes no receipt or pending fence. Marked
+    versions reserve bit 63 of the UInt64 version, so even a later unmarked checkpoint
+    cannot replace one; timestamps order marked writes. N-1 ignores the column and
+    cannot advance a marked saga. Mirrored sources remain refused until every process
+    implements this protection and the later read and session protections. Before N-1
+    may serve after enablement, the enablement and rollback procedure must settle
+    outstanding marked sagas, remove mirrored content and scrub marked receipts and
+    audit counts while preserving their mark and version priority; a schema downgrade
+    alone provides no privacy protection.
 
 57. **Stopped mirrored sources retain their retirement requests**: N writes a
     `knowledge_source_retire:<source id>` key under the mirror in `code_index_state`
@@ -2803,9 +2802,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
      An unaddressed `all_mine` search from such a token stays on N's default unless the
      same check admits the caller's own namespace among its fan-out, where N-1 moves it
-     there (the page park and the ledger row follow it). Where its claims and grants open
-     nothing in an org this cell holds, N tells it to name a namespace on each call, which
-     the gate admits by name, and N-1 that it reads no namespace of its org here.
+     there (the page park and the ledger row follow it).
 
      N-1 also answers such a token's default with a 503 when the repository registry
      cannot be read for a candidate only platform reach admits; N does not read it for
@@ -27402,9 +27399,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       keep a line stored `resolved` or `dismissed` as it is, so N-1 opens no report N
       resolved. Over a head at the outcome's version, and over another writer's row, the
       two builds store the same line. Both builds store an item's outcome with the
-      version its write answered, and N stores nothing N-1 does not read: after a
-      rollback N-1 serves a report N resolved on a copy's version as any resolved report
-      and keeps its line. `tests/unit/test_knowledge_reports.py` and
+      version its write answered, or with the head's version where the resume read
+      records the item as the plan's own write, and N stores nothing N-1 does not read:
+      after a rollback N-1 serves a report N resolved on a copy's version as any
+      resolved report and keeps its line. `tests/unit/test_knowledge_reports.py` and
       `tests/integration/test_corrections_apply.py` check N's side; the mixed-version
       gate does not check this rule.
 
@@ -27800,9 +27798,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_session_scope.py` and `tests/unit/test_decision_review.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1091. **An audit row names a removed, excluded or retired document by a keyed hash of its
+1091. **`platform_admin` is an operations role** (`530_org_owner_claim_opens_at.sql` adds
+      `owner_claim_opens_at` to `loom.org_directory`; wire change: the op
+      `audit.mirror_purges` and the routes `/v1/admin/credentials.list`,
+      `/v1/admin/vector_search.report` and `/v1/admin/model_calls.set` are new, `audit.list`
+      no longer takes `mirror_purges` and `org.set_model_calls` no longer takes `locked`,
+      both named in `ignored_args`, `credentials.list` refuses `scope: deployment`,
+      `knowledge.vector_search_report` refuses a call that names no org, and
+      `compliance.export` answers 422 to `sections` naming `canaries`; authorization answers
+      change). On N the role counts only where a check asks for it, so it reaches no
+      namespace, collection, repository or org-level role; another org's namespace opens
+      only through a platform grant, and a check there that names no namespace admits only
+      the platform ops and `gates.OTHER_ORG_OPS`; a platform admin adds an org admin only in
+      an open org, and a claim redeems only in an org open to the redeeming account unless
+      the host issued it. N-1 admits a platform admin in every namespace, so beside N an
+      operator's request would pass or fail by the replica that served it. N is the first
+      release after 1.4, whose upgrade is a full stop, so no N-1 process serves on
+      migration 530. A rollback is the full stop's restore: N-1 reads no
+      `owner_claim_opens_at`, and a claim the host issued on N redeems there as any claim
+      does. No gate holds the rollout. `tests/unit/test_platform_operations_role.py`,
+      `tests/unit/test_other_org_ops.py`, `tests/unit/test_platform_grants.py` and
+      `tests/unit/test_org_owner_claims.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1092. **An audit row names a removed, excluded or retired document by a keyed hash of its
       address** (no migration; a stored form: audit subject fields, output fields of
-      `audit.list` and the `args` of a `loom.agent_events` row). N's
+      `audit.list` and `audit.mirror_purges` and the `args` of a `loom.agent_events` row;
+      wire change: `audit.mirror_purges`, new on N by rule 1091, takes `document`). N's
       `knowledge.document.removed`, `.deferred`, `.purged` and `.rewritten` rows and its
       `erasure.hold_wait.finished` row hold `address_hmac`, and its
       `knowledge.source.exclude` row, the `knowledge.delete` row of a listed source
@@ -27817,35 +27839,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 writes the same rows with the address's sha256 in `address_sha256`,
       `address_sha256s` and `released_sha256s`, the last for every address an exclusion was
       sent to let back in. N's document check (`audit.list` with `document`) hashes the
-      address it is given both ways on the server, the keyed hash in the namespace and in
-      each mirror whose purges a `mirror_purges` page reads, and matches both forms. N's day
-      check (`document_source` with `document_day`) takes the hashes the day's `.removed`
-      and `.deferred` rows hold, in either form, and computes the keyed hash of each sha256
-      among them with no other read, 100 transcripts at most, so it reads the purge and the
-      released hold's delete N writes of a document whose row N-1 wrote. Both checks answer
-      `document_hmacs` beside `document_sha256s`, and `document_sha256_of`, the sha256 of
-      the address each keyed hash names. N's dashboard and `loom audit document` group and
-      word a row by either form and pair a row of one form with a row of the other through
-      `document_sha256_of`, so a day's rows of one transcript make one group and a purge row
-      takes its source from the removal row of its own address, never from that of another
-      address the checked value names. A day's check does not read a row N-1 wrote during
-      the rollout about a document whose `.removed` or `.deferred` row N wrote. N-1 matches
-      only the sha256 fields, so a check that lands on N-1 does not find N's rows. N-1's
-      dashboard and `loom audit document` read only the sha256 fields and ignore
-      `document_hmacs` and `document_sha256_of`: on N's rows a day's check draws no group, a
-      purge row takes no source, and an exclusion row that let the document back in reads as
-      its exclusion. Both builds share the root secret. A rotation of it gives every address
-      another keyed value: an address check matches no keyed row written before it, and a
-      day's check, which reads the values the day's rows hold, misses the rows written after
-      it about a document removed or deferred before it. An absorb from another installation
-      copies the team's rows as stored, keyed under the team's root secret: the team runs
-      the document checks it needs on its own deployment before the absorb, and N's absorb
-      plan says so. N also marks the `add` and `remove` of `knowledge.source.exclude` and
-      the `document` of `audit.list` `LEDGER_HIDDEN`, as rule 712 marks its fields, so the
-      `args` of N's ledger row of such a call and their digest keep none of them, and those
-      of an `audit.list` call no argument the op does not declare; N-1 keeps them, and a row
-      N-1 wrote keeps its digest. A rollback leaves N's rows stored, found by N's check once
-      N serves again. `tests/unit/test_document_audit_hash.py`,
+      address it is given both ways on the server, the keyed hash in the namespace, and
+      matches both forms; `audit.mirror_purges` with `document` does the same with the keyed
+      hash in each of the namespace's mirrors. N's day check (`document_source` with
+      `document_day`) takes the hashes the day's `.removed` and `.deferred` rows hold, in
+      either form, and computes the keyed hash of each sha256 among them with no other read,
+      100 transcripts at most, so it reads the purge and the released hold's delete N writes
+      of a document whose row N-1 wrote. Both checks answer `document_hmacs` beside
+      `document_sha256s`, and `document_sha256_of`, the sha256 of the address each keyed
+      hash names. N's dashboard and `loom audit document` group and word a row by either
+      form and pair a row of one form with a row of the other through `document_sha256_of`,
+      so a day's rows of one transcript make one group and a purge row takes its source from
+      the removal row of its own address, never from that of another address the checked
+      value names. A day's check does not read a row N-1 wrote during the rollout about a
+      document whose `.removed` or `.deferred` row N wrote. N-1 matches only the sha256
+      fields, so a check that lands on N-1 does not find N's rows. N-1's dashboard and
+      `loom audit document` read only the sha256 fields and ignore `document_hmacs` and
+      `document_sha256_of`: on N's rows a day's check draws no group, a purge row takes no
+      source, and an exclusion row that let the document back in reads as its exclusion.
+      Both builds share the root secret. A rotation of it gives every address another keyed
+      value: an address check matches no keyed row written before it, and a day's check,
+      which reads the values the day's rows hold, misses the rows written after it about a
+      document removed or deferred before it. An absorb from another installation copies the
+      team's rows as stored, keyed under the team's root secret: the team runs the document
+      checks it needs on its own deployment before the absorb, and N's absorb plan says so.
+      N also marks the `add` and `remove` of `knowledge.source.exclude` and the `document`
+      of `audit.list` and of `audit.mirror_purges` `LEDGER_HIDDEN`, as rule 712 marks its
+      fields, so the `args` of N's ledger row of such a call and their digest keep none of
+      them, and those of an `audit.list` call no argument the op does not declare; N-1 keeps
+      them, and a row N-1 wrote keeps its digest. A rollback leaves N's rows stored, found
+      by N's check once N serves again. `tests/unit/test_document_audit_hash.py`,
       `tests/unit/test_audit_document_filter.py`, `tests/unit/test_audit_mirror_purges.py`,
       `tests/unit/test_source_exclusions.py`,
       `tests/unit/test_document_verdict_fixtures.py`,

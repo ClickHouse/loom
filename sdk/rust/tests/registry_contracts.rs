@@ -2904,6 +2904,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:status"
     );
     assert_eq!(
+        encoded["review_text"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:review_text"
+    );
+    assert_eq!(
         encoded["memory_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.get_by_id:memory_id"
@@ -13988,6 +13993,36 @@ fn audit_reads() {
         encoded["next"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.reads:next"
+    );
+}
+#[test]
+fn audit_mirror_purges() {
+    let value: clickhouse_loom::AuditMirrorPurgesInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AuditListOutput = serde_json::from_str("{\"rows\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:next_cursor"
+    );
+    assert_eq!(
+        encoded["document_hmacs"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:document_hmacs"
+    );
+    assert_eq!(
+        encoded["document_sha256s"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:document_sha256s"
+    );
+    assert_eq!(
+        encoded["document_sha256_of"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.mirror_purges:document_sha256_of"
     );
 }
 #[test]

@@ -141,6 +141,7 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
     ("knowledge.source.exclude", "add", {**_SCOPE, "name": "people"}, ([_DOCS[0]], [_DOCS[1]])),
     ("knowledge.source.exclude", "remove", {**_SCOPE, "name": "people"}, ([_DOCS[0]], [*_DOCS])),
     ("audit.list", "document", {**_SCOPE, "event_type": "knowledge.source.exclude"}, _DOCS),
+    ("audit.mirror_purges", "document", {**_SCOPE, "limit": 20}, _DOCS),
     (
         "knowledge.source.set_rules",
         "add",
@@ -305,6 +306,7 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("knowledge.source.exclude", "add"),
         ("knowledge.source.exclude", "remove"),
         ("audit.list", "document"),
+        ("audit.mirror_purges", "document"),
     ],
     "server.knowledge.app.removal_audit:requester_hmac": [
         ("knowledge.source.remove", "requester"),

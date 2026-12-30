@@ -26,7 +26,7 @@ export const SECTION_TITLE: Record<SourceSection, string> = {
 /** Whether `caller` sees section `s`: Overview and Coverage every reader of the place, the
  *  rest its administrator. Access, which holds the exclusion list, also shows to a caller
  *  who may change that list (`changesExclusions`): for an assigned source, the subject that
- *  assigned it and a platform administrator. A section a caller does not see is not drawn. */
+ *  assigned it and an org admin. A section a caller does not see is not drawn. */
 export function sectionShown(s: SourceSection, caller: SourceCaller, changesExclusions = false): boolean {
   return s === "overview" || s === "coverage" || caller.admin || (s === "access" && changesExclusions);
 }
