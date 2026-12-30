@@ -100,7 +100,7 @@ const guidance = "https://code.claude.com/docs/en/memory";
       </Text>
       <ul>
         <li><code>GET /repos/{"{owner}"}/{"{repo}"}</code> reads the default branch.</li>
-        <li><code>GET /repos/{"{owner}"}/{"{repo}"}/git/trees/{"{branch}"}?recursive=1</code> reads every path.</li>
+        <li><code>GET /repos/{"{owner}"}/{"{repo}"}/git/trees/{"{branch}"}?recursive=1</code> reads every path. A link that continues into a directory, such as <code>/tree/main/docs</code>, still checks the branch.</li>
         <li>Up to 20 matching files come from <code>raw.githubusercontent.com</code>, root files before nested ones. Those reads are not part of the API limit.</li>
       </ul>
       <Text>It reads these files when they are in the tree:</Text>

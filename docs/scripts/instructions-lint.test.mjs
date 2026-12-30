@@ -83,6 +83,51 @@ test("a repository URL is owner, name, and an optional branch", () => {
   assert.equal(typeof parseRepoInput("").error, "string");
 });
 
+test("a directory after the branch is not part of the branch name", async () => {
+  const fetches = [];
+  const result = await checkRepository("https://github.com/acme/widgets/tree/main/docs", {
+    fetch: async (url) => {
+      const href = String(url);
+      fetches.push(href);
+      if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      if (href.includes("/git/trees/main%2Fdocs")) return jsonResponse(404, { message: "Not Found" });
+      if (href.includes("/git/trees/main?")) {
+        return jsonResponse(200, {
+          truncated: false,
+          tree: [{ path: "CLAUDE.md", type: "blob", mode: "100644" }],
+        });
+      }
+      if (href.endsWith("/CLAUDE.md")) return textResponse("# Notes\n");
+      throw new Error(`unexpected fetch ${href}`);
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.report.branch, "main");
+  assert.equal(fetches.filter((href) => href.includes("/git/trees/")).length, 2);
+});
+
+test("a branch that contains a slash is requested whole before a shorter prefix", async () => {
+  const trees = [];
+  const result = await checkRepository("https://github.com/acme/widgets/tree/release/1.2", {
+    fetch: async (url) => {
+      const href = String(url);
+      if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      if (href.includes("/git/trees/")) {
+        trees.push(href);
+        return jsonResponse(200, {
+          truncated: false,
+          tree: [{ path: "CLAUDE.md", type: "blob", mode: "100644" }],
+        });
+      }
+      if (href.includes("raw.githubusercontent.com")) return textResponse("# Notes\n");
+      throw new Error(`unexpected fetch ${href}`);
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.report.branch, "release/1.2");
+  assert.deepEqual(trees, ["https://api.github.com/repos/acme/widgets/git/trees/release%2F1.2?recursive=1"]);
+});
+
 function jsonResponse(status, body, headers = {}) {
   const lowered = Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
   return {

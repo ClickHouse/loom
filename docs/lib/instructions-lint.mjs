@@ -55,8 +55,10 @@ export const LINE_GUIDANCE = 200;
 export const DUPLICATE_MIN_CHARS = 30;
 
 const INSTRUCTION_RE = new RegExp(INSTRUCTION_FILE_PATTERNS.map((pattern) => `(?:${pattern})`).join("|"));
-const PATH_RE = new RegExp(PATH_RE_SOURCE);
-const SYMBOL_RE = new RegExp(SYMBOL_RE_SOURCE);
+// Python 3's \w is a letter, a number, or an underscore. JavaScript's \w is ASCII,
+// so the same pattern string would treat 见src/Missing.cpp as a path.
+const PATH_RE = new RegExp(pythonWord(PATH_RE_SOURCE), "u");
+const SYMBOL_RE = new RegExp(pythonWord(SYMBOL_RE_SOURCE), "u");
 const PLACEHOLDER_PART_SET = new Set(PLACEHOLDER_PARTS);
 const PLACEHOLDER_CHARS = new RegExp(PLACEHOLDER_CHARS_SOURCE);
 const VERSIONISH = new RegExp(VERSIONISH_SOURCE);
@@ -75,8 +77,31 @@ function compareText(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function pythonWord(source) {
+  let out = "";
+  let inClass = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === "\\" && source[index + 1] === "w") {
+      out += inClass ? "\\p{L}\\p{N}_" : "[\\p{L}\\p{N}_]";
+      index += 1;
+      continue;
+    }
+    if (char === "\\") {
+      out += char + (source[index + 1] ?? "");
+      index += 1;
+      continue;
+    }
+    if (char === "[") inClass = true;
+    else if (char === "]") inClass = false;
+    out += char;
+  }
+  return out;
+}
+
 function matches(pattern, text) {
-  return [...text.matchAll(new RegExp(pattern.source, "g"))];
+  const flags = pattern.unicode ? "gu" : "g";
+  return [...text.matchAll(new RegExp(pattern.source, flags))];
 }
 
 export function splitLines(text) {
@@ -157,12 +182,14 @@ export function suggestPaths(missing, tree, limit = 3) {
   const cands = [...tree].filter((path) => path.split("/").pop() === base).sort(compareText);
   if (cands.length > limit) {
     const want = missing.split("/");
+    // A move can change the first directory and keep the rest, so a match
+    // after a mismatch still counts.
     const shared = (path) => {
       const got = path.split("/");
+      const length = Math.min(want.length, got.length);
       let count = 0;
-      for (let index = 0; index < want.length && index < got.length; index += 1) {
-        if (want[index] !== got[index]) break;
-        count += 1;
+      for (let index = 0; index < length; index += 1) {
+        if (want[index] === got[index]) count += 1;
       }
       return count;
     };
@@ -571,14 +598,30 @@ export async function checkRepository(input, options = {}) {
     return { ok: false, kind: "github", message: "GitHub did not name a branch for this repository." };
   }
   const branch = parsed.branch || defaultBranch;
-  const treeUrl = `${API}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
-  const tree = await githubJson(fetchImpl, treeUrl, signal);
-  if (!tree.ok) {
-    if (tree.kind === "missing") {
-      return { ok: false, kind: "missing", message: "That branch was not found on this repository." };
+  // /tree/main/docs is a branch plus a directory. The longest prefix GitHub
+  // has as a branch is the one to read. A named branch is tried whole first,
+  // so release/1.2 stays one ref when that ref exists.
+  const segments = branch.split("/");
+  let tree = null;
+  let resolved = branch;
+  for (let length = segments.length; length >= 1; length -= 1) {
+    const candidate = segments.slice(0, length).join("/");
+    const treeUrl = `${API}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/trees/${encodeURIComponent(candidate)}?recursive=1`;
+    const attempt = await githubJson(fetchImpl, treeUrl, signal);
+    if (attempt.ok) {
+      tree = attempt;
+      resolved = candidate;
+      break;
     }
-    return tree;
+    const peel = Boolean(parsed.branch) && attempt.kind === "missing" && length > 1;
+    if (!peel) {
+      if (attempt.kind === "missing") {
+        return { ok: false, kind: "missing", message: "That branch was not found on this repository." };
+      }
+      return attempt;
+    }
   }
+  if (!tree) return { ok: false, kind: "missing", message: "That branch was not found on this repository." };
   if (tree.body?.truncated) return { ok: false, kind: "truncated", message: TRUNCATED };
   const entries = Array.isArray(tree.body?.tree) ? tree.body.tree : [];
   const blobs = entries.filter((entry) => entry && entry.type === "blob" && typeof entry.path === "string");
@@ -596,7 +639,7 @@ export async function checkRepository(input, options = {}) {
   onProgress?.(chosen.length ? "Reading instruction files." : "No instruction file matched.");
   const fetched = await mapLimit(chosen, 6, async (path) => {
     if (modes.get(path) === LINK_MODE) return { path, skipped: "symbolic link", text: "" };
-    const sent = await githubSend(fetchImpl, rawUrl(parsed.owner, parsed.repo, branch, path), signal);
+    const sent = await githubSend(fetchImpl, rawUrl(parsed.owner, parsed.repo, resolved, path), signal);
     if (sent.failure) return { path, failure: sent.failure };
     const limited = rateLimit(sent.response);
     if (limited) return { path, failure: limited };
@@ -626,7 +669,7 @@ export async function checkRepository(input, options = {}) {
       pathsUnchecked: false,
       owner: parsed.owner,
       repo: parsed.repo,
-      branch,
+      branch: resolved,
       defaultBranch,
       omitted,
       files,

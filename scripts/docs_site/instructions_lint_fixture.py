@@ -107,6 +107,16 @@ SKILL_TEXT = "\n".join(
 # test_suggest_paths_prefers_shared_directory_prefix
 SUGGEST_TREE = ["a/b/x.py", "z/x.py", "a/x.py", "q/r/s/x.py"]
 
+# A match after a mismatch still counts. The first directory changed and the
+# rest did not, so those three outrank a strict prefix of the missing path.
+RANK_TREE = ["m/b/c/x.py", "n/b/c/x.py", "o/b/c/x.py", "a/b/x.py", "a/x.py", "z/x.py"]
+
+# Python's \w includes these letters, so the path is glued to the word and dropped.
+UNICODE_TEXTS = [
+    "见src/Missing.cpp",
+    "参照するsrc/Missing.cppです",
+]
+
 
 def _ref(ref: lint.Ref) -> dict[str, object]:
     return {
@@ -201,6 +211,25 @@ def fixture() -> dict[str, object]:
             "expect": lint.suggest_paths("a/b/c/x.py", set(SUGGEST_TREE), limit=2),
         }
     )
+    for limit in (3, 1):
+        cases.append(
+            {
+                "op": "suggest_paths",
+                "missing": "a/b/c/x.py",
+                "tree": RANK_TREE,
+                "limit": limit,
+                "expect": lint.suggest_paths("a/b/c/x.py", set(RANK_TREE), limit=limit),
+            }
+        )
+    for text in UNICODE_TEXTS:
+        cases.append(
+            {
+                "op": "extract_refs",
+                "text": text,
+                "symbols": False,
+                "expect": [_ref(ref) for ref in lint.extract_refs(text, symbols=False)],
+            }
+        )
     return {
         "source": "server/code/app/index/instructions_lint.py",
         "instruction_file_patterns": list(lint.INSTRUCTION_FILE_PATTERNS),

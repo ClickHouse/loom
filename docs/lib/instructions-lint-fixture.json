@@ -304,6 +304,52 @@
         "a/x.py",
         "q/r/s/x.py"
       ]
+    },
+    {
+      "expect": [
+        "m/b/c/x.py",
+        "n/b/c/x.py",
+        "o/b/c/x.py"
+      ],
+      "limit": 3,
+      "missing": "a/b/c/x.py",
+      "op": "suggest_paths",
+      "tree": [
+        "m/b/c/x.py",
+        "n/b/c/x.py",
+        "o/b/c/x.py",
+        "a/b/x.py",
+        "a/x.py",
+        "z/x.py"
+      ]
+    },
+    {
+      "expect": [
+        "m/b/c/x.py"
+      ],
+      "limit": 1,
+      "missing": "a/b/c/x.py",
+      "op": "suggest_paths",
+      "tree": [
+        "m/b/c/x.py",
+        "n/b/c/x.py",
+        "o/b/c/x.py",
+        "a/b/x.py",
+        "a/x.py",
+        "z/x.py"
+      ]
+    },
+    {
+      "expect": [],
+      "op": "extract_refs",
+      "symbols": false,
+      "text": "\u89c1src/Missing.cpp"
+    },
+    {
+      "expect": [],
+      "op": "extract_refs",
+      "symbols": false,
+      "text": "\u53c2\u7167\u3059\u308bsrc/Missing.cpp\u3067\u3059"
     }
   ],
   "instruction_file_patterns": [
