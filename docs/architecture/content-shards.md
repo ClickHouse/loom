@@ -1051,10 +1051,9 @@ sends it for the whole.
 
 A slice's probes come from `content_probe_table` (`vector_lists.plan`): the probes a lone
 slice read whole takes at its list count, interpolated in log space, held at the table's
-first count's probes below it and grown at the table's slope past its last, times a factor
-for the caller's readable share of the slice times the request filter's estimated share, and
-a factor for the slices in scope, at most every list. Below the first count, where no probes
-were measured, a slice with no more lists than its probes reads them all.
+first count's probes below it, where none were measured, and grown at the table's slope past
+its last, times a factor for the caller's readable share of the slice times the request
+filter's estimated share, and a factor for the slices in scope, at most every list.
 The recall check's probes mark of the slice's serving model raises them. One keyed statement
 a shard reads what the plan needs (`vector_codes.slice_stats`): the lists of each slice's
 newest complete generation, that mark, and the bitmaps' counts of its code rows and of the

@@ -477,12 +477,11 @@ def probes(table: ProbeTable, *, lists: int, slice_count: int, share: float) -> 
     list. A share of 0 takes the table's smallest. Worked in log space and held to every
     list there, so no table the setting takes overflows."""
     at = math.log(lists)
-    last, most = table.lists[-1]
-    if lists > last:
-        base = math.log(most) + table.slope * (at - math.log(last))
+    last_lists, last_probes = table.lists[-1]
+    if lists > last_lists:
+        base = math.log(last_probes) + table.slope * (at - math.log(last_lists))
     else:
-        # No probes were measured below the first count: a smaller slice takes its probes
-        # rather than fewer, up to every list it holds.
+        # `_log_along` holds the first count's probes below it, where none were measured.
         base = _log_along(table.lists, lists)
     smallest = table.shares[-1][0]
     by_share = _log_along(table.shares[::-1], min(1.0, max(share, smallest)))

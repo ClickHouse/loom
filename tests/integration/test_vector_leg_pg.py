@@ -61,8 +61,8 @@ def _small_slices(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _probed_in_part(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A probe table measured down to one list, so a slice of a few lists probes some of
-    them: below the default table's first count it probes every list."""
+    """The default table with a made-up point at one list, so a slice of about 8 lists
+    probes some of its lists; under the default table it probes them all."""
     table = json.loads(settings.content_probe_table)
     lists = [[1, 1], *table["lists"]]
     monkeypatch.setattr(settings, "content_probe_table", json.dumps({**table, "lists": lists}))
