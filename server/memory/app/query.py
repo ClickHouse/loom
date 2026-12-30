@@ -1705,7 +1705,9 @@ async def handle_memory_aggregate(
     }
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=input.org, targets=[input.namespace]),
+        await label_scope.where(
+            params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+        ),
         "agent = {agent:String}",
         "user_id = {uid:String}",
         "tombstoned_at IS NULL",

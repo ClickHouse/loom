@@ -1325,12 +1325,12 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
 | `core`, `full` | 9 | 118,415 | 118.4 | 29,603 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
-| `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
-| `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
-| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 15,998 | 16.0 | 3,999 |
-| `coding`, `plugin` | 21 | 26,806 | 26.8 | 6,701 |
+| `coding`, `standard` | 24 | 42,527 | 42.5 | 10,631 |
+| `coding`, `compact` | 24 | 29,756 | 29.8 | 7,439 |
+| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,041 | 16.0 | 4,010 |
+| `coding`, `plugin` | 21 | 26,849 | 26.8 | 6,712 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
-| `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
+| `coding`, `plugin`, `mode=code` | 14 | 16,109 | 16.1 | 4,027 |
 | `recall`, `standard` | 2 | 1,236 | 1.2 | 309 |
 | `atomic`, `standard` | 11 | 25,918 | 25.9 | 6,479 |
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
@@ -1340,7 +1340,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `all`, `standard` | 89 | 154,113 | 154.1 | 38,528 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
-| `coding+context`, `standard` | 26 | 51,593 | 51.6 | 12,898 |
+| `coding+context`, `standard` | 26 | 51,674 | 51.7 | 12,918 |
 
 Other combinations of the selectors:
 
@@ -1354,15 +1354,15 @@ Other combinations of the selectors:
 | `all`, `compact` | 89 | 114,211 | 114.2 | 28,552 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
-| `coding+context`, `compact` | 26 | 39,545 | 39.5 | 9,886 |
+| `coding+context`, `compact` | 26 | 39,588 | 39.6 | 9,897 |
 | `all`, `full` | 89 | 741,750 | 741.8 | 185,437 |
-| `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
+| `coding+tracker`, `standard` | 34 | 53,585 | 53.6 | 13,396 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 176,968 | 177.0 | 44,242 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,512 | 97.5 | 24,378 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,323 | 44.3 | 11,080 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 178,003 | 178.0 | 44,500 |
-| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
-| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
+| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,735 | 26.7 | 6,683 |
+| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,995 | 16.0 | 3,998 |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: mcp_footprint -->
