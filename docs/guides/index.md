@@ -65,6 +65,10 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Cite a report from two collections, with a third outside the reply's audience.
 - [Best knowledge base for AI coding agents](best-knowledge-base-for-ai-coding-agents.md).
   Docs, runbooks and lessons linked to the symbols they describe, on one self-hosted ClickHouse server.
+- [Ontology for AI coding agents](ontology-for-ai-coding-agents.md).
+  One team vocabulary of entity types, relations and attributes, each attached to the code
+  that implements it and flagged when that code changes, kept as a file planned and applied
+  through pull requests.
 - [Answer repository questions without a checkout](repository-questions.md).
   Retrieve code and cite its file, lines, and revision.
 - [Make the agent use the code index in Cursor, Copilot CLI, Gemini CLI and OpenCode](code-hook-in-other-clients.md).
@@ -146,6 +150,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   Self-hosting, symbol links, commit staleness, a shared code graph, team memory, and a solo local setup.
 - [Best knowledge base for AI coding agents](best-knowledge-base-for-ai-coding-agents.md).
   Self-hosting, open source, links to code, drift detection, agent access and team access scoping, from each project's own docs.
+- [Ontology for AI coding agents](ontology-for-ai-coding-agents.md).
+  A shared vocabulary linked to code, flagged when that code changes, and reviewed in pull requests, from each project's own docs.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
   [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
   [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).

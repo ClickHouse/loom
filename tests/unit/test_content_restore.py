@@ -2,12 +2,13 @@
 server/knowledge/store/content_restores.py) without stores: the replay's pages and its order
 across writer buckets, the erasures a batch of unknown outcome is read against, the queue
 rows the drain has nothing to send for, deleted a page at a time, the leases of buckets a
-change of count added, the target a whole shard's run restores into and what it drops
-there, the lost shard's database it drops, told from every serving shard's by its UUID,
-clears of this cell's rows where another cell's namespaces serve from it, or keeps whole
-where its `placement` does not read, a run on a replaced shard that does that step again, a
-per-org run's scratch database and the tables it leaves, the backups a run refuses, what the
-runs mean for the backups, and a restore whose status row is gone.
+change of count added, the name a refusal gives a namespace a move or a drop runs on, the
+target a whole shard's run restores into and what it drops there, the lost shard's database
+it drops, told from every serving shard's by its UUID, clears of this cell's rows where
+another cell's namespaces serve from it, or keeps whole where its `placement` does not read,
+a run on a replaced shard that does that step again, a per-org run's scratch database and
+the tables it leaves, its refusal of an org with no namespace on the shard, the backups a
+run refuses, what the runs mean for the backups, and a restore whose status row is gone.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import pytest
 from server.cli import content as content_cli
 from server.clients import clickhouse_cloud
 from server.core import ch, content_backups, content_directory, content_placement, pg
+from server.core.cell import ORG_MAX_BYTES
 from server.core.content_backups import Backup
 from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
 from server.erasure.app import content_masking, saga_steps
@@ -463,6 +465,26 @@ async def test_the_leases_of_buckets_a_change_of_count_added_are_taken_too(
     assert taken == [[0, 1], [2, 3]]
     await leases.close()
     assert sorted(handed_back) == [[0, 1], [2, 3]]
+
+
+def test_a_namespace_a_move_or_a_drop_runs_on_is_refused_by_its_quoted_name() -> None:
+    """A restore refuses a namespace in a state it cannot restore, and its text names the
+    org and the namespace as one quoted name (`quoted_scope`)."""
+    with pytest.raises(ShardRefused) as refused:
+        restore._check_states([_entry(), _entry(state="dropping")])
+    assert str(refused.value) == "namespace 'acme/docs' is dropping: retry after it"
+
+
+def test_a_refused_namespace_whose_name_cannot_be_listed_is_named_by_its_ids() -> None:
+    """The longest org name a cell records leaves `<org>/<namespace>` past the bound on a
+    listed name. The refusal then writes the directory row's ids after `(name not shown)`,
+    so it tells the namespace from the others on the shard."""
+    unlisted = dataclasses.replace(_entry(state="dropping"), org="o" * ORG_MAX_BYTES)
+    with pytest.raises(ShardRefused) as refused:
+        restore._check_states([_entry(), unlisted])
+    assert str(refused.value) == (
+        "namespace (name not shown) with (org_id, ns_id) (7, 9) is dropping: retry after it"
+    )
 
 
 # -- a whole shard's target ---------------------------------------------------------------
@@ -947,6 +969,26 @@ def test_a_per_org_run_keeps_the_orgs_epochs_and_usage_rows() -> None:
     }
 
 
+async def test_an_org_with_no_namespace_on_the_shard_is_refused_by_its_quoted_name(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A per-org run on a shard that holds none of the org's namespaces is refused before
+    it starts, and the text names the org as a quoted name (`quoted_name`)."""
+    warehouses["registry"] = _registry([LOST])
+
+    async def open_run(_shard: int, _org: str) -> store.Run | None:
+        return None
+
+    async def on(_shard: int, _org: str = "") -> list[Entry]:
+        return []
+
+    monkeypatch.setattr(store, "open_run", open_run)
+    monkeypatch.setattr(restore, "_on", on)
+    with pytest.raises(ShardRefused) as refused:
+        await restore.restore_org(5, "acme")
+    assert str(refused.value) == "org 'acme' has no namespace on shard 5"
+
+
 # -- the backup a run restores ------------------------------------------------------------
 
 
@@ -1063,11 +1105,3 @@ def test_the_postings_presence_read_filters_by_a_prefix_of_their_key() -> None:
     sql = store.present_sql(restore.content_replay.TABLES["postings"])
     assert "AND (term, level, doc_key8) IN {leads:Array(Tuple(UInt64, UInt16, UInt64))}" in sql
     assert "content_version IN" not in sql
-
-
-def test_a_namespace_a_move_or_a_drop_runs_on_is_refused_by_its_quoted_name() -> None:
-    """A restore refuses a namespace in a state it cannot restore, and its text names the
-    org and the namespace as one quoted name (`quoted_scope`)."""
-    with pytest.raises(ShardRefused) as refused:
-        restore._check_states([_entry(), _entry(state="dropping")])
-    assert str(refused.value) == "namespace 'acme/docs' is dropping: retry after it"
