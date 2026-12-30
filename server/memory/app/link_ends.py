@@ -28,13 +28,12 @@ class Ends(NamedTuple):
 
 
 async def unserved_ends(org: str, namespace: str, keys: Iterable[str]) -> set[str]:
-    """Of `keys`, the link ends the request is not served (`judged_ends`)."""
-    return (await judged_ends(org, namespace, keys)).unserved
+    """Of `keys`, the link ends the request is not served (`judged_ends`), for a request
+    that reads the whole namespace."""
+    return (await judged_ends(org, namespace, keys, scope=WHOLE_NAMESPACE)).unserved
 
 
-async def judged_ends(
-    org: str, namespace: str, keys: Iterable[str], *, scope: ReadFilters = WHOLE_NAMESPACE
-) -> Ends:
+async def judged_ends(org: str, namespace: str, keys: Iterable[str], *, scope: ReadFilters) -> Ends:
     """Of `keys`, the link ends the request is not served, and the rows it reads of the
     others: a key whose rows the request's label scope hides (`hidden_keys`) is not served,
     nor is a session digest key no live row holds whose session's latest digest the request
@@ -68,7 +67,7 @@ async def _every(keys: set[str]) -> set[str]:
 
 
 async def withheld_digests(
-    org: str, namespace: str, keys: Iterable[str], *, scope: ReadFilters = WHOLE_NAMESPACE
+    org: str, namespace: str, keys: Iterable[str], *, scope: ReadFilters
 ) -> set[str]:
     """Of `keys`, the session digest keys (`digest_chain.digest_key`) of the sessions whose
     latest digest inside the read `scope` is not proved from rows the request reads, as

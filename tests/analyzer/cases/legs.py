@@ -1051,7 +1051,7 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.withheld_writer_keys(ORG, NS, parents, ch=ch)
     # the check of the session digests the links of an export page or of memory.backlinks
     # name: the latest digest of each session
-    await link_ends.withheld_digests(ORG, NS, ["summary:s1", "summary:s2"])
+    await link_ends.withheld_digests(ORG, NS, ["summary:s1", "summary:s2"], scope=WHOLE_NAMESPACE)
     # and, inside its read scope, those of memory.provenance for a request bound to one user
     await link_ends.withheld_digests(ORG, NS, ["summary:s1"], scope=one_user)
     # memory.backlinks' links into and out of a key: a first page, and one past a cursor

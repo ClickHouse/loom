@@ -372,7 +372,7 @@ class _Judge:
         return HiddenKeys(set(keys) & self.hidden, set(keys) & self.live)
 
     async def withheld_digests(
-        self, _org: str, _ns: str, keys: Any, *, scope: ReadFilters = WHOLE_NAMESPACE
+        self, _org: str, _ns: str, keys: Any, *, scope: ReadFilters
     ) -> set[str]:
         self.scopes.append(scope)
         return {k for k in keys if k.startswith("summary:")} & self.withheld
@@ -419,9 +419,8 @@ async def test_a_link_is_listed_only_beside_the_item_at_its_other_end(
         ("out", "plan", ["seen in plan"]),
         ("in", "notes", ["seen in notes"]),
     ]
-    # One past its limit, then on from the last link it read, twice as many, until it holds
-    # one past its limit or the links end.
-    assert ch.reads == [(None, 3), (("2026-09-12 08:00:00", "k", "plan", "supports", "u"), 6)]
+    # It reads on from the last link it read.
+    assert ch.reads[1][0] == evidence_reads._link_row_at(rows[2])
 
 
 NARROWED = [

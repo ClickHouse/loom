@@ -348,6 +348,7 @@ SCOPED_OPS = frozenset(
         "memory.list",
         "memory.owner_report",
         "memory.proposals",
+        # A link is kept only beside a key a live row in the scope holds, or a session digest in it.
         "memory.provenance",
         "memory.recall",
         "memory.related",

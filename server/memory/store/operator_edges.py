@@ -32,6 +32,7 @@ sort key, so no status is derived from part of a key's edges and no hypothesis i
 
 A chain walk reads one hop's edges in one statement (`chain_edges`): those out of the
 frontier on the sort key and those into it through the `to_key` bloom, each leg capped.
+`touching_rows` reads a key's author rows in the same two legs.
 
 An accepted link suggestion is written only when its edge is not live already
 (`live_between`): writing a live watched edge again would settle its note.
@@ -159,6 +160,21 @@ async def key_links(
     )
 
 
+# The author rows of a key's links, newest write first: those out of the key (the sort key)
+# and those into it (the `to_key` bloom), each leg in parentheses so its ORDER BY and LIMIT
+# are its own, merged newest first. One `OR` of both ends prunes on neither and reads the
+# namespace's whole edge range. A link from the key to itself is read by the first leg.
+# `written_at` is the write time as text, which sorts as the time does.
+_TOUCHING_LEG = """
+    (SELECT from_key, to_key, relation, label, explanation, evidence, confidence, author,
+            run_id, toString(created_at) AS written_at
+     FROM loom.operator_edges FINAL
+     WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {end}
+       AND tombstoned_at IS NULL {past}
+     ORDER BY created_at DESC, from_key DESC, to_key DESC, relation DESC, author DESC
+     LIMIT {{lim:UInt32}})"""
+
+
 async def touching_rows(
     org: str,
     namespace: str,
@@ -181,15 +197,13 @@ async def touching_rows(
             " {c_from:String}, {c_to:String}, {c_rel:String}, {c_by:String})"
         )
         params |= dict(zip(("c_at", "c_from", "c_to", "c_rel", "c_by"), after, strict=True))
+    out_of = _TOUCHING_LEG.format(end="from_key = {key:String}", past=past)
+    into = _TOUCHING_LEG.format(end="to_key = {key:String} AND from_key != {key:String}", past=past)
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT from_key, to_key, relation, label, explanation, evidence, confidence, author,
-               run_id, toString(created_at) AS written_at
-        FROM loom.operator_edges FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND (from_key = {{key:String}} OR to_key = {{key:String}})
-          AND tombstoned_at IS NULL {past}
-        ORDER BY created_at DESC, from_key DESC, to_key DESC, relation DESC, author DESC
+        SELECT * FROM ({out_of}
+            UNION ALL{into})
+        ORDER BY written_at DESC, from_key DESC, to_key DESC, relation DESC, author DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,

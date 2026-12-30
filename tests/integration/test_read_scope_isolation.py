@@ -1335,6 +1335,36 @@ def test_another_users_memory_ids_have_no_status(
     assert r.status_code == 200 and len(r.json()["rows"]) == len(seed.memory_ids_v), r.text
 
 
+def test_a_pinned_token_is_listed_no_link_to_a_key_only_another_user_holds(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str]
+) -> None:
+    """Fails when memory.provenance lists U's pinned token a link from U's key to a key only
+    V holds: the label judge reads every writer's rows, so the link would name V's key with
+    its explanation. The link to the key both users hold stays listed. The links are
+    removed after, so the other cases read the seed as written."""
+    own, theirs, shared = f"canary/{U}/0", f"canary/{V}/0", "canary/shared"
+    ns = {"org": seed.org, "namespace": seed.ns}
+
+    def link(other: str, **more: Any) -> None:
+        body = {**ns, "from_key": own, "to_key": other, "relation": "related_to", **more}
+        _write(control_plane_url, tokens["namespace"], "memory.link", body)
+
+    def listed(token: str) -> list[str]:
+        body = {**ns, "agent": "a", "user_id": U, "memory_key": own}
+        out = _write(control_plane_url, token, "memory.provenance", body)
+        assert out["found"], out
+        return sorted(link["memory_key"] for link in out["links"])
+
+    for other in (theirs, shared):
+        link(other, explanation=f"{own} rests on {other}")
+    try:
+        assert listed(tokens["namespace"]) == sorted([theirs, shared])
+        assert listed(tokens["pinned_u"]) == [shared]
+    finally:
+        for other in (theirs, shared):
+            link(other, tombstone=True)
+
+
 def test_an_answer_cached_for_v_is_never_served_to_u(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str]
 ) -> None:

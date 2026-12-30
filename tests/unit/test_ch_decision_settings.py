@@ -4815,7 +4815,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "session digests named by served links": lambda c: _through(
-        link_ends, link_ends.withheld_digests("acme", "team", ["summary:s1"]), c
+        link_ends,
+        link_ends.withheld_digests("acme", "team", ["summary:s1"], scope=WHOLE_NAMESPACE),
+        c,
     ),
     # The live rows in a narrowed read scope pick the links memory.provenance serves it.
     "link ends in a narrowed read scope": lambda c: keys_held_in_scope(

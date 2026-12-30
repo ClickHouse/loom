@@ -2556,7 +2556,15 @@ async def hidden_keys(
         return HiddenKeys(set(), set())
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     judged = await _judged(
-        org, namespace, _KEY_LABELS_SQL, params, "keys", _key, ch=ch, step="hidden_keys"
+        org,
+        namespace,
+        _KEY_LABELS_SQL,
+        params,
+        "keys",
+        _key,
+        ch=ch,
+        step="hidden_keys",
+        scope=WHOLE_NAMESPACE,
     )
     read = {
         k: [r for r, admitted in zip(j.rows, j.admitted, strict=True) if admitted]
@@ -2623,6 +2631,7 @@ async def withheld_writer_keys(
         _writer_key,
         ch=ch,
         step="withheld_writer_keys",
+        scope=WHOLE_NAMESPACE,
     )
     return {w for w, j in judged.items() if not all(j.admitted)}
 
@@ -2645,7 +2654,7 @@ async def _judged[K](
     *,
     ch: _CHClient | None,
     step: str,
-    scope: ReadFilters = WHOLE_NAMESPACE,
+    scope: ReadFilters,
 ) -> dict[K, _Judged]:
     """Each key, or writer's key, of the label sets `sql` answers (`_KEY_LABELS_SQL`,
     `_WRITER_LABELS_SQL`), as `group` names it, with `params[sliced]` bound a slice at a
@@ -2653,13 +2662,13 @@ async def _judged[K](
     (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
     reads every row of the namespace and its derived shadow under the plain filter, a
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
-    authority, as memory.keys does. It reads only the rows inside the read `scope`, the
-    whole namespace unless a caller names one: memory.export_evidence and memory.backlinks
-    refuse a request bound below the namespace, as the transports do first, and
-    memory.provenance keeps for one only the link ends a live row inside its read scope
-    holds (`keys_held_in_scope`). Each row is judged under the rows the request serves
-    (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's own
-    rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
+    authority, as memory.keys does. It reads only the rows inside the read `scope` its
+    caller names: `hidden_keys` and `withheld_writer_keys` name the whole namespace, since
+    memory.export_evidence and memory.backlinks refuse a request bound below it, as the
+    transports do first, and memory.provenance keeps for one only the link ends a live row
+    inside its read scope holds (`keys_held_in_scope`). Each row is judged under the rows
+    the request serves (`per_item_scope.rows_served`), by its writer too, so `own` admits
+    the caller's own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
     label = await label_scope.scope(org, [namespace])
     # `admits` compares a shadow row's writer with the scope's alone.
     params.update(suffix=SHADOW_SUFFIX, own_actor=label.own_actor)

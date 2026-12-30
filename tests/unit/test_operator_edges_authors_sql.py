@@ -182,15 +182,21 @@ async def test_the_author_rows_touching_a_key_are_paged_newest_first_past_a_curs
     """Fails when the paging condition of `touching_rows` compares the wrong way, or compares
     the write time in another form than the cursor carries it (`evidence_reads._link_row_at`,
     the cursor memory.provenance reads past): a page would end, repeat a row, or skip the
-    second author's row written in the same second as the row before the cursor."""
+    second author's row written in the same second as the row before the cursor. Fails too
+    when the rows out of `k` and into it, read apart, are merged out of write order, or a
+    link from `k` to itself is read once each way."""
     await local.insert(
         "loom.operator_edges",
         [
+            # into `k`, the newest
+            edge("fresh", "k", "ana", DEC),
             # out of `k`, held by two authors who wrote it in one second
             edge("k", "plan", "ana", NOV),
             edge("k", "plan", "bo", NOV),
             # into `k`
             edge("notes", "k", "ana", OCT),
+            # out of `k` and into it, in the second of the link before
+            edge("k", "k", "bo", OCT),
             # out of `k`, removed
             edge("k", "old", "ana", OCT, gone=True),
             # touching another key
@@ -204,18 +210,21 @@ async def test_the_author_rows_touching_a_key_are_paged_newest_first_past_a_curs
         )
         return [evidence_reads._link_row_at(r) for r in rows]
 
-    nov, oct = "2026-11-01 10:00:00", "2026-10-01 10:00:00"
+    dec, nov, oct = "2026-12-01 10:00:00", "2026-11-01 10:00:00", "2026-10-01 10:00:00"
     every = [
+        (dec, "fresh", "k", "depends_on", "ana"),
         (nov, "k", "plan", "depends_on", "bo"),
         (nov, "k", "plan", "depends_on", "ana"),
         (oct, "notes", "k", "depends_on", "ana"),
+        (oct, "k", "k", "depends_on", "bo"),
     ]
     assert await page(10) == every
     # A page goes on strictly after the row it ended on, across the second both authors wrote in.
     assert await page(1) == every[:1]
     assert await page(1, every[0]) == every[1:2]
-    assert await page(2, every[1]) == every[2:]
-    assert await page(1, every[2]) == []
+    assert await page(1, every[1]) == every[2:3]
+    assert await page(2, every[2]) == every[3:]
+    assert await page(1, every[4]) == []
 
 
 # Held by two authors; removed by ana, held by bo; held by bo alone; written with no token.
