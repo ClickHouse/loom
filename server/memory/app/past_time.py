@@ -1569,9 +1569,10 @@ async def heads_behind(
     Each counts these answers in its coverage, which then says that it may miss a key.
     The erasure fence is read after the heads, and a key it drops is left out, as a key
     that never existed: one the list adds is judged by whether a version of it at or
-    below the bound that the request may read was written by a consolidation, as the
-    namespace without the hidden versions judges the versions it reads. `narrow` says how
-    the caller asks for less when the statement passes a ceiling of one request."""
+    below the bound, hidden or not, was written by a consolidation, as a read by key
+    judges it, where the namespace without the hidden versions judges only the versions
+    it reads. `narrow` says how the caller asks for less when the statement passes a
+    ceiling of one request."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     # The statement judges the window at the instant the answers do.

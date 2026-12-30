@@ -29051,16 +29051,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `retention_window`, a key the naming statement leaves out for a hidden version that
       decides at the record time, where a namespace without the hidden versions lists the
       key, whenever its head today was first written, and drops it under a user erasure
-      when a readable version of it was written by a consolidation. A read by key answers
-      the same for that key on both builds. N-1 counts no gap for it, so `complete`, the
-      gap counts and the coverage sentence of a list page can differ between builds. The
-      statements keep their names and parameters, and a cursor holds the same key position
-      on both builds. For a caller whose labels read label columns, the heads statement on
-      N reads the history's range up to three times and groups by key the keys holding a
-      hidden version counted at the record time, with more rows, bytes and memory than on
-      N-1 (measured in the change). The change stores nothing, so a rollback needs no
-      step. `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      when a version of it at or below the record time, hidden or not, was written by a
+      consolidation, as a read by key does. A read by key answers the same for that key on
+      both builds. N-1 counts no gap for it, so `complete`, the gap counts and the
+      coverage sentence of a list page can differ between builds. The statements keep
+      their names, and a cursor holds the same key position on both builds. For a caller
+      whose labels read label columns, the heads statement of a list on N binds parameters
+      N-1's does not (the head filter's `served`, `mt`, `st` and tag parameters, `w_s`,
+      `w_days` and `now_s`), runs with the query condition cache off, reads the history's
+      range up to three times and groups by key the keys holding a hidden version counted
+      at the record time, with more rows, bytes and memory than on N-1 (measured in the
+      change). `memory.history` on N checks a version below a hidden delete alone against
+      every refusal, as a version of the key's live history, where N-1 checked it against
+      erasures alone, so N can withhold a text a writer's deletion matches that N-1
+      serves. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the mixed-version
+      gate does not check this rule.
 1125. **A read of memory at a past time counts only the versions its caller may read
       toward the 256 versions of a key it walks** (no migration, no setting, no wire
       field; `past_time.versions_at`, `past_time.versions_naming`, `past_time.judge`,
