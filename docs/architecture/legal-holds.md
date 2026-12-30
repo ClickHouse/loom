@@ -128,6 +128,18 @@ namespace's holds: an erasure's `held_skipped` and `waiting_on_holds`, a hold's
 apart from the namespace's document at the same address. A hold's coverage counts the
 namespace's own documents alone.
 
+### Held values
+
+A value the secret screen holds aside ([held values](../features/knowledge.md#held-values))
+is no part of a document's text: the text holds its placeholder, and the sealed copy is a
+row of `loom.knowledge_held_items` that follows the live text. A hold covers the document's
+text, placeholders included, as any other text, and refuses the purge of one of its held
+values, which deletes the document's versions below its rewrite. It keeps no sealed copy
+apart from the live text: a write whose text drops a placeholder deletes that value's held
+row under a hold as without one and reads no hold for it (`screening.retire_dropped`), and
+a purge's decision empties the sealed copy once its first read has passed. An erasure
+leaves the held values of a held document with the document.
+
 ## Three layers
 
 1. **The ops refuse up front.** `knowledge.delete`, `knowledge.bulk_delete`,
@@ -136,12 +148,16 @@ namespace's own documents alone.
    they write, and answer 423 `LEGAL_HOLD`. The purge calls it again after its rewrite,
    right before it deletes: a hold that covers the document then answers the same 423, the
    decision and the rewritten head stand, no version of the document is deleted, and the
-   same call sent again after the release deletes them. A hold placed after the purge's
-   second read keeps none of those versions: the purge reads the holds once more only for
-   their originals ([older versions and originals](#older-versions-and-originals)). A bulk
-   delete or a move with any held document writes nothing, and its `detail.held` names
-   every held address of the call, in the namespace `detail.namespace` names (a move's
-   destination for a deleted document there). A namespace admin's refusal names the holds
+   same call sent again after the release deletes them. The first read is the one that
+   stands before the value's sealed copy ends: the decision the purge stores next empties
+   it, so a hold placed between the two reads keeps the document's versions, the rewritten
+   head and the decision, and no sealed copy ([held values](#held-values)). A hold placed
+   after the purge's second read keeps none of those versions: the purge reads the holds
+   once more only for their originals
+   ([older versions and originals](#older-versions-and-originals)). A bulk delete or a
+   move with any held document writes nothing, and its `detail.held` names every held
+   address of the call, in the namespace `detail.namespace` names (a move's destination
+   for a deleted document there). A namespace admin's refusal names the holds
    (`detail.hold_ids`); anyone else's names none, and neither does the refusal of a
    request [narrowed to an audience](sharing.md#reading-for-an-audience).
 2. **The funnel refuses every tombstone.** `server/knowledge/store/documents.py`
@@ -167,15 +183,18 @@ When the holds of a namespace can't be read, every document of it is held. The o
 503 `HOLDS_UNREADABLE` with nothing changed, except a move that meets it for one document,
 under that document's claims or when the erasures waiting on its address or on the one it
 would take can't be read: that document stays, and the call keeps the other documents it
-moved (`detail.moved`). A source worker's commit is the other exception: it also answers
-the code when a hold placed since its read kept a copy it reports gone, and for either
-cause the copies past retention it already removed for good stay removed
+moved (`detail.moved`). A `knowledge.source.held` purge that meets it at its second read
+is an exception too: its decision and the rewritten head stand, and no version of the
+document is deleted ([held values](../features/knowledge.md#held-values)). A source
+worker's commit is another exception: it also answers the code when a hold placed since
+its read kept a copy it reports gone, and for either cause the copies past retention it
+already removed for good stay removed
 ([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). A last commit
-that reports revoked access is recorded while the holds are unread: the copies it
-reports gone are retired with the source's other copies, a retirement that keeps every
-copy the holds might cover. The funnel refuses the tombstone with the same 503; the
-internal callers keep the document. A namespace with more than 200 active holds, which
-the server never writes, also reads as unreadable.
+that reports revoked access is recorded while the holds are unread: the copies it reports
+gone are retired with the source's other copies, a retirement that keeps every copy the
+holds might cover. The funnel refuses the tombstone with the same 503; the internal
+callers keep the document. A namespace with more than 200 active holds, which the server
+never writes, also reads as unreadable.
 
 ## What a hold defers
 

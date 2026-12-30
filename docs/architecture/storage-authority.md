@@ -3843,7 +3843,8 @@ its own served version. The chunks `knowledge.outline` and `knowledge.synthesize
 those of the document `knowledge.get` serves there (`source_claims.served_document`), the
 one whose row holds the higher version among those the caller may read: none when that
 document has no chunk under the server's model. `knowledge.inspect` lists each as a
-document of its own.
+document of its own, and words a history's notes from the head of the name that stores
+it.
 
 Two searches are outside the rule under the ClickHouse authority. A search ordered by
 date keeps one hit a document itself, the row dated latest, and a later page takes any

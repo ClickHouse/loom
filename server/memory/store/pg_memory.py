@@ -3611,12 +3611,14 @@ async def label_heads_by_identity_keys(
     """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
     key, expired ones included, with its identity, `version`, `input_namespaces`, label
     columns and writer alone, opening no sealed content; with `include_tombstoned` a
-    deleted head too, with its `tombstoned_at` and expiry flag. A key with none is absent."""
+    deleted head too, with its `tombstoned_at`, its `source_trace` and expiry flag. A key
+    with none is absent."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
     tail = (
-        f", row->>'tombstoned_at' AS tombstoned_at, {_EXPIRED} AS expired " + _EXACT_KEYS
+        f", row->>'tombstoned_at' AS tombstoned_at, "
+        f"coalesce(row->>'source_trace', '') AS source_trace, {_EXPIRED} AS expired " + _EXACT_KEYS
         if include_tombstoned
         else f" {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL"
     )

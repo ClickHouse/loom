@@ -11,10 +11,12 @@ python3 -m examples.software_factory plan --pilot-task pallets__flask-4230
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --pilot-task pallets__flask-4230 --output ./factory-pilot
 ```
 
-Harbor runs its built-in Claude Code agent in a normal checkout. Claude follows shared project instructions and chooses
-its tool calls, edits, test commands and stopping point. The evaluator supplies the
-original issue, a shared submission note, and the environment, then grades
-the submitted implementation in a separate container. It adds no coding loop, custom source tools, retrieval hooks or completion review.
+Harbor runs its built-in Claude Code agent in a normal checkout. Claude follows
+shared project instructions and chooses its tool calls, edits, test commands and
+stopping point, unless a per-attempt budget cap ends the session first. The
+evaluator supplies the original issue, a shared submission note, and the
+environment, then grades the submitted implementation in a separate container. It
+adds no coding loop, custom source tools, retrieval hooks or completion review.
 
 The comparison has five arms:
 
@@ -91,24 +93,26 @@ Omit `--pilot-task` to run the full matrix:
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --output ./factory-run
 ```
 
-Harbor's native trajectory supplies total tool calls, Loom tool calls, input,
-output and cache tokens, reported generation cost and agent time, including
-recorded subagent activity. Loom's server ledger supplies attributed provider
-usage and persisted memory writes. Missing measurements stay unknown. Provider
-cost combines solver and Loom usage; setup and posthoc judging stay separate.
-Infrastructure and invoice reconciliation are outside that cost measure.
+Harbor's native trajectory supplies total tool calls, Loom tool calls and reported
+generation cost, including recorded subagent activity. Session input, output and
+cache token totals come from the result event Claude Code prints when the session
+ends; first-request counts come from the first response. Agent time comes from
+Harbor's trial result. Loom's server ledger supplies attributed provider usage and
+persisted memory writes. Missing measurements stay unknown. Provider cost combines
+solver and Loom usage; setup and posthoc judging stay separate. Infrastructure and
+invoice reconciliation are outside that cost measure.
 The blind judge uses the pinned Claude Code image with structured output and
 separate native usage receipts. It receives the public issue, pre-task project
 documents, base source and anonymized candidate changes in a read-only
 environment. Its rubric asks the judge to justify decisions from that evidence.
 The independent verifier provides the executable issue grade.
 
-The launcher automates dependencies, isolated services, indexes, historical
-memory and native Harbor jobs. Coding, control solutions, indexing, builds and
-grading have no execution deadline. Native coding runs have no dollar cap; a gateway
-allowance is refused, and the corrections study's `--max-spend-usd` is a controller stop
-between attempts. Harbor does not retry failed trials. Explicit resume preserves frozen
-inputs and refuses interrupted paid requests that need reconciliation:
+The launcher automates dependencies, isolated services, indexes, historical memory and
+native Harbor jobs. Coding, control solutions, indexing, builds and grading have no
+execution deadline. `run --attempt-budget-usd` caps each coding session; [the
+architecture](../../docs/architecture/software-factory-evaluation.md) says what the cap
+stops and what stays uncapped. Harbor does not retry failed trials. Explicit resume
+preserves frozen inputs and refuses interrupted paid requests that need reconciliation:
 
 ```bash
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory resume --output ./factory-run

@@ -53,7 +53,7 @@ class Store:
             ver("assumption/pg", "up", 5, "u2"),
         ]
         self.heads: dict[Any, tuple[str, int]] = {}
-        self.hidden: set[Any] = set()
+        self.hidden: set[Any] = set()  # (name, identity) of each head the scope hides
         self.texts: dict[Any, str] = {}
         self.ladder_reads = 0
         self.delay = 0.0
@@ -372,19 +372,22 @@ async def test_a_failed_read_and_a_lagging_namespace_write_one_note(
     assert degraded == [("memory.search", "upstream_unavailable", "RuntimeError, projection_lag")]
 
 
-async def test_a_hidden_head_the_history_has_not_received_reads_as_cut(
+async def test_a_hidden_head_the_history_has_not_received_leaves_its_name_no_version(
     store: Store, degraded: list
 ) -> None:
     """Under the Postgres authority the label scope hides the row's head, a version above
-    every version the history holds of the row. Fails when the older version stands for the
-    key, which reads the row as live and serves its notes, or when the identity reads as
-    lagging, a lag that never clears."""
+    every version the history holds of the row under its name. Fails when the older version
+    stands for the key, which reads the row as live and serves its notes, or when the
+    identity reads as lagging, a lag that never clears. The identity's list under that
+    name answers as missing."""
     own = DEP[1:]
-    store.hidden = {own}
+    store.versions = [replace(v, namespace=NS) for v in store.versions]
+    store.hidden = {(NS, own)}
     read = await upstream.read_keys(
         "o", NS, ["decisions/db", "assumption/pg"], scope=WHOLE_NAMESPACE
     )
-    assert read.versions["decisions/db"] == [] and own in read.cut and read.heads == {}
+    assert read.versions["decisions/db"] == [] and read.heads == {}
+    assert own not in read.cut
     assert upstream.live_identities(read, "decisions/db", datetime.now(UTC)) == set()
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
     assert found[DEP].state == "unknown" and store.ladder_reads == 2

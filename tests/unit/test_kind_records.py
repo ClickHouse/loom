@@ -30,6 +30,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
 from server.core.ch import sequential_reads_active
+from server.core.datetimes import end_of_second
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.api.models_kinds import (
@@ -83,6 +84,7 @@ class _World:
         self.restated = False  # memory.set stores no row: the head stays as it was
         self.record_removals: list[list[str]] = []  # each record write's removals
         self.closings: list[list[str]] = []  # the keys of each ClickHouse record closing
+        self.author = AUTHOR  # the caller's token subject, the author of its edge rows
 
 
 def _row(
@@ -103,6 +105,7 @@ def _row(
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    import server.auth.context as auth_context
     import server.memory.app.kind_status as kind_status
     import server.memory.app.ops as ops
     import server.memory.app.records as records
@@ -226,6 +229,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(operator_edges, "author_rows_out", author_rows_out)
     monkeypatch.setattr(kind_records, "kind_heads", kind_heads)
     monkeypatch.setattr(kind_records, "assessed_fields", assessed_fields)
+    # The caller's token subject, the author of every edge it writes: a stored edge's
+    # author by default (`_held`), so a stored edge is the caller's own unless it says not.
+    monkeypatch.setattr(auth_context, "caller_in", lambda _org: w.author)
     return w
 
 
@@ -255,6 +261,7 @@ def _requirement(**kw: Any) -> Any:
 
 
 EXP = "exp:latency-run"
+AUTHOR = "agent:a"
 
 
 def _experiment(**kw: Any) -> Any:
@@ -278,7 +285,7 @@ def _held(
     tombstoned: bool = False,
     assessed: str = "a-80",
     linked: bool = False,
-    author: str = "agent:a",
+    author: str = AUTHOR,
 ) -> dict[str, Any]:
     """A stored edge out of the experiment, written by an experiment.record call whose
     record's assessment id was `assessed`, or with `linked` by memory.link, which names
@@ -639,6 +646,8 @@ def test_a_planned_re_record_over_a_live_outcome_is_refused(world: _World) -> No
         _experiment(status="planned")
     assert (e.value.extra["reason"], e.value.extra["field"]) == ("planned_has_outcome", "status")
     assert "memory.link(tombstone=true)" in e.value.message
+    # The link removes only the caller's own row: the message says so.
+    assert "another author's row stays until that author removes it" in e.value.message
     assert world.events == []
     # A removed outcome, or an inconclusive one, leaves nothing to stand.
     world.held = [_held("hyp:a", "refutes", tombstoned=True), _held("hyp:b", "tests")]
@@ -1036,24 +1045,148 @@ def test_a_changed_outcome_tombstones_and_writes_in_one_insert(world: _World) ->
     assert len(world.link_calls) == 1 and world.recomputed == []
 
 
-def test_a_changed_outcome_removes_every_authors_row_of_the_one_it_replaces(
+def _authored(rows: list[dict[str, Any]]) -> list[tuple[str, str, str, bool]]:
+    return [(r["to_key"], r["relation"], r["author"], r["tombstoned_at"] is not None) for r in rows]
+
+
+def test_a_changed_outcome_removes_the_callers_row_and_keeps_another_authors(
     world: _World,
 ) -> None:
-    # Another author linked the same outcome: a tombstone of one row would leave the edge
-    # live on the other's, and the hypothesis read as assessed both ways.
+    # Fails when a changed outcome tombstones every author's row of the one it replaces:
+    # eli linked the same outcome, and eli asked for nothing to go. Only the caller's row
+    # of the old outcome goes, in the insert that writes its new one.
     world.held = [
         _held("hyp:a", "refutes"),
-        _held("hyp:a", "refutes", author="human:eli"),
+        _held("hyp:a", "refutes", author="human:eli", linked=True),
         _held("hyp:a", "refutes", author="agent:old", tombstoned=True),
     ]
-    _experiment(tests=[{"key": "hyp:a", "outcome": "supports"}])
-    ((*removed, wrote),) = world.link_calls
-    assert sorted((r["relation"], r["author"]) for r in removed) == [
-        ("refutes", "agent:a"),
-        ("refutes", "human:eli"),
+    out = _experiment(tests=[{"key": "hyp:a", "outcome": "supports"}])
+    assert [_authored(call) for call in world.link_calls] == [
+        [("hyp:a", "refutes", AUTHOR, True), ("hyp:a", "supports", AUTHOR, False)]
     ]
-    assert all(r["tombstoned_at"] is not None for r in removed)
-    assert (wrote["relation"], wrote["tombstoned_at"]) == ("supports", None)
+    assert world.edges[-1]["declared_at"] > world.held[0]["declared_at"]
+    assert world.recomputed == [["hyp:a"]] and out.edges_written == 1
+
+
+def test_a_first_outcome_leaves_another_writers_outcome_live(world: _World) -> None:
+    # Writer b's record refuted H. The caller holds no row of that edge: its supporting
+    # outcome is written beside b's, and H reads the later of the two assessments.
+    world.held = [_held("hyp:a", "refutes", author="agent:b", assessed="b-1")]
+    out = _experiment(tests=[{"key": "hyp:a", "outcome": "supports"}])
+    assert [_authored(call) for call in world.link_calls] == [
+        [("hyp:a", "supports", AUTHOR, False)]
+    ]
+    assert world.recomputed == [["hyp:a"]] and out.edges_written == 1
+
+
+def test_a_changed_outcome_removes_the_callers_row_where_another_holds_the_new_one(
+    world: _World,
+) -> None:
+    # The caller refuted H; writer b's record of the same result supported it. The caller
+    # now records supports with that result: no new assessment, yet its refutes row goes,
+    # and its own supports row keeps the declaration of b's.
+    b = _held("hyp:a", "supports", author="agent:b", assessed="b-1")
+    b["declared_at"] = datetime(2026, 1, 2)
+    world.held = [_held("hyp:a", "refutes"), b]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:supported", f"kind-status-by:{EXP}"]}
+    world.assessments = {"b-1": {"result": "p99 was 80 ms", "evidence_refs": ""}}
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    out = _experiment(tests=[{"key": "hyp:a", "outcome": "supports"}])
+    assert [_authored(call) for call in world.link_calls] == [
+        [("hyp:a", "refutes", AUTHOR, True), ("hyp:a", "supports", AUTHOR, False)]
+    ]
+    assert world.edges[-1]["declared_at"] == b["declared_at"]
+    assert world.recomputed == [["hyp:a"]] and out.edges_written == 1
+
+
+def test_an_outcome_another_author_holds_alone_is_written_as_the_callers_own(
+    world: _World,
+) -> None:
+    # Fails when the caller's outcome rests on another author's row alone: that author's
+    # changed outcome or tombstone would remove it. The caller's row of it keeps the
+    # edge's declaration, so H is assessed nothing anew.
+    for stored in (
+        _held("hyp:a", "refutes", author="agent:b", assessed="b-1"),
+        _held("hyp:a", "refutes", author="human:eli", linked=True),
+    ):
+        world.held = [stored | {"declared_at": None}]
+        world.hypothesis_tags = {"hyp:a": ["kind-status:refuted", f"kind-status-by:{EXP}"]}
+        world.assessments = {"b-1": {"result": "p99 was 80 ms", "evidence_refs": ""}}
+        world.link_calls.clear()
+        out = _experiment(tests=[{"key": "hyp:a", "outcome": "refutes"}])
+        assert [_authored(call) for call in world.link_calls] == [
+            [("hyp:a", "refutes", AUTHOR, False)]
+        ], stored["author"]
+        # Declared before the column: dated at the end of its write's second.
+        assert world.edges[-1]["declared_at"] == end_of_second(stored["created_at"])
+        assert out.edges_written == 1
+
+
+def test_a_changed_outcome_over_a_standing_row_of_the_callers_removes_only_the_old_one(
+    world: _World,
+) -> None:
+    # The caller holds a supports row and a refutes row it linked. Recording supports with
+    # the result its supports row names keeps that row, and removes the refutes row.
+    world.held = [_held("hyp:a", "supports"), _held("hyp:a", "refutes", linked=True)]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:refuted", f"kind-status-by:{EXP}"]}
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    out = _experiment(tests=[{"key": "hyp:a", "outcome": "supports"}])
+    assert [_authored(call) for call in world.link_calls] == [[("hyp:a", "refutes", AUTHOR, True)]]
+    assert world.recomputed == [["hyp:a"]] and out.edges_written == 1
+
+
+def test_a_resend_reads_its_own_rows_assessment_and_not_a_newer_authors(
+    world: _World,
+) -> None:
+    # Fails when the assessment is read from the edge's newest row of any author: b's row
+    # of the same outcome names another result, so the caller's unchanged resend would
+    # write its own row again, dated now, as a new assessment.
+    world.held = [
+        _held("hyp:a", "supports"),
+        _held("hyp:a", "supports", author="agent:b", assessed="b-1"),
+    ]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:supported", f"kind-status-by:{EXP}"]}
+    world.assessments = {"b-1": {"result": "p99 was 95 ms", "evidence_refs": ""}}
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    out = _experiment(tests=[{"key": "hyp:a", "outcome": "supports"}])
+    assert world.link_calls == [] and world.recomputed == []
+    assert out.edges_written == 0 and world.assessment_reads == []
+
+
+def test_two_authors_resending_their_own_results_write_nothing(world: _World) -> None:
+    # Fails when the assessment is read from the edge's newest row of any author. a and b
+    # each recorded the experiment with a result of their own: whichever resends while
+    # the other's row of its outcome is newer would write its row again, dated now, and
+    # the two would take turns re-dating the hypothesis's status with nothing new.
+    writers = {AUTHOR: ("a", "a-80", "p99 was 80 ms"), "agent:b": ("b", "b-1", "p99 was 95 ms")}
+    world.assessments = {aid: {"result": r, "evidence_refs": ""} for _, aid, r in writers.values()}
+    world.prior = True
+    for outcomes in (
+        {AUTHOR: "supports", "agent:b": "supports"},
+        {AUTHOR: "refutes", "agent:b": "supports"},
+    ):
+        for newer in writers:
+            world.held = [
+                _held("hyp:a", outcomes[a], author=a, assessed=aid)
+                | ({"created_at": datetime(2026, 1, 2)} if a == newer else {})
+                for a, (_, aid, _) in writers.items()
+            ]
+            for author, (agent, aid, result) in writers.items():
+                status = "supported" if outcomes[author] == "supports" else "refuted"
+                world.hypothesis_tags = {
+                    "hyp:a": [f"kind-status:{status}", f"kind-status-by:{EXP}"]
+                }
+                world.author, world.assessment = author, aid
+                world.prior_fields = {"status": "done", "result": result, "evidence_refs": ""}
+                out = _experiment(
+                    agent=agent,
+                    result=result,
+                    tests=[{"key": "hyp:a", "outcome": outcomes[author]}],
+                )
+                assert (out.edges_written, world.link_calls) == (0, []), (outcomes, newer, author)
 
 
 def test_unlisted_hypotheses_keep_their_edges(world: _World) -> None:
