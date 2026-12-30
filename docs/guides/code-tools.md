@@ -427,6 +427,21 @@ must use the same language family. For example, a JavaScript test can
 support a TypeScript implementation. The comparison shows only
 implementation lines.
 
+For a report with two questions, a leading test can point to code in
+the same directory. The test must lead vector search and match text
+search. If both implementation hits match strings and no code in their
+strongest passages, the comparison can show a third file. Its base name
+must match the test and be unique in the catalog. The file must rank
+among the first two matches in code and ahead of both visible hits.
+
+The test name and code near a branch or return must share words from both
+questions. If a question asks which of two alternatives takes priority,
+both must match. The words must fit on the displayed lines of indexed
+functions or methods. Python excludes signatures and imports. In other
+languages, the opening brace must appear at the end of the declaration's
+first line. The comparison keeps both original implementation hits and
+leaves the choice open.
+
 The result contains up to three `(path, line_numbers)` pairs. A path can
 come from outside the preview. Show the named lines with outer whitespace
 removed. Each file contributes at most three lines and 124 bytes of trimmed
