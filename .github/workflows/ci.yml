@@ -2263,6 +2263,7 @@ jobs:
           tests/integration/test_label_item_upkeep_pg.py
           tests/integration/test_publication_holder_recheck.py
           tests/integration/test_namespace_invites_pg.py
+          tests/integration/test_invite_signup.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
           tests/integration/test_org_scim_pg.py
