@@ -350,9 +350,12 @@ async def _ledger_cpu(ch: CHClient, org: str, namespace: str) -> float:
         FROM system.query_log
         WHERE event_date = {d:Date} AND type != 'QueryStart'
           AND (quota_key = '' OR startsWith(quota_key, {org_key:String}))
-          AND (splitByChar(' ', log_comment)[1], splitByChar(' ', log_comment)[3]) IN (
+          AND length(splitByChar(' ', log_comment)[3]) = 32
+          AND (
+              splitByChar(' ', log_comment)[1], toUUIDOrZero(splitByChar(' ', log_comment)[3])
+          ) IN (
               SELECT toString(operation), call_tag FROM loom.agent_events
-              WHERE org = {org:String} AND namespace = {ns:String} AND call_tag != ''
+              WHERE org = {org:String} AND namespace = {ns:String} AND notEmpty(call_tag)
           )
         """,
         params={"d": _today(), "org": org, "ns": namespace, "org_key": f"{org}:"},

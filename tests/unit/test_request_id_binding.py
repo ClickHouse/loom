@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -24,6 +25,9 @@ from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import http as http_transport
 from server.transport._common import begin_call
+from tests.unit.nesting_transports import IDENT, probe, wire
+from tests.unit.test_assistant_authorization import client as client  # the fixture
+from tests.unit.test_assistant_authorization import world as world  # the fixture
 
 
 # `<op> <request id> <call tag>`: the call tag is 32 hex digits.
@@ -129,3 +133,125 @@ def test_a_ledger_row_records_the_call_tag_its_statements_carry(
     assert tag == f"memory.search dbg-0001 {own.call_tag}"
     assert own.to_row()["call_tag"] == own.call_tag
     assert (other.call_tag, next_entry.call_tag) == ("", "")
+
+
+class _Scope(BaseModel):
+    org: str
+    namespace: str
+    agent: str = "-"
+
+
+class _Done(BaseModel):
+    ok: bool = True
+
+
+def test_an_op_rows_call_tag_is_the_one_its_handler_statements_carry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over HTTP and over MCP, the row an op call files records the tag its handler's
+    statements carry, the third word of their `log_comment`, and two calls record two
+    tags. A row that reads no tag, or another call's, joins none of the call's
+    statements to it."""
+    rows: list[AgentEvent] = []
+    tags: list[str] = []
+
+    async def handler(_inp: Any) -> _Done:
+        tags.append(current_query_tag())
+        return _Done()
+
+    op = probe("test.call_tag", _Scope, _Done, handler, writes=False)
+    wired = wire(monkeypatch, [op], rows)
+    assert wired.post(op, IDENT).status_code == 200
+    assert wired.call(op, IDENT)["isError"] is False
+    filed = [r for r in rows if r.operation == op.name]
+    assert len(filed) == len(tags) == 2
+    for row, tag in zip(filed, tags, strict=True):
+        assert tag == f"{op.name} {row.request_id} {row.call_tag}"
+        assert re.fullmatch("[0-9a-f]{32}", row.call_tag)
+    assert filed[0].call_tag != filed[1].call_tag
+
+
+def test_a_token_refusal_after_the_defaults_read_carries_the_calls_tag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tool call's defaults read runs under the call's tag before the gate. When it
+    fails, the refusal row, filed in a context of its own once `begin_call` cleared the
+    call's state, records that tag, so the statements the call ran join its row. A row
+    that reads the tag after the clearing records none."""
+    from server.core.errors import BackendUnavailableError
+    from server.transport import mcp_call
+
+    rows: list[AgentEvent] = []
+    tags: list[str] = []
+    monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=rows.append))
+
+    async def failing(*_a: Any, **_k: Any) -> None:
+        tags.append(current_query_tag())
+        raise BackendUnavailableError("the grants are past their stale window")
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", failing)
+    op = OPERATIONS_BY_NAME["memory.get"]
+
+    async def call() -> None:
+        with pytest.raises(BackendUnavailableError):
+            await mcp_call._bind_caller_identity(op, {}, None, None)
+
+    asyncio.run(call())
+    [tag] = tags
+    [row] = [r for r in rows if r.operation == "memory.get"]
+    assert row.success is False and re.fullmatch("[0-9a-f]{32}", row.call_tag)
+    assert tag == f"memory.get {row.request_id} {row.call_tag}"
+
+
+def test_the_mirror_admission_read_alone_carries_its_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The assistant's mirror admission tags its own read, and the answer's later
+    statements keep the request's tag, so they join the answer's row. A tag set for the
+    read and left in place names every later statement of the answer after it."""
+    from server.assistant.app import runtime
+    from server.settings import settings
+
+    read_under: list[str] = []
+
+    async def no_sources(*_a: Any) -> bool:
+        read_under.append(current_query_tag())
+        return False
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(runtime.source_access, "has_active_per_item_sources", no_sources)
+
+    async def answer() -> tuple[str, str, bool]:
+        bind_request("assistant.ask", "rid-9")
+        bound = current_query_tag()
+        mirrored = await runtime._mirror_admission("acme", ["team-a"])
+        return bound, current_query_tag(), mirrored
+
+    bound, after, mirrored = asyncio.run(answer())
+    assert read_under == ["assistant.mirror.admission"] and mirrored is False
+    assert after == bound and _tagged(bound, "assistant.ask", "rid-9")
+
+
+def test_the_assistant_routes_row_carries_the_tag_its_statements_carry(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat route binds the answer's request id and call tag before the credential is
+    read, and the answer's one row records that tag, which its statements carry: here the
+    acted-for check's, before it refuses."""
+    from server.assistant.app import routes
+    from server.auth.authz import ActedForRefused
+    from tests.unit.test_assistant_authorization import HEADERS, QUESTION, ROUTE
+
+    tags: list[str] = []
+
+    async def refused(*_a: Any) -> None:
+        tags.append(current_query_tag())
+        raise ActedForRefused("the acted-for subject is deactivated")
+
+    http, rows = client
+    monkeypatch.setattr(routes, "check_acted_for", refused)
+    answer = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION})
+    assert answer.status_code == 403
+    [tag] = tags
+    (row,) = rows
+    assert row["request_id"] == answer.headers["X-Request-Id"]
+    assert re.fullmatch("[0-9a-f]{32}", row["call_tag"])
+    assert tag == f"assistant.ask {row['request_id']} {row['call_tag']}"

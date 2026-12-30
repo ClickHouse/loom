@@ -275,8 +275,8 @@ What the measures leave out:
   call tag, in `log_comment` or `query_id`: an empty `log_comment`, or the first word of
   the query tag for work under `ch.op_named` (the op for an audit page's reads, a derived
   shadow's document heads read by address inside a request and a write's reads of the
-  memories it cites, `labels.sets_by_id` for a label set read by id)), a row with an
-  empty `call_tag`, which a build that mints no call tag files
+  memories it cites, `labels.sets_by_id` for a label set read by id)), a row whose
+  `call_tag` is the zero UUID, which a build that mints no call tag files
   ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), and statements
   already rotated out of `system.query_log` count nothing. No caller chooses the call
   tag, so calls sent under one request id (`X-Request-Id`) count apart, each its own

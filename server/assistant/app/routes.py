@@ -64,7 +64,7 @@ from server.core.errors import (
 from server.core.listed_names import header_names, names_fit
 from server.core.naming import sent_name_refusal
 from server.core.ratelimit import admit_route
-from server.core.request_ids import bind_request, request_id_from
+from server.core.request_ids import bind_request, call_tag_for, request_id_from
 from server.identity.app.caller_home import default_namespace
 from server.identity.app.restricted_access import note_restricted_access
 from server.identity.app.traffic_class_registry import classify, classify_cached
@@ -193,6 +193,9 @@ class _Row:
         self.sent = namespace
         self.namespace = "" if sent_name_refusal("namespace", namespace) else namespace
         self.request_id = request_id
+        # The tag `_identified` bound beside the id, which the answer's statements carry:
+        # read here, as a streamed answer writes the row once the route has returned.
+        self.call_tag = call_tag_for(request_id)
         self.user_id = "-"  # `unmapped:<id>` for the upstream person the caller answers
         self.started = request_work.request_began()
         self.written = False
@@ -252,6 +255,7 @@ class _Row:
                     "session_id": "-",
                 },
                 request_id=self.request_id,
+                call_tag=self.call_tag,
                 latency_ms=request_work.ms_since(self.started),
                 success=error is None,
                 error_code=code,

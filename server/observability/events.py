@@ -145,7 +145,7 @@ class AgentEvent:
     # The tag the server minted for the call, which its statements carry after the request
     # id in `log_comment` (`request_ids.bind_request`, a source turn's `for_source`): what
     # `cost.summary` joins the row's compute by. '' for a row of no call, such as a worker
-    # pass's outside a source turn.
+    # pass's outside a source turn, which the column stores as the zero UUID.
     call_tag: str = ""
 
     def to_row(self) -> dict[str, Any]:

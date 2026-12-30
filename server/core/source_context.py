@@ -32,10 +32,10 @@ class SourceTurn:
     # The query tag's id and the turn's ledger `request_id`: the prefix and 32 hex.
     turn_id: str
     # The privacy removal the turn's work answers; '' for none.
-    removal_id: str = ""
+    removal_id: str
     # The tag its statements carry after the turn id and its ledger rows as `call_tag`
     # (`request_ids.new_call_tag`).
-    call_tag: str = ""
+    call_tag: str
 
 
 _current: ContextVar[SourceTurn | None] = ContextVar("loom_source_turn", default=None)

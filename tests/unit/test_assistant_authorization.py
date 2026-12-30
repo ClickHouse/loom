@@ -1290,7 +1290,7 @@ def test_an_answer_runs_under_the_callers_request_id(
 ):
     """Fails when the route answers a valid `X-Request-Id` under an id of its own: the
     ledger row, the echo, the log lines of the answer's tool calls and the route's
-    ClickHouse statements name the caller's."""
+    ClickHouse statements name the caller's, the statements beside the row's call tag."""
     from server.assistant.app import routes
     from server.core.ch import current_query_tag
     from server.core.logging_config import request_id_var
@@ -1313,7 +1313,7 @@ def test_an_answer_runs_under_the_callers_request_id(
     assert r.status_code == 200 and r.headers["X-Request-Id"] == "abc-1"
     (row,) = rows
     assert row["request_id"] == "abc-1" and row["success"] is True
-    assert seen == {"tool": "abc-1", "tag": "assistant.ask abc-1"}
+    assert seen == {"tool": "abc-1", "tag": f"assistant.ask abc-1 {row['call_tag']}"}
 
 
 def test_a_refusal_and_a_missing_credential_echo_the_callers_request_id(client, world, monkeypatch):

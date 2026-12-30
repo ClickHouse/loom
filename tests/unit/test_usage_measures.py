@@ -534,7 +534,7 @@ def _withheld_compute(
     marked = _events(
         {
             "request_id": "req-m",
-            "call_tag": "0" * 32,
+            "call_tag": "9" * 32,
             "subject": CAROL,
             "agent": "agent-b",
             "mirror_marked": True,
@@ -546,7 +546,7 @@ def _withheld_compute(
         ("acme:" + BOB, f"memory.ask req-h {'b' * 32}", hidden_us),
         ("acme:" + ALICE, f"memory.ask req-h {'c' * 32}", 250_000),
         ("acme:" + ALICE, f"memory.ask req-g {'d' * 32}", hidden_us),
-        ("acme:" + CAROL, f"memory.ask req-m {'0' * 32}", 500_000),
+        ("acme:" + CAROL, f"memory.ask req-m {'9' * 32}", 500_000),
         ("acme:" + BOB, f"memory.ask req-t {'f' * 32}", hidden_us),
         ("acme:" + ALICE, f"memory.ask req-t {'e' * 32}", 125_000),
     ]

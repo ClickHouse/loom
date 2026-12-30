@@ -49,16 +49,16 @@ _CALL_EVENTS: Final = event_source(extra=("call_tag",))
 # unkeyed one (auth off, or a worker turn without the Postgres authority's org key) joins by
 # its tag alone. Private work sends no call tag (an empty tag, or the op alone under
 # `ch.op_named`), nor does a build that mints none, so the length filter drops it and it
-# counts nothing.
+# counts nothing. The tag's 32 hex digits are read as the `UUID` the ledger stores it as.
 _CALL_CPU_SQL: Final = f"""
     SELECT splitByChar(' ', log_comment)[1] AS operation,
-           splitByChar(' ', log_comment)[3] AS call_tag,
+           toUUIDOrZero(splitByChar(' ', log_comment)[3]) AS call_tag,
            sum({CPU_SQL}) AS cpu_us
     FROM {{source}}
     WHERE event_date >= {{from_d:Date}} AND event_date <= {{to_d:Date}}
       AND type != 'QueryStart'
       AND (quota_key = '' OR startsWith(quota_key, {{org_key:String}}))
-      AND length(call_tag) = {CALL_TAG_CHARS}
+      AND length(splitByChar(' ', log_comment)[3]) = {CALL_TAG_CHARS}
     GROUP BY operation, call_tag
 """
 
@@ -170,7 +170,7 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, org_admin: bool) 
                 FROM {scan_source(dims, _CALL_EVENTS)}
                 WHERE org = {{org:String}}
                   AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
-                  AND call_tag != ''
+                  AND notEmpty(call_tag)
                   {left_out}
                   {where}
             )

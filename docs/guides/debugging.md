@@ -45,8 +45,7 @@ instruction-file refs of memories the caller is not served, for
 `memory.instructions_plan`, whose statements depend on rules the caller is not served,
 for `memory.delete_version` when the key moved on after the caller's read or its
 recovery reads the key's head, and for `cost.summary` with `compute` among its
-`measures`, whose statement reads the query log of every org and, for a caller who is
-not an org admin, the org's ledger in every namespace.
+`measures`, whose statement reads the query log of every org.
 A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
@@ -108,7 +107,8 @@ ORDER BY Timestamp;
 
 A caller can send one `X-Request-Id` on several calls. The word after the id in each
 statement's `log_comment` is the call tag the server minted for that call, the `call_tag`
-of its ledger row, so `log_comment LIKE '% dbg-0001 <call_tag>%'` keeps one call's
+of its ledger row as 32 hex digits, so
+`toUUIDOrZero(splitByChar(' ', log_comment)[3]) = '<call_tag>'` keeps one call's
 statements. The `log_comment` tags are listed in
 [query attribution](../operations/monitoring.md#logs-traces-and-query-attribution). The
 `LIKE` above misses the request's private work, which carries no request id

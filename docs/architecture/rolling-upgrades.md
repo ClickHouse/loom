@@ -29160,12 +29160,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       org on a token it uses itself, N's `cost.summary` compute read joins no statement
       to a row that is marked or carries that key, the namespace-day totals included.
       N-1 leaves out the marked rows alone, and none in the namespace-day totals. N-1
-      writes no such entry, so N counts the compute of a held request N-1 served, as
-      N-1 does, until the window passes it; and N-1 reads no entry, so a summary N-1
-      answers counts the compute of a held request N served and of marked calls in the
-      namespace-day totals. A viewer's compute figure can differ by the build that
-      answers while both serve. An org admin's figure is the same on both builds. A
-      rollback needs no step: the entry stays on the rows N wrote and N-1 ignores it.
+      writes no such entry and no call tag, so N counts no compute for a call N-1
+      served, held or not, for any caller (the call-tag rule below); and N-1 reads no
+      entry and joins by request id, so a summary N-1 answers counts the compute of a
+      held request N served, with every call sent under its request id, and of marked
+      calls in the namespace-day totals. A compute figure, a viewer's or an org admin's,
+      can differ by the build that answers while both serve. A rollback needs no step:
+      the entry stays on the rows N wrote and N-1 ignores it.
       `tests/unit/test_usage_measures.py`, `tests/unit/test_cost_summary_measures.py`,
       `tests/unit/test_request_ch_cost.py`, `tests/unit/test_server_timing.py` and
       `tests/unit/test_marked_request_event_writer.py` check N's side; the mixed-version
@@ -29173,23 +29174,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1122. **`cost.summary` joins a call's compute by the call tag the server minted for it**
       (migration 534: `call_tag` on `loom.agent_events` and
-      `loom.agent_events_private`, a `String` that defaults to `''`; no wire field): N
-      mints a call tag for each call and each source turn, sends it as the third word of
-      every statement's `log_comment` (`<op> <request_id> <call tag>`, and
+      `loom.agent_events_private`, a `UUID` that reads the zero UUID where no tag was
+      written; no wire field): N mints a call tag of 128 random bits for each call and
+      each source turn, sends it as 32 hex digits, the third word of every statement's
+      `log_comment` (`<op> <request_id> <call tag>`, and
       `worker.<name>.turn st_<id> <call tag>` for a sync turn), and records it on the
-      call's ledger rows. N's compute read joins a row to the statements of its operation and call tag, and a row with an
-      empty `call_tag` to none. N-1 writes no call tag on its rows or its statements, so
-      N counts no compute for a call N-1 served, for any caller: N's figure is low by
-      what N-1 served until the window passes it, and never counts work a caller may not
-      read. N-1 joins by the first two words, which N's statements keep, so a summary
-      N-1 answers counts the calls N served as before, with the statements of every call
-      sent under one request id in each of their rows. N-1 runs on N's schema without the
-      column in its inserts, which take its default. `compute_from` is the query log's
-      first day on both builds. A rollback needs no step: the column stays, N-1 neither
-      writes nor reads it, and the rows N wrote keep their tag.
-      `tests/unit/test_usage_measures.py`, `tests/unit/test_request_id_binding.py`,
-      `tests/unit/test_source_context.py` and `tests/unit/test_schema_baseline.py` check
-      N's side; the mixed-version gate does not check this rule.
+      call's ledger rows. N's compute read joins a row to the statements of its
+      operation and call tag, and a row with the zero UUID to none. N-1 writes no call
+      tag on its rows or its statements, so N counts no compute for a call N-1 served,
+      for any caller: N's figure is low by what N-1 served until the window passes it,
+      and never counts work a caller may not read. N-1 joins by the first two words,
+      which N's statements keep, so a summary N-1 answers counts the calls N served as
+      before, with the statements of every call sent under one request id in each of
+      their rows. N-1 runs on N's schema without the column in its inserts, which take
+      its default. `compute_from` is the query log's first day on both builds. A
+      rollback needs no step: the column stays, N-1 neither writes nor reads it, and the
+      rows N wrote keep their tag. `tests/unit/test_usage_measures.py`,
+      `tests/unit/test_request_id_binding.py`, `tests/unit/test_source_context.py` and
+      `tests/unit/test_schema_baseline.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

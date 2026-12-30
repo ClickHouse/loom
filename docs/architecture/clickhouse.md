@@ -4716,9 +4716,10 @@ query hashes are unaffected.
 | `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                                                            |
 | Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                                                                 |
 
-The call tag is 32 hex digits the server mints for each call (`request_ids.bind_request`,
-a source turn's `source_context.for_source`) and records on the call's ledger rows as
-`call_tag`. The request id can be the caller's own `X-Request-Id`, so two calls can share
+The call tag is 128 random bits, sent as 32 hex digits, that the server mints for each
+call (`request_ids.bind_request`, a source turn's `source_context.for_source`) and records
+on the call's ledger rows as `call_tag`, a `UUID` (the zero UUID on a row of no call). The
+request id can be the caller's own `X-Request-Id`, so two calls can share
 it; the call tag no caller chooses, so `cost.summary` joins a ledger row to its own call's
 statements by the operation and the call tag alone. Request statements also send
 `query_id = "<request_id>:<n>:<nonce>"`. `n` counts the request's statements and the
