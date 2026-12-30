@@ -886,7 +886,13 @@ label set and removals, which the search legs test on the document. Each leg als
 namespace its row is in, which the hit keeps off the wire beside the target its
 reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled
-row in its shadow, and only for the hits the legs' condition admitted. A `bodies="source"`
+row in its shadow, and only for the hits the legs' condition admitted. A hit's usage
+counters (`include_usage`) are its own copy's: each ledger credit counts for the served row
+of its id under the name the credit was recorded under, and a credit recorded under the
+target's name, as `memory.outcome` and `run.complete` record one for a row they address
+there, counts for a row of the shadow only when no row of the target the read served holds
+that id and the shadow row is not a kept version, which keeps the shared row's id
+(`payload._credit_owners`). A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against
@@ -4304,7 +4310,9 @@ other version of the row, no older version a rollback brings back under the same
 with other content, no other row of its label set, no history read, no search and no read
 that leaves per-item rows out serves it. A read that reports on a namespace's rows or reads
 beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
-lessons) reads no requested version either (`label_scope.without_requested`). The triples
+lessons) reads no requested version either (`label_scope.without_requested`), nor does a
+search: the scope its legs read under (`retrieval.label.labelled`), the usage counters of
+its hits and a parked page's label test (`guidance._label_denied`) hold none. The triples
 are read once per request
 (`namespace_labels.requested_rows`), and each open request is checked again against the
 holder's grants, lists and sources before it admits anyone (`publish_requests.

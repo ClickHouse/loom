@@ -5733,7 +5733,6 @@ ac113311e99d	SELECT org, namespace, hold_no, state, reason, targets, placed_by, 
 ac12484ebc62	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
 ac1a35d8876e	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 ac1bdbfc7678	DELETE FROM loom.item_links WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri = {owner:String} AND (namespace, owner_uri, asserter, relation, to_key, from_key) IN {keys:Array(Tuple(St
-ac1d838387d8	SELECT namespace, memory_key, groupArray(toString(memory_id)) AS mids, max(pinned) AS pinned, max(evidence_count) AS evidence_count, max(reinforcement_count) AS reinforcement_base FROM loom.memory FIN
 ac21a27e2864	SELECT DISTINCT namespace, source_uri FROM loom.document_parses WHERE org = {org:String} AND lowerUTF8(user_id) IN {uids:Array(String)} AND namespace NOT IN {f_ns:Array(String)}
 ac2507d27eb4	SELECT greatest(toUInt64(toUnixTimestamp64Nano(now64(?))), max(version) + ?) AS v FROM loom.knowledge_source_rules WHERE org = {k0:String} AND namespace = {k1:String}
 ac3048f8fad1	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
@@ -6075,6 +6074,7 @@ b6945b6ebc74	DELETE FROM loom.memory_chunk_ivf WHERE (org = {org:String} AND nam
 b696b34d3213	ALTER TABLE loom.events DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 b6971f18ec15	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
 b69858b6f3d3	ALTER TABLE loom.memory_change_requests DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_syn
+b6a0250f7cf2	SELECT namespace, memory_key, groupArray(toString(memory_id)) AS mids, groupArrayIf(toString(memory_id), arrayExists( e -> startsWith(e, {person:String}) AND endsWith(e, {kept:String}), input_namespac
 b6b096ae6f34	DELETE FROM loom.decision_proposals WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {user:String} AND session_id = {session:String} AND memory_key = {key:
 b6c032c04edf	SELECT c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding, {q:Array(Float32)}) AS di
 b6e450fe3122	ALTER TABLE loom.idempotency DELETE WHERE (org = {org:String} AND ?) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
@@ -7534,7 +7534,6 @@ e1bbf72c5367	SELECT org, namespace, name, source_id, provider, generation, finge
 e1c6827039e0	SELECT count() AS n FROM loom.delegation_consents WHERE org = {org:String} AND arrayExists(namespace -> namespace = {ns:String}, arrayMap(pair -> pair.?, ns_roles))
 e1d3c32243ab	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 e1d3cfd2dea5	ALTER TABLE loom.entity_canonical_map DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
-e1d7753d9f0b	SELECT namespace, memory_key, groupArray(toString(memory_id)) AS mids, max(pinned) AS pinned, max(evidence_count) AS evidence_count, max(reinforcement_count) AS reinforcement_base FROM loom.memory FIN
 e1ddd1e5938a	SELECT session_id, chunk_index, toString(content_sha256) AS sha, toUInt32(created_at) AS version FROM loom.memory_chunk_vectors_staging WHERE org = {org:String} AND namespace = {ns:String} AND embeddi
 e1dea670f507	SELECT agent AS key, sum(upstream_cost_usd) AS total_cost_usd, count() AS total_calls, uniqExact(operation) AS ops_distinct , uniqExact(namespace) AS namespaces_distinct FROM (SELECT raw.ts AS ts, raw
 e1def4eb2c85	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, version, value, toString(value_json) AS object_text FROM loom.memory FINAL WHERE tombstoned_at IS NULL AND sensitivity = ? AND
@@ -8253,6 +8252,7 @@ f6e15024d7ee	ALTER TABLE loom.entity_canonical_map DELETE WHERE (org = {org:Stri
 f6e57db3ddca	SELECT org, namespace, name, source_id, provider, generation, fingerprint, provider_id, status, secret_enc, agent, user_id, session_id, actor FROM loom.knowledge_source_push FINAL WHERE secret_enc !=
 f6e6e18e7394	ALTER TABLE loom.entity_edge_rows DELETE WHERE (org = {org:String} AND (namespace, memory_id) IN {ids:Array(Tuple(String, UUID))}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) S
 f6ed70fe47aa	INSERT INTO loom.decision_sources SELECT * REPLACE ({to:String} AS namespace, {scope:String} AS scope) FROM (SELECT * FROM loom.decision_sources FINAL WHERE org = {org:String} AND namespace = {ns:Stri
+f6f88496cfef	SELECT namespace, memory_key, groupArray(toString(memory_id)) AS mids, groupArrayIf(toString(memory_id), arrayExists( e -> startsWith(e, {person:String}) AND endsWith(e, {kept:String}), input_namespac
 f710b0882e81	SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line, argMax(from_qualified_name, version) AS from_qualified_name, argMax(to_qualified_name, version) AS to_qualified_name, argMax(confidenc
 f715c9394b29	SELECT toUInt16(indexOf({sections:Array(Tuple(String, UInt64, String))}, (source_uri, section_idx, path_raw)) - ? + {offset:UInt32}) AS sec_ord, CAST(sumForEach(v) AS Array(Float32)) AS vector FROM (
 f7235422288f	SELECT DISTINCT namespace FROM loom.run_state WHERE org = {org:String} AND actor IN {own_actors:Array(String)} LIMIT ?

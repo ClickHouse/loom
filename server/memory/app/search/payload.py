@@ -16,7 +16,7 @@ from server.core import label_scope, pg
 from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
 from server.core.hashing import hash_text
-from server.core.naming import SENTINEL, target_of
+from server.core.naming import SENTINEL, is_shadow, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -99,9 +99,11 @@ def _usage_scope(input: Any) -> dict[str, Any]:
 # `include_usage`: the served fact keys' newest live row per key (the row recall credit
 # lands on), its pin and write-time counters, and every live row id of the key so the
 # ledger sums cover the session copies too — the copies the read may see: a user- or
-# session-scoped read sums only its own user's (session's) rows. Under Postgres the
-# same rows come from the heads (`pg_memory.usage_rows`). `names` is the namespace
-# condition the request reads the namespaces under (`label_scope.where`).
+# session-scoped read sums only its own user's (session's) rows. `kept_mids` are the ids
+# of those that are a person's kept version (`label_scope.is_kept_entry`). Under Postgres
+# the same rows come from the heads (`pg_memory.usage_rows`). `names` is the namespace
+# condition the request reads the namespaces under (`label_scope.where`), with no version
+# an open publication request lets in: no search serves one.
 def _usage_rows_sql(scope_params: dict[str, Any], names: str) -> str:
     scope = ""
     if "uid" in scope_params:
@@ -111,6 +113,9 @@ def _usage_rows_sql(scope_params: dict[str, Any], names: str) -> str:
     return f"""
     SELECT namespace, memory_key,
            groupArray(toString(memory_id)) AS mids,
+           groupArrayIf(toString(memory_id), arrayExists(
+               e -> startsWith(e, {{person:String}}) AND endsWith(e, {{kept:String}}),
+               input_namespaces)) AS kept_mids,
            max(pinned) AS pinned,
            max(evidence_count) AS evidence_count,
            max(reinforcement_count) AS reinforcement_base
@@ -124,9 +129,18 @@ def _usage_rows_sql(scope_params: dict[str, Any], names: str) -> str:
 async def _usage_rows(
     ch: CHClient, org: str, nss: list[str], keys: list[str], scope_params: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`."""
-    params: dict[str, Any] = {"org": org, "keys": keys, **scope_params}
-    names = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
+    """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`, none of them a version
+    only an open publication request lets the reader read (`label_scope.without_requested`)."""
+    params: dict[str, Any] = {
+        "org": org,
+        "keys": keys,
+        "person": label_scope.PERSON_ENTRY_PREFIX,
+        "kept": label_scope.KEPT_SUFFIX,
+        **scope_params,
+    }
+    names = await label_scope.where(
+        params, org=org, targets=nss, table="loom.memory", requested=False
+    )
     return await ch.query_all(_usage_rows_sql(scope_params, names), params)
 
 
@@ -166,6 +180,32 @@ def _blank_usage(h: Any) -> None:
     h.pinned = False
 
 
+def _credit_owners(
+    rows_by_key: dict[tuple[str, str], dict[str, Any]],
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """The (namespace, memory_key) of the served row each ledger credit counts for, by the
+    (namespace, memory id) the credit was recorded under. A credit counts for the row of
+    its id stored under that name. A writer that addresses a row by its namespace records
+    its credit under the namespace's name, a labelled row's too, so a credit under a
+    namespace's name also counts for a row of its derived shadow when no row of the
+    namespace the read served holds that id and the shadow row is not a kept version: a
+    kept version stored under the identity of the shared row keeps the shared row's id
+    (`kept_mids`), so such a credit is the shared row's, and a reader who is not served
+    that row is served none of it."""
+    owners: dict[tuple[str, str], tuple[str, str]] = {}
+    for (ns, key), r in rows_by_key.items():
+        for mid in r.get("mids") or ():
+            owners[(ns, str(mid))] = (ns, key)
+    for (ns, key), r in rows_by_key.items():
+        if not is_shadow(ns):
+            continue
+        kept = {str(m) for m in r.get("kept_mids") or ()}
+        for mid in r.get("mids") or ():
+            if str(mid) not in kept:
+                owners.setdefault((target_of(ns), str(mid)), (ns, key))
+    return owners
+
+
 async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | None = None) -> int:
     """Under `include_usage`, every served hit carries its reliance counters —
     `reinforcement_count` (the folded reinforcement signal the fact leg ranks on,
@@ -173,10 +213,11 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     `used_cited_count` (memory.ask's own credit), `harm_count`, `evidence_count`,
     `acted_count` and `pinned`. Three keyed statements over the served fact keys only; chunk /
     digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
-    in (`hit_row`), a labelled row's shadow, where the hit names its target; the ledger holds
-    such a row's credits under either name, so they are matched by target and row id. Off
-    (the default) this touches nothing, so a client that never asked sees its payload
-    unchanged. Fail-open: a failed read leaves zeros rather than failing the search."""
+    in (`hit_row`), a labelled row's shadow, where the hit names its target. Each credit
+    counts for the row of its id the read served under the name the credit was recorded
+    under (`_credit_owners`), so a hit shows only its own copy's credits. Off (the default)
+    this touches nothing, so a client that never asked sees its payload unchanged.
+    Fail-open: a failed read leaves zeros rather than failing the search."""
     if not bool(getattr(input, "include_usage", False)) or not hits:
         return 0
     for h in hits:
@@ -210,24 +251,21 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
             )
         else:
             rows = await _usage_rows(ch, input.org, nss, keys, scope_params)
-        key_of_mid: dict[tuple[str, str], tuple[str, str]] = {}
         for r in rows:
-            ns, key = str(r["namespace"]), str(r["memory_key"])
-            rows_by_key[(ns, key)] = r
-            for mid in r.get("mids") or []:
-                key_of_mid[(target_of(ns), str(mid))] = (ns, key)
+            rows_by_key[(str(r["namespace"]), str(r["memory_key"]))] = r
+        key_of_mid = _credit_owners(rows_by_key)
         if key_of_mid:
             counts = await ch.query_all(
                 _USAGE_COUNTS_SQL,
                 {
                     "org": input.org,
                     "nss": sorted(set(nss) | {ns for ns, _k in rows_by_key}),
-                    "ids": [m for _ns, m in key_of_mid],
+                    "ids": sorted({m for _ns, m in key_of_mid}),
                     **usage_window_params(),
                 },
             )
             for c in counts:
-                owner = key_of_mid.get((target_of(str(c["namespace"])), str(c["mid"])))
+                owner = key_of_mid.get((str(c["namespace"]), str(c["mid"])))
                 if owner is None:
                     continue
                 acc = counts_by_key.setdefault(owner, dict.fromkeys(_USAGE_COUNTERS, 0))

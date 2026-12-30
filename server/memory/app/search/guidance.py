@@ -621,12 +621,16 @@ async def _label_denied(
     a target's row, a record, an observation), which name no writer, as no leg that ranks
     such a hit lets a row in by its writer. A hit stored in a derived shadow that neither
     can test is left out: one whose head is gone or was not read, and one whose leg read
-    no label columns. A hit of a target that neither tests passes."""
+    no label columns. A hit of a target that neither tests passes. No version an open
+    publication request lets the reader read passes (`label_scope.without_requested`): no
+    search serves one."""
     stored = [hit_row(hit, input.namespace)[0] for hit in hits]
     tested = [i for i, hit in enumerate(hits) if i in keys or hit._row_label is not None]
     if not tested and not any(is_shadow(ns) for ns in stored):
         return set()
-    held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in stored}))
+    held = label_scope.without_requested(
+        await label_scope.scope(input.org, sorted({target_of(ns) for ns in stored}))
+    )
     denied = set()
     for i, hit in enumerate(hits):
         columns: dict[str, Any] | None = None

@@ -4913,18 +4913,21 @@ async def usage_rows(
 ) -> list[dict[str, Any]]:
     """`memory.search`'s `include_usage` rows from the heads, by (org, namespace,
     memory_key): for each (namespace, memory_key) with a live head, every live head's
-    memory_id (`mids`) and the greatest `pinned`, `evidence_count` (a head's counter row's
-    when greater) and `reinforcement_count` (`reinforcement_base`) over them. Only the
-    heads of `user_id` and `session_id` count when given, inside the request's label scope:
-    the copies the reader may see. None of those fields is sealed, so the rows are not
-    opened."""
+    memory_id (`mids`), those of the heads that are a person's kept version (`kept_mids`,
+    `label_scope.is_kept_entry`) and the greatest `pinned`, `evidence_count` (a head's
+    counter row's when greater) and `reinforcement_count` (`reinforcement_base`) over them.
+    Only the
+    heads of `user_id` and `session_id` count when given, inside the request's label scope
+    with no version an open publication request lets in, which no search serves
+    (`label_scope.without_requested`): the copies the reader may see. None of those fields
+    is sealed, so the rows are not opened."""
     namespaces = [ns for ns in namespaces if not pg.unstorable(ns)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not namespaces or not memory_keys or pg.unstorable([org, user_id, session_id]):
         return []
     args: list[Any] = [org, memory_keys]
     in_label = await label_scope.where_pg(
-        args, org=org, targets=namespaces, alias="c", table="loom.memory"
+        args, org=org, targets=namespaces, alias="c", table="loom.memory", requested=False
     )
     where = (
         f"c.org = $1 AND {in_label} AND c.memory_key = ANY($2::text[])"
@@ -4934,11 +4937,17 @@ async def usage_rows(
         if value is not None:
             args.append(value)
             where += f" AND c.{column} = ${len(args)}"
+    args += [label_scope.PERSON_ENTRY_PREFIX, label_scope.KEPT_SUFFIX, len(label_scope.KEPT_SUFFIX)]
+    person, kept, width = len(args) - 2, len(args) - 1, len(args)
     # A field a row leaves out is at its default (`SPARSE_DEFAULTS`): 1 for evidence_count
     # and reinforcement_count, 0 for pinned. `pinned` is cast to boolean because writers
     # store it as 1 or as true.
     sql = f"""
 SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
+       coalesce(array_agg(c.memory_id::text) FILTER (WHERE EXISTS (
+         SELECT 1 FROM jsonb_array_elements_text(c.row->'input_namespaces') AS e(entry)
+         WHERE starts_with(e.entry, ${person}) AND right(e.entry, ${width}) = ${kept})),
+         '{{}}') AS kept_mids,
        coalesce(bool_or((c.row->>'pinned')::boolean), false)::int AS pinned,
        max(greatest(coalesce((c.row->>'evidence_count')::bigint, 1), uc.folded_evidence))
          AS evidence_count,
