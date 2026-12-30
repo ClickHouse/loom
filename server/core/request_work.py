@@ -1299,9 +1299,11 @@ def mark_mirrored() -> bool:
 def withhold_store_parts() -> None:
     """Leave the statements counted and the bytes read out of the answer's
     `Server-Timing`: the request asked for rows that may be a per-item copy or decision
-    its caller is not admitted to. The bytes read tell a row a skip index finds and the
-    check then refuses from no row, however the check itself is counted, so every answer
-    of such a request leaves them out, whether or not anything was refused."""
+    its caller is not admitted to, or wrote a document at an address whose documents its
+    caller may not be served (`knowledge.upsert`, `knowledge.bulk_add`). The bytes read
+    tell a row a skip index finds and the check then refuses from no row, however the
+    check itself is counted, so every answer of such a request leaves them out, whether
+    or not anything was refused."""
     for bag in (_current.get(), _http_owner.get()):
         if bag is not None:
             bag.store_parts_withheld = True

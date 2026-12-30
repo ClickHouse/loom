@@ -1080,9 +1080,11 @@ async def _held_rows(
     author: Mapping[str, str],
     actor: str,
     at: datetime,
+    carried: bool = True,
 ) -> list[dict[str, Any]]:
-    """The held rows a write's text describes (`screening.held_rows`), placed in its
-    windows. Inserted before the document row lands."""
+    """The held rows a write's text describes (`screening.held_rows`, which places the
+    rows of earlier writes again only when `carried`), placed in its windows. Inserted
+    before the document row lands."""
     return await screening.held_rows(
         s,
         org=org,
@@ -1093,6 +1095,7 @@ async def _held_rows(
         author=author,
         actor=actor,
         at=at,
+        carried=carried,
     )
 
 
@@ -1618,12 +1621,7 @@ async def prepare_text(
     (ValueError), and dropped when the screen drops the original, whose bytes still hold
     what the text no longer does.
     `unfurled`: the quoted sections of `body`'s text, on it, None for none; left out, the
-    prior's as the text leaves them (`unfurl.carried`). A write a label scope decides
-    answers no store part in its `Server-Timing` (`request_work.withhold_store_parts`):
-    the statements it counts and the bytes they read follow the document at its address,
-    which may be one its caller is not served."""
-    if scope is not None:  # decided by the request, whatever the address holds
-        request_work.withhold_store_parts()
+    prior's as the text leaves them (`unfurl.carried`)."""
     # not served: a write's prior row; the write serves no text
     # The head's version first: read after the document, a head another write committed
     # since would look like one that read left out (`_heads_left_out`).
@@ -1969,8 +1967,10 @@ async def commit_text(
     (`document_effects.end_left_behind`); a store known not to have landed, and whose head
     did not move, takes its derived_from edges back (`EndedLineage.take_back`), as a
     failed end does, so a restore of that document observes them again. Once the row is
-    in, that document's held rows of the values the new text drops go (`_record_row_in`),
-    and the write anchors as over no parse record (`WriteContext.unserved_record`). The
+    in, that document's held rows go but those of the values the write's own screen held
+    (`_record_row_in`), as none of them was placed again in the new text (`_held_rows`),
+    and, but for a live one a hold kept, the write anchors as over no parse record
+    (`WriteContext.unserved_record`). The
     head's whole-row read under the claim (`heads_under_claim`'s `unserved`), the
     removal, the end and that retirement run as private work: none of their statements
     counts in the request."""
@@ -2062,6 +2062,7 @@ async def commit_text(
             author=plan.author,
             actor=p.stamp["actor"],
             at=p.now,
+            carried=hidden is None,  # no held row of a document its writer is not served
         )
     )
     try:
@@ -2087,7 +2088,10 @@ async def commit_text(
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
     anchors = await document_effects.after_publish(
-        _stored_context(p, doc_row, seen, unserved_record=hidden is not None)
+        # A head a hold kept live is anchored over: its rows go as the write replaces it.
+        _stored_context(
+            p, doc_row, seen, unserved_record=hidden is not None and not _live_id(hidden)
+        )
     )
     return CommitResult(
         revision=plan.revision,
@@ -2112,17 +2116,13 @@ async def _store_without_hidden_lineage(
 ) -> None:
     """`_store_text` over `head`, the row taking none of what `hidden`, a deleted document
     there the write decided over as none, left: that ends just before the store, so a
-    write refused before it ends nothing (`document_effects.end_left_behind`, which leaves
-    the draft the write publishes alone), and a store known not to have landed
+    write refused before it ends nothing (`document_effects.end_left_behind`), and a
+    store known not to have landed
     (`_RowSent.none_landed`) takes its derived_from edges back (`EndedLineage.take_back`).
     A store a moved head refused (HeadMoved), or whose row is in (PublicationPending,
     OlderNotRetired), leaves them ended. Each failure raises as `_store_text` raised it."""
     ended = (
-        await document_effects.end_left_behind(
-            hidden,
-            actor=writer_actor(),
-            publishes=p.publish.draft_id if p.publish is not None else "",
-        )
+        await document_effects.end_left_behind(hidden, actor=writer_actor())
         if hidden is not None and not _live_id(hidden)
         else document_effects.NOTHING_ENDED
     )
@@ -2598,14 +2598,15 @@ class _Labelled:
     """A document write with its label computed: the body to store (in the target's
     derived shadow for a label that names a namespace), the label, where the body is
     stored, the authorship of a label that holds a person's entry (None for the caller's
-    own), and the documents at its address under the other name than that one, which it
-    replaces."""
+    own), the documents at its address under the other name than that one, which it
+    replaces, and whether its caller is served one of them."""
 
     body: KnowledgeUpsertInput
     label: LabelSet
     stored_in: str
     stamp: dict[str, str] | None
     elsewhere: tuple[DocumentRow, ...]
+    served_elsewhere: bool
 
 
 def _refs(
@@ -2654,7 +2655,7 @@ async def _labelled(
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()
     body._label_columns = write_labels.label_columns(label)
     body._replaced = served
-    return _Labelled(body, label, store_in, stamp if person else None, elsewhere)
+    return _Labelled(body, label, store_in, stamp if person else None, elsewhere, bool(served))
 
 
 async def _write_labelled(
@@ -2663,7 +2664,9 @@ async def _write_labelled(
     """Store `w` as `op` stores a labelled write: its label set and removal entries once
     the write is judged and prepared, before anything of it is stored
     (`labels.record_write`); once it is published, the documents it replaces under the
-    other name go (`_supersede_other_name`). A stored write is counted
+    other name go (`_supersede_other_name`), as private work, under the op's name
+    (`ch.op_named`), when its caller is served none of them: a write at an address that
+    holds none sends none of that removal's statements. A stored write is counted
     (`labels.count_stored`) and leaves one audit row with the label's fields and the
     documents it cites."""
     org, target = w.body.org, naming.target_of(w.body.namespace)
@@ -2680,7 +2683,11 @@ async def _write_labelled(
         scope=await label_scope.scope(org, [target]),
     )
     if out.outcome == "published" and w.elsewhere:
-        await _supersede_other_name(org, w.stored_in, w.body.source_uri)
+        if w.served_elsewhere:
+            await _supersede_other_name(org, w.stored_in, w.body.source_uri)
+        else:
+            with private_work(logs_after=True), op_named():
+                await _supersede_other_name(org, w.stored_in, w.body.source_uri)
     if out.written or out.outcome == "draft":
         write_labels.count_stored(op, w.label)
         await audit.emit_unawaited(
@@ -2714,7 +2721,13 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     those the caller is served is judged first, as this write over it (`_judge_removed`);
     once the write is published, they go (`_supersede_other_name`, which reads them again
     under the claim). A document under the name the write lands in that the caller is not
-    served is written over as none (`commit_text`)."""
+    served is written over as none (`commit_text`).
+
+    The answer carries no store part in its `Server-Timing`
+    (`request_work.withhold_store_parts`), decided by the request alone: the statements
+    it counts and the bytes they read follow the documents at its address, read before any
+    refusal, which may be ones its caller is not served."""
+    request_work.withhold_store_parts()
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
@@ -5422,7 +5435,10 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     `labels_applied` counts the entries whose `labels` were applied. The batch leaves one
     audit row (`_audit_batch`), each entry written alone its own. A failed read refuses
     the whole call before any write; a 5xx of an entry written alone fails the call once
-    the batch and every other entry written alone have ended, which a retry restates."""
+    the batch and every other entry written alone have ended, which a retry restates. The
+    answer carries no store part in its `Server-Timing`, as knowledge.upsert's: the
+    entries' reads of their addresses read the documents there, served or not."""
+    request_work.withhold_store_parts()
     _refuse_access_lists(input.entries)
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)

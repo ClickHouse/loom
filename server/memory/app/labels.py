@@ -88,6 +88,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.ch import op_named
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -2622,8 +2623,10 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     `rules.on_kept_side` answers for every head as the head's own entries do. A failed
     read refuses the call (503 `label_state_unavailable`), with nothing written: a head is
     neither removed in passing nor taken for a kept one, and so does a call that names no
-    org. A shadow read whole takes no statement. Every pair reader calls it before
-    `rules.pair_of`."""
+    org. A shadow read whole takes no statement. The reads run as private work, under
+    the op's name (`ch.op_named`): a head of an unknown set is one the request reads only
+    if it is its person's kept one, so its counted statements show no row it cannot read.
+    Every pair reader calls it before `rules.pair_of`."""
     unknown = _unknown_sets(scope, heads)
     if not unknown:
         return scope
@@ -2632,7 +2635,8 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     more: dict[str, set[int]] = {}
     for shadow, ids in unknown.items():
         try:
-            found = await namespace_labels.sets_by_id(org, shadow, ids)
+            with private_work(logs_after=True), op_named():
+                found = await namespace_labels.sets_by_id(org, shadow, ids)
         except Exception as e:  # any failure refuses the call: no head is taken for kept or shared
             raise LabelStateUnavailable(KEPT_SETS_UNREAD_TEXT) from e
         more[shadow] = {i for i in ids if label_scope.holds_kept(found.get(i, ()))}

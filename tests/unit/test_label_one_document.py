@@ -708,9 +708,7 @@ async def test_a_write_ends_what_a_document_left_only_when_its_caller_is_not_ser
         gone = {"version": doc.version + 1, "superseded_at": SET_AT}
         store.documents[doc.source_uri] = doc.model_copy(update=gone)
 
-    async def end_left_behind(
-        prior: DocumentRow, *, actor: str, publishes: str = ""
-    ) -> document_effects.EndedLineage:
+    async def end_left_behind(prior: DocumentRow, *, actor: str) -> document_effects.EndedLineage:
         ended.append((prior.version, prior.superseded_at is not None, store.document_inserts))
         return document_effects.NOTHING_ENDED
 

@@ -3937,7 +3937,10 @@ tombstoned one included.
   caller is served, read before the address's claim since the label decides where the
   write is stored, and once its revision is published, removes the document under the
   other name when it is older, read again under the claim; a newer one stays, and reads
-  resolve the two by the served one. `knowledge.delete` deletes the served document, then
+  resolve the two by the served one. That removal, its reads included, runs as private
+  work when the caller is served no document under the other name, so the request counts
+  what a write at an address that holds none counts. `knowledge.delete` deletes the
+  served document, then
   the other name's; with none served it removes the hidden ones and then runs as for a
   missing document, retiring the target's orphan chunks at the address unless a hidden
   document there holds them. The target's legal holds cover the address under both
@@ -3976,20 +3979,26 @@ tombstoned one included.
   of which the client started an attempt not known to have written nothing
   (`ch.write_attempts`), under the Postgres authority a commit whose answer was lost, and
   a row that is in but still to publish, or whose older chunks were not retired. So does a
-  store a moved head refused, since another version then holds the address. Once the row
-  is in, that document's held rows of the values the new text holds no placeholder of are
-  retired as private work (`screening.retire_unserved`), as a write over a served document
-  retires them in its counted work; a store that fails otherwise retires none, and they
-  stay until that document's purge. The write's anchoring reads the address's parse
-  record, that document's, as none (`WaveReads.set_aside`): it carries none of its section
-  keys, and reads no anchor row or edge because of it, and the record it writes goes past
-  that one's version. The count of the chunks the write supersedes is read as at any
-  address and answered as none. So, but for a read of the legal holds that document's
-  source tags call for and, under the Postgres authority, the confirm reads sent for a
-  head in its state, the statements the request counts are those of a write at an address
-  that holds nothing. Its `Server-Timing` carries no store part, as for every write a
-  label scope decides (`request_work.withhold_store_parts`): the bytes its reads read
-  follow the document at the address. The unserved head's revision still numbers the
+  store a moved head refused, since another version then holds the address. The write
+  places none of that document's held rows again: a placeholder of its text that the new
+  text keeps is read as at an address that holds none, and stays with no row
+  (`screening.held_rows`' `carried`). Once the row is in, that document's held rows are
+  retired as private work but those of the values the write's own screen held, whose rows
+  the write replaced (`screening.retire_unserved`), as a write over a served document
+  retires the rows its text drops in its counted work; a store that fails otherwise
+  retires none, and they stay until that document's purge. The write's anchoring reads the
+  address's parse record, that document's, as none (`WaveReads.set_aside`): it carries
+  none of its section keys, and reads no anchor row or edge because of it, and the record
+  it writes goes past that one's version. A live document a hold kept is anchored over
+  instead, so its anchors go as the new row replaces it. The count of the chunks the write
+  supersedes is read as at any address and answered as none. So, but for a read of the
+  legal holds that document's source tags call for and, under the Postgres authority, the
+  confirm reads sent for a head in its state, the statements the request counts are those
+  of a write at an address that holds nothing. The `Server-Timing` of every
+  `knowledge.upsert` and `knowledge.bulk_add` carries no store part, decided by the
+  request alone (`request_work.withhold_store_parts`): the bytes their reads read follow
+  the documents at the address, read before any refusal. The unserved head's revision
+  still numbers the
   write's, as the side tables of a document are keyed by revision, and a legal hold on its
   source tags still refuses a write that changes them. `knowledge.outline`,
   `knowledge.citations.check` and a proposal's document source read the address as
@@ -4045,7 +4054,10 @@ another replica than the writer's, until the label set watermark moves
 of the heads' set ids the shadow's loaded sets lack, in one primary-key statement
 (`namespace_labels.sets_by_id`) in the org its caller names, since a working-memory or
 document head carries no org and a scope whose sets went unread names none, and adds each
-kept one to the pair's scope. A failed read, or a call that names no org, refuses the call
+kept one to the pair's scope. The statement runs as private work, under the op's name: a
+head of a set the loaded copy lacks is served only to the person whose kept version it is,
+so the request's counted statements show none of the rest. A failed read, or a call that
+names no org, refuses the call
 503 `label_state_unavailable` (`retry_after_s` 5) with nothing changed: a version no read
 proved unkept is neither removed in passing nor refused as kept. A head whose set the
 loaded copy holds takes no statement, and a call over many keys

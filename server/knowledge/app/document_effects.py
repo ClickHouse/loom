@@ -515,7 +515,7 @@ class EndedLineage:
 NOTHING_ENDED: Final = EndedLineage()
 
 
-async def end_left_behind(prior: DocumentRow, *, actor: str, publishes: str = "") -> EndedLineage:
+async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
     """End what `prior`, a deleted document its writer is not served, left at its address,
     under the address's claim, which the caller holds, right before that writer's row is
     stored there (`writes.commit_text`): its delete's effects again, which a delete whose
@@ -524,8 +524,7 @@ async def end_left_behind(prior: DocumentRow, *, actor: str, publishes: str = ""
     replaces and rests_on edges ended), and its derived_from edges, which a delete leaves
     live and inert for a restore. The new document then holds none of its edges or
     marks, and the write's own outdating finds none of its drafts (`_outdate_drafts`).
-    `publishes`: the id of the draft the write publishes, which stays as it is. Each
-    version keeps `prior`'s identity and names `actor`. Its statements run as private
+    Each version keeps `prior`'s identity and names `actor`. Its statements run as private
     work, so the request's counted work, spans and metrics leave them out, and its logs
     come after it. Any failure raises: nothing is stored over state the new document
     would take, or whose cost the request would count, and the derived_from edges it may
@@ -534,7 +533,6 @@ async def end_left_behind(prior: DocumentRow, *, actor: str, publishes: str = ""
     ctx = replace(
         WriteContext.deleted(prior, route="knowledge.delete", actor=actor),
         links=LinkPlan(derived_from=()),  # names no source: every derived_from edge ends
-        published_draft_id=publishes,
     )
     at = naive_utc_now_ms()
     with private_work(logs_after=True), op_named():
