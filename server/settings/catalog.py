@@ -8715,7 +8715,9 @@ class ProviderSettings(ModelSettings):
     # suite only.
     embedding_route_allow_loopback_http: bool = False
     # Failed calls in a row that open an embedding route's breaker in a process: nothing is
-    # sent to the route while it is open.
+    # sent to the route while it is open. As many searches' queries in a row the route does
+    # not answer in their short wait send that process's searches to the deployment's
+    # embedder for embedding_route_breaker_open_s.
     embedding_route_breaker_failures: int = Field(default=3, ge=1, le=100)
     # Seconds an embedding route's breaker stays open before one call tries the route again.
     embedding_route_breaker_open_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=3600)

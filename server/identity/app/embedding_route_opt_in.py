@@ -27,6 +27,7 @@ from server.auth import machines
 from server.core import naming
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
 from server.core.governance_fields import EMBEDDING_ROUTE_HOST_MIGRATION
+from server.core.listed_names import quoted_name
 from server.llm import embedding_route
 from server.operations.base import Role
 from server.settings import settings
@@ -80,18 +81,18 @@ async def admit(
         return
     if naming.is_reserved_name(namespace):
         raise ValidationError(
-            f"{namespace!r} is a reserved name, which no embedding route carries."
+            f"{quoted_name(namespace)} is a reserved name, which no embedding route carries."
         )
     if not kept_apart:
         scoped = await embedding_route.in_scope(org, namespace)
         if scoped is None:
             raise BackendUnavailableError(
-                f"The kind of {namespace!r} could not be read; try again."
+                f"The kind of {quoted_name(namespace)} could not be read; try again."
             )
         if scoped:
             raise ValidationError(
-                f"{namespace!r} is a standard namespace, which an org's embedding route "
-                "carries without consent: only a collection, a restricted namespace, a "
+                f"{quoted_name(namespace)} is a standard namespace, which an org's embedding "
+                "route carries without consent: only a collection, a restricted namespace, a "
                 "repository or a namespace with a default label takes one. Restrict it or "
                 "give it a default label, in this call or before."
             )
@@ -106,11 +107,13 @@ async def admit(
         return
     verdict = await CachedGate(auth, org).verdict_without_reach(namespace, Role.ADMIN)
     if verdict is None:
-        raise BackendUnavailableError(f"Your role on {namespace!r} could not be read; try again.")
+        raise BackendUnavailableError(
+            f"Your role on {quoted_name(namespace)} could not be read; try again."
+        )
     if not verdict:
         raise AuthInsufficientError(
-            f"Only an admin of {namespace!r} consents to the org's embedding route there; an "
-            "org admin's org-wide reach does not."
+            f"Only an admin of {quoted_name(namespace)} consents to the org's embedding route "
+            "there; an org admin's org-wide reach does not."
         )
 
 

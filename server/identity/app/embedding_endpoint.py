@@ -11,11 +11,18 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 from datetime import UTC, datetime
 from typing import Any
 
+from server.clients.embedding_route import RouteFailure
 from server.core import embedding_routes, secrets_at_rest
-from server.core.errors import AuthInsufficientError, GatewayRequiredError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    GatewayRequiredError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.identity.api.models_embedding_endpoint import (
     EmbeddingEndpointAdminInput,
@@ -318,7 +325,15 @@ async def handle_org_set_embedding_endpoint(
         admitted_ranges=tuple(before["admitted_ranges"]),
         role=input.role,
     )
-    spaces, why = await verify_spaces(candidate)
+    try:
+        spaces, why = await verify_spaces(candidate)
+    except RouteFailure as failure:
+        # Busy, a wait the endpoint asked for or no room in this process: no verdict.
+        raise OverloadedError(
+            f"the endpoint was not verified: the route {failure.why}; nothing was saved, try again",
+            reason="embedding_route_busy",
+            retry_after_s=max(1, math.ceil(failure.retry_after_s)),
+        ) from None
     if why:
         raise ValidationError(
             f"the endpoint failed verification for {why}", reason="embedding_route_unverified"

@@ -13,8 +13,14 @@ from typing import Any
 import pytest
 
 from server.auth import grant_claims
+from server.clients.embedding_route import RouteFailure
 from server.core import embedding_routes, secrets_at_rest
-from server.core.errors import AuthInsufficientError, GatewayRequiredError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    GatewayRequiredError,
+    OverloadedError,
+    ValidationError,
+)
 from server.embedding.fake import FakeNGramEmbedder
 from server.identity.api.models_embedding_endpoint import (
     EmbeddingEndpointAdminInput,
@@ -50,11 +56,15 @@ class _Verify:
         self.asked: list[tuple[str, str]] = []
         # The spaces checked with a full batch of long canaries.
         self.full: list[str] = []
+        # A busy call's failure, raised for every space while set.
+        self.busy: RouteFailure | None = None
 
     async def __call__(
         self, route: Any, embedder: Any, space: str, *, documents: bool, full: bool = True
     ) -> str:
         self.asked.append((route.base_url, space))
+        if self.busy is not None:
+            raise self.busy
         if full:
             self.full.append(space)
         return self.why.get(space, "")
@@ -143,6 +153,19 @@ def test_a_route_that_fails_verification_for_the_current_space_is_refused_unstor
         _set()
     assert refused.value.extra["reason"] == "embedding_route_unverified"
     assert "answered HTTP 401" in refused.value.message
+    assert table.rows == {}
+
+
+def test_a_save_whose_verification_is_busy_answers_503_and_stores_nothing(
+    table, verify, org_admin
+) -> None:
+    """Fails when a wait the endpoint asked for, or a call this process had no room to
+    send, refuses the save as an endpoint that failed verification (422)."""
+    verify.busy = RouteFailure("asked to wait (HTTP 429)", busy=True, retry_after_s=4.2)
+    with pytest.raises(OverloadedError) as refused:
+        _set()
+    assert refused.value.extra == {"reason": "embedding_route_busy", "retry_after_s": 5}
+    assert "asked to wait (HTTP 429)" in refused.value.message
     assert table.rows == {}
 
 

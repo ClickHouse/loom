@@ -13,6 +13,8 @@ otherwise the call raises `EmbeddingRouteHeld`, or inside a job's route lane
 (`embedding_route.isolating`) `ProviderUnavailableError`, which the lane's probe tells from
 a route that is down. A search's query the route does not answer in that time counts
 against the route nowhere: the route may answer the longer calls of stored text in time.
+After a few such queries in a row, this process's searches alone skip the route for a
+while (`embedding_route.query_late`).
 """
 
 from __future__ import annotations
@@ -127,8 +129,10 @@ async def send(
     except transport.RouteFailure as failure:
         if embedding_route.is_verifying():
             raise
-        # A search's short wait running out says nothing of the route's other calls.
-        if not failure.busy and not (choice.searching and failure.timed_out):
+        if choice.searching and failure.timed_out:
+            # A search's short wait running out says nothing of the route's other calls.
+            embedding_route.query_late(route)
+        elif not failure.busy:
             embedding_route.failed(route, failure.why)
         if route.fallback or choice.searching:
             if embedder.route_unit:
@@ -142,7 +146,7 @@ async def send(
             model=embedder.model_name,
         ) from None
     if not embedding_route.is_verifying():
-        embedding_route.answered(route)
+        embedding_route.answered(route, query=choice.searching)
     return unit(got) if embedder.route_unit else got
 
 

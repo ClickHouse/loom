@@ -4319,7 +4319,7 @@
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "Failed calls in a row that open an embedding route's breaker in a process: nothing is sent to the route while it is open."
+          "description": "Failed calls in a row that open an embedding route's breaker in a process: nothing is sent to the route while it is open. As many searches' queries in a row the route does not answer in their short wait send that process's searches to the deployment's embedder for embedding_route_breaker_open_s."
         },
         "embedding_route_breaker_open_s": {
           "default": 30.0,

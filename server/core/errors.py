@@ -2653,7 +2653,10 @@ class OverloadedError(LoomServerError):
     confirmed); a `knowledge.source.worker_assign`, its preview or a
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
-    `retry_after_s` 5; nothing was written); and a `memory.set_from_messages` sent to the
+    `retry_after_s` 5; nothing was written); an `org.set_embedding_endpoint` whose
+    verification the endpoint asked to wait for, or which the process had no room to send
+    (`reason: "embedding_route_busy"`, `retry_after_s` the endpoint's wait or 1; nothing
+    was saved); and a `memory.set_from_messages` sent to the
     queue that per-item reads attribute, and so is extracted in the request, while an
     earlier window its caller queued for the session still waits in the queue
     (`reason: "windows_queued"`, `retry_after_s` the queue's cadence; nothing was

@@ -125,8 +125,8 @@ class _Gate:
 
 # (org, host) -> (address, vetted until): the address each route host was pinned to.
 _vetted: dict[tuple[str, str], tuple[str, float]] = {}
-# (org, host, address) -> its client, least recently used first.
-_clients: OrderedDict[tuple[str, str, str], _Held] = OrderedDict()
+# (org, role, host, address) -> its client, least recently used first.
+_clients: OrderedDict[tuple[str, str, str, str], _Held] = OrderedDict()
 # (org, role, loop) -> the calls a process has in flight to the route.
 _gates: dict[tuple[str, str, int], _Gate] = {}
 # (width, loop) -> the route calls a process runs at once, every route's.
@@ -151,16 +151,17 @@ def _new_client() -> httpx.AsyncClient:
     )
 
 
-def _client(org: str, host: str, address: str) -> _Held:
+def _client(org: str, role: str, host: str, address: str) -> _Held:
     loop = asyncio.get_running_loop()
-    key = (org, host, address)
+    # A client per route: its gate lets in no more calls than the client has connections.
+    key = (org, role, host, address)
     held = _clients.get(key)
     if held is not None and held.loop is loop:
         _clients.move_to_end(key)
         return held
     held = _clients[key] = _Held(_new_client(), loop)
-    # The org's client at another address: its host moved.
-    for old in [k for k in _clients if k[:2] == (org, host) and k != key]:
+    # The route's client at another address: its host moved.
+    for old in [k for k in _clients if k[:3] == (org, role, host) and k != key]:
         _retire(_clients.pop(old))
     while len(_clients) > _MAX_CLIENTS:
         _retire(_clients.popitem(last=False)[1])
@@ -306,7 +307,7 @@ async def post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
             async with _new_client() as client:
                 body = await _timed(client, target, payload, headers, call, count, deadline, waited)
             return _vectors(body, call, count)
-        held = _client(call.org, target.host, target.address)
+        held = _client(call.org, call.role, target.host, target.address)
         held.calls += 1
         try:
             body = await _timed(

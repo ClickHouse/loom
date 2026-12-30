@@ -487,6 +487,10 @@ class _Breaker:
     # This process stored a last error the route has not answered since.
     kept: bool = False
     cleared_at: float = field(default=-_ERROR_EVERY_S)
+    # Searches' queries in a row the route did not answer in their short wait, and until
+    # when (monotonic) this process's searches skip the route after that.
+    late_queries: int = 0
+    queries_skip_until: float = 0.0
 
 
 _breakers: dict[tuple[str, str, int], _Breaker] = {}
@@ -526,14 +530,32 @@ def _admits(route: Route) -> bool:
     return True
 
 
-def answered(route: Route) -> None:
-    """The route answered a call: its breaker closes, and its stored last error is
-    cleared: at once when this process stored it, else at most once a minute while the
-    routes' copy shows one (another process's, or one stored before a restart)."""
+def query_late(route: Route) -> None:
+    """A search's query the route did not answer in its short wait: after
+    `embedding_route_breaker_failures` in a row, this process's searches go to the
+    deployment's embedder for `embedding_route_breaker_open_s`. The route's other calls
+    still go to it, and nothing is stored: a slow query says nothing of them."""
+    held = _breaker(route)
+    held.late_queries += 1
+    if held.late_queries >= settings.embedding_route_breaker_failures:
+        held.late_queries = 0
+        held.queries_skip_until = time.monotonic() + settings.embedding_route_breaker_open_s
+
+
+def _skips_queries(route: Route) -> bool:
+    return time.monotonic() < _breaker(route).queries_skip_until
+
+
+def answered(route: Route, *, query: bool = False) -> None:
+    """The route answered a call (a search's `query`): its breaker closes, and its stored
+    last error is cleared: at once when this process stored it, else at most once a minute
+    while the routes' copy shows one (another process's, or one stored before a restart)."""
     if (answering := _answering.get()) is not None:
         answering.append(route)
     held = _breaker(route)
     held.failures = 0
+    if query:
+        held.late_queries = 0
     held.open_until = 0.0
     now = time.monotonic()
     if held.kept or (route.error_stored and now - held.cleared_at >= _ERROR_EVERY_S):
@@ -634,6 +656,8 @@ async def choose(space: str, *, query: bool, role: str = ROLE) -> Choice | None:
     if verdict == "outside":
         return None
     if verdict == "inside":
+        if searching and _skips_queries(route):
+            return None  # this process's searches skip a route that answers them too late
         why = _serves(route, space)
         if not why:
             return Choice(route, searching=searching)

@@ -21,7 +21,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
 from server.clients.embedding_route import RouteFailure, route_inputs
 from server.core import pg
@@ -204,9 +204,7 @@ async def spaces_to_verify(role: str) -> list[Space]:
     found = [Space(current, served_model_label(settings.embedding_model), get_embedder(), True)]
     queued = await queued_target()
     if queued is not None and queued[0] != current:
-        # A rebuild's target embeds as the served embedder does; its type names its count.
-        target = cast(Embedder, queued[2])
-        found.append(Space(queued[0], queued[1], target, required=False))
+        found.append(Space(queued[0], queued[1], queued[2], required=False))
     return found
 
 

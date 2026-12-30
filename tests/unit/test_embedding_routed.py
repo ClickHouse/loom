@@ -294,6 +294,37 @@ def test_a_query_the_route_answers_too_late_holds_none_of_the_orgs_writes(
     assert _many(embedder, ["stored text"]) == [ROUTED]
 
 
+def test_queries_a_route_keeps_answering_too_late_skip_it_in_this_process_alone(
+    endpoint, monkeypatch, settings_override
+) -> None:
+    """Fails when a route that answers stored text but no search's query in its short wait
+    adds that wait to each search of its org until a recheck fails it, or when the
+    searches' skip reaches the route's breaker or its calls of stored text."""
+    settings_override(embedding_route_breaker_failures=3, embedding_route_breaker_open_s=30)
+    routes_read_now({"acme": _route(fallback=False)})
+    tried: list[str] = []
+
+    async def late_for_queries(call: transport.Call, texts: list[str]) -> Any:
+        tried.append(texts[0])
+        if texts[0].startswith("stored"):
+            return [list(ROUTED) for _ in texts], 3
+        raise transport.RouteFailure("no answer within 1.25 s", timed_out=True)
+
+    monkeypatch.setattr(routed.transport, "post", late_for_queries)
+    embedder = _embedder()
+    assert _query(embedder, "one", "docs") == embedder._embed_raw("one")
+    assert _many(embedder, ["stored text"]) == [ROUTED]  # leaves the queries' count
+    for query in ("two", "three", "four"):
+        assert _query(embedder, query, "docs") == embedder._embed_raw(query)
+    assert tried == ["one", "stored text", "two", "three"]  # "four" skipped the route
+    held = embedding_route._breaker(_route())
+    assert (held.failures, held.open_until, held.kept) == (0, 0.0, False)
+    assert _many(embedder, ["stored again"]) == [ROUTED]
+    held.queries_skip_until = 0.0  # the skip has run out
+    assert _query(embedder, "five", "docs") == embedder._embed_raw("five")
+    assert tried[-2:] == ["stored again", "five"]
+
+
 def test_a_route_failure_in_a_jobs_lane_is_the_providers_and_a_busy_one_a_hold(
     endpoint,
 ) -> None:

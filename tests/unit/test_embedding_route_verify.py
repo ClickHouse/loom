@@ -166,3 +166,25 @@ def test_the_deployments_vectors_are_read_once_a_space(endpoint, monkeypatch) ->
     _verify(endpoint)
     # Each verification reads the endpoint's canaries; the deployment's are read once.
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        transport.RouteFailure("asked to wait (HTTP 429)", busy=True, retry_after_s=5.0),
+        transport.RouteFailure(transport._NO_ROOM, busy=True, retry_after_s=1.0),
+    ],
+)
+def test_a_busy_call_is_raised_not_read_as_a_failed_verification(
+    endpoint, monkeypatch, failure: transport.RouteFailure
+) -> None:
+    """Fails when a wait the endpoint asked for, or a call this process had no room to
+    send, reads as the endpoint failing: a recheck would take the route out of service."""
+
+    async def busy(call: transport.Call, texts: list[str]) -> Any:
+        raise failure
+
+    monkeypatch.setattr(routed.transport, "post", busy)
+    with pytest.raises(transport.RouteFailure) as raised:
+        _verify(endpoint)
+    assert raised.value is failure

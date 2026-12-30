@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.clients.embedding_route import RouteFailure
 from server.core import org_registry
 from server.embedding.fake import FakeNGramEmbedder
 from server.identity.app import embedding_route_verify
@@ -94,6 +95,45 @@ def test_a_failure_moves_the_generation_and_a_pass_after_it_serves_again(
         SPACE,
         "space-b",
     }
+
+
+def test_a_busy_check_leaves_the_route_as_it_is_and_counts_no_failure(
+    table: _Table, verify: _Verify, org_admin, settings_override
+) -> None:
+    """Fails when a wait the endpoint asked for, or a call this process had no room to
+    send, takes the route out of service, counts as a failure, or puts off its check."""
+    settings_override(embedding_route_recheck_interval_s=3600)
+    _set()
+    before = dict(_row(table))
+    verify.busy = RouteFailure("asked to wait (HTTP 429)", busy=True, retry_after_s=30.0)
+    assert _pass() == 0
+    assert _row(table) == before
+    assert worker._checked == {}
+    verify.busy = None
+    assert _pass() == 1  # due at the next pass
+    assert _row(table) == before
+    assert worker._checked["acme", "served"][2] == 0
+
+
+def test_a_route_down_for_any_number_of_checks_waits_at_most_the_interval(
+    settings_override,
+) -> None:
+    """Fails when the doubling wait of a route that keeps failing overflows: the pass would
+    stop at that route, and no route after it would be checked again."""
+    settings_override(embedding_route_recheck_interval_s=3600)
+    key, wanted = ("acme", "served"), frozenset({SPACE})
+    worker._checked[key] = (0.0, wanted, 1025)
+    assert not worker._due(key, wanted, 3599.0)
+    assert worker._due(key, wanted, 3600.0)
+
+
+def test_a_cleared_route_leaves_no_check_behind(table: _Table, verify: _Verify, org_admin) -> None:
+    """Fails when the worker keeps the last check of a route that is no longer stored."""
+    _set()
+    assert _pass() == 1 and ("acme", "served") in worker._checked
+    table.rows["acme", "served"] = {**_row(table), "base_url": ""}
+    assert _pass() == 0
+    assert worker._checked == {}
 
 
 def test_a_pass_clears_a_calls_last_error_and_keeps_the_generation(

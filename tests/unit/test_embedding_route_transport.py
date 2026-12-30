@@ -310,7 +310,7 @@ def test_a_host_keeps_its_pinned_address_while_it_still_resolves_to_it(monkeypat
     transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)  # its time passed
     _post(_call(), ["a"])
     assert [r.url.host for r in endpoint.requests] == ["93.184.216.34", "93.184.216.34"]
-    assert [key[2] for key in transport._clients] == ["93.184.216.34"]  # the one client
+    assert [key[3] for key in transport._clients] == ["93.184.216.34"]  # the one client
 
 
 class _Gated(httpx.AsyncBaseTransport):
@@ -361,7 +361,7 @@ def test_a_replaced_client_is_closed_only_once_its_calls_end(monkeypatch) -> Non
 
     asyncio.run(calls())
     assert made[0].closed and not made[1].closed
-    assert [key[2] for key in transport._clients] == ["93.184.216.35"]
+    assert [key[3] for key in transport._clients] == ["93.184.216.35"]
 
 
 def test_calls_of_a_route_before_and_after_a_concurrency_change_share_one_client(
@@ -539,7 +539,7 @@ def test_a_verification_takes_no_gate_and_no_pooled_client(monkeypatch) -> None:
     assert not transport._clients and not transport._gates
 
     async def while_the_route_is_busy() -> None:
-        async with transport._gate("acme").slot(1):
+        async with transport._gate("acme", "served").slot(1):
             unpooled = _call(pooled=False, concurrency=1)
             await asyncio.wait_for(transport.post(unpooled, ["a"]), 1)
 
@@ -578,6 +578,25 @@ def _slow(monkeypatch: pytest.MonkeyPatch, pause_s: float) -> Callable[[], int]:
         lambda **kw: httpx.AsyncClient(transport=_Slow(), follow_redirects=False),
     )
     return lambda: most
+
+
+def test_an_orgs_content_route_is_bound_apart_from_its_served_route(monkeypatch) -> None:
+    """Fails when the calls of an org's two routes share one bound or one client in a
+    process: its content route would wait on the served route's calls, or the two would
+    let in more calls than the client has connections."""
+    most = _slow(monkeypatch, 0.01)
+
+    async def both() -> None:
+        await asyncio.gather(
+            *(
+                transport.post(_call(concurrency=1, role=role), ["a"])
+                for role in ["served", "content"] * 3
+            )
+        )
+
+    asyncio.run(both())
+    assert most() == 2
+    assert sorted(key[1] for key in transport._clients) == ["content", "served"]
 
 
 def test_every_route_shares_the_process_reply_buffers(monkeypatch) -> None:

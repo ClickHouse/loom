@@ -74,9 +74,12 @@ the routes is unread, and when the route does not answer within half of
 `LOOM_MEMORY_SEARCH_EMBED_BOUND_S`, so the deployment still answers inside the search's
 bound. A query that runs out of that short wait counts neither toward the route's breaker
 nor as its last error: the route may still answer the longer calls of stored text in time.
-Its text is the caller's query, which the deployment's language model reads anyway. A search
-of code, of the tracker or of the namespace catalog names no reads, so its query goes to the
-deployment's embedder.
+After `LOOM_EMBEDDING_ROUTE_BREAKER_FAILURES` such queries in a row, that process's searches
+go to the deployment's embedder for `LOOM_EMBEDDING_ROUTE_BREAKER_OPEN_S`, so a route that
+stops answering does not slow each search until a recheck fails it. A query's text is the
+caller's, which the deployment's language model reads anyway. A search of code, of the
+tracker or of the namespace catalog names no reads, so its query goes to the deployment's
+embedder.
 
 ### Opting in
 
@@ -92,7 +95,7 @@ reserved name, and a namespace the route carries anyway, take no opt-in (422); a
 opt-in too. The process that writes it reads the org's scope again at once; the others
 within `LOOM_EMBEDDING_ROUTE_SCOPE_REFRESH_S`, which bounds how long an opt-out still routes
 there. The column is written once every live process runs its migration, since an older
-build's `namespace.register` drops it (rule 1140 of
+build's `namespace.register` drops it (rule 1141 of
 [rolling upgrades](rolling-upgrades.md)).
 
 ## Verification
@@ -180,6 +183,9 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
 - A process holds at most `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB` of route replies at once,
   each up to about 3.2 MB. A call that finds no room within its timeout, or that spent most
   of its timeout waiting for it, is held as back-pressure, never counted against the route.
+  A verification the endpoint asks to wait, or that finds no room, decides nothing: a save
+  answers 503 `OVERLOADED` (reason `embedding_route_busy`) with nothing stored, and a
+  recheck leaves the route as it is.
 
 The process cache keys a routed vector by the route's own model (`Route.cache_model`: the
 org, the URL, the space and the route's generation), so a vector an earlier URL or key
@@ -276,7 +282,7 @@ tokens like any other: it bounds how much content is embedded, wherever the call
 | `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB`     | The route replies a process holds at once, about 3.2 MB each.                             |
 | `LOOM_EMBEDDING_ROUTE_RECHECK_INTERVAL_S`  | How often the recheck worker verifies a route that passed.                                |
 | `LOOM_EMBEDDING_ROUTE_ALLOW_LOOPBACK_HTTP` | Lets a platform admin admit a loopback host reached over http, for development and tests. |
-| `LOOM_EMBEDDING_ROUTE_BREAKER_FAILURES`    | Failed calls in a row that open a route's breaker.                                        |
+| `LOOM_EMBEDDING_ROUTE_BREAKER_FAILURES`    | Failed calls, or late search queries, in a row that open a route's breaker or skip it.    |
 | `LOOM_EMBEDDING_ROUTE_BREAKER_OPEN_S`      | How long a breaker stays open.                                                            |
 | `LOOM_EMBEDDING_ROUTE_CONNECT_TIMEOUT_S`   | How long a connection has to open.                                                        |
 | `LOOM_EMBEDDING_ROUTE_REQUEST_TIMEOUT_S`   | How long a request's call may take.                                                       |
