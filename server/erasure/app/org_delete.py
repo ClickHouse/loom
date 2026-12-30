@@ -800,10 +800,10 @@ async def receipt(row: dict[str, Any]) -> OrgDeletion | None:
     """Where the deletion of the org whose directory row is `row` is, as its receipt link
     and org.get answer it: None while no deletion was asked. Scheduled, the row's
     `delete_after`; once deleting, the record's step, when its stop wait ends and, on a
-    cell, when the org's content became unreadable and when the last backup of its shards
-    expires; once the count found nothing left, each store it counted at 0, the org's final
-    usage sums and when. The record is this deployment's: a cell holds those of the orgs
-    placed on it."""
+    cell, when the org's sealed content became unreadable and when the last backup of its
+    shards expires; once the count found nothing left, each store it counted at 0, the org's
+    final usage sums and when. The record is this deployment's: a cell holds those of the
+    orgs placed on it."""
     retired = row["state"] in org_names.RETIRED
     if row.get("delete_after") is None and not retired:
         return None

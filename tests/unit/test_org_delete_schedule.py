@@ -458,7 +458,7 @@ def test_the_receipt_link_answers_where_the_deletion_is_and_404_for_an_unknown_o
     progress = client.post("/org/deletion", json={"org": "acme", "receipt": "secret"}).json()
     assert (progress["step"], progress["unreadable_at"]) == ("erase", unreadable.isoformat())
     page = client.post("/org/deletion", data={"org": "acme", "receipt": "secret"}).text
-    assert "Content unreadable" in page and unreadable.isoformat() in page
+    assert "Sealed content unreadable" in page and unreadable.isoformat() in page
     for bad in ({"org": "acme", "receipt": "guess"}, {"org": "beta", "receipt": "secret"}, {}):
         assert client.post("/org/deletion", json=bad).status_code == 404
     assert limit.failed == 3

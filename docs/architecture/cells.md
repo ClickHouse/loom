@@ -2923,15 +2923,15 @@ another org.
   to the caller's own sign-in address where the server sends mail; the directory keeps only
   its sha256. Posting the org's name and the receipt to `/org/deletion`, with no token,
   answers the schedule, then the worker's step and when its stop wait ends, on a cell when
-  the content key step made the org's content unreadable and when the last backup of a shard
-  that held its rows expires, then each store counted at 0, the org's final usage sums and
-  when it counted: a page for the form that `GET /org/deletion` serves, JSON for a JSON
-  post. The org's own cell serves it (with no router, every process), and an unknown org or
-  receipt answers with 404; 30 of those from one address within 15 minutes answer 429 with
-  `Retry-After`. `org.get` answers the same as its `deletion`. The call's answer also names
-  the org's active legal holds, which go with it, where the answering cell holds its rows.
-  Only `org.delete` with `reissue_receipt` replaces a receipt: for an org whose deletion is
-  scheduled, under way or ended, it writes only the new receipt's hash, with an
+  the content key step made the org's sealed content unreadable and when the last backup of
+  a shard that held its rows expires, then each store counted at 0, the org's final usage
+  sums and when it counted: a page for the form that `GET /org/deletion` serves, JSON for a
+  JSON post. The org's own cell serves it (with no router, every process), and an unknown
+  org or receipt answers with 404; 30 of those from one address within 15 minutes answer
+  429 with `Retry-After`. `org.get` answers the same as its `deletion`. The call's answer
+  also names the org's active legal holds, which go with it, where the answering cell holds
+  its rows. Only `org.delete` with `reissue_receipt` replaces a receipt: for an org whose
+  deletion is scheduled, under way or ended, it writes only the new receipt's hash, with an
   `org_delete_receipt` audit row, and the earlier receipt answers 404 from then on; an org
   with no deletion answers 409. It is how a platform admin gives a receipt back to an org
   admin who lost it, whose own token is refused once the org is suspended.

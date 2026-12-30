@@ -57,7 +57,8 @@ class Deletion:
     verified_at: datetime | None = None
     version: int = 1  # ClickHouse's row version
     # On a cell, the org's content ids and dedicated warehouses (`org_delete_content`), and
-    # when its content became unreadable, its shards' rows dropped and its backups expire.
+    # when its sealed content became unreadable, its shards' rows dropped and its backups
+    # expire.
     content: dict[str, Any] | None = None
     unreadable_at: datetime | None = None
     dropped_at: datetime | None = None
