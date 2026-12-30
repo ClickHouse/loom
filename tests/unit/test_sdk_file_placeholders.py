@@ -500,6 +500,30 @@ def test_an_isolated_identifier_requires_a_verified_group(
     ("pattern", "expected"),
     [
         (r"/^\$2$/", True),
+        (r"/\s\$2/", True),
+        (r"/\n\$2/", True),
+        (r"/\W\$2/", True),
+        (r"/\b\$2/", True),
+        (r"/\t\$2/", True),
+        (r"/\r\$2/", True),
+        (r"/\f\$2/", True),
+        (r"/\v\$2/", True),
+        (r"/\0\$2/", True),
+        (r"/\cA\$2/", True),
+        (r"/\\s\$2/", False),
+        (r"/\\\s\$2/", True),
+        (r"/item\b\$2/", False),
+        (r"/\w\$2/", False),
+        (r"/\d\$2/", False),
+        (r"/\S\$2/", False),
+        (r"/\D\$2/", False),
+        (r"/\07\$2/", False),
+        (r"/[\$2]/", False),
+        (r"/[^\$2]/", False),
+        (r"/[\]\$2]/", False),
+        (r"/\\[\$2]/", False),
+        (r"/\[\$2\]/", True),
+        (r"/[\s]\$2/", True),
         (r"/^item\$2/", False),
         (r"/\$2\.00/", False),
         (r"/\$2\,00/", False),
@@ -594,3 +618,30 @@ async def test_a_preview_uses_the_fewest_then_most_recent_substitution_lines(
         question, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
     )
     assert hints and hints[0].lines == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", ['"$5", "$2"', '"$2", "$5"'])
+async def test_all_arguments_on_the_winning_line_can_supply_the_group(
+    monkeypatch: pytest.MonkeyPatch, args: str
+) -> None:
+    line = f"    call({args})"
+    text = 'def render():\n    log("$2", "' + "界" * 1750 + '")\n' + line + "\n"
+    question = "Where are $2 and $5 used?"
+    sources = {"notice.py": text}
+    assert _selected(sources, question) == {"notice.py": {1, 3}}
+
+    preview = text.replace("界" * 1750, "界" * 60)
+    files = _FILES | {_ORIGIN: preview}
+    choice = await _choice(_QUERY, results=[_opening(preview), _row(_TARGET)])
+    hints = choice.preview_evidence(
+        _QUERY, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+    assert hints and hints[0].lines == (3,)
+
+    size = len("notice.py\n") + len(f"3\t{line}\n") + 4
+    monkeypatch.setattr(file_reading, "_LINES", 1)
+    monkeypatch.setattr(file_reading, "_BYTES", size)
+    assert _selected(sources, question) == {"notice.py": {3}}
+    monkeypatch.setattr(file_reading, "_BYTES", size - 1)
+    assert not reading_ranges(question, sources)

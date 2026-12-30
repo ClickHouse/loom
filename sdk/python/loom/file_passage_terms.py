@@ -39,7 +39,12 @@ _STOP = frozenset(
 )
 _WORD = re.compile(r"[A-Za-z]\w{0,63}|\d{2,12}\b")
 _PLACEHOLDER = re.compile(r"(?<![\w$])\$[0-9]+(?![\w$]|[.,][0-9])")
-_REGEX_PUNCTUATION = re.compile(r"\\([\\$.,])|\$")
+_REGEX_PUNCTUATION = re.compile(
+    r"\\([\\$.,\[\]])"  # Escaped punctuation, including paired backslashes.
+    r"|\\(?:[bfnrtvsW]|0(?![0-9])|c[A-Za-z])"
+    r"|\[(?:\\.|[^\\\]])*\]"  # A character class matches one character.
+    r"|\$"
+)
 _QUALIFIED_NAME = re.compile(r"(?<![\w.:])(?:[^\W\d]\w*(?:\.|::))+[^\W\d]\w*")
 _PART = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|[A-Z]+|\d+")
 _CONTROL = re.compile(
@@ -280,8 +285,8 @@ def _literal_arguments(root: Node) -> Iterator[tuple[Node, Node]]:
 def _literal_placeholders(node: Node) -> list[str]:
     text = _text(node)
     if node.type == "regex":
-        # Pair backslashes before distinguishing literal dollars from end anchors.
-        text = _REGEX_PUNCTUATION.sub(lambda m: m[1] or " ", text)
+        # A word boundary consumes no characters, even beside an identifier.
+        text = _REGEX_PUNCTUATION.sub(lambda m: "" if m[0] == r"\b" else m[1] or " ", text)
     return _PLACEHOLDER.findall(text)
 
 
@@ -309,7 +314,14 @@ def _placeholder_group(
             literals.append((node.end_byte, owner, row, found))
     # Routines on one line compete in the order their arguments complete the group.
     uses: dict[tuple[Node, int], set[str]] = defaultdict(set)
+    selected = None
+    rows: tuple[int, ...] = ()
     for _, owner, end, found in sorted(literals, key=lambda hit: hit[0]):
+        # Later arguments in the winning routine on this line can replace earlier rows.
+        if rows and end != rows[-1]:
+            break
+        if selected is not None and owner != selected:
+            continue
         uses[owner, end].update(found)
         seen: set[str] = set()
         numbers = []
@@ -321,8 +333,9 @@ def _placeholder_group(
                     # The first and last rows can already cover the middle row's names.
                     if len(numbers) == 3 and here | uses[owner, end] == names:
                         numbers.pop(1)
-                    return owner, tuple(reversed(numbers))
-    return None, ()
+                    selected, rows = owner, tuple(reversed(numbers))
+                    break
+    return selected, rows
 
 
 def _nested(fn: Node) -> bool:
