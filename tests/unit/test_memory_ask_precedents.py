@@ -263,6 +263,55 @@ def test_a_pair_one_of_whose_rows_is_held_is_absent_whatever_the_other_holds(
     assert held.hashes == {("ns", "m2"): H2}
 
 
+@needs_clickhouse
+def test_evidence_for_hashes_the_callers_own_row_of_a_set_read_on_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Window pairs in the derived shadow on clickhouse-local, under a scope that reads set
+    7 there on the caller's own rows alone (`LabelScope.own_only`) and is named by an open
+    publication request for a row of set 9: the caller's own row is hashed, another
+    writer's row of set 7 is absent, and so is the requested version, which no search
+    serves. Fails when the read names no table, which leaves the caller's own row out."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope, RequestedRow
+    from tests.unit.item_link_rows import insert_sql
+
+    shadow, asked, h3 = "n~derived", str(uuid.UUID(int=3)), "c" * 64
+
+    def row(
+        key: str, namespace: str, sha: str, actor: str, label: int = 0, n: int = 1
+    ) -> dict[str, Any]:
+        return {
+            "org": "o", "namespace": namespace, "agent": "a", "user_id": "-",
+            "session_id": "-", "memory_key": key, "memory_id": str(uuid.UUID(int=n)),
+            "version": 1, "actor": actor, "content_sha256": sha, "label_set_id": label,
+            "input_namespaces": ["r1#0"] if label else [],
+        }  # fmt: skip
+
+    rows = [
+        row("k0", "n", H1, "sa:y"),
+        row("mine", shadow, H2, "sa:x", 7, 1),
+        row("theirs", shadow, H1, "sa:y", 7, 2),
+        row("asked", shadow, h3, "sa:y", 9, 3),
+    ]
+    ch = clickhouse_local.LocalCH(clickhouse_local.ddl("memory"), insert_sql("loom.memory", rows))
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(
+            targets=("n",),
+            org="o",
+            own_only={shadow: frozenset({7})},
+            own_actor="sa:x",
+            loaded={shadow: frozenset({7, 9})},
+            requested={shadow: (RequestedRow(asked, 9, h3, "n"),)},
+        )
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    idents = [("n", "k0"), (shadow, "mine"), (shadow, "theirs"), (shadow, "asked")]
+    ev = asyncio.run(repo.evidence_for("o", idents, ch=ch))  # type: ignore[arg-type]
+    assert ev.hashes == {("n", "k0"): H1, (shadow, "mine"): H2}
+
+
 def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:
     ch = _StubCH()
     asyncio.run(

@@ -881,8 +881,11 @@ addressed one while every reader of each reads the same rows (`LabelScope.plain`
 each scope whole. An answer whose window holds a row of a namespace the key does not read,
 or a labelled row those scopes leave out, is not stored. Its evidence names a labelled row
 by the shadow it is stored in, read again under its target's scope, so it never shares an
-identity with the target's row of the same key. A search document carries its memory row's
-label set and removals, which the search legs test on the document. Each leg also reads the
+identity with the target's row of the same key. That read names `loom.memory`, as the legs
+read the row: under per-item `own` it reads the caller's own rows of a set that carries
+items, and it reads no version an open publication request lets in, which no search
+serves. A search document carries its memory row's label set and removals, which the
+search legs test on the document. Each leg also reads the
 namespace its row is in, which the hit keeps off the wire beside the target its
 reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled

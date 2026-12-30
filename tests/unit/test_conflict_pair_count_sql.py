@@ -123,3 +123,35 @@ async def test_a_peer_outside_the_read_scope_leaves_its_row_a_conflict_of_its_ow
     rows = (_row("a1", ["b1"], user="u1"), _row("b1", ["a1"], user="u2"))
     assert await _counts(*rows) == (2, 0, 1)
     assert await _counts(*rows, scope=pinned) == (1, 0, 1)
+
+
+def _shadow_proposal(name: str, actor: str) -> str:
+    """A proposal stored in the derived shadow under label set 7, written by `actor`."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, version, status, actor, label_set_id, input_namespaces) VALUES "
+        f"('o', 'n~derived', 'a', '-', '-', 'k-{name}', '{_id(name)}', 1, 'proposed', "
+        f"'{actor}', 7, ['r1#0'])"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_callers_own_proposal_of_a_set_read_on_its_own_rows_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Proposals in the derived shadow under a scope that reads set 7 there on the caller's
+    own rows alone (`LabelScope.own_only`): the caller's own proposal counts, as the
+    proposals listing serves it (`proposals._pending`), and another writer's proposal of
+    that set does not. Fails when the count names no table, which leaves the caller's own
+    proposal out too."""
+    from server.core import label_scope
+
+    own = {"n~derived": frozenset({7})}
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",), own_only=own, own_actor="sa:x", loaded=own)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    rows = (_row("a1", ["b1"]), _row("b1", ["a1"]))
+    mine, theirs = _shadow_proposal("p1", "sa:x"), _shadow_proposal("p2", "sa:y")
+    assert await _counts(*rows, mine, theirs) == (2, 1, 1)

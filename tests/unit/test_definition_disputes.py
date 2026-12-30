@@ -484,6 +484,61 @@ async def test_the_locate_withholds_the_names_of_a_high_row_and_of_one_past_the_
     )
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_locate_reads_the_callers_own_definition_of_a_set_read_on_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Definitions in the derived shadow on clickhouse-local, under a scope that reads set 7
+    there on the caller's own rows alone (`LabelScope.own_only`): the caller's own
+    definition is located and its names read, as the read of the claims' heads serves it,
+    and another writer's definition of that set is neither. Fails when the locate names no
+    table, which leaves the caller's own definition out too."""
+    from server.core import label_scope
+
+    def row(key: str, namespace: str, actor: str, label: int = 0) -> str:
+        entries = "['r1#0']" if label else "[]"
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_id, version, memory_type, value, actor, label_set_id, input_namespaces) "
+            f"VALUES ('o', '{namespace}', '-', '-', '-', '{key}', '{_id(key)}', 1, "
+            f"""'definition', '{{"term": "ARR"}}', '{actor}', {label}, {entries})"""
+        )
+
+    ch = LocalCH(
+        ddl("memory"),
+        row("definition/a", "n", "sa:y"),
+        row("definition/mine", "n~derived", "sa:x", 7),
+        row("definition/theirs", "n~derived", "sa:y", 7),
+    )
+    own = {"n~derived": frozenset({7})}
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",), own_only=own, own_actor="sa:x", loaded=own)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    heads = await definition_claims.definition_heads(
+        "o",
+        "n",
+        scope=WHOLE_NAMESPACE,
+        limit=10,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert [h["memory_key"] for h in heads] == ["definition/a", "definition/mine"]
+    every = [(_id(f"definition/{k}"), 1) for k in ("a", "mine", "theirs")]
+    rows = await definition_claims.definition_claims(
+        "o",
+        "n",
+        scope=WHOLE_NAMESPACE,
+        heads=every,
+        names_max=40,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert [(r["memory_key"], r["term"]) for r in rows] == [
+        ("definition/a", "ARR"),
+        ("definition/mine", "ARR"),
+    ]
+
+
 # ---- the bounds
 
 
