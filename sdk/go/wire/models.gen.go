@@ -6186,6 +6186,7 @@ type ConflictRow struct {
 	ContentSHA256      *string                  `json:"content_sha256,omitempty"`
 	Sensitivity        *string                  `json:"sensitivity,omitempty"`
 	CaptureOrigin      *string                  `json:"capture_origin,omitempty"`
+	SourceClass        *string                  `json:"source_class,omitempty"`
 }
 
 // ConflictSourceCounts is a model used by Loom operations.
@@ -8207,6 +8208,7 @@ type CuratorProposals struct {
 	Rejected7D            *int64           `json:"rejected_7d,omitempty"`
 	Accepted30D           *int64           `json:"accepted_30d,omitempty"`
 	Rejected30D           *int64           `json:"rejected_30d,omitempty"`
+	DecidedUnavailable    *string          `json:"decided_unavailable,omitempty"`
 	Overridden30D         *int64           `json:"overridden_30d,omitempty"`
 	OverriddenSince       Optional[string] `json:"overridden_since,omitempty"`
 	OverriddenUnavailable *string          `json:"overridden_unavailable,omitempty"`

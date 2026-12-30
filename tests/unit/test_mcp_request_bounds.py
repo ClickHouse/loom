@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import BaseModel
 
+from server.core.listed_names import LISTED_BYTES
 from server.core.ratelimit import CallerCharge
 from server.operations import registry
 from server.settings import settings
@@ -281,7 +282,7 @@ def test_a_client_name_that_cannot_be_listed_names_no_client(
     assigned = _post(env["client"], _initialize(name)).headers["mcp-session-id"]
     mcp._MCP_AGENT_BY_SESSION.pop(_session(env, assigned), None)
     assert re.fullmatch(r"[0-9a-f]{32}", assigned)
-    assert max(slugged) <= 2046
+    assert max(slugged) <= LISTED_BYTES
 
 
 @pytest.mark.parametrize(("name", "suffix"), _CLIENT.values(), ids=list(_CLIENT))

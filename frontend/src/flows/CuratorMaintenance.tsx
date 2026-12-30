@@ -10,7 +10,7 @@ const ACTIONS = [
   ["preference", "Demote personal preferences"],
   ["direct", "Demote facts that bypassed proposals"],
   ["reject_preferences", "Reject preference proposals"],
-  ["pin", "Pin frequently recalled, verified facts"],
+  ["pin", "Pin frequently served, verified facts"],
   ["rotate", "Replace a less-used pin when full"],
 ] as const;
 

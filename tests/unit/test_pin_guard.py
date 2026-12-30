@@ -6,12 +6,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
@@ -671,3 +672,117 @@ async def test_a_row_a_person_stands_behind_is_named_before_an_agents_newer_pin(
         await store.insert("loom.memory", rows)
     (holder,) = (await pinned_key_holders(store, _WRITER, [_KEY], ["everywhere"])).values()
     assert (holder.memory_id[-1], holder.held_by, holder.version) == ("1", "pin", 5)
+
+
+# ---- a labelled row, stored in its target's derived shadow ----------------------------
+
+_SHADOW = naming.shadow_of("n")
+_HELD_SET, _UNREAD_SET = 5, 7
+
+
+async def _reads_held_set(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+    """The loader's scope: the caller reads the label set `_HELD_SET` of a target's shadow.
+    Like the loader, it holds no set for a reserved name, a shadow named as a target too."""
+    named = [t for t in targets or () if not naming.is_reserved_name(t)]
+    return LabelScope(targets=targets, shadows={naming.shadow_of(t): (_HELD_SET,) for t in named})
+
+
+def _pinned_in(namespace: str, n: int, **fields: Any) -> dict[str, Any]:
+    """Another agent's shared pinned row of the key, stored under `namespace`."""
+    now = naive_utc_now().replace(microsecond=0)
+    return build_first_version_row(
+        {
+            "org": "o",
+            "namespace": namespace,
+            "agent": "first",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": _KEY,
+            "memory_type": "semantic",
+            "value": _PINNED,
+            "value_json": "{}",
+            "content_sha256": sha256_value(_PINNED),
+            "actor": "",
+            "source_class": "asserted",
+            "confidence": 1.0,
+            "pinned": 1,
+            "version": 3,
+            "memory_id": f"00000000-0000-0000-0000-{n:012d}",
+            **fields,
+        },
+        now=now,
+    )
+
+
+@pytest.fixture(params=["clickhouse", "postgres"])
+def pins(request: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    """Where the pinned rows are read: the ClickHouse statement on clickhouse-local (`ch`),
+    or the Postgres heads of the namespace named, over `rows`."""
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(label_scope, "_loader", _reads_held_set)
+    if request.param == "postgres":
+
+        async def heads(org: str, ns: str, keys: Any, *, pinned: bool, **_: Any) -> list[Any]:
+            return [
+                r
+                for r in rows
+                if (r["org"], r["namespace"]) == (org, ns)
+                and r["memory_key"] in keys
+                and r["pinned"] >= pinned
+            ]
+
+        monkeypatch.setattr(conflict_candidates.pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg_memory, "live_key_heads", heads)
+        return SimpleNamespace(ch=None, rows=rows)
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    return SimpleNamespace(ch=KeptCH(tmp_path, ddl("memory")), rows=rows)
+
+
+async def _hold(pins: Any, *rows: dict[str, Any]) -> None:
+    pins.rows.extend(rows)
+    if pins.ch is not None:
+        await pins.ch.insert("loom.memory", list(rows))
+
+
+def _labelled_head() -> MemoryRow:
+    """The caller's row of the key in the shadow, of the label set it reads."""
+    return _head(_THIRD).model_copy(
+        update={"namespace": _SHADOW, "label_set_id": _HELD_SET, "input_namespaces": ["n2"]}
+    )
+
+
+async def _revise(head: MemoryRow, how: str, ch: Any) -> None:
+    """An update of `head` to `_OTHER`, or a restore of it, as each meets the pin guard."""
+    if how == "update":
+        await pin_guard.refuse_new_text(head, _OTHER, sha256_value(_OTHER), [], {}, ch=ch)
+    else:
+        await pin_guard.refuse_beside_pin(build_memory_version_row(head, version=2), ch=ch)
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("how", ["update", "restore"])
+async def test_a_labelled_row_meets_no_pin_of_a_label_set_its_caller_does_not_read(
+    pins: Any, how: str
+) -> None:
+    """Fails when the guard reads the pins of the shadow a labelled row is stored in as a
+    target of its own, whose scope holds none of the shadow's label sets: another set's
+    pinned row refuses the write and the refusal names its id, both answers about a row the
+    caller's labels hide. The write is judged as the caller's memory.set of it is."""
+    await _hold(pins, _pinned_in(_SHADOW, 1, label_set_id=_UNREAD_SET, input_namespaces=["fin"]))
+    await _revise(_labelled_head(), how, pins.ch)
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("how", ["update", "restore"])
+async def test_a_labelled_row_meets_the_pin_of_its_target_as_its_memory_set_does(
+    pins: Any, how: str
+) -> None:
+    """Fails when the guard reads the shadow alone: another identity's pinned row of the
+    target holds the key against a labelled write, as it does against the caller's
+    memory.set of the same text."""
+    await _hold(pins, _pinned_in("n", 2))
+    with pytest.raises(HTTPException) as refused:
+        await _revise(_labelled_head(), how, pins.ch)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["pinned_blocker_id"] == "00000000-0000-0000-0000-000000000002"

@@ -941,8 +941,6 @@ server/memory/app/profile_search.py::reembed_after_write::1                     
 server/memory/app/profile_search.py::schedule_reembed_after_write::1                   write
 server/memory/app/projection_errors.py::record_input_projection_failure::1             write
 server/memory/app/promote.py::handle_memory_promote::1                                 write
-server/memory/app/proposals.py::_surface_conflicts::1                                  write
-server/memory/app/proposals.py::policy_for::1                                          settings
 server/memory/app/publish_requests.py::_close_moved_on::2                              write  # the close a requests list writes for the requests whose row moved on, after the read that confirmed it: the list answers what that read found, and a later list closes them
 server/memory/app/publish_requests.py::close_on_disclosure::1                          write  # closes a published row's requests once its disclosure is recorded: the publication stands and answers, and a request left open names a published version
 server/memory/app/publish_requests.py::close_on_removal::1                             write  # closes a removed row's requests once its tombstone landed: the removal stands, and a request left open admits no one to a removed row

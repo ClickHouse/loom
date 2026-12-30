@@ -94,7 +94,7 @@ from server.code.domain.index.verdicts import (
     verdict_is_exact,
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
-from server.code.domain.spread import round_robin_by_file
+from server.code.domain.spread import spread_in_order
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.ch import shared_work
@@ -188,14 +188,9 @@ def _cap_touched(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]
         return rows, 0
     source = [r for r in rows if not is_test_path(r["path"])]
     tests = [r for r in rows if is_test_path(r["path"])]
-    kept = _spread(source, TOUCHED_ROWS)
-    return kept + _spread(tests, TOUCHED_ROWS - len(kept)), len(source) - len(kept)
-
-
-def _spread(rows: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
-    """`n` of `rows`, picked by `round_robin_by_file` and listed in their order."""
-    picked = round_robin_by_file(range(len(rows)), lambda i: rows[i]["path"])[:n]
-    return [rows[i] for i in sorted(picked)]
+    kept = spread_in_order(source, TOUCHED_ROWS, lambda r: r["path"])
+    rest = spread_in_order(tests, TOUCHED_ROWS - len(kept), lambda r: r["path"])
+    return kept + rest, len(source) - len(kept)
 
 
 async def _impact_inputs(

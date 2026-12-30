@@ -286,7 +286,7 @@ async def test_a_chat_copy_waits_for_its_channel_s_notice_and_is_never_mined(
             tags=(source_id_tag(sid),),
             actor=SYNC_WORKER_ACTOR,
         )
-    assert await source_ops.write_mining(src, None, True)
+    assert await source_ops.write_mining(src, await source_ops.merged_mining(src, None, True))
     # The pass runs as the worker does, for no caller.
     set_current_auth(None)
     result = await mine(w.org, only=CHAT)
