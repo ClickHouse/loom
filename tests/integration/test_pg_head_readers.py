@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import label_scope, naming, pg
 from server.erasure.store import consent, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -28,6 +28,7 @@ KEY = ("o", "n", "a", "u1", "s1", "k")
 OTHER = ("o", "n", "a", "u1", "s2", "j")
 MEMORY_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
 OTHER_ID = uuid.UUID("00000000-0000-4000-8000-000000000002")
+PINNED_ID = uuid.UUID("00000000-0000-4000-8000-000000000003")
 CREATED = datetime(2026, 1, 2, 3, 4, 5)
 UPDATED = datetime(2026, 2, 3, 4, 5, 6)
 
@@ -115,6 +116,30 @@ async def _same_for_slim_heads(conn: Any, read: Callable[[], Awaitable[Any]]) ->
     return full
 
 
+async def _pinned_heads(conn: Any) -> list[dict[str, Any]]:
+    """The pinned heads of `k` a write's pin guard reads (`pg_memory.pinned_key_heads`):
+    another agent's, labelled, in the shadow of `n`, under a set the guard's scope reads.
+    The head is stored on the first read, before `_slim` strips the heads."""
+    entries = ("n2#0",)
+    label_set_id = label_scope.label_identity(entries, 0)
+    if not await conn.fetchval(
+        "SELECT count(*) FROM loom.memory_current WHERE memory_id = $1", PINNED_ID
+    ):
+        await _head(
+            conn,
+            ("o", naming.shadow_of("n"), "b", "u1", "s1", "k"),
+            PINNED_ID,
+            seq=3,
+            pinned=1,
+            label_set_id=label_set_id,
+            input_namespaces=list(entries),
+        )
+    guarded = label_scope.LabelScope(
+        targets=("n",), shadows={naming.shadow_of("n"): (label_set_id,)}
+    )
+    return await pg_memory.pinned_key_heads("o", guarded, ["k"])
+
+
 async def _backlog_heads(conn: Any) -> list[dict[str, Any]]:
     """The heads a republication after a ClickHouse restore streams on `conn`, opened as it
     opens them before its insert (`restore_backlog._stream`, `_opened`)."""
@@ -161,6 +186,7 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
     ),
     "live_heads_of": lambda c: pg_memory.live_heads_of("o", "n", "a", "u1", "k"),
     "guidance_heads": lambda c: pg_memory.guidance_heads([KEY, OTHER], _GUIDANCE_COLUMNS),
+    "pinned_key_heads": _pinned_heads,
     "restore_backlog heads": _backlog_heads,
 }
 

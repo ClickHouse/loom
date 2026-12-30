@@ -1473,8 +1473,9 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     incomplete. A shadow whose sets one read could not load whole is `capped`, and a
     statement judges its sets in SQL by what the request holds of the namespaces the loaded
     sets name (`admit`); under the Postgres authority no statement can read the sets, so a
-    scope holds no `admit` and a term binds the readable ids it holds. A person entry is
-    held by whom the request reads as. A set of no items whose every entry the caller holds
+    scope holds no `admit` and a term binds the readable ids it holds. Either way it keeps
+    what the request holds in `held`, which no statement reads. A person entry is held by
+    whom the request reads as. A set of no items whose every entry the caller holds
     and the audience does not (a namespace the caller reads and the audience does not,
     `_admission`, or a person entry the audience hides, `_caller_admit`) is one the audience
     withheld (`withhold`), whose rows a search counts; such a set that carries items, or a
@@ -1580,6 +1581,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         allowed=scope.allowed | admit.allowed,
         org=org,
         admit=None if pg.enabled() else admit,
+        held=admit,
         shadows_unread=unverified,
         per_item=per_item,
         items_unchecked=bool(checked.unchecked),

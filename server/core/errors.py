@@ -2969,7 +2969,12 @@ class BackendUnavailableError(LoomServerError):
 
     Any request answers it with `reason: "label_state_unavailable"` and a 5 s wait when its
     org's namespace label settings could not be read, or hold more rows than one read takes
-    (docs/architecture/labels.md): nothing was decided, so resend the call.
+    (docs/architecture/labels.md): nothing was decided, so resend the call. A labelled
+    memory write (`memory.set`, a `memory.bulk_set` entry written alone, an update, a
+    restore, a copy) answers it so when the label sets of its target's derived shadow, or
+    a grant one of them names, could not be read and the request's label scope does not
+    read the write's own set: its pin guard cannot tell whether the caller reads that set,
+    so nothing was written, whatever pinned memories the set holds.
 
     A content call answers it with `reason: "run_label_unavailable"`, a `cause` and a 5 s
     wait when the run's record of the namespaces the reply serves from cannot be stored

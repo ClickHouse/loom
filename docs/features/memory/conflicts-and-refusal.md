@@ -442,8 +442,12 @@ A pin is a write-time rule, not a ranking hint:
   with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. A write whose
   row is labelled ([labels](../../architecture/labels.md#storing-a-labelled-write)) is
   guarded by the namespace's pinned rows and by the pinned rows of its own label set, which
-  every reader of the write reads, whatever `include_per_item` says, unless the set names
-  a namespace the caller does not read. Their refusal names the row as a namespace's
+  every reader of the write reads, where the caller reads that set or holds every
+  namespace and person it names. A set that carries items is read whatever
+  `include_per_item` says for a write whose own reads gave the label its items; an update
+  or a restore keeps its row's label, so where the request did not check that set's
+  items (`include_per_item` false, or a check that stopped at a bound or could not be
+  verified) it meets none of its pins. Such a refusal names the row as a namespace's
   does, unless the request leaves that row out; a pinned row of another label set, which
   other readers read, guards nothing against it, and an unlabelled write meets no
   labelled pin. Where the namespace's label sets could not be read, a labelled write is

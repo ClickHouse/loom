@@ -1124,7 +1124,9 @@ class LabelScope:
     (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or
     of a capped one, apply the same rule in SQL over `loom.label_sets`; without `admit`
     (the sets are not stored in ClickHouse) a term binds the ids the scope holds, and a
-    capped shadow serves only those. `requested` maps a shadow to the open publication
+    capped shadow serves only those. `held` is what the request holds as the loader judged
+    it, kept on either backend: a write's pin guard judges its own label set by it
+    (`server.memory.store.conflict_candidates`). `requested` maps a shadow to the open publication
     requests naming the request that it still passes the check of (`RequestedRow`): under
     `admitted`, a read of the live heads (`REQUESTED_TABLES`) lets in the version each one
     names, and no other row of its set. `shadows_unread` says the label sets, or the grant
@@ -1157,8 +1159,8 @@ class LabelScope:
     (`request_work.note_platform_access`), so a request whose first read of the scope kept
     them off notes them where a later one takes it. The condition reads none of
     `shadows_unread`, `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`,
-    `loaded`, `kept`, `left_out`, `clamped` and `platform_access`, so `cache_key` leaves
-    them out. `kept_person_entries` maps a
+    `loaded`, `kept`, `left_out`, `clamped`, `platform_access` and `held`, so `cache_key`
+    leaves them out. `kept_person_entries` maps a
     shadow to the kept person entries its readable sets carry, those read on the reader's
     own rows alone included, which those sets' ids fix: a read takes the caller's own kept
     rows only from a shadow whose sets hold its entry, or a capped one
@@ -1172,6 +1174,7 @@ class LabelScope:
     capped: frozenset[str] = frozenset()
     org: str = ""
     admit: AdmitContext | None = None
+    held: AdmitContext | None = None
     shadows_unread: bool = False
     per_item: Mapping[str, frozenset[int]] = field(default_factory=dict)
     items_unchecked: bool = False

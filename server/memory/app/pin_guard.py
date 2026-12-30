@@ -56,16 +56,38 @@ async def offered_refusal(
 
 
 def written_label(label: LabelSet | None) -> WrittenLabel:
-    """`label` (None: unlabelled), the label a call's row is stored with, as its pin guard
-    judges it (`_written`)."""
-    return _written(0, ()) if label is None else _written(label.label_set_id, label.entries)
+    """`label` (None: unlabelled), the label the request computed for its row, as its pin
+    guard judges it (`_written`): with the namespace entries the writer read to compute
+    it (`LabelSet.read`), and whether its own per-item reads settled its items
+    (`LabelSet.attributed`)."""
+    if label is None:
+        return _written(0, ())
+    return _written(
+        label.label_set_id,
+        label.entries,
+        read=frozenset(label.read),
+        items_read=label.attributed,
+    )
 
 
-def _written(label_set_id: int, entries: Iterable[str]) -> WrittenLabel:
+def _written(
+    label_set_id: int,
+    entries: Iterable[str],
+    *,
+    read: frozenset[str] = frozenset(),
+    items_read: bool = False,
+) -> WrittenLabel:
     """The label set `label_set_id` naming `entries` as the pin guard of a row stored with
     it judges it (`conflict_candidates.pinned_key_holders`): `unattended` for a write with
-    no caller."""
-    return WrittenLabel(label_set_id, tuple(entries), unattended=current_auth() is None)
+    no caller. A row a revision writes keeps its label, which the request did not compute:
+    nothing vouches that the writer read it (`read`, `items_read`)."""
+    return WrittenLabel(
+        label_set_id,
+        tuple(entries),
+        unattended=current_auth() is None,
+        read=read,
+        items_read=items_read,
+    )
 
 
 def held_change(

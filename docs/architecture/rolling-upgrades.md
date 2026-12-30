@@ -27827,12 +27827,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `set_commit._label_set_id`). N reads the pinned rows that hold a write's key among
       the rows the write is judged beside (`label_scope.beside_write`): the target's and,
       for a row stored in the shadow, those of its own label set there where the request
-      reads that set, under any per-item mode, where it holds every entry of a set its
-      scope may leave out, and for a write with no caller; where the request's label sets
-      could not be read, it refuses a labelled write 503 `label_state_unavailable` before
-      reading any. So `memory.set`, a `memory.bulk_set` entry written alone, an update, a
-      restore and a copy of a labelled row are refused 409 `PINNED_CONFLICT` beside
-      another identity's pinned row of that set, and an agent's new pin 423
+      reads that set, under any per-item mode, or where its scope may leave that set out
+      and the caller holds every entry of it (`conflict_candidates._holds`), and for a
+      write with no caller; where the request's label sets could not be read and its scope
+      does not read that set, it refuses a labelled write 503 `label_state_unavailable`
+      before reading any. So `memory.set`, a `memory.bulk_set` entry written alone, an
+      update, a restore and a copy of a labelled row are refused 409 `PINNED_CONFLICT`
+      beside another identity's pinned row of that set, and an agent's new pin 423
       (`pin_guard.pin_refusal`) beside a person's row of it. N's `memory.set` takes its
       conflict peers by the set its row stores, the computed label with the served
       version's added; N-1 takes them by the computed label. N-1 reads no pinned row of
