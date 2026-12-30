@@ -636,3 +636,102 @@ def test_a_sibling_can_replace_a_checked_converter(change: str) -> None:
         "\ndef normalize(value):\n    if value is True:\n        return 1\n    return None\n"
     )
     _check_bindings(_SOURCE, "from . import parcel\n" + change + "\n", receiver=receiver)
+
+
+@pytest.mark.parametrize(
+    "default,guard,expected",
+    [
+        ("False", "not strict", ()),
+        ("True", "not strict", _PAIR),
+        ("None", "strict is None", ()),
+        ("0", "strict == 0", ()),
+        ("1", "strict == 0", _PAIR),
+        ("other", "not strict", ()),
+    ],
+)
+def test_an_omitted_argument_can_prevent_validation(
+    default: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    receiver = _RECEIVER.replace(
+        "def validate(self, order, limit, check_labels):",
+        f"def validate(self, order, limit, check_labels, *, strict={default}):",
+    ).replace("if not check_labels", f"if {guard} or not check_labels")
+    _check_bindings(_SOURCE, expected=expected, receiver=receiver)
+
+
+def test_an_unresolved_guard_cannot_prove_the_rejection() -> None:
+    receiver = "strict = False\n" + _RECEIVER.replace(
+        "if not check_labels", "if not strict or not check_labels"
+    )
+    _check_bindings(_SOURCE, receiver=receiver)
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("return ship_order", "strict = False\n    return ship_order"),
+        ("return ship_order", "if order.ready: strict = False\n    return ship_order"),
+        ("if not validate:", "validate = False\n    if not validate:"),
+    ],
+)
+def test_boolean_equivalence_needs_unchanged_parameters(before: str, after: str) -> None:
+    source = (
+        _SOURCE.replace("verify=True", "verify=True, strict=True")
+        .replace("verify=False", "verify=False, validate=True")
+        .replace("verify=verify", "verify=verify, validate=strict")
+        .replace(
+            "    parcel =", "    if not validate: raise RuntimeError('disabled')\n    parcel ="
+        )
+    )
+    _check_bindings(source.replace(before, after))
+
+
+@pytest.mark.parametrize("guard", ["if not strict:", "if strict is False:"])
+def test_an_unchanged_boolean_can_still_force_an_exit(guard: str) -> None:
+    source = (
+        _SOURCE.replace("verify=True", "verify=True, strict=False")
+        .replace("verify=False", "verify=False, strict=False")
+        .replace("verify=verify", "verify=verify, strict=strict")
+        .replace("    parcel =", f"    {guard} raise RuntimeError('disabled')\n    parcel =")
+    )
+    _check_bindings(source)
+
+
+@pytest.mark.parametrize(
+    "prefix,value,expected",
+    [
+        ("", "order.limit", _PAIR),
+        ("order = other", "order.limit", ()),
+        ("order.limit = None", "order.limit", ()),
+        ("setattr(order, 'limit', None)", "order.limit", ()),
+        ("alias = order", "alias.limit", ()),
+        ("", "settings.limit", ()),
+        ("", "order.options.limit", ()),
+    ],
+)
+def test_an_unchanged_wrapper_input_can_supply_an_attribute(
+    prefix: str, value: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=False", "verify=False, limit=None")
+        .replace("limit=order.limit", "limit=limit")
+        .replace("verify=verify)", f"verify=verify, limit={value})")
+    )
+    if prefix:
+        source = source.replace("return ship_order", prefix + "\n    return ship_order")
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("strict,expected", [("False", ()), ("True", _PAIR)])
+def test_a_required_boolean_uses_the_forwarded_value(
+    strict: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=True", "verify=True, strict=" + strict)
+        .replace("verify=False", "verify=False, *, validate")
+        .replace("verify=verify", "verify=verify, validate=strict")
+        .replace(
+            "    parcel =", "    if not validate: raise RuntimeError('disabled')\n    parcel ="
+        )
+    )
+    _check_bindings(source, expected=expected)

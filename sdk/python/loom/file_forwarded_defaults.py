@@ -131,12 +131,33 @@ def _bind(fn: _Function, value: ast.expr | None) -> dict[str, ast.expr]:
     return bound
 
 
-def _unobstructed(fn: _Function, writes: Counter[str], flag: str, *names: str) -> bool:
-    # The default can take an earlier branch before it reaches the guarded call.
+def _unobstructed(
+    fn: _Function, writes: Counter[str], values: Mapping[str, object], flag: str, *names: str
+) -> bool:
+    # Even an unchanged boolean default can select an earlier exit.
+    flags = {key: value for key, value in values.items() if isinstance(value, bool)}
+    for step in fn.body[:-1]:
+        if not isinstance(step, ast.If):
+            continue
+        match step.test:
+            case ast.Name(key):
+                expected = True
+            case ast.UnaryOp(ast.Not(), ast.Name(key)):
+                expected = False
+            case ast.Compare(
+                ast.Name(key), [ast.Is() | ast.Eq()], [ast.Constant(bool() as expected)]
+            ):
+                pass
+            case _:
+                continue
+        if key in flags:
+            branch = step.body if flags[key] is expected else step.orelse
+            if branch and isinstance(branch[0], ast.Raise):
+                return False
     return (
         not fn.decorator_list
         and not fn.args.posonlyargs
-        and all(writes[n] == 1 for n in (flag, *names))
+        and all(writes[n] == 1 for n in (*flags, *names))
         and sum(_name(n) == flag for n in ast.walk(fn)) == 1
         and not any(
             isinstance(n, (ast.Global, ast.Nonlocal, ast.Yield, ast.YieldFrom, ast.Return))
@@ -192,6 +213,18 @@ def _keyword_literals(
         if inner[name] != 1:
             return None
         supplied = passed.get(name)
+        if isinstance(supplied, ast.Attribute):
+            # A direct read from a required input supplies a runtime value.
+            # An earlier use could have changed the attribute through an alias.
+            source = _name(supplied.value)
+            if (
+                source not in params
+                or source in left
+                or outer[source] != 1
+                or any(_name(n) == source for step in wrapper.body[:-1] for n in ast.walk(step))
+            ):
+                return None
+            continue
         if isinstance(supplied, ast.Name):
             if supplied.id not in params or outer[supplied.id] != 1:
                 return None
@@ -229,13 +262,16 @@ def _guard(
         for fn in (wrapper, direct)
     )
     changes = set()
+    effective = dict(right)
     for key, argument in passed.items():
-        if key not in right:
-            continue
-        actual = left.get(_name(argument))
-        if isinstance(argument, ast.Constant):
-            actual = argument.value
-        if (isinstance(actual, bool) or isinstance(right[key], bool)) and actual is not right[key]:
+        actual = argument.value if isinstance(argument, ast.Constant) else left.get(_name(argument))
+        if isinstance(actual, bool):
+            effective[key] = actual
+        if (
+            key in right
+            and (isinstance(actual, bool) or isinstance(right[key], bool))
+            and actual is not right[key]
+        ):
             changes.add(key)
     if (
         changes != {flag}
@@ -248,8 +284,8 @@ def _guard(
     if (
         outer[direct.name]
         or inner[_name(direct.returns)]
-        or not _unobstructed(wrapper, outer, flag)
-        or not _unobstructed(direct, inner, flag, receiver)
+        or not _unobstructed(wrapper, outer, left, flag)
+        or not _unobstructed(direct, inner, effective, flag, receiver)
         or not (call := _call(invocation))
         or not isinstance(call.func, ast.Attribute)
         or _name(call.func.value) != receiver
@@ -350,6 +386,10 @@ def _rejection(
     if _bindings(fn)["len"] or not inputs:
         return None
     objects = set(inputs)
+    values: dict[str, ast.expr] = {
+        name: d for name, d in _defaults(fn).items() if isinstance(d, ast.Constant)
+    }
+    values.update(keywords)
     checked: set[str] = set()
     for step in _body(fn):
         match step:
@@ -370,20 +410,25 @@ def _rejection(
         rejected: tuple[str, bool] | None = None
         for test in tests:
             match test:
-                case ast.UnaryOp(ast.Not(), ast.Name(key)) | ast.Compare(
-                    ast.Name(key), [ast.Is()], [ast.Constant(None)]
+                case (
+                    ast.UnaryOp(ast.Not(), ast.Name(key))
+                    | ast.Compare(ast.Name(key), [ast.Is()], [ast.Constant(None)])
+                    | ast.Compare(ast.Name(key), [ast.Eq()], [ast.Constant(0)])
                 ):
-                    value = keywords.get(key)
+                    if key in objects:
+                        continue
+                    value = values.get(key)
+                    if value is None:
+                        return None
+                    zero = isinstance(test, ast.Compare) and isinstance(test.ops[0], ast.Eq)
                     if isinstance(value, ast.Constant) and (
-                        value.value is None or isinstance(test, ast.UnaryOp) and not value.value
+                        (zero and value.value == 0)
+                        or (not zero and value.value is None)
+                        or (isinstance(test, ast.UnaryOp) and not value.value)
                     ):
                         return None
-                    if isinstance(action, ast.Return):
+                    if isinstance(action, ast.Return) and not zero:
                         checked.add(key)
-                case ast.Compare(ast.Name(key), [ast.Eq()], [ast.Constant(0)]):
-                    value = keywords.get(key)
-                    if isinstance(value, ast.Constant) and value.value == 0:
-                        return None
                 case ast.UnaryOp(ast.Not(), ast.Call(ast.Attribute(ast.Name(receiver), _))) if (
                     receiver == fn.args.args[0].arg
                 ):
