@@ -190,9 +190,11 @@ test("active and mismatched uploads never run script in the preview", async ({ p
   await expectNothingRan(asPage, probe);
   await asPage.close();
 
-  // The token is still where it was, unread, and the app itself ran under the policy
-  // without tripping it.
-  expect(await page.evaluate(() => localStorage.getItem("loom_token_v1"))).toBe("e2e-token");
+  // The session stays sealed and the app runs under the policy without tripping it.
+  expect(await page.evaluate(() => localStorage.getItem("loom_token_v1"))).toBeNull();
+  const record = await page.evaluate(() => localStorage.getItem("loom_session_v1"));
+  expect(record).toBeTruthy();
+  expect(record).not.toContain("e2e-token");
   expect(await page.evaluate(() => window.__cspViolations)).toEqual([]);
 });
 

@@ -420,7 +420,7 @@ async def test_the_same_text_read_counts_documents_kept_in_the_checks(ch: KeptCH
         {
             "body_sha256": "body-1",
             "documents": 2,
-            "places": [("a.md", "same"), ("b.md", "same")],
+            "places": [("a.md", "same", "docs"), ("b.md", "same", "docs")],
         }
     ]
 
@@ -453,11 +453,15 @@ async def test_one_documents_same_texts_are_its_own_with_its_places_first(
 
     # z.md's place sorts last among four, past the two listed: it comes first
     assert await read("z.md") == [
-        {"body_sha256": "body-1", "documents": 4, "places": [("z.md", "same"), ("a.md", "same")]}
+        {
+            "body_sha256": "body-1",
+            "documents": 4,
+            "places": [("z.md", "same", "docs"), ("a.md", "same", "docs")],
+        }
     ]
     assert [b["places"] for b in await read()] == [
-        [("a.md", "same"), ("b.md", "same")],
-        [("a.md", "own"), ("b.md", "own")],
+        [("a.md", "same", "docs"), ("b.md", "same", "docs")],
+        [("a.md", "own", "docs"), ("b.md", "own", "docs")],
     ]
     assert await read("y.md") == []  # a record behind its text holds no text
 

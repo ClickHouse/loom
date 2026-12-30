@@ -12184,7 +12184,9 @@ default 20) bounds the listed documents and every finding's samples.
   through its retired chunks. `retired_versions` counts those chunk versions: the ones a
   later write or a delete replaced, and every `knowledge.ingest` attempt that inserted
   chunks and never published (failed, cancelled, or beaten by a later write), which no
-  revision numbers.
+  revision numbers. A version counts when the caller may read its chunks, a labelled
+  document's in the namespace's derived shadow included, so a version of a label the
+  caller does not hold counts nowhere.
 - **`chunks`**: the live chunks per embedding model, how many carry a vector, and
   `searchable`, the ones under the server's model (`embedder_model`) with a vector:
   `knowledge.search` reads no others.
@@ -12213,8 +12215,13 @@ default 20) bounds the listed documents and every finding's samples.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another
-  model, distinct versions, characters per chunk) and its decisions. `listed_complete`
-  says whether the list holds every live document (under the Postgres authority, also
+  model, distinct versions, characters per chunk) and its decisions. A person's kept
+  document in the namespace's derived shadow beside the shared one at its address is
+  listed as a document of its own, with its own chunks, retired versions, `revisions` and
+  change notes. A document a write moved between the namespace and its shadow keeps the
+  retired versions and revisions it left under the other name. A kept document neither
+  takes the history of a deleted shared one nor lends its own to the shared one.
+  `listed_complete` says whether the list holds every live document (under the Postgres authority, also
   that every commit was published and the listed rows were checked). Under the Postgres
   authority the document sections read ClickHouse, which can trail what Postgres
   committed: `skipped` counts the commits whose publication has not finished, and a

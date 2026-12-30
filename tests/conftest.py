@@ -88,6 +88,20 @@ async def _shared_loop() -> asyncio.AbstractEventLoop:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _op_registry_imported() -> None:
+    """Import the op registry, and with it the module of every op's handler, before the
+    first test, as a server imports it before it serves (`server.main`). A handler imports
+    the registry inside a function (`labels.WriteContext.current`, the policy gate of a
+    `code.symbol` lead), so a session whose files do not import it would first import those
+    modules inside a test, inside the time bounds of the call that reached them. In the unit
+    suite that import would also run under the test's doubles, and
+    `_test_double_bound_at_import_dropped` (tests/unit/conftest.py) would drop the modules
+    after it, for the next test to import again. A session-scoped setup is outside both.
+    """
+    import server.operations.registry  # noqa: F401 — imported for the modules it loads
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _platform_seams_wired() -> None:
     """The platform seams hold their domain pieces, as in every server process."""
     from server.wiring import wire
