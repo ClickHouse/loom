@@ -164,6 +164,7 @@ def test_both_sagas_run_the_raw_steps_after_the_memory_tombstone(
 
     monkeypatch.setattr(erasure, "_do_step", _fake_step)
     monkeypatch.setattr(erasure, "pin_person_hashes", _no_pin)  # no directory to read
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_pin)  # no write mark
     monkeypatch.setattr("server.erasure.app.backends.all_backends", lambda: [])
     if scope == "user_id":
         asyncio.run(erasure._saga_user_id("o", "alice", completed=set(), row={}))

@@ -323,7 +323,16 @@ reasons are served to the namespace's writers, and neither carries a per-item la
 through their own access lists ([access lists](../architecture/access-lists.md)), or by a writer within
 `labels_token_run_window_s` of such reads, are refused 422 `derived_from_mirror` and write nothing: save the text with
 `memory.set`, which keeps or labels it for those documents' lists
-([labels](../architecture/labels.md#decisions-and-user-corrections)).
+([labels](../architecture/labels.md#decisions-and-user-corrections)). A review of a per-item decision is checked
+against the documents other than its own item instead ([text drawn from
+documents](#reviewing-per-item-decisions)).
+
+`decision.review` with `action: correct` and `dry_run: true` checks the review, whether the correction's text may be
+stored and what it changes (`no_change`, `key_change`), and answers the decision as it stands with `dry_run: true`,
+storing and recording nothing. The blacklist and the other checks of the new version run on the save alone, so a dry
+run that passes can still be refused there. Any other action refuses `dry_run` with reason `dry_run`. **Edit and
+confirm…** sends the dry run once, at the first change, and a dry run refused for its text shows **Saving will be
+refused** before the save, with the documents the refusal names.
 
 The edges carry no text of the decision: their `evidence` is `["decision.record"]` and their `explanation` is empty.
 An edge names no class, so `memory.provenance` of the memory at its other end would serve a decision copied from
@@ -706,9 +715,10 @@ one a writer gave. A row whose read reads them names in `source_class` the copie
 (`imported` or `external`), as a decision row does, where a copy wrote that record under a row written in Loom, so the
 fence reads a name the record's writer sent as copied text. It names that class also where the record names no one or
 `search.query`'s `fields` leave them out of the answer, and a row whose read reads none of them names its own class
-([provenance](provenance.md#copied-text-reaching-a-model)). A `conflicts.list` row names no class of its decision, so
-the fence reads its people as copied text, beside any basis and with none. A decision the extractor recorded names no
-decision maker unless a quote of its conversation says who decided
+([provenance](provenance.md#copied-text-reaching-a-model)). A `conflicts.list` row reads its records within 40 ms and
+names its memory's class alone when that read did not answer, and when its record stores no class, which is read by
+the row's: the fence reads a conflict row's people as copied text, beside any basis and with none. A decision the
+extractor recorded names no decision maker unless a quote of its conversation says who decided
 ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
@@ -1081,8 +1091,10 @@ first:
 | `unconfirmed`       | a confirm of a decision mined from a meeting, a chat conversation, an email thread, an issue or a document |
 | `people_lead`       | a confirm or a correction of an owner or decision maker stored with the basis `field` or `asserted`        |
 | `owner_inactive`    | a correction of the owner of an open decision whose owner's account was deactivated or removed             |
+| `owner_unadmitted`  | a correction of the owner of a per-item decision whose owner its item's list no longer admits              |
 
-Without `kind` the list holds the first four; `kind` lists one, and `owner_inactive` only when asked, at every date.
+Without `kind` the list holds the first four; `kind` lists one, and `owner_inactive` and `owner_unadmitted` only when
+asked, at every date ([reviewing per-item decisions](#reviewing-per-item-decisions)).
 A `returned` decision is listed at every date, until a person confirms it: when a source stopped being read by the
 whole collection, a version a person stood behind that its items gave its text, and that another source also
 supports, was stated again from that source's words, and its kept text moved to a decision of the mirror
@@ -1090,23 +1102,27 @@ supports, was stated again from that source's words, and its kept text moved to 
 confirmation stood (`confirmed_by`, '' for a version kept for another reason) and whether that is the caller
 (`by_you`); when the memory versions that held the version's text cannot be read, `confirmed_by` is '' and `degraded`
 names `decision_trust: confirmer_unread`.
-A writer of the namespace, who settles it, is the one shown who left: `kind: owner_inactive` below writer answers 403
-`writer_required`, and a reader's `kinds` and `review_kinds` never name it. A recorded decision is listed for its
-people, an owner or decision maker sent with no support (`people_lead`) or an owner who left, with `origin` `recorded`
-and no item or quote; proposed revisions belong to mined decisions. A mined row holds
-the quote the decision was mined from, the turns before and after it, its check flags, its confirmation and the review
-actions the caller may take. A viewer reads it. `total` counts every page and `participant_items` the decisions from
-items the caller took part in, matched by their verified emails, verified aliases and person keys as for a confirm, those whose
-owner or decision maker is linked to the caller (the row's `decision:owner:` or `decision:maker:` tag holds a person key
-of one of their verified emails or verified aliases), and those the caller confirmed or corrected and did not withdraw.
-`participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or
-`document`, which leaves out the recorded decisions), `source`, `source_uri` (each of which also leaves out the recorded
-decisions), `has_check_flags` and `needs_evidence` narrow the list, and `include_quotes` adds up to five other quotes of
-each decision.
+A writer of the namespace, who settles it, is the one shown who left. Below writer, `kind: owner_inactive` answers 403
+`writer_required` only on a namespace with no live mirror read through its items; on one with such a mirror it lists
+the per-item decisions the caller reviews, none when it holds none, and a reader's `kinds` and `review_kinds` name
+`owner_inactive` only on those. A recorded decision is listed for its people, an owner or decision maker sent with no
+support (`people_lead`) or an owner who left, with `origin` `recorded` and no item or quote; proposed revisions belong
+to mined decisions. A mined row holds the quote the decision was mined from, the turns before and after it, its check
+flags, its confirmation and the review actions the caller may take. A viewer reads it. `total` counts the namespace's
+own decisions over every page, an upper bound since a page drops the rows its reviews settle, and on a collection the
+per-item decisions the mirror rows that page read admit, a floor that can change from page to page.
+`participant_items` counts the decisions from items the caller took part in, matched by their verified emails,
+verified aliases and person keys as for a confirm, those whose owner or decision maker is linked to the caller (the
+row's `decision:owner:` or `decision:maker:` tag holds a person key of one of their verified emails or verified
+aliases), and those the caller confirmed or corrected and did not withdraw. `participant_mine`, `origin` (`meeting`,
+`chat`, `email`, `issue` or `document`, which leaves out the recorded decisions), `source`, `source_uri` (each of
+which also leaves out the recorded decisions), `has_check_flags` and `needs_evidence` narrow the list, and
+`include_quotes` adds up to five other quotes of each decision.
 
 - **The window.** The list holds the last 30 days (`window_days`) by when each decision was said: an unconfirmed
-  decision's item time, a proposed revision's statement, a people lead's version. When the first page is empty,
-  `older_total` counts the older decisions that wait, and `window_days: 0` lists every date.
+  decision's item time, a proposed revision's statement, a people lead's version. When the first page is empty and
+  names no `next_cursor`, `older_total` counts the older decisions that wait, and `window_days: 0` lists every date.
+  An empty page with a `next_cursor` counts none: the next page may still hold rows of the window.
 - **One decision or one item.** `memory_key` reads one decision, and `source_uri` the decisions of one meeting,
   conversation, thread or document. Send `window_days: 0` with either to find it at any date.
 - **Marked wrong.** `marked_wrong: true` lists the decisions whose mark stands, newest mark first, from every origin:
@@ -1134,26 +1150,26 @@ In the dashboard the Review queue's **Decisions** tab reads this list, with its 
 ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked wrong** switch the view, **All**,
 **Meetings**, **Chat**, **Email**, **Issues** and **Documents** the origin, and the chips the filters; **Include older
 than 30 days** lifts the window. **All** sends no `origin`, so it lists every row of the default view: decisions of
-every origin, recorded ones included, and each kind but `owner_inactive`. Each row shows what it waits for: a
-proposed revision's changes (Field, Current, Proposed) with **Accept…** and **Decline…**, a returned decision's line
-on whose kept version was re-derived, a people lead's
-**Owner not confirmed** or **Decision maker not confirmed**, and a decision whose owner left **Owner left:** and the
-owner's name, with **Edit and confirm…** opening on Owner. Above the list, while the Review queue's count says a
-person left with open decisions they own, each such person is one line from `namespace.worklist`'s
+every origin, recorded ones included, and each kind but `owner_inactive` and `owner_unadmitted`. Each row shows what
+it waits for: a proposed revision's changes (Field, Current, Proposed) with **Accept…** and **Decline…**, a returned
+decision's line on whose kept version was re-derived, a people lead's **Owner not confirmed** or **Decision maker not
+confirmed**, and a decision whose owner left **Owner left:** and the owner's name, with **Edit and confirm…** opening
+on Owner. Above the list, while the Review queue's count says a person left with open decisions they own, each such
+person is one line from `namespace.worklist`'s
 `decision_owner_inactive` entries (20 at most, then how many more), and **Show decisions whose owner left** sets the
-filter (`kind=owner_inactive` in the address), shown as the removable chip **Owner left: everyone**.
-The tab counts `discussion_decision` and `decision_owner_inactive`, each once. The tab offers confirm, correct, mark
-wrong and withdraw on each row, and names an item whose title the caller cannot read by what it is: a meeting, a
-conversation, an email thread, an issue or a document. A sensitive decision's revision names its changed fields
-alone, with the served sentence in place of **Accept…** and **Decline…**: its drawer reads and accepts it. A proposed
-revision is also accepted or declined with `loom review accept` and `loom review decline`. While a decision waits,
-the memory drawer's confirmation label and **Copy link to this decision** open the tab on that decision
-(`/admin/review_queue?tab=meetings_chat&key=<memory_key>`, with `kind=owner_inactive` when its owner's departure is
-all it waits for), whose row offers **Show all from** its item, the decisions of that item at every date (`source_uri`
-in the address). A decision the list leaves out keeps a plain label, and its Copy link opens it in the memory drawer.
-A sensitive decision's row shows **Sensitive: open it to read**, which opens it in the memory drawer. From the command
-line, which lists every kind and origin ([without the
-dashboard](../guides/without-the-dashboard.md#list-the-decisions-that-wait-for-review)):
+filter (`kind=owner_inactive` in the address), shown as the removable chip **Owner left: everyone**. The tab counts
+`discussion_decision`, `decision_owner_inactive`, `decision_orphaned` and `decision_owner_unadmitted`, each once. The
+tab offers confirm, correct, mark wrong and withdraw on each row, and names an item whose title the caller cannot read
+by what it is: a meeting, a conversation, an email thread, an issue or a document. A sensitive decision's revision
+names its changed fields alone, with the served sentence in place of **Accept…** and **Decline…**: its drawer reads
+and accepts it. A proposed revision is also accepted or declined with `loom review accept` and `loom review decline`.
+While a decision waits, the memory drawer's confirmation label and **Copy link to this decision** open the tab on that
+decision (`/admin/review_queue?tab=meetings_chat&key=<memory_key>`, with `kind=owner_inactive` when its owner's
+departure is all it waits for), whose row offers **Show all from** its item, the decisions of that item at every date
+(`source_uri` in the address). A decision the list leaves out keeps a plain label, and its Copy link opens it in the
+memory drawer. A sensitive decision's row shows **Sensitive: open it to read**, which opens it in the memory drawer.
+From the command line, which lists every kind and origin
+([without the dashboard](../guides/without-the-dashboard.md#list-the-decisions-that-wait-for-review)):
 
 ```bash
 loom review list --namespace eng --mine
@@ -1203,6 +1219,70 @@ every call, the dry run first, is refused with reason `cascade_off`.
 ```bash
 loom review purge-orphaned --namespace eng
 loom review purge-orphaned --namespace eng --sha256 <preview_sha256> --apply
+```
+
+### Reviewing per-item decisions
+
+A per-item decision is reviewed only by people the list of its item admits. A caller the list does not admit gets the
+answer for a missing decision from `decision.review` and never sees the decision in `decision.review_queue`, whatever
+their role on the collection. A caller the list admits reviews it when they hold writer on the collection (an admin
+among them), or when they took part in the item the decision governs from (its record's `origin_item`), by their
+verified emails, verified aliases and person keys against that item's recorded participants. Every surface judges this
+on that one item, though a later version may quote another item of the same list. `decision.review` names which one
+let them in `review_rule` (`writer` or `participant`), and the review's audit row records it. A queue row of a
+per-item decision carries `access: per_item` and the collection as its `namespace`. As `memory.get` serves the
+decision, the row's quotes, check flags and item title, link and address come only from the item the decision governs
+from, and a pending revision stated in another item shows only its origin, its quotes' times and the fields it changes.
+
+- **No reviewer.** When the list admits none of the collection's writers and no one who took part in the item and
+  reads the collection, the decision has no reviewer: a person with no access to the collection can't reach the
+  decision, whatever the item's list says. The people the list admits still read it, with every review action refused
+  for the reason `no_reviewer`. No default view and no count holds it, and `memory_key` still reads it. A collection
+  admin reads how many wait in `no_reviewer_count` on the first page of a list that names no `kind`, `memory_key` or
+  `source_uri`, counted at every date whatever the list's other filters, and never which ones. The count covers the
+  newest 1,000 private decisions; past them `no_reviewer_capped` is true and the count is a floor. The state ends when
+  the list admits a writer or someone who took part and reads the collection, or when an admin who can read the item
+  reviews it. Only an item the check can judge has this state: one from a source read under a shared credential, or
+  under a crawl credential whose approval still holds, with a current listing. An item that cannot be judged claims
+  neither a reviewer nor the lack of one, and so does an item with a participant known only by a person key (a chat
+  handle with no email), a person whose identity could not be read, a read that failed, or a collection whose writers
+  cannot all be named.
+- **An owner who can't read the decision.** A per-item decision's owner names a person, with their person keys, only
+  while the item's list admits that person. A write that sets the owner stores any other owner as a name alone, so no
+  people tag, filter or address reaches the person; a write of another field, such as a correction of the outcome,
+  keeps the stored owner as it is. A read serves an owner the list no longer admits as a name alone: the `owner`
+  filter of `memory.list` and `decision.precedents`, and the queue's `participant_mine`, do not find the decision
+  through that owner. An owner who took part in the item is checked through the email the item recorded for them, when
+  the account that holds it reads the collection. Any other owner is checked only when every reader of the collection
+  can be named, so on a collection open to everyone, granted to a group of groups or read by more people than the
+  check takes, such an owner is stored as a name alone. The decision's `tags` still hold the people tag an earlier
+  write stored, a keyed person key that names no address.
+  Such decisions wait under `kind: owner_unadmitted` for a reviewer to set a new owner with `correct`, page after page
+  until every one is listed, and their reviewers see one `decision_owner_unadmitted` entry in `namespace.worklist`
+  that counts them in `open_count` and names no person or decision. The entry counts among the newest 1,000 open
+  per-item decisions; past that its `state` is `capped` and its count a floor. An owner who left is listed under
+  `owner_inactive` instead. An owner whose item cannot be judged is served as a name alone and is not listed, and so is
+  an owner a write stored as a name alone, which names no person a read can check: a reviewer sets an owner for such a
+  decision with `correct`, as for any owner who names no person. Nothing is written when a list changes: the list as it
+  stands at each read decides.
+- **Text drawn from documents.** A correction, note or reason for a per-item decision is checked against the
+  reviewer's reads of restricted documents. Reads of the decision's own item alone pass, and the decision changes in
+  place, for the people its item's list admits. Text drawn from any other restricted document is refused 422
+  `derived_from_mirror`, writing nothing, even when that document's list admits every reader of the decision today:
+  the decision keeps no record of the other document, so a later change to its list could not be applied. The
+  refusal's `items` names at most `write_label_max_items` of those documents, and `items_total` counts them, only to a
+  caller every one of their lists admits.
+
+In the Review queue's **Decisions** tab the entry is the line **N private decisions have an owner who can no longer
+read them.** with **Show decisions**, which sets the filter (`kind=owner_unadmitted`, the chip **Owner can't read it:
+everyone**). Each row shows **Owner can't read this decision:** and the name, with **Edit and confirm…** opening on
+Owner. A decision with no reviewer shows **No reviewer**, and an admin sees a line counting them above the list. A
+page that holds no row while more follow says **None in this part of the list. Load more to read on.** From the
+command line, `loom review list` ends with the entry's count and the command that lists them, and with the admin's
+count:
+
+```bash
+loom review list --namespace eng --kind owner_unadmitted
 ```
 
 ### Unconfirmed decisions are leads
@@ -2583,6 +2663,11 @@ dashboard, the command line and MCP. HTTP and the five SDKs serve every operatio
   Decisions → **Delete…** on the orphaned decisions' line, which makes the dry run first; `loom review purge-orphaned`
   without `--sha256`, then with the hash it prints and `--apply`; `loom call decision.purge_orphaned`. Not served over
   MCP: deleting decisions is a person's decision.
+- `decision.review` ([reference](../reference/operations/decision.md#decisionreview)): in the dashboard, a decision's
+  panel in the memory drawer and Review queue → Decisions, with **Confirm**, **Edit and confirm…** (whose dry run runs
+  on the first changed field), **Mark as wrong…**, **Withdraw my confirmation**, and **Accept…** or **Decline…** of a
+  proposed revision; `loom review confirm`, `correct`, `reject`, `withdraw`, `accept` and `decline`;
+  `loom call decision.review`. Not served over MCP: only a person reviews a decision.
 
 ## Related
 

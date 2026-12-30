@@ -2723,6 +2723,33 @@ def test_a_mined_decision_stores_its_people_as_given(env, monkeypatch) -> None:
     assert out.people.decision_maker_basis == "stated"
 
 
+def test_the_answer_serves_the_people_the_write_stored(env, monkeypatch) -> None:
+    """Fails when decision.record answers the people it was given rather than those it
+    stored: a per-item decision's owner its item's list does not admit is stored as a
+    name alone, and the answer must not serve it linked."""
+    import dataclasses
+
+    from server.memory.app import decision_review_rights
+    from server.memory.domain.decision_people import PersonRef, read_people, to_record
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    mirror = "acl-0123456789abcdef01234567"
+
+    async def owner_for_write(org: str, namespace: str, payload: Any, prior: Any) -> dict[str, Any]:
+        people = read_people(payload, writer_agent="extractor")
+        named = dataclasses.replace(people, owner=PersonRef("Quinn Ito"))
+        return {**payload, **to_record(named)}
+
+    monkeypatch.setattr(decision_review_rights, "owner_for_write", owner_for_write)
+    linked = dataclasses.replace(_mined_people(), owner=PersonRef("Quinn Ito", ("pk-quinn",)))
+    out = asyncio.run(
+        h.handle_decision_record(record_input(agent="extractor", namespace=mirror), people=linked)
+    )
+    assert json.loads(_value(calls["record"][-1].fields, "owner_ref"))["keys"] == []
+    assert out.people.owner == "Quinn Ito" and "owner" in out.people.unlinked
+
+
 def test_a_mined_decision_with_no_attribution_names_no_maker(env, monkeypatch) -> None:
     from server.memory.domain.decision_people import People
 

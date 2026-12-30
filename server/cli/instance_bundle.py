@@ -302,8 +302,8 @@ def _shaped(m: dict[str, Any]) -> bool:
             isinstance(names, dict)
             and all(
                 isinstance(values, dict)
-                and isinstance(values.get("memory_revisions", 0), int)
-                and values.get("memory_revisions", 0) >= 0
+                and isinstance(values.get("revisions", 0), int)
+                and values.get("revisions", 0) >= 0
                 for values in names.values()
             )
             for names in counts.values()

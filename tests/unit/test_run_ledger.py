@@ -412,6 +412,26 @@ def test_run_reads_of_no_per_item_decision_read_no_holder(env, monkeypatch) -> N
     assert asked == []
 
 
+def test_run_reads_whose_holder_read_fails_answer_nothing(env, monkeypatch) -> None:
+    """Fails when run.get or run.list answers once the read of whether the namespace holds
+    a per-item decision's key a run's row names fails: that read decides which of those
+    keys the caller is served, so the read fails rather than serve the row as stored."""
+    fake, _, h = env
+
+    async def keys_held(org: str, namespace: str, keys: list[str]) -> set[str]:
+        raise RuntimeError("the holder read failed")
+
+    monkeypatch.setattr("server.memory.app.key_holders.keys_held", keys_held)
+    stored = json.dumps({"recalled_keys": ["ci:flaky", MIRRORED]})
+    fake.one.append(_run_row(metadata=stored))
+    with pytest.raises(RuntimeError, match="holder read"):
+        asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+    fake.all.append([_run_row(run_id="r2"), _run_row(metadata=stored)])
+    fake.one.append({"n": 2})
+    with pytest.raises(RuntimeError, match="holder read"):
+        asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
+
+
 def test_a_begin_or_close_whose_holder_read_fails_stores_nothing(env, monkeypatch) -> None:
     """Fails when a begin or a close naming a per-item decision's key writes anything once
     the read of whether the namespace holds that key fails: that read decides what the

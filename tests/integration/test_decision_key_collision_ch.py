@@ -12,6 +12,7 @@ and a wire call that chooses its key. Skips without LOOM_CH_HOST.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -31,7 +32,9 @@ from tests.integration._item_decisions import (  # noqa: F401 — fixture reuse
     CA,
     CB,
     ItemDecisions,
+    masked,
     served,
+    store_parts,
     unmined,
 )
 from tests.integration.per_item_world import ENG
@@ -73,6 +76,34 @@ async def _outcome(items: ItemDecisions, namespace: str, key: str) -> str:
         {"org": items.org, "ns": namespace, "key": key},
     )
     return str(rows[0]["outcome"]) if rows else ""
+
+
+async def test_an_expired_decision_kept_in_the_collection_answers_as_a_missing_key(
+    unmined: ItemDecisions,  # noqa: F811
+) -> None:
+    """Fails when the history of a high sensitivity decision moved to the collection
+    gives away its retained revisions after expiry in the body or the database counts."""
+    from server.memory.store import lifecycle
+
+    key = item_key(CATEGORY, SCENARIO, CA)
+    await _hold(unmined, ENG, key, scope_of(ENG))
+    asked = {"namespace": ENG, "agent": "mover", "memory_key": key}
+    missing = {**asked, "memory_key": item_key(CATEGORY, SCENARIO, CB)}
+    first = await unmined.call("x", "memory.history", asked)
+    (row,) = first["rows"]
+    expired = datetime.now(UTC) - timedelta(minutes=1)
+    assert await lifecycle.write_versions_by_ids(
+        unmined.org,
+        [row["memory_id"]],
+        lambda _r: {"sensitivity": "high", "expires_at": expired},
+        namespace=ENG,
+    )
+    for call in (unmined.send, unmined.rpc):
+        hidden = await call("x", "memory.history", asked)
+        absent = await call("x", "memory.history", missing)
+        assert hidden.status_code == absent.status_code == 200
+        assert masked(hidden, key) == masked(absent, missing["memory_key"])
+        assert store_parts(hidden) == store_parts(absent) == []
 
 
 async def test_a_wire_decision_keyed_as_one_in_the_mirror_takes_its_own_key(

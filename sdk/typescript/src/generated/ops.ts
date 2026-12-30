@@ -5033,7 +5033,7 @@ export interface CollectionSettingsSetInput {
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409… */
   preview_sha256?: string | null;
-  /** The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. At most 16; [] clears it and null keeps it.… */
+  /** The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. At most 16; [] clears it and null keeps it… */
   default_label?: string[] | null;
   /** The bots this namespace works for, at most 16: their writes from what they read here carry its default label in place of the namespace. Needs a default label… */
   working_for?: string[] | null;
@@ -5268,6 +5268,7 @@ export interface ConflictRow {
   content_sha256?: string;
   sensitivity?: string;
   capture_origin?: string;
+  source_class?: string;
 }
 
 export interface ClaimOrder {
@@ -6758,6 +6759,7 @@ export interface CuratorProposals {
   rejected_7d?: number;
   accepted_30d?: number;
   rejected_30d?: number;
+  decided_unavailable?: string;
   overridden_30d?: number;
   overridden_since?: string | null;
   overridden_unavailable?: string;
@@ -7228,6 +7230,7 @@ export interface DecisionReviewInput {
   reason?: string;
   note?: string;
   proposed_revision_id?: string;
+  dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7248,7 +7251,9 @@ export interface DecisionReviewOutput {
   participant?: boolean;
   reopened?: boolean;
   as_admin?: boolean;
+  review_rule?: "" | "writer" | "participant";
   stored_people?: DecisionPeopleOut | null;
+  dry_run?: boolean;
 }
 
 export interface DecisionReviewQueueInput {
@@ -7261,7 +7266,7 @@ export interface DecisionReviewQueueInput {
   org: string;
   namespace: string;
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | null;
-  kind?: "proposed_revision" | "returned" | "unconfirmed" | "people_lead" | "owner_inactive" | null;
+  kind?: "proposed_revision" | "returned" | "unconfirmed" | "people_lead" | "owner_inactive" | "owner_unadmitted" | null;
   source?: string;
   has_check_flags?: boolean | null;
   needs_evidence?: boolean | null;
@@ -7312,6 +7317,7 @@ export interface QueueRow {
   kinds?: string[];
   proposed_revision?: ProposedRevisionOut | null;
   returned?: ReturnedOut | null;
+  access?: "" | "per_item";
 }
 
 export interface QueueItem {
@@ -7377,6 +7383,8 @@ export interface DecisionReviewQueueOutput {
   total: number;
   participant_items: number;
   older_total?: number;
+  no_reviewer_count?: number;
+  no_reviewer_capped?: boolean;
   next_cursor?: string;
   degraded?: string[];
 }
@@ -10946,7 +10954,7 @@ export interface CorrectionOutcome {
   /** applied: the published version. */
   version?: number;
   version_text?: string;
-  /** applied, a revise or an add: the hash a read of the published row serves, or the hash the write answered where the read after it does not find the plan's row.… */
+  /** applied, a revise or an add: the hash a read of the published row serves, or the hash the write answered where the read after it does not find the plan's row… */
   content_sha256?: string;
   /** refused: the error code of the write. */
   code?: string;
@@ -10998,7 +11006,7 @@ export interface CorrectionInput {
   revision_text?: string;
   /** The content_sha256 that was read, where the kind has one. */
   sha256?: string;
-  /** Whether the record has another revision now than the one kept, as you read it: true when it was written again, also by a write that left its text as it was.… */
+  /** Whether the record has another revision now than the one kept, as you read it: true when it was written again, also by a write that left its text as it was… */
   changed_since?: boolean | null;
 }
 
@@ -11023,7 +11031,7 @@ export interface CorrectionInspected {
   revision_text?: string;
   /** The content_sha256 that was read, where the kind has one. */
   sha256?: string;
-  /** Whether the record has another revision now than the one kept, as you read it: true when it was written again, also by a write that left its text as it was.… */
+  /** Whether the record has another revision now than the one kept, as you read it: true when it was written again, also by a write that left its text as it was… */
   changed_since?: boolean | null;
   /** read: the host read it. missing: no run or document is there. unreadable: nothing was read for the host: the record is absent or not the host's to read, or its… */
   state: "read" | "missing" | "unreadable";
@@ -14776,6 +14784,7 @@ export interface KnowledgeSourceAccessRule {
   reader_count?: number | null;
   acknowledgement?: "ok" | "ack_due" | "declaration_due" | "withheld" | null;
   acknowledgement_due_at?: string | null;
+  acknowledgement_needed?: boolean | null;
   upstream_rights?: "per_item" | "none" | null;
   upstream_rights_at?: string | null;
   upstream_rights_by?: string | null;
@@ -15367,7 +15376,7 @@ export interface KnowledgeSourceSync {
   revoked_since?: string;
   /** Slack, with `revoked_since`: when the source's copies are deleted for good unless the token is rotated first, `revoked_since` plus… */
   revoked_purge_at?: string;
-  /** Drive only: when the source began rolling, ISO UTC, kept whatever its window becomes; a copy derived before it is derived again within the window's first days.… */
+  /** Drive only: when the source began rolling, ISO UTC, kept whatever its window becomes; a copy derived before it is derived again within the window's first days… */
   rolling_since?: string;
   /** Drive only: the copies fetched and derived again before their rolling window ended, since the source began rolling; each is embedded again and charged as any… */
   rederived_total?: number;
@@ -15478,7 +15487,7 @@ export interface KnowledgeSourceSync {
   traversal?: KnowledgeSourceTraversal | null;
   /** notion holding its own token only: its id pass against its unshare bound, when the last one ended, the page ids it listed, the pages the source stores, the… */
   unshare?: KnowledgeSourceUnshare | null;
-  /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them.… */
+  /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them… */
   held_now?: number | null;
   /** The dependency the source's sync waits for while it does not answer; null when none is held. */
   dependency_hold?: DependencyHoldOut | null;
@@ -17375,7 +17384,7 @@ export interface KnowledgeSourceUpdateInput {
   upstream_rights?: "per_item" | "none" | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin, and on a source assigned to a worker the subject that assigned it… */
   group_evidence?: KnowledgeSourceGroupEvidence | null;
-  /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged.… */
+  /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged… */
   preview_sha256?: string;
   /** Namespace admins only, by their own act over HTTP, on a source whose copies are read per item; sent with no other change but dry_run and preview_sha256: the… */
   audience_admission?: KnowledgeSourceAudienceEnrolment[] | null;
@@ -17758,7 +17767,7 @@ export interface KnowledgeSourceWorkerCounts {
   mailbox_refused?: number;
   /** Email threads of a mirrored source not stored because their access list names more than addresses, or hashes otherwise than the mailbox's latest member report… */
   access_mismatch?: number;
-  /** Email threads of a mirrored source not stored because no complete member report of their mailbox is stored yet: each is sent again at the next pass. */
+  /** Email threads of a mirrored source not stored because their mailbox's latest member report is missing or was of an incomplete listing, or not sent because the… */
   mailbox_members_unknown?: number;
   /** Email threads of a mirrored source not stored because their access list is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES, which is never truncated: to store them… */
   acl_too_large?: number;
@@ -17890,6 +17899,8 @@ export interface KnowledgeSourceWorkerTableContract {
   deletion_mode: "column" | "snapshot" | "listing";
   /** With per_document access: the seconds after a row's access list was read upstream that it is sent with it. */
   permission_lag_s?: number | null;
+  /** What the profile does with the access columns the table holds: `use` reads them, `ignore` reads none, so a source read by every reader of the namespace needs a… */
+  acl_columns?: string | null;
   /** What the turn's contract checks found; none before they ran. */
   kit?: KnowledgeSourceWorkerTableKit | null;
 }
@@ -17984,7 +17995,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   link_pattern_check?: KnowledgeSourceWorkerLinkPatternCheck | null;
   /** With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. */
   revision_contract?: DeclaredContract | null;
-  /** With `done`, from a table or push reader: the contract it reads under and what its contract checks found, shown on the source while it is assigned on this… */
+  /** From a table or push reader: the contract it reads under and what its contract checks found, stored with `done` and shown on the source while it is assigned on… */
   table_contract?: KnowledgeSourceWorkerTableContract | null;
   /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's… */
   held?: boolean;
@@ -17994,7 +18005,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   dropped_elements?: Record<string, number>;
   /** With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld… */
   mailbox_evidence?: KnowledgeSourceWorkerMailboxEvidence[] | null;
-  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found. A mirrored mail… */
+  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found, in place of the… */
   mailbox_members?: KnowledgeSourceWorkerMailboxMembers[] | null;
   /** The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. */
   total_estimate?: number | null;
@@ -18350,7 +18361,7 @@ export interface WorkerAccountChoice {
 }
 
 export interface KnowledgeSourceWorkerAccountsOutput {
-  /** `ok` carries the page; `denied` when the caller cannot read this collection's worker setup; `unavailable` when the deployment provisions no source workers.… */
+  /** `ok` carries the page; `denied` when the caller cannot read this collection's worker setup; `unavailable` when the deployment provisions no source workers… */
   status: "ok" | "denied" | "unavailable";
   /** Approved, still provisioned profiles, by worker and digest. */
   profiles?: WorkerAccountChoice[];
@@ -18850,7 +18861,7 @@ export interface WorkerProfileChoice {
   approval_generation: string;
   /** The operator's statement of the profile's field profile, as the worker computes it from its configuration: shown, never enforced, since the worker applies its… */
   fields?: WorkerProfileFields | null;
-  /** What the profile's spec is proven to do, from the newest qualification report of its digest on a source of this collection, its ceiling judged for that source.… */
+  /** What the profile's spec is proven to do, from the newest qualification report of its digest on a source of this collection, its ceiling judged for that source… */
   spec?: WorkerSpecSummary | null;
 }
 
@@ -19139,7 +19150,7 @@ export interface KnowledgeSuitesDecisionSampleOutput {
   by_source?: Record<string, SourceFigures>;
   below_gate?: string[];
   reported_at?: string | null;
-  per_item_counted?: number;
+  caller_counted?: number;
   public_default_origins?: string[];
 }
 
@@ -26996,7 +27007,7 @@ export interface NamespaceRegisterInput {
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409… */
   preview_sha256?: string | null;
-  /** The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. At most 16; [] clears it and null keeps it.… */
+  /** The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. At most 16; [] clears it and null keeps it… */
   default_label?: string[] | null;
   /** The bots this namespace works for, at most 16: their writes from what they read here carry its default label in place of the namespace. Needs a default label… */
   working_for?: string[] | null;
@@ -34791,7 +34802,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"decision_maker": "", "origin": "", "owner": "", "since": "", "until": "", "namespaces": "", "page": "", "audience": "audience"} },
   { name: "decision.purge_orphaned", group: "decision", method: "purgeOrphaned", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "due": "people", "evidence": "", "owner": "people", "supersedes": "", "audience": "audience"} },
-  { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run", "audience": "audience"} },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "delegation.admin_consent.list", group: "delegation", method: "adminConsentList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "delegation.admin_consent.revoke", group: "delegation", method: "adminConsentRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },

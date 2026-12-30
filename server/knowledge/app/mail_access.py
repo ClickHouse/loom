@@ -7,17 +7,18 @@ of a thread, from its own listing of the mailbox, and reports in its last commit
 list's hash, its size and whether the listing was complete (`mail_guard.reported`), so the
 server keeps no member list of its own: the list lives in each thread copy's
 `access_json`, where the person erasure reaches it. A put is written only when its list
-hashes to the mailbox's latest complete report (`check_access`), so every thread written
-since that report carries the same list. The check applies once every live process runs
-`MAIL_TERMS_MIGRATION`, and only to a turn whose claim lists `mail_members` among its
-`features` (`members_declared`): a worker that does not list it reports no member and
-sends each thread with the list its mapping reads, which is written unchecked, as every
-thread is before every process runs the check. The worker sends a thread only when it
-changed upstream or its list is due, half the source's `permission_lag_bound_s` after the
-list was read, so after a member change a thread that did neither keeps the list it was
-written with until then. A put checked against the report of the pass before a member
-change is refused and sent again at the next pass, since the refused put left its held
-copy as it was: its revision still differs, or its list is still due.
+hashes to the mailbox's latest report, when that listing was complete (`check_access`), so
+every thread written since that report carries the same list. The check applies once
+every live process runs `MAIL_TERMS_MIGRATION`, and only to a turn whose claim listed
+`mail_members` among its `features` (`members_declared`): a worker that does not list it
+reports no member and sends each thread with the list its mapping reads, which is written
+unchecked, as every thread is before every process runs the check. The worker sends a
+thread only when it changed upstream or its list is due, half the source's
+`permission_lag_bound_s` after the list was read, so after a member change a thread that
+did neither keeps the list it was written with until then. A put checked against the
+report of the pass before a member change is refused and sent again at the next pass,
+since the refused put left its held copy as it was: its revision still differs, or its
+list is still due.
 
 A message from a sender outside the org's verified domains is kept as the source's
 `external_senders` says, and its body only when the terms in force say
@@ -118,7 +119,7 @@ def members_declared(detail: Mapping[str, Any], holder: str) -> bool:
     """Whether the turn of `holder` is one whose claim listed `MEMBERS_FEATURE`, as the
     claim recorded it in the sync state's `detail` (`MEMBERS_TURN_KEY`)."""
     held = detail.get(MEMBERS_TURN_KEY)
-    return isinstance(held, Mapping) and bool(holder) and held.get("holder") == holder
+    return isinstance(held, Mapping) and held.get("holder") == holder
 
 
 def fleet_unread() -> BackendUnavailableError:
@@ -139,7 +140,8 @@ def members_sha256(emails: Iterable[str]) -> str:
 
 
 def _report(entries: Mapping[str, Mapping[str, Any]], mailbox: str) -> str:
-    """The members hash of `mailbox`'s latest complete report; '' for none."""
+    """The members hash of `mailbox`'s latest report, when that listing was complete; ''
+    otherwise."""
     report = member_report(entries.get(mailbox))
     return report.sha256 if report is not None else ""
 
@@ -170,9 +172,9 @@ async def list_for(
 ) -> AccessList | None:
     """The list a thread of `mailbox` uploaded to `src` is stored with: that of the newest
     live thread of the mailbox the source holds at `home` (one read), when its addresses
-    hash to the mailbox's latest complete report. None with no such report, no thread of
-    the mailbox stored, or a newest thread whose list hashes otherwise: a member change
-    the worker has not sent again yet."""
+    hash to the mailbox's latest report and that listing was complete. None with no report,
+    an incomplete one, no thread of the mailbox stored, or a newest thread whose list
+    hashes otherwise: a member change the worker has not sent again yet."""
     reported = _report(entries, mailbox)
     if not reported:
         return None
@@ -186,9 +188,10 @@ async def list_for(
 async def exposure(src: KnowledgeSource, mailboxes: Sequence[str], *, adding: bool) -> Exposure:
     """What the mail source `src` naming `mailboxes` exposes read collection-wide, as its
     acknowledgement shows and hashes it (`exposure.mailbox_exposure`): each mailbox, with
-    the members its worker last reported in a complete listing, from the source's sync
-    state, and the threads a stored source every reader of its namespace reads holds from
-    it (not counted while `adding`). A sequential read of each; one that fails raises."""
+    the member count of its worker's latest report when that listing was complete, from
+    the source's sync state, and the threads a stored source every reader of its
+    namespace reads holds from it (not counted while `adding`). A sequential read of
+    each; one that fails raises."""
     # Both import this module.
     from server.knowledge.app.mail_guard import stored_entries
     from server.knowledge.app.sources import sync_detail

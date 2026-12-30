@@ -27,6 +27,7 @@ from server.erasure.store.predicates import (
     NS_IN,
     PARENT_KEYS_IN,
     PRECEDENT_KEYS_IN,
+    PRECEDENT_NS_EQ,
     RECORD_IDS_IN,
     SUMMARY_IDS_IN,
     SUMMARY_VECTORS_IN,
@@ -631,12 +632,13 @@ async def delete_records_by_user(
 async def delete_ask_precedents_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Precedent answers quote the namespace's memories; no user axis, no
-    soft-delete column → ALTER DELETE."""
+    """The precedents asked in the namespace and those whose window names a memory row
+    of it: both quote the namespace's memories. No user axis, no soft-delete column →
+    ALTER DELETE."""
     return await delete_scoped(
         "loom.memory_ask_precedents",
         org=org,
-        scope_where="namespace = {ns:String}",
+        scope_where=PRECEDENT_NS_EQ,
         params={"ns": namespace},
         ch=ch,
     )

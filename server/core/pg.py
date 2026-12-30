@@ -785,6 +785,12 @@ DEAD_CLIENT_CHECKS = {
     "client_connection_check_interval": "10s",
 }
 
+# Every Loom session counts and renders time in UTC, as Loom's ClickHouse sessions do
+# (`ch.py`, `session_timezone`), whatever zone the server, the database or the role
+# names: a day of an interval is then 24 hours, so a bound of N days in a statement is
+# the window a ClickHouse statement counts for it.
+UTC_SESSION = {"TimeZone": "UTC"}
+
 
 def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
     """The startup parameters of every Loom session, pooled or not."""
@@ -799,6 +805,7 @@ def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
         # take longer than running it, on every execution.
         "jit": "off",
         **DEAD_CLIENT_CHECKS,
+        **UTC_SESSION,
     }
 
 

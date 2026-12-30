@@ -1,6 +1,5 @@
-"""What the tests of the erasure steps share: a dedicated Postgres connection that answers
-a step's page reads from scripted pages, for the steps that erase a table a page at a time,
-and the bound on the names one line of a step's log lists."""
+"""What the tests of the erasure steps that erase a table a page at a time share: a
+dedicated Postgres connection that answers a step's page reads from scripted pages."""
 
 from __future__ import annotations
 
@@ -13,9 +12,7 @@ import pytest
 from server.core import pg
 from server.erasure.store import steps_pg
 
-# The bytes of the longest list of names a line holds, as `quoted_name` bounds one name.
-LISTED_BYTES = 2_046
-
+# One transaction's statements, each with its arguments.
 Statements = list[tuple[str, tuple[Any, ...]]]
 
 

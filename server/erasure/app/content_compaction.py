@@ -25,12 +25,18 @@ service, over the namespaces the masking pass works on:
    holds its index is rebuilt (`vector_codes.rebuild_bitmaps`) before they are released.
    The groups no head row references now are recorded for a later run; the records the run
    read leave with their partitions.
-4. Every table with masked parts, but the sealed ones, whose masked rows merges remove,
+4. The rows of each org list whose members were all erased, which no search probes, move
+   to their nearest remaining lists (`org_lists.move_emptied`).
+5. Each user erasure's `hold_waits` rows whose done row is older than `DONE_KEPT_DAYS`
+   leave, every row of the wait written before then, by key
+   (`content_holds.forget_done_waits`): a wait the release leg finished keeps its erased
+   user's id no longer than the cell's waits do.
+6. Every table with masked parts, but the sealed ones, whose masked rows merges remove,
    takes `APPLY DELETED MASK`; a table with patch parts (`heads`, `vectors`,
    `chunk_terms`) takes `DELETE WHERE _row_exists = 0` over the parts they may mask,
    `content_compaction_part_batch` parts a statement, each applied before the next. It
    rewrites what the steps before it deleted.
-5. `vector_codes_merge.forced_merge` merges the `vector_codes` partitions that are due.
+7. `vector_codes_merge.forced_merge` merges the `vector_codes` partitions that are due.
 
 A run cut short leaves its watermarks: the next one repeats what it had not finished.
 """
@@ -47,6 +53,7 @@ from typing import Any
 from server.core import ch, content_directory
 from server.core.content_directory import Entry
 from server.erasure.app.content_masking import EPOCH, NO_NONCE, placements, starts_from, within
+from server.erasure.app.hold_waits import DONE_KEPT_DAYS
 from server.erasure.store import content_passes as store
 from server.erasure.store.content_passes import (
     COMPACTION,
@@ -56,7 +63,13 @@ from server.erasure.store.content_passes import (
     TRAINING,
     Span,
 )
-from server.knowledge.app import group_deletion, vector_codes_merge, vector_training
+from server.knowledge.app import (
+    content_holds,
+    group_deletion,
+    org_lists,
+    vector_codes_merge,
+    vector_training,
+)
 from server.settings import settings
 from server.workers import pass_context
 
@@ -76,8 +89,11 @@ class Result:
     training: int = 0
     # Head rows deleted: erased heads past their evidence window and the rows below them.
     heads: int = 0
-    # Access groups deleted with their members.
+    # Access groups deleted with their members, and finished hold waits deleted.
     groups: int = 0
+    waits: int = 0
+    # Org list rows moved out of emptied lists.
+    moved: int = 0
     # Tables rewritten, the statements that rewrote them and the code partitions merged.
     tables: int = 0
     statements: int = 0
@@ -108,19 +124,25 @@ async def run(only: Collection[int] | None = None) -> Result:
 
 
 async def compact_shard(shard_id: int, result: Result) -> None:
-    """One run of shard `shard_id` (steps 1 to 5)."""
+    """One run of shard `shard_id` (steps 1 to 7)."""
     ch.set_query_tag("content_compaction")
     c = await content_directory.writer_client(shard_id)
+    now = await store.now(c)
     found = await placements(c)
-    entries = found.unheld()
+    entries = found.active
     if entries:
         result.namespaces += len(entries)
         marks = await store.marks(c, [MASKING, TRAINING, COMPACTION, EVIDENCE])
-        now = await store.now(c)
         compacted = await _centres(c, shard_id, entries, marks, result)
         before = now - timedelta(hours=settings.pg_erasure_evidence_hours)
         await _erased_heads(c, entries, marks, compacted, before, result)
         await _groups(c, shard_id, entries, now, result)
+        with within():
+            result.moved += await org_lists.move_emptied(
+                c, shard_id, {e.org_id: e.org for e in entries}
+            )
+    waits_before = now - timedelta(days=DONE_KEPT_DAYS)
+    result.waits += await content_holds.forget_done_waits(c, waits_before)
     await _rewrite(c, result)
     result.merged += await vector_codes_merge.forced_merge(shard_id, found.active)
 
@@ -221,7 +243,7 @@ async def _groups(
 
 
 async def _rewrite(c: ch.ContentShardClient, result: Result) -> None:
-    """Step 4: each table's masked rows out of its parts."""
+    """Step 6: each table's masked rows out of its parts."""
     for found in await store.masked_tables(c):
         if found.table not in store.DROPPED or found.table in store.SEALED:
             continue
