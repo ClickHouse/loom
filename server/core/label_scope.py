@@ -128,8 +128,11 @@ CAPTURE_TURNS_MIGRATION: Final = 507
 # The first build that erases the chunks an evidence import stores with no user in its
 # target's derived shadow (schemas/migrations/532_import_chunks_apart_gate.sql, no
 # statement): its user erasure deletes and counts such a chunk, and its links there, when
-# the user's row of the chunk's parent key lies in the target. A labelled import that would
-# store such a chunk is refused until every live build runs it.
+# the user's row of the chunk's parent key lies in the target. It also names a chunk with
+# no user in the target by the links of the chunks there its caller admits, where an older
+# build takes every link at its session and index. An import that would store a chunk with
+# no user in the shadow, or in the target under a label that carries a removal, is refused
+# until every live build runs it.
 IMPORT_CHUNKS_MIGRATION: Final = 532
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
