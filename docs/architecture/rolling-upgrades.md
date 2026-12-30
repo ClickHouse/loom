@@ -28150,13 +28150,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       leaves, as N-1 would. A row the author writes after that call, such as its link to
       the replacement, is not older than that tombstone and moves back. Each build reads
       the rows the other writes as any author's rows of the edge. The edge's newest live
-      row at each replacement, whose write time the notes read, is the same on both unless
-      a moved row N writes there, dated past its author's older removal, outranks it, by a
-      later date or by the author tie-break in the same second: N's moved row is then the
-      edge's, the notes there are judged on its date, author and declaration, and N's
-      `notes_settled` lists those that clears, where N-1, moving no such row, leaves them
-      as they were. The rest of the answer does not change with the build that served the
-      re-point. A rollback needs no step. `tests/unit/test_upstream_notes.py` and
+      row at each replacement, whose write time, author and declaration the notes read, is
+      the same on both unless a moved row N writes there, dated past its author's older
+      removal, outranks it, by a later date or by the author tie-break in the same second:
+      N's moved row is then the edge's, the notes there are judged on its date, author and
+      declaration, and N's `notes_settled` lists those it clears, where N-1, moving no
+      such row, leaves them as they were. The rest of the answer does not change with the
+      build that served the re-point. A rollback needs no step.
+      `tests/unit/test_upstream_notes.py` and
       `tests/integration/test_memory_link_settle.py` check N's side; the mixed-version
       gate does not check this rule.
 

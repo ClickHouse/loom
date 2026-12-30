@@ -24,7 +24,7 @@ dependent's own key where that author holds no position (`_holds`), at a date `_
 picks, and every author's row at the old key is removed, whoever declared it, each by a
 tombstone dated one second after the row it removes (`_removed`). A moved row that
 outranks the edge's newest live row at a replacement becomes the edge the notes there
-read, and the answer lists the notes that clears (`_outranked_notes`). A later re-point
+read, and the answer lists the notes it clears (`_outranked_notes`). A later re-point
 judges an author's position at the key it moves to against the author's row it leaves,
 not the author's last link of the edge, and reads a re-point's tombstone as a removal, so
 it can leave that row out of a replacement (`_carried`). Else the re-point re-affirms the
@@ -490,7 +490,7 @@ def _carried(
     newest live row too, it is the edge's (`operator_edges.collapse`), and the notes at
     `key` read its date, at most one second past the author's row at the old key, and its
     author and declaration (`server.memory.domain.upstream.edge_term`): the call answers
-    the notes that clears (`LinkPlan.outranked`), as `memory.move` answers the edges it
+    the notes it clears (`LinkPlan.outranked`), as `memory.move` answers the edges it
     refreshes, and a refutation or set-aside note can open on it.
 
     Residual: a later re-point judges the author's position at the key it moves to against
@@ -499,11 +499,11 @@ def _carried(
     tombstone as the author's removal (`_holds`, `_removed`). A removal there dated after
     the row but not after that link, or an earlier re-point's tombstone there dated after
     the row, holds the author, so the row moves to no such key, and when no replacement
-    takes it (each holds the author, or is the dependent's own key), the author's link
-    stands at no key; a removal dated after that link but not after a moved row dated later
-    is overridden. A moved row's date comes from the rows at
-    its new key, not from its author's last link, so it can fall on either side of that
-    link, and each later move dates it again."""
+    takes it (each holds a removal of the author's, or is the dependent's own key), the
+    author's link stands at no key; a removal dated after that link but not after a moved
+    row dated later is overridden. A moved row's date comes from the rows at its new key,
+    not from its author's last link, so it can fall on either side of that link, and each
+    later move dates it again."""
     moved = [r for r in old if not any(_holds(t, r) for t in there)]
     if not moved:
         return []
@@ -532,7 +532,8 @@ def _removed(old: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
     `old`. Residual: any later re-point to this key reads it as the author's removal
     (`_holds`), so one that leaves an author's row dated not after `old`, a row moved at an
     earlier date (`_carried`) or the author's own older row, does not move that row back
-    here, and when no other replacement takes it, the author's link stands at no key."""
+    here, and when every other replacement holds a removal of the author's, the author's
+    link stands at no key."""
     at = old["created_at"] + _SECOND
     return {
         **_copied(old, row, old["to_key"], tombstone=True),

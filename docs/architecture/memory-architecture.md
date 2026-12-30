@@ -4633,8 +4633,8 @@ both tables (`server/memory/app/webhook_boot.py`).
   row but not after the author's last link of the edge (the newest live row of it the
   author wrote, rather than a re-point moved, at any key), or an earlier re-point's
   tombstone of the author's row dated after that row; when no replacement takes the row
-  (each holds the author, or is the dependent's own key), that author's link stands at no
-  key (the authored-link invariant below).
+  (each holds a removal of the author's, or is the dependent's own key), that author's
+  link stands at no key (the authored-link invariant below).
 - An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's
@@ -4662,15 +4662,15 @@ both tables (`server/memory/app/webhook_boot.py`).
   the author's removal. A removal there dated after that row but not after that link, or
   an earlier re-point's tombstone there dated after that row, therefore holds the author,
   so the re-point writes its row at no such key, and when no replacement takes the row
-  (each holds the author, or is the dependent's own key), the author's link stands at no
-  key (the sixth exception above); a removal dated after that link but not after a moved
-  row dated later is overridden. A moved row's date comes from the rows at its new key,
-  not from its author's last link, so it can fall on either side of that link; each later
-  move dates it again, and an author's own older row at a replacement keeps its date.
-  Judging by the last link needs its time stored beside every moved row, a migration;
-  dating every moved row at it instead would make the row the edge's newest at each
-  replacement rested on through older rows and clear the notes there on every such move,
-  not only past an author's own removal. So the re-point judges by the row it reads.
+  (each holds a removal of the author's, or is the dependent's own key), the author's link
+  stands at no key (the sixth exception above); a removal dated after that link but not
+  after a moved row dated later is overridden. A moved row's date comes from the rows at
+  its new key, not from its author's last link, so it can fall on either side of that
+  link; each later move dates it again, and an author's own older row at a replacement
+  keeps its date. Judging by the last link needs its time stored beside every moved row, a
+  migration; dating every moved row at it instead would make the row the edge's newest at
+  each replacement rested on through older rows and clear the notes there on every such
+  move, not only past an author's own removal. So the re-point judges by the row it reads.
   During a rolling upgrade a re-point the previous build serves still removes the other
   authors' rows without moving them, and dates its tombstones at the call, which then hold
   their authors as before ([rule 1099](rolling-upgrades.md#the-rules)). A changed
