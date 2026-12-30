@@ -352,7 +352,7 @@ name. `loom compliance verify-chain` checks the stored rows.
 failure reads as the step, then a Loom error's code and message, a residue failure's
 counts or any other error's kind alone, and as the step alone when the text stored after
 it is in none of those forms. A failure outside a step reads as the code and message or
-the kind, with no step. A namespace erasure that fails on the earlier versions a
+the kind, with no step. A namespace erasure whose only residue is the earlier versions a
 versioned document bucket keeps of its erased originals reads as its whole reason, a
 sentence that says so ([the receipt](../memory/retention-and-erasure.md#the-receipt)). A
 stored reason in none of these forms reads as
