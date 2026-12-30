@@ -336,6 +336,14 @@ async def test_repeating_the_observation_cannot_introduce_another_file(reverse: 
         "With the control module avoided, ",
         "With the 'control module' disregarded, ",
         "With the control module off the list, ",
+        "Put the control module aside, ",
+        "Anywhere but the control module, ",
+        "Everywhere except the control module, ",
+        "Leave the control module alone, ",
+        "Take the control module off the list, ",
+        "Pass over the control module, ",
+        "Steer clear of the control module, ",
+        "The control module is off the table, ",
     ],
 )
 async def test_a_scope_before_the_observation_prevents_a_read(prefix: str) -> None:
@@ -415,10 +423,36 @@ async def test_a_report_can_describe_missing_input_or_displayed_text(context: st
     assert index.shortlist(query, expected_commit=_HEAD) == (_OWNER,)
 
 
-@pytest.mark.parametrize("phrase", ["missing from search results", "absent in the search"])
+@pytest.mark.parametrize(
+    "phrase",
+    ["missing from search results", "absent in the search", "omitted from search results"],
+)
 async def test_a_problem_in_search_is_not_a_search_directive(phrase: str) -> None:
     query = (
         f"The overdue invoice is {phrase}. "
+        "How is the account credit limit applied? Which invoice skips transfer?"
+    )
+    index = _catalog(text=_LOCAL, linked=False)
+    local = index.catalog.defer_sources(lambda *_: _LOCAL, expected_commit=_HEAD)
+    assert local and local.shortlist(query, expected_commit=_HEAD) == (_OWNER,)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "With search enabled",
+        "After a search",
+        "With a module enabled",
+        "In our code",
+        "A customer entered a postal code",
+        "With the discount code removed",
+        "In the latest module",
+        "The module was updated",
+    ],
+)
+async def test_a_runtime_condition_keeps_the_existing_lookup(condition: str) -> None:
+    query = (
+        f"{condition}, our overdue invoice stops an automatic transfer. "
         "How is the account credit limit applied? Which invoice skips transfer?"
     )
     index = _catalog(text=_LOCAL, linked=False)

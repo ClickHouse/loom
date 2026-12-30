@@ -197,7 +197,7 @@ def _limited(context: str) -> bool:
 _OMISSION = re.compile(
     # Quoted names, paths and lists can all occur before the particle.
     r"\b(?:leav(?:e[sd]?|ing)|keep(?:s|ing)?|kept|rul(?:e[sd]?|ing))\b"
-    r"[^?!;]{0,256}?\s(?:out|aside)\b|\bset(?:s|ting)?\b[^?!;]{0,256}?\saside\b",
+    r"[^?!;]{0,256}?\s(?:out|aside)\b|\b(?:set|put)(?:s|ting)?\b[^?!;]{0,256}?\saside\b",
     re.I,
 )
 _REQUEST_PREFIX = re.compile(
@@ -232,20 +232,23 @@ def _omits_scope(query: str) -> bool:
 # A missing search result is a symptom. A restriction names the reader's
 # search or qualifies a specific location.
 _REPORT_TARGET = re.compile(
-    r"\b(?:(?:your|this) (?:[\w-]+ ){0,3}"
+    r"\b(?:your (?:[\w-]+ ){0,3}"
     r"(?:search(?:es)?|lookups?|reviews?|investigations?|inspections?|analysis|consideration)|"
     r"your (?:answers?|results?|recommendations?|suggestions?|responses?)|"
-    r"out of (?:bounds|scope|consideration))\b",
+    r"out of (?:bounds|scope|consideration)|(?:anywhere|everywhere|anything) but)\b",
     re.I,
 )
 _SOURCE_LOCATION = re.compile(
-    r"\b(?:modules?|packages?|files?|folders?|directories|directory|sources?|paths?|code|"
-    r"search(?:es)?|reviews?|investigations?|inspections?|analysis)\b",
+    r"\b(?:modules?|packages?|files?|folders?|directories|directory|sources?|paths?|source code)\b",
     re.I,
 )
 _QUALIFIED_SOURCE = re.compile(
     r"\b(?:left (?:out|aside)|set aside|ruled out|omitted|ignored|removed|skipped|avoided|"
-    r"disregarded|off the list)\b|^(?:with|remove|drop) ",
+    r"disregarded|off the (?:list|table))\b|^(?:remove|drop) ",
+    re.I,
+)
+_CIRCUMSTANCE = re.compile(
+    r"^(?:after|before|if|when|whenever|while|once|during|since|as|with)\b",
     re.I,
 )
 _PROGRESSIVE_SKIP = re.compile(
@@ -255,16 +258,27 @@ _PROGRESSIVE_SKIP = re.compile(
 
 
 def _limited_questions(query: str) -> bool:
+    # "Why is the importer skipping a row?" describes the program's action.
+    return _omits_scope(query) or bool(_LIMITED_REPORT.search(_PROGRESSIVE_SKIP.sub("", query)))
+
+
+def _qualifies_location(query: str) -> bool:
+    # Ambiguous qualifications rule out introducing a new candidate.
+    # They do not cancel an independently established declaration match.
     if _REPORT_TARGET.search(query):
         return True
     for clause in re.split(r"[?!;]|\.\s", query):
         clause = clause.strip()
-        if _SOURCE_LOCATION.search(clause) and (
-            _QUALIFIED_SOURCE.search(clause) or _REQUEST_PREFIX.match(clause)
-        ):
+        if not _SOURCE_LOCATION.search(clause):
+            continue
+        if _QUALIFIED_SOURCE.search(clause) or _REQUEST_PREFIX.match(clause):
             return True
-    # "Why is the importer skipping a row?" describes the program's action.
-    return _omits_scope(query) or bool(_LIMITED_REPORT.search(_PROGRESSIVE_SKIP.sub("", query)))
+        # A separate instruction can qualify a source without a known
+        # exclusion verb. Preserve an event such as "After loading a module".
+        prefix, comma, _ = clause.partition(",")
+        if comma and _SOURCE_LOCATION.search(prefix) and not _CIRCUMSTANCE.match(prefix):
+            return True
+    return False
 
 
 def restricted_report(query: str) -> bool:
@@ -404,7 +418,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or _limited(query)
         # A circumstance such as "outside Europe" can describe the
         # symptom in a supplied preview. It cannot justify a new read.
-        or (not preview_only and _limited_questions(query))
+        or (not preview_only and (_limited_questions(query) or _qualifies_location(query)))
         or _context_only(query)
     ):
         return None
