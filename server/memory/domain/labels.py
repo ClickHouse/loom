@@ -519,11 +519,7 @@ class LabelSet:
     that a declared-complete label leaves out (`excluded_reads`), and the bot a public
     client's delegation reads for (`act`). A label of a write drawn from per-item reads also carries
     their items, the id of their interned set (`item_set_id`, 0 for none) and how the write
-    was settled (`resolved`, None when the write itself read no item). `read` holds the
-    namespace entries of a computed label that the writer's own reads, or the namespaces
-    its `labels` declare and it reads, gave it, none a cited run alone or a declared
-    namespace it does not read (`Evidence.unread`) did: the write's pin guard holds the
-    writer to have read them (`pin_guard.written_label`)."""
+    was settled (`resolved`, None when the write itself read no item)."""
 
     entries: tuple[str, ...]
     reach_removed: tuple[str, ...]
@@ -539,9 +535,6 @@ class LabelSet:
     items: tuple[ItemRef, ...] = ()
     item_set_id: int = 0
     resolved: Resolved | None = None
-    # Where the entries came from, not what the label is: two labels of the same fields
-    # are one label whichever reads gave them.
-    read: tuple[str, ...] = field(default=(), compare=False)
 
     @property
     def label_set_id(self) -> int:
@@ -706,7 +699,6 @@ def compute(
         # An ingest write's own `labels: []`, given only when no run of it recorded a read.
         declaration = "implicit"
     kept = {entry_namespace(e) for e in entries}
-    own_reads = {*ev.run, *ev.token_run, *ev.derived_from, *ev.declared}.difference(ev.unread)
     return LabelSet(
         tuple(sorted({*entries, *persons})),
         tuple(sorted(removed)),
@@ -715,7 +707,6 @@ def compute(
         declaration=declaration,
         token_run_excluded=_token_run_excluded(ev, t, rule, kept),
         excluded_reads=_excluded_reads(ev, t, rule, kept),
-        read=tuple(sorted(own_reads.intersection(entries))),
     )
 
 

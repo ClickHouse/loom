@@ -217,6 +217,7 @@ async def _key_holder(
         [scope_id],
         others=pins,
         written=pin_guard.written_label(label),
+        held_now=pin_guard.entries_held,
     )
     return holders.get((key, scope_id))
 

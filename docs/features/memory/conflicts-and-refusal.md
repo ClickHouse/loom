@@ -442,19 +442,23 @@ A pin is a write-time rule, not a ranking hint:
   with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. A write whose
   row is labelled ([labels](../../architecture/labels.md#storing-a-labelled-write)) is
   guarded by the namespace's pinned rows and by the pinned rows of its own label set, which
-  every reader of the write reads, where the caller reads that set or holds every
-  namespace and person it names. A set that carries items is read whatever
-  `include_per_item` says for a write whose own reads gave the label its items; an update
-  or a restore keeps its row's label, so where the request did not check that set's
-  items (`include_per_item` false, or a check that stopped at a bound or could not be
-  verified) it meets none of its pins. Such a refusal names the row as a namespace's
-  does, unless the request leaves that row out; a pinned row of another label set, which
-  other readers read, guards nothing against it, and an unlabelled write meets no
-  labelled pin. Where the namespace's label sets could not be read, a labelled write is
-  refused 503 `label_state_unavailable` and nothing is written: resend it. Another
-  agent's or session's write is stored beside the pinned row once that row is past its
-  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a `memory.set`
-  by the row's own agent, user and session, which would replace its text, is still refused.
+  every reader of the write reads, where the caller reads that set, or holds every
+  namespace and person it names now while its label scope leaves the set out unchecked. A
+  set whose items the request's label scope checked and refused is never read. A
+  `memory.set` whose own reads gave its label items is guarded by the pins of that set
+  whatever `include_per_item` says, when every item admits the caller. An update or a
+  restore keeps its row's label, whose items the request may not have checked: where the
+  check stopped at a bound, or the request checks no item under a `none` ceiling, it meets
+  none of that set's pins; where the check could not be verified, it is refused 503
+  `label_state_unavailable`. A copy computes its own label, which carries no items. Such a
+  refusal names the row as a namespace's does, unless the request leaves that row out; a
+  pinned row of another label set, which other readers read, guards nothing against it,
+  and an unlabelled write meets no labelled pin. Where the namespace's label sets could
+  not be read, a labelled write is refused 503 `label_state_unavailable` and nothing is
+  written: resend it. Another agent's or session's write is stored beside the pinned row
+  once that row is past its `valid_to` or `expires_at`, or when the write's own `valid_to`
+  has passed; a `memory.set` by the row's own agent, user and session, which would replace
+  its text, is still refused.
 - A byte-identical restatement passes: of the writer's own pinned row, which keeps its
   pin, and of the pinned text by another writer, whose row stands beside it. An update
   that changes only tags or other fields of a row beside the pin passes as well, unless

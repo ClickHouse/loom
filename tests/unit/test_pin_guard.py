@@ -4,7 +4,8 @@ what the refusal says, which writes pass beside a pin, and that both stores name
 from __future__ import annotations
 
 import copy
-from collections.abc import Awaitable, Callable, Iterator
+import dataclasses
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.auth import namespace_labels
 from server.core import label_scope, naming, per_item_scope, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
@@ -39,7 +41,7 @@ from server.memory.app.bulk_set import _apply_verdicts
 from server.memory.app.write import _guard_existing_row
 from server.memory.domain import fact_scope, review_policy
 from server.memory.domain.conflicts import ConflictResult, pinned_peer_text
-from server.memory.domain.labels import LabelSet, Pair
+from server.memory.domain.labels import Evidence, LabelSet, Pair, Resolved, TargetFacts, compute
 from server.memory.domain.protection import PEOPLE, MemoryProtectedError
 from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import MemoryRow, conflict_candidates, pg_memory
@@ -769,21 +771,12 @@ def _pin_of(entries: tuple[str, ...], n: int = 3, *, items: int = 0) -> dict[str
 
 
 def _of(
-    entries: tuple[str, ...],
-    items: int = 0,
-    *,
-    read: tuple[str, ...] = (),
-    items_read: bool = False,
+    entries: tuple[str, ...], items: int = 0, *, items_read: bool | None = None
 ) -> WrittenLabel:
     """A caller's write of the label set that names `entries` and carries `items`; with
-    `read` and `items_read`, one whose label the request computed from those reads
-    (`pin_guard.written_label`)."""
-    return WrittenLabel(
-        label_scope.label_identity(entries, items),
-        entries,
-        read=frozenset(read),
-        items_read=items_read,
-    )
+    `items_read`, one whose label the request computed, its per-item reads finding every
+    item admitting the caller or not (`pin_guard.written_label`); without, a revision's."""
+    return WrittenLabel(label_scope.label_identity(entries, items), entries, items_read=items_read)
 
 
 @pytest.fixture(params=["clickhouse", "postgres"])
@@ -1003,16 +996,17 @@ async def test_a_capped_shadow_reads_the_pins_of_a_set_its_caller_holds_alone(
 
 
 @pytest.mark.pinned_holders
-async def test_a_capped_shadow_reads_the_pins_of_a_set_past_its_cut_its_writer_read(
+async def test_a_capped_shadow_reads_the_pins_of_a_set_past_its_cut_its_caller_holds_now(
     pins: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the guard judges a write's own set in a capped shadow by what the loader
     found the request holds alone: it judges only the namespaces its loaded sets name, so
     a set past its cut that names a namespace no loaded set names reads as one the caller
-    does not hold, though the writer read that namespace to compute its label, and the
-    write lands beside another identity's pin of it. A namespace the writer's reads vouch
-    for (`WrittenLabel.read`) is held; one its label only declares is not."""
+    does not hold, and the write lands beside another identity's pin of it. The guard asks
+    the gate now of such an entry alone (`held_now`); without a gate no such entry is
+    held."""
     past = (*_HELD, "far#0")
+    asked: list[tuple[str, ...]] = []
 
     async def capped(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         held = _holding(pins, *_HELD)
@@ -1020,13 +1014,23 @@ async def test_a_capped_shadow_reads_the_pins_of_a_set_past_its_cut_its_writer_r
 
     monkeypatch.setattr(label_scope, "_loader", capped)
 
-    async def held(written: WrittenLabel) -> dict[str, bool]:
-        found = await pinned_key_holders(pins.ch, _WRITER, [_KEY], ["everywhere"], written=written)
+    def gate(holds: bool) -> Callable[[str, Sequence[str]], Awaitable[bool]]:
+        async def held_now(org: str, entries: Sequence[str]) -> bool:
+            asked.append((org, *entries))
+            return holds
+
+        return held_now
+
+    async def held(held_now: Callable[[str, Sequence[str]], Awaitable[bool]] | None) -> Any:
+        found = await pinned_key_holders(
+            pins.ch, _WRITER, [_KEY], ["everywhere"], written=_of(past), held_now=held_now
+        )
         return {h.memory_id[-1]: h.hidden for h in found.values()}
 
     await _hold(pins, _pin_of(past, 6))
-    assert await held(_of(past, read=past)) == {"6": True}
-    assert await held(_of(past, read=_HELD)) == {}
+    assert await held(gate(True)) == {"6": True}
+    assert await held(gate(False)) == await held(None) == {}
+    assert set(asked) == {("o", "far#0")}
 
 
 # How the request serves rows whose label carries items, and the scope its loader builds
@@ -1124,24 +1128,161 @@ async def test_a_computed_per_item_write_meets_the_pin_of_its_set_its_scope_did_
 
 @pytest.mark.pinned_holders
 @pytest.mark.parametrize("unchecked", list(_UNCHECKED))
-async def test_a_revision_meets_no_pin_of_its_rows_item_set_its_scope_did_not_check(
+async def test_a_revision_answers_alike_beside_a_pin_of_its_rows_item_set_no_check_judged(
     pins: Any, monkeypatch: pytest.MonkeyPatch, unchecked: str
 ) -> None:
     """Fails when the guard of an update of a row whose label carries items reads its set
-    where the request's scope checked none of its items: the row keeps a label this
-    request did not compute, so a caller whose access to an item of it was revoked would
-    learn, from an unnamed refusal, whether another identity pinned the key among rows it
-    no longer reads. The update answers alike with and without that pin."""
+    where the request's scope checked none of its items, or answers by whether a pin of it
+    is there: the row keeps a label this request did not compute, so a caller whose access
+    to an item of it was revoked would learn, from an unnamed refusal, whether another
+    identity pinned the key among rows it no longer reads. Where the scope's check of item
+    sets could not be verified, whether the caller reads the set is unknown, and the update
+    is refused, 503 `label_state_unavailable`, with and without the pin; under a mode that
+    checks no item, or a bound, it meets no pin of the set."""
     per_item, fields = _UNCHECKED[unchecked]
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, org=org, **_holding(pins, *_HELD), **fields)
 
     monkeypatch.setattr(label_scope, "_loader", loader)
+
+    async def answer() -> tuple[int, str] | None:
+        try:
+            await _revise(_labelled_head(_PER_ITEM), "update", pins.ch)
+        except BackendUnavailableError as refused:
+            return refused.status_code, refused.extra["reason"]
+        return None
+
     with per_item_scope.bound(per_item):
-        await _revise(_labelled_head(_PER_ITEM), "update", pins.ch)
+        unpinned = await answer()
         await _hold(pins, _pin_of(_HELD, items=_ITEMS))
+        assert await answer() == unpinned
+    assert unpinned == ((503, "label_state_unavailable") if unchecked == "unverified" else None)
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("unchecked", ["past-bound", "unverified"])
+async def test_a_per_item_write_meets_no_pin_of_its_set_its_scope_checked_and_refused(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, unchecked: str
+) -> None:
+    """Fails when the guard takes a bound another set hit, or another set's check that
+    could not be verified, for a check of the write's own set: the loader checked every
+    item of that set and refused it (`items_judged`), so the guard reads none of its pins,
+    and a write that computed its label answers alike with and without one. A revision of
+    a row of that set lacks no check either, so it is not refused 503."""
+    per_item, fields = _UNCHECKED[unchecked]
+    judged = {_SHADOW: frozenset({_PER_ITEM})}
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        held = _holding(pins, *_HELD)
+        return LabelScope(targets=targets, org=org, items_judged=judged, **held, **fields)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    computed = _of(_HELD, _ITEMS, items_read=True)
+
+    async def held() -> dict[str, bool]:
+        found = await pinned_key_holders(pins.ch, _WRITER, [_KEY], ["everywhere"], written=computed)
+        return {h.memory_id[-1]: h.hidden for h in found.values()}
+
+    with per_item_scope.bound(per_item):
+        unpinned = await held()
+        await _hold(pins, _pin_of(_HELD, items=_ITEMS))
+        assert await held() == unpinned == {}
         await _revise(_labelled_head(_PER_ITEM), "update", pins.ch)
+
+
+# Scopes that leave a write's own label set out with no check of whether its caller reads
+# it: a capped shadow, for a set of no items, and each of `_UNCHECKED`, for one of items.
+_LEFT_OUT: dict[str, tuple[PerItemScope, dict[str, Any], int]] = {
+    "capped": (_MODES["admitted"][0], {"capped": frozenset({_SHADOW})}, 0),
+    **{name: (*left_out, _ITEMS) for name, left_out in _UNCHECKED.items()},
+}
+
+
+def _computed(entries: tuple[str, ...], items: int = 0, *, names_items: bool = True) -> LabelSet:
+    """The label memory.set computes from runs that read `entries`; with `items`, carrying
+    that item set, as its own per-item reads settled it, finding every item's list admits
+    the caller or not (`names_items`)."""
+    label = compute(
+        Evidence(run=entries, run_recorded=True, run_present=True),
+        TargetFacts("n"),
+        "bot",
+        "agent",
+        max_namespaces=16,
+        family="sa:x",
+    )
+    assert isinstance(label, LabelSet)
+    if not items:
+        return label
+    settled = Resolved("labelled", names_items=names_items)
+    return dataclasses.replace(label, item_set_id=items, resolved=settled)
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("left_out", list(_LEFT_OUT))
+async def test_memory_set_meets_no_pin_of_its_own_set_naming_a_namespace_its_writer_lost(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, left_out: str
+) -> None:
+    """Fails when the guard of memory.set, whose scope leaves its own label set out unjudged,
+    holds a namespace its writer's runs read to be one the writer holds: a grant revoked
+    since leaves the caller without it, so another identity's pin of the set would refuse
+    the write unnamed, telling a caller that no longer reads the namespace whether a pin
+    holds the key among its rows. The write answers alike with and without that pin, and
+    meets it once the gate finds the namespace held."""
+    per_item, fields, items = _LEFT_OUT[left_out]
+    gate = {"holds": False}
+
+    async def entries_admitted(org: str, entries: Sequence[str]) -> bool:
+        assert (org, tuple(entries)) == ("o", ("far#0",))
+        return gate["holds"]
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, org=org, **_holding(pins, *_HELD), **fields)
+
+    monkeypatch.setattr(namespace_labels, "entries_admitted", entries_admitted)
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    label = _computed((*_HELD, "far#0"), items)
+
+    async def holder() -> tuple[str, bool] | None:
+        with per_item_scope.bound(per_item):
+            found = await write._key_holder(_set(_OTHER), [], pins.ch, label=label)
+        return found and (found.memory_id[-1], found.hidden)
+
+    unpinned = await holder()
+    await _hold(pins, _pin_of(label.entries, items=items))
+    assert await holder() == unpinned is None
+    gate["holds"] = True
+    assert await holder() == ("3", True)
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("unchecked", list(_UNCHECKED))
+async def test_memory_set_meets_no_pin_of_its_item_set_whose_items_leave_its_caller_out(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, unchecked: str
+) -> None:
+    """Fails when the guard of memory.set holds every item of the label its own per-item
+    reads settled to admit the caller: a write may be stored under items some of whose
+    lists leave the caller out (`Resolved.names_items`), so where no check of the scope
+    judged that set, another identity's pin of it would refuse the write unnamed, telling
+    the caller whether a pin holds the key among rows it does not read. The write answers
+    alike with and without that pin; one whose every item admits the caller meets it."""
+    per_item, fields = _UNCHECKED[unchecked]
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, org=org, **_holding(pins, *_HELD), **fields)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+    async def holder(names_items: bool) -> tuple[str, bool] | None:
+        label = _computed(_HELD, _ITEMS, names_items=names_items)
+        with per_item_scope.bound(per_item):
+            found = await write._key_holder(_set(_OTHER), [], pins.ch, label=label)
+        return found and (found.memory_id[-1], found.hidden)
+
+    unpinned = await holder(False)
+    await _hold(pins, _pin_of(_HELD, items=_ITEMS))
+    assert await holder(False) == unpinned is None
+    assert await holder(True) == ("3", True)
 
 
 @pytest.mark.pinned_holders

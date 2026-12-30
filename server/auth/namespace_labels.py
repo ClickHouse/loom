@@ -1496,7 +1496,8 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     caller lets it read are `requested` (`_requested`). A set that carries items and was
     refused without a check of every item makes the scope `items_unchecked`, or
     `items_past_bound` where a bound on the sets or the item rows the request checks refused
-    it. `check_items` checks the sets that carry items whatever the mode, for a caller that
+    it; those whose every item was checked, read or refused, are `items_judged`.
+    `check_items` checks the sets that carry items whatever the mode, for a caller that
     reads only `per_item` (`scope_with_items`): a scope whose shadows hold none is returned
     with no shadow read."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
@@ -1586,6 +1587,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         per_item=per_item,
         items_unchecked=bool(checked.unchecked),
         items_past_bound=bool(checked.past_bound),
+        items_judged=checked.judged,
         withhold=withhold,
         uncounted=uncounted,
         own_only=own_only,
@@ -1796,9 +1798,10 @@ async def _per_item_sets(
     those it reads on the reader's own rows alone, and what `_readable_item_sets` read of
     their items, `with_items` as it takes it: of the first `SHADOW_IDS_BOUND_MAX` of a
     shadow's (`_within_bound`), those whose item set `_readable_item_sets` reads, and those
-    it reads only for the reader's own rows. A read that names the sets its rows may carry
-    (`PerItemScope.checked_sets`) checks those alone, and reads no other set that carries
-    items. A request that serves its own per-item rows alone checks only the sets that
+    it reads only for the reader's own rows, with each shadow's sets whose every item was
+    checked, read or refused (`ItemSetsRead.judged`). A read that names the sets its rows
+    may carry (`PerItemScope.checked_sets`) checks those alone, and reads no other set that
+    carries items. A request that serves its own per-item rows alone checks only the sets that
     hold one (`_holding_own_rows`), and the bound counts those alone. The item sets of the
     sets past that bound are `ItemSetsRead.past_bound` too."""
     carried: Mapping[str, Sequence[ShadowSet]] = _carrying_items(entered)
@@ -1818,10 +1821,12 @@ async def _per_item_sets(
 
     bound = label_scope.SHADOW_IDS_BOUND_MAX
     past = frozenset(s.item_set_id for sets in carried.values() for s in sets[bound:])
+    whole = {s.item_set_id for sets in kept.values() for s in sets}
+    whole -= checked.unchecked | checked.past_bound
     return (
         by_shadow(checked.read),
         by_shadow(checked.own),
-        checked._replace(past_bound=checked.past_bound | past),
+        checked._replace(past_bound=checked.past_bound | past, judged=by_shadow(frozenset(whole))),
     )
 
 
@@ -2260,7 +2265,9 @@ class ItemSetsRead(NamedTuple):
     the limit's name (`clamped`), and the items of the first, when asked for (`items`).
     `unchecked` names the item sets refused unread or holding an item whose check could not
     verify, and `past_bound` those not loaded within the request's bound: both without a
-    check of every item, the second refused again by the same read."""
+    check of every item, the second refused again by the same read. `judged` maps each
+    shadow to its label sets whose every item was checked, read or refused
+    (`_per_item_sets`)."""
 
     read: frozenset[int] = frozenset()
     own: frozenset[int] = frozenset()
@@ -2268,6 +2275,7 @@ class ItemSetsRead(NamedTuple):
     items: frozenset[ItemRef] = frozenset()
     unchecked: frozenset[int] = frozenset()
     past_bound: frozenset[int] = frozenset()
+    judged: Mapping[str, frozenset[int]] = MappingProxyType({})
 
 
 async def _readable_item_sets(

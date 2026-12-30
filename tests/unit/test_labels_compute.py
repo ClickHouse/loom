@@ -105,28 +105,3 @@ def test_a_mirror_read_is_carried_by_its_items_once_they_are_recorded(
     else:
         assert isinstance(got, Refusal) and got.reason == expect
         assert got.namespaces == (MIRROR,)
-
-
-def test_a_computed_label_names_the_entries_its_writer_read() -> None:
-    """Fails when a label holds a namespace as read that the writer only declared without
-    reading it, or took from a run it cited, or leaves out one its own run read or it
-    declared and reads: the write's pin guard holds the writer to have read `read`
-    (`conflict_candidates._holds`)."""
-    got = compute(
-        Evidence(
-            run=("r1#0",),
-            run_recorded=True,
-            cited_run=("r4#0",),
-            cited=True,
-            declared=("r2#0", "r3#0"),
-            labels_given=True,
-            unread=("r3#0",),
-        ),
-        TargetFacts("c"),
-        "bot",
-        "registered_bot",
-        max_namespaces=16,
-        family="sa:x",
-    )
-    assert isinstance(got, LabelSet)
-    assert (got.entries, got.read) == (("r1#0", "r2#0", "r3#0", "r4#0"), ("r1#0", "r2#0"))

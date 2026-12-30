@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.auth import namespace_labels
 from server.auth.context import current_auth
 from server.core import naming
 from server.core.hashing import served_row_value
@@ -57,36 +58,32 @@ async def offered_refusal(
 
 def written_label(label: LabelSet | None) -> WrittenLabel:
     """`label` (None: unlabelled), the label the request computed for its row, as its pin
-    guard judges it (`_written`): with the namespace entries the writer read to compute
-    it (`LabelSet.read`), and whether its own per-item reads settled its items
-    (`LabelSet.attributed`)."""
+    guard judges it (`_written`): with whether every item it carries admits the caller,
+    as the request's settlement of them found (`Resolved.names_items`)."""
     if label is None:
         return _written(0, ())
-    return _written(
-        label.label_set_id,
-        label.entries,
-        read=frozenset(label.read),
-        items_read=label.attributed,
-    )
+    resolved = label.resolved
+    items_read = resolved.names_items if resolved is not None else None
+    return _written(label.label_set_id, label.entries, items_read=items_read)
+
+
+async def entries_held(org: str, entries: Sequence[str]) -> bool:
+    """Whether the request holds every one of `entries` now, at the gate
+    (`namespace_labels.entries_admitted`): what a pin guard asks of an entry of a write's
+    own label set that its label scope did not find held
+    (`conflict_candidates.pinned_key_holders`)."""
+    return await namespace_labels.entries_admitted(org, entries)
 
 
 def _written(
-    label_set_id: int,
-    entries: Iterable[str],
-    *,
-    read: frozenset[str] = frozenset(),
-    items_read: bool = False,
+    label_set_id: int, entries: Iterable[str], *, items_read: bool | None = None
 ) -> WrittenLabel:
     """The label set `label_set_id` naming `entries` as the pin guard of a row stored with
     it judges it (`conflict_candidates.pinned_key_holders`): `unattended` for a write with
-    no caller. A row a revision writes keeps its label, which the request did not compute:
-    nothing vouches that the writer read it (`read`, `items_read`)."""
+    no caller. A row a revision writes keeps its label, whose items no check of this
+    request answers (`items_read` None)."""
     return WrittenLabel(
-        label_set_id,
-        tuple(entries),
-        unattended=current_auth() is None,
-        read=read,
-        items_read=items_read,
+        label_set_id, tuple(entries), unattended=current_auth() is None, items_read=items_read
     )
 
 
@@ -209,6 +206,7 @@ async def refuse_beside_pin(
         [scope_id],
         others=pins,
         written=_written(int(row.get("label_set_id") or 0), row.get("input_namespaces") or ()),
+        held_now=entries_held,
     )
     holder = holders.get((key, scope_id))
     text = served_row_value(row) if value is None else value

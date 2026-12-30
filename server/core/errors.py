@@ -2974,7 +2974,9 @@ class BackendUnavailableError(LoomServerError):
     restore, a copy) answers it so when the label sets of its target's derived shadow, or
     a grant one of them names, could not be read and the request's label scope does not
     read the write's own set: its pin guard cannot tell whether the caller reads that set,
-    so nothing was written, whatever pinned memories the set holds.
+    so nothing was written, whatever pinned memories the set holds. An update or a restore
+    of a row whose label carries items answers it so too where the request's check of the
+    item sets could not be verified and neither read nor refused that row's set.
 
     A content call answers it with `reason: "run_label_unavailable"`, a `cause` and a 5 s
     wait when the run's record of the namespaces the reply serves from cannot be stored
