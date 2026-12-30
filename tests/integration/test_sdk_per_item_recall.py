@@ -462,18 +462,18 @@ async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
 # where a read records its items (`recorded`).
 #
 # `P`'s list names x and l. Bot w's rows of `eng~derived` carry `P` (`pricing` among them:
-# A, labelled for `P`'s readers by another writer), and so does the decision w's run drew
+# A, labelled for `P`'s readers by another writer), and so does the plan w's run drew
 # from `P`. x's personal agent read `P`, then wrote B, which Loom kept for x. Each recall
 # below runs on a fresh token of that agent: its writer is the agent's, so B is its own,
 # and its writes gather only the reads that token made.
 
 ROW_A = "pricing"
-DECISION = "decision"
+PLAN = "plan"
 ROW_B = "kept-b"
 # What each of the three rows holds, which a recall for it finds.
 TEXTS = {
     ROW_A: STORED[ROW_A],
-    DECISION: "Ship the price list with the export screen next quarter.",
+    PLAN: "Ship the price list with the export screen next quarter.",
     ROW_B: "Next quarter the price list moves to the east archive.",
 }
 RECALLED = set(TEXTS)
@@ -504,15 +504,15 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _memory_rows(made: Writes) -> PerItemWorld:
-    """The decision bot w's run drew from `P`, and B, which x's agent wrote after it read
+    """The plan bot w's run drew from `P`, and B, which x's agent wrote after it read
     `P`, kept for x."""
     w = made.w
-    sent = await made.bot_run("decision-run", w.item_p)
-    body = {"namespace": ENG, "agent": WRITER_AGENT, "memory_key": DECISION}
-    decided = await w.ok(
-        "wr", "memory.set", {**body, "value": TEXTS[DECISION], "memory_type": "decision"}, **sent
+    sent = await made.bot_run("plan-run", w.item_p)
+    body = {"namespace": ENG, "agent": WRITER_AGENT, "memory_key": PLAN}
+    planned = await w.ok(
+        "wr", "memory.set", {**body, "value": TEXTS[PLAN], "memory_type": "preference"}, **sent
     )
-    assert decided["withheld"]["kept_in"] is None, decided
+    assert planned["withheld"]["kept_in"] is None, planned
     w.tokens["x-agent"] = _agent_token(w)
     fetched = {"namespace": ENG, "source_uri": w.p.public_uri, "include_per_item": True}
     assert (await w.ok("x-agent", "knowledge.get", fetched))["found"]
@@ -667,7 +667,7 @@ async def test_a_previous_release_s_memory_search_serves_its_own_row(
     """A previous release's SDK sends no `include_per_item` and no mark: its memory search
     is an earlier client's read, served the rows its writer wrote and none another writer
     drew from `P`, and the write it sends next draws on what it read. Fails when it serves
-    A or the decision, leaves out B, or the next write is not kept for x as B is."""
+    A or the plan, leaves out B, or the next write is not kept for x as B is."""
     w = await _memory_rows(writes)
     token = _agent_token(w)
     build = {"X-Loom-SDK": previous_build("loom-py")}
@@ -731,7 +731,7 @@ async def test_a_memory_retriever_reads_as_the_client_asks(
     writes: Writes,  # noqa: F811
 ) -> None:
     """LangChain's memory retriever sends the client's setting: at `"own"` it serves B
-    alone, at `True` A and the decision too."""
+    alone, at `True` A and the plan too."""
     from loom.integrations.langchain import LoomMemoryRetriever
 
     w = await _memory_rows(writes)
@@ -758,7 +758,7 @@ PHASES: tuple[tuple[bool | str, bool], ...] = (
     (True, True),
 )
 # The memory type and user each row is stored under, which a recall that names one reaches.
-STORED_AS = {ROW_A: ("semantic", "-"), DECISION: ("decision", "-"), ROW_B: ("semantic", "x")}
+STORED_AS = {ROW_A: ("semantic", "-"), PLAN: ("preference", "-"), ROW_B: ("semantic", "x")}
 # The TypeScript SDK, whose recall cases need its packages installed.
 TS_SDK = Path(__file__).resolve().parents[2] / "sdk" / "typescript"
 

@@ -11,6 +11,7 @@ import itertools
 import re
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -426,6 +427,9 @@ async def test_the_other_handles_of_a_names_length_take_no_place_of_the_bound(
         # `Σ` lowers to the sigma that ends a word or to the one within it.
         ("ΣΊΣΥΦΟΣ", ["ΣΊΣΥΦΟΣ", "Σίσυφος", "σίσυφος"], ["σίσυφον", "ΣΊΣΥΦΟΝ"]),
         ("μέσα", ["ΜΈΣΑ", "μέσα"], ["μέτα", "ΜΈΤΑ"]),
+        # No capital beyond ASCII lowers into the name: a handle with the Kelvin sign,
+        # which either store reads as `k`, is another name.
+        ("Lee", ["Lee", "lee"], ["\u212aee", "Le\u212a"]),
     ],
 )
 async def test_a_capital_that_lowers_into_a_name_is_read_by_either_store(
@@ -434,7 +438,8 @@ async def test_a_capital_that_lowers_into_a_name_is_read_by_either_store(
     """Fails when a handle `str.lower()` lowers to the name is left out, or another is
     answered or takes a place of the bound, for a name a capital beyond ASCII lowers
     into: the Kelvin sign, `İ`, which lowers to two characters, and `Σ`, which lowers to
-    either sigma."""
+    either sigma. The same holds for a name none lowers into, beside handles with the
+    Kelvin sign."""
     assert stored == sorted(stored) and {h.lower() for h in stored} == {name.lower()}
     monkeypatch.setattr(al, "WHOLE_TIE_ROWS", len(stored))
     _handles_of(monkeypatch, authority, [*others, *reversed(stored), stored[0]])
@@ -527,6 +532,31 @@ async def test_under_postgres_the_handles_of_a_name_are_one_ordered_head_stateme
         await al.account_handles("acme", "lee")
 
 
+def _no_table(
+    monkeypatch: pytest.MonkeyPatch, scanning: Callable[[int], object] = lambda nth: None
+) -> tuple[list[int], list[Any]]:
+    """The table of `ascii_case.translation` as a process that has read no handle holds
+    it, not built: the thread of each scan that builds it, and each function sent to a
+    worker thread, as they come. `scanning` runs in each scan before it reads the code
+    points, with the scan's number from 1."""
+    ran_on: list[int] = []
+    hops: list[Any] = []
+    real, to_thread = ascii_case._capitals.__wrapped__, asyncio.to_thread
+
+    def scan() -> dict[str, str]:
+        ran_on.append(threading.get_ident())
+        scanning(len(ran_on))
+        return real()
+
+    async def hop(func: Any, *args: Any) -> Any:
+        hops.append(func)
+        return await to_thread(func, *args)
+
+    monkeypatch.setattr(ascii_case, "_capitals", functools.cache(scan))
+    monkeypatch.setattr(asyncio, "to_thread", hop)
+    return ran_on, hops
+
+
 @pytest.mark.asyncio
 async def test_under_postgres_the_first_handle_read_builds_its_table_in_a_worker_thread(
     monkeypatch: pytest.MonkeyPatch,
@@ -534,27 +564,64 @@ async def test_under_postgres_the_first_handle_read_builds_its_table_in_a_worker
     """Fails when the first handle read of a process scans the code points for the table of
     `ascii_case.translation` on the event loop's thread, or when a read after it scans
     again or hops to a thread: the table is built once."""
-    ran_on: list[int] = []
-    hops: list[Any] = []
-    real, to_thread = ascii_case._capitals.__wrapped__, asyncio.to_thread
-
-    def scan() -> dict[str, str]:
-        ran_on.append(threading.get_ident())
-        return real()
-
-    async def hop(func: Any, *args: Any) -> Any:
-        hops.append(func)
-        return await to_thread(func, *args)
-
-    # A table no read has built, as in a process that has read no handle.
-    monkeypatch.setattr(ascii_case, "_capitals", functools.cache(scan))
-    monkeypatch.setattr(asyncio, "to_thread", hop)
+    ran_on, hops = _no_table(monkeypatch)
     _handles_of(monkeypatch, "postgres", ["Lee", "lee", "\u00c5sa"])
     assert await al.account_handles("acme", "LEE") == (["Lee", "lee"], False)
     assert ran_on and ran_on[0] != threading.get_ident()
     assert len(hops) == 1
     assert await al.account_handles("acme", "\u00e5sa") == (["\u00c5sa"], False)
     assert len(ran_on) == 1 and len(hops) == 1
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_handle_reads_that_wait_for_the_first_scan_share_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when handle reads that ask for the table of `ascii_case.translation` while
+    the first scan of a process has not ended each scan the code points, or each hop to
+    a thread: they wait for the one build."""
+    asked = threading.Event()
+    loop_thread = threading.get_ident()
+
+    def wait_off_the_loop(nth: int) -> None:
+        # On the loop's own thread the wait would never end: the loop sets `asked`.
+        assert threading.get_ident() != loop_thread, "a scan ran on the event loop's thread"
+        asked.wait()
+
+    ran_on, hops = _no_table(monkeypatch, wait_off_the_loop)
+    _handles_of(monkeypatch, "postgres", ["Lee", "lee", "\u00c5sa"])
+
+    async def all_asked() -> None:
+        # Started last: each read has run to where it waits for the table. A scan ends
+        # only past this line.
+        asked.set()
+
+    names = ("LEE", "\u00e5sa", "lee")
+    *got, _ = await asyncio.gather(
+        *(al.account_handles("acme", name) for name in names), all_asked()
+    )
+    assert got == [(["Lee", "lee"], False), (["\u00c5sa"], False), (["Lee", "lee"], False)]
+    assert len(ran_on) == 1 and len(hops) == 1
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_handle_read_after_a_scan_that_failed_scans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a handle read after a build of the table of `ascii_case.translation`
+    that failed answers that failure too, or reads without the table: a build that
+    failed is not kept, and the next read scans."""
+
+    def first_fails(nth: int) -> None:
+        if nth == 1:
+            raise MemoryError("the first scan")
+
+    ran_on, hops = _no_table(monkeypatch, first_fails)
+    _handles_of(monkeypatch, "postgres", ["Lee", "lee"])
+    with pytest.raises(MemoryError):
+        await al.account_handles("acme", "LEE")
+    assert await al.account_handles("acme", "LEE") == (["Lee", "lee"], False)
+    assert len(ran_on) == 2 and len(hops) == 2
 
 
 def _accounts_at(address: str, count: int) -> list[dict[str, str]]:

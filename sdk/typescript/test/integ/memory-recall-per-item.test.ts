@@ -1,6 +1,6 @@
 /**
  * The TypeScript memory recalls against a Loom holding rows drawn from a mirrored copy: A, which
- * another writer labelled for the copy's readers, the decision another writer's run drew from the
+ * another writer labelled for the copy's readers, the plan another writer's run drew from the
  * copy, and B, which the token's agent wrote after reading the copy, kept for its person. Each
  * recall sends its reads as reads the client makes on its own (`Agent.automaticRead`): every one
  * carries `X-Loom-Read: automatic` and the client's `automaticPerItem` as `include_per_item`, which
