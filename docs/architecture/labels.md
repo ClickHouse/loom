@@ -2980,11 +2980,13 @@ its turns, since no link would reach them, and names `memory_evidence: projectio
 in `degraded` with the reason `no fact stored apart` (`extract.handler._EvidenceWrite`).
 `loom.memory_evidence` has no label column: `memory.evidence` reads the turns of a row's
 links under the namespace the row is stored in and its target. Search's source passages
-and `memory.ask`'s deep pass read a hit's links and turns under the name its memory is
-stored in, under the caller's label condition, and join each link only to a turn stored
-under that name (`payload._source_passages`, `deep_evidence.fetch_raw_evidence`), so a turn
-stored apart is served only through a fact its reader is served, never through a fact of
-the namespace that links it. Every other read that serves a session's turns reads the
+and `memory.ask`'s deep pass read a hit's memory under the name it is stored in, under the
+caller's label condition, and its links under that name and, for a shadow, the target,
+whose links they follow by the memory's id alone: a fact revised under a label keeps its
+id in the shadow and the links and turns of its earlier versions in the target. Each link
+joins only a turn stored under its own name (`payload._source_passages`,
+`deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
+its reader is served, never through a fact of the namespace that links it. Every other read that serves a session's turns reads the
 target alone, the session read that tells whether a session holds evidence turns among them
 (`session_lexical.session_source`), so such a turn never shows. Who may delete a session
 counts such a turn only for its writer and an admin of the namespace (`session_writers`,

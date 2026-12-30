@@ -2305,7 +2305,7 @@ class _Evidence:
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         if "loom.memory_belief_sources" in sql:
             return [
-                {"name": ["n", "a", "u", "-", key], "evidence_id": eid}
+                {"name": ["n", "a", "u", "-", key], "namespace": "n", "evidence_id": eid}
                 for key, eid in self.links.items()
             ]
         return [

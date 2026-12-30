@@ -3216,9 +3216,8 @@ async def test_a_passage_read_keeps_the_search_within_its_sessions(
 
     async def read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if "memory_belief_sources" in sql:
-            return [
-                {"evidence_id": "source", "name": payload.memory_name(rows[0], search.namespace)}
-            ]
+            name = payload.memory_name(rows[0], search.namespace)
+            return [{"evidence_id": "source", "name": name, "namespace": name[0]}]
         assert "memory_evidence" in sql and "session_id IN {sessions:Array(String)}" in sql
         assert params["sessions"] == ["first", "second"]
         [(name, eid)] = params["pairs"]

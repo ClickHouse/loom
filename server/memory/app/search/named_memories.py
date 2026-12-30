@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.sql import _read_scope_where
 from server.memory.domain.search_sql import agent_filter
@@ -120,7 +120,7 @@ def memories_sql(
     return " UNION ALL ".join(
         f"""
                     SELECT memory_key, argMax(memory_id, version) AS mid{more}{newest}
-                    FROM loom.memory
+                    FROM {MEMORIES}
                     WHERE org = {{org:String}} AND /*key*/ AND {term.where}{in_scope}
                     GROUP BY {term.one_memory}
                     HAVING /*label*/"""
@@ -141,11 +141,6 @@ def links_of(terms: Sequence[MemoryTerm], in_scope: str, *, held: bool = False) 
               )"""
 
 
-def terms_scope(scope: label_scope.LabelScope) -> label_scope.LabelScope:
-    """`scope` with no version an open publication request lets in (`fill_terms`)."""
-    return label_scope.without_requested(scope)
-
-
 def terms_names(scope: label_scope.LabelScope) -> list[str]:
     """The names a read of the terms under `scope` reads memories of, as `fill_terms`
     renders its condition (`label_scope.read_names`): the targets, and each shadow whose
@@ -154,7 +149,7 @@ def terms_names(scope: label_scope.LabelScope) -> list[str]:
     hit's links and turns are read under the name its memory is stored in, and a name left
     out here opens none: a link of the namespace can name a turn stored in the shadow under
     a set the request does not read, which only a link of the shadow opens."""
-    return label_scope.read_names(terms_scope(scope), table=MEMORIES)
+    return label_scope.read_names(label_scope.without_requested(scope), table=MEMORIES)
 
 
 def fill_terms(sql: str, scope: label_scope.LabelScope, params: dict[str, Any]) -> str:
@@ -163,6 +158,17 @@ def fill_terms(sql: str, scope: label_scope.LabelScope, params: dict[str, Any]) 
     reader's own rows alone (`LabelScope.own_only`) admits a memory whose newest version the
     reader wrote, as the search legs that serve such a row admit it, by the writer
     `/*newest_writer*/` selects. The condition admits no version an open publication
-    request lets in (`terms_scope`): no search serves one, and a read that tests the
-    condition once it has grouped a memory's versions cannot name it."""
-    return label_scope.fill(sql, terms_scope(scope), params, table=MEMORIES)
+    request lets in (`label_scope.without_requested`): no search serves one, and a read
+    that tests the condition once it has grouped a memory's versions cannot name it."""
+    return label_scope.fill(sql, label_scope.without_requested(scope), params, table=MEMORIES)
+
+
+def link_names(name: str) -> list[str]:
+    """The names the links and turns of a memory stored under `name` are stored in: its
+    own, and for a derived shadow its target's too. A memory id is one logical row across
+    a target and its shadow, so a memory captured unlabelled and then revised under a
+    label holds its next version in the shadow under the same id, while the links and
+    turns of its earlier versions stay in the target, which every reader of the target
+    reads. The target's links are followed by the ids of the memories read under `name`,
+    never by identity, so another row of the target with the same key opens none."""
+    return sorted({name, naming.target_of(name)})

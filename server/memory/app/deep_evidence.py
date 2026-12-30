@@ -17,14 +17,15 @@ Shape:
    excerpt is fenced as a memory's text is, whatever class its row names.
 2. `fetch_raw_evidence` — the evidence rows linked to those memory rows, not to every
    row of their keys, read under the name each row is stored in (a labelled row's
-   derived shadow): scoped rows first (`extracted_from`, `lexical_support`), window
-   rows only if nothing scoped exists, bounded per memory and in total by the characters
-   of the block the synthesizer reads, each turn counted with its date, keys, role and
-   markers, so a whole-window memory cannot expand into its whole conversation, nor a
-   memory of many short turns fill the block. Before those bounds the rows that can
-   open are capped, a row of each memory in turn, so a memory of many links leaves the
-   others a share. While the ask holds unattested `external` rows out of its pool, a
-   turn probation holds is not opened.
+   derived shadow, and for its links and turns its target too): scoped rows first
+   (`extracted_from`, `lexical_support`), window rows only if nothing scoped exists,
+   bounded per memory and in total by the characters of the block the synthesizer
+   reads, each turn counted with its date, keys, role and markers, so a whole-window
+   memory cannot expand into its whole conversation, nor a memory of many short turns
+   fill the block. Before those bounds the rows that can open are capped, a row of each
+   memory in turn, so a memory of many links leaves the others a share. While the ask
+   holds unattested `external` rows out of its pool, a turn probation holds is not
+   opened.
 3. `render_raw_evidence` — the block the synthesizer reads, each turn dated,
    tagged with a role of a closed set and labelled with each key the prompt shows its
    memory under so citations keep working, its text fenced as a memory's text is
@@ -56,6 +57,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.named_memories import (
     MemoryTerm,
     fill_terms,
+    link_names,
     links_of,
     memory_name,
     memory_terms,
@@ -227,56 +229,60 @@ async def select_candidates(
 # outside so a tombstoned latest version cannot let an older live one through.
 # A key repeats across users, agents and sessions and the link table has no identity or
 # label columns, so the read keeps the links of the memory rows of the terms (`memory_terms`)
-# whose newest version the request's label condition admits, since a record can cite a memory
-# its reader may not read, and inside a narrowed read's predicates (`in_scope`). A record that
-# cites a memory need not share its key: `own_key` says whether a hit names the memory by it.
+# stored under the hits' name (`ns`) whose newest version the request's label condition
+# admits, since a record can cite a memory its reader may not read, and inside a narrowed
+# read's predicates (`in_scope`), under each name those links are stored in (`linked`,
+# `named_memories.link_names`). A record that cites a memory need not share its key:
+# `own_key` says whether a hit names the memory by it.
 # `memory_held` says whether the newest version of the link's memory is an `external` row
 # no attestation covers, read from the rows the terms already name: a record's class is its
 # own, not that of the memory it cites or of the writer's row it stands for.
 def _links_sql(
     by_key: Sequence[MemoryTerm], by_id: Sequence[MemoryTerm], in_scope: str, *, held_out: bool
 ) -> str:
+    named = f"{in_scope} AND namespace = {{ns:String}}"
     # Whether a link's memory is held reads every term a second time, so only an ask
     # whose pool holds rows out reads it.
-    memory_held = links_of([*by_key, *by_id], in_scope, held=True) if held_out else "false"
+    memory_held = links_of([*by_key, *by_id], named, held=True) if held_out else "false"
     return f"""
-        SELECT memory_key, toString(memory_id) AS memory_id, own_key, memory_held, support_type,
-               char_start, char_end, toString(evidence_id) AS evidence_id
+        SELECT namespace, memory_key, toString(memory_id) AS memory_id, own_key, memory_held,
+               support_type, char_start, char_end, toString(evidence_id) AS evidence_id
         FROM (
-            SELECT memory_key, memory_id, support_type, char_start, char_end, evidence_id,
-                   tombstoned_at,
-                   {links_of(by_key, in_scope)} AS own_key,
+            SELECT namespace, memory_key, memory_id, support_type, char_start, char_end,
+                   evidence_id, tombstoned_at,
+                   {links_of(by_key, named)} AS own_key,
                    {memory_held} AS memory_held
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
-              AND (own_key OR {links_of(by_id, in_scope)})
-            ORDER BY memory_key, evidence_id, created_at DESC
-            LIMIT 1 BY memory_key, evidence_id
+              AND namespace IN {{linked:Array(String)}}
+              AND (own_key OR {links_of(by_id, named)})
+            ORDER BY namespace, memory_key, evidence_id, created_at DESC
+            LIMIT 1 BY namespace, memory_key, evidence_id
         )
         WHERE tombstoned_at IS NULL
 """
 
 
-# The evidence rows for a set of ids: the same versioned shape (latest version
-# per id, no FINAL), keyed as UUIDs. `evidence_id` is last in the table's
-# primary key, so the key alone selects the namespace and the row filter
-# decides which granules' `content` is read — 256-row granules make that a
-# read of the rows asked for, not their 8,192 neighbours. The class is that of the
+# The evidence rows each link names, under the name the link is stored in (`pairs`): the
+# same versioned shape (latest version per id, no FINAL), keyed as UUIDs. `evidence_id` is
+# last in the table's primary key, so the key alone selects the namespaces and the row
+# filter decides which granules' `content` is read — 256-row granules make that a read of
+# the rows asked for, not their 8,192 neighbours. The class is that of the
 # version picked: probation reads it after the read, never as a predicate here, where
 # an older version of another class would stand in for a held one.
 def _evidence_sql(in_scope: str) -> str:
     return f"""
-        SELECT toString(evidence_id) AS evidence_id, role,
+        SELECT namespace, toString(evidence_id) AS evidence_id, role,
                toString(observed_at) AS observed_at, content, source_class
         FROM (
-            SELECT evidence_id, role, observed_at, content, source_class, tombstoned_at
+            SELECT namespace, evidence_id, role, observed_at, content, source_class,
+                   tombstoned_at
             FROM loom.memory_evidence
             WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
-              AND evidence_id IN {{ids:Array(UUID)}}{in_scope}
-            ORDER BY evidence_id, created_at DESC
-            LIMIT 1 BY evidence_id
+              AND namespace IN {{linked:Array(String)}}
+              AND (namespace, evidence_id) IN {{pairs:Array(Tuple(String, UUID))}}{in_scope}
+            ORDER BY namespace, evidence_id, created_at DESC
+            LIMIT 1 BY namespace, evidence_id
         )
         WHERE tombstoned_at IS NULL AND content != ''
 """
@@ -294,14 +300,14 @@ def join_links_to_evidence(
     links: list[dict[str, Any]], evidence: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """The rows a one-statement FINAL JOIN FINAL would return, built from the two
-    keyed reads: one row per live link whose evidence row is live and
-    non-empty, ordered by memory (its key, then its id), scoped support types first, a
-    real span before a (0,0) one, then oldest first."""
+    keyed reads: one row per live link whose evidence row, stored under the link's own
+    name, is live and non-empty. `fetch_raw_evidence` orders the rows of every name
+    together (`_joined_order`)."""
 
-    by_id = {str(e.get("evidence_id") or ""): e for e in evidence}
+    by_id = {_stored(e): e for e in evidence}
     out: list[dict[str, Any]] = []
     for link in links:
-        ev = by_id.get(str(link.get("evidence_id") or ""))
+        ev = by_id.get(_stored(link))
         if ev is None:
             continue
         char_start = int(link.get("char_start") or 0)
@@ -320,8 +326,12 @@ def join_links_to_evidence(
                 "source_class": str(ev.get("source_class") or ""),
             }
         )
-    out.sort(key=_joined_order)
     return out
+
+
+def _stored(row: Mapping[str, Any]) -> tuple[str, str]:
+    """The name a link or an evidence row is stored under, and its evidence id."""
+    return str(row.get("namespace") or ""), str(row.get("evidence_id") or "")
 
 
 def _is_scoped(row: Mapping[str, Any]) -> bool:
@@ -466,19 +476,20 @@ async def _joined_under(
     held_out: bool,
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """The links of the memories `hits` name, stored under `name`, joined to the turns
-    stored there (`join_links_to_evidence`), with the keys of the records that cite each
-    memory (`memory_terms`). A turn another name holds is not joined: a link of the
-    namespace can name a turn a capture stored in the shadow, which only a labelled fact's
-    link opens."""
-    base: dict[str, Any] = {"org": search_input.org, "ns": name}
+    stored under each link's own name (`join_links_to_evidence`), with the keys of the
+    records that cite each memory (`memory_terms`). The links are read under the names
+    `named_memories.link_names` gives."""
+    base: dict[str, Any] = {"org": search_input.org, "linked": link_names(name)}
     in_scope = scope_and(read_scope, base)
-    linked = dict(base)
-    by_key, by_id, cited = memory_terms(hits, search_input, linked)
-    links_sql = fill_terms(_links_sql(by_key, by_id, in_scope, held_out=held_out), labels, linked)
-    links = await client.query_all(links_sql, params=linked)
-    ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
+    params = {**base, "ns": name}
+    by_key, by_id, cited = memory_terms(hits, search_input, params)
+    links_sql = fill_terms(_links_sql(by_key, by_id, in_scope, held_out=held_out), labels, params)
+    links = await client.query_all(links_sql, params=params)
+    pairs = sorted({_stored(r) for r in links if r.get("evidence_id")})
     evidence = (
-        await client.query_all(_evidence_sql(in_scope), params={**base, "ids": ids}) if ids else []
+        await client.query_all(_evidence_sql(in_scope), params={**base, "pairs": pairs})
+        if pairs
+        else []
     )
     # Every link joined once: the scoped-first rule reads them all, and the hold and the
     # row cap follow it.
@@ -502,14 +513,16 @@ async def fetch_raw_evidence(
     still counts for the scoped-first rule, so a memory whose scoped turn is held opens no
     window turn in its place.
 
-    A hit's links and turns are read under the name its memory is stored in, a name the
-    request's labels read (`named_memories.fill_terms`, `terms_names`).
+    A hit's memory is read under the name it is stored in, a name the request's labels read,
+    and its links and turns under that name and, for a shadow, its target's
+    (`named_memories.fill_terms`, `terms_names`, `link_names`).
 
     Two keyed reads a name, no FINAL: the links of those rows (a key-prefix read on
-    `memory_belief_sources`, latest version per `(memory_key, evidence_id)` by `LIMIT 1 BY`,
-    the tombstone filter outside), then the evidence rows for those ids (a read of
-    `memory_evidence` by `evidence_id`, latest version per id, tombstone outside; the
-    256-row granules keep the read to the rows asked for). The join is done
+    `memory_belief_sources`, latest version per `(namespace, memory_key, evidence_id)` by
+    `LIMIT 1 BY`, the tombstone filter outside), then the evidence row each link names under
+    its own name (a read of `memory_evidence` by `(namespace, evidence_id)`, latest version
+    per pair, tombstone outside; the 256-row granules keep the read to the rows asked
+    for). The join is done
     here, and rows are ranked per memory with scoped support types first and a real span
     before a (0,0) one, then oldest first — the order a one-statement FINAL JOIN FINAL
     gives, so the caps below see the same rows. The row cap bounds the rows that can open,

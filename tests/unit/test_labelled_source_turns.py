@@ -13,6 +13,7 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.deep_evidence import fetch_raw_evidence
 from server.memory.app.search import payload
 from server.memory.app.search.named_memories import memory_name
+from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -28,19 +29,31 @@ HOME = "00000000-0000-0000-0000-0000000000a1"
 HOME_LABELLED = "00000000-0000-0000-0000-0000000000a2"
 PLAIN = "00000000-0000-0000-0000-0000000000b1"
 SECRET = "00000000-0000-0000-0000-0000000000c1"
+RELABELLED = "00000000-0000-0000-0000-0000000000d1"
 TURN_HOME = "00000000-0000-0000-0000-0000000000e1"
 TURN_LABELLED = "00000000-0000-0000-0000-0000000000e2"
 TURN_APART = "00000000-0000-0000-0000-0000000000e3"
+TURN_KEPT = "00000000-0000-0000-0000-0000000000e4"
 
 
-def _memory(namespace: str, user: str, key: str, memory_id: str, label: int = 0) -> str:
+def _memory(
+    namespace: str,
+    user: str,
+    key: str,
+    memory_id: str,
+    label: int = 0,
+    *,
+    version: int = 1,
+    tombstoned: bool = False,
+) -> str:
     """One version of a memory row, written by `user`'s person."""
+    tomb = "'2024-10-02 08:00:00'" if tombstoned else "NULL"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
         " memory_type, value, version, memory_id, source_class, content_sha256, actor,"
-        " label_set_id) VALUES"
-        f" ('o', '{namespace}', 'a', '{user}', '-', '{key}', 'semantic', 'v', 1,"
-        f" '{memory_id}', 'extracted', '{'b' * 64}', 'human:{user}@x.io', {label})"
+        " label_set_id, tombstoned_at) VALUES"
+        f" ('o', '{namespace}', 'a', '{user}', '-', '{key}', 'semantic', 'v', {version},"
+        f" '{memory_id}', 'extracted', '{'b' * 64}', 'human:{user}@x.io', {label}, {tomb})"
     )
 
 
@@ -130,14 +143,18 @@ def _hit(key: str, user: str, stored: str = NS) -> _MemorySearchHit:
 
 
 async def _deep(ch: LocalCH, *hits: _MemorySearchHit) -> list[tuple[tuple[str, ...], str]]:
-    turns = await fetch_raw_evidence(
-        search_input=MemorySearchInput(org="o", namespace=NS, query="q"),
-        hits=hits,
-        max_chars_per_memory=1000,
-        max_chars_total=5000,
-        held_out=True,
-        ch=ch,
-    )
+    """The turns the deep pass opens for `hits`. The pass opens none when a statement
+    fails, so each case also holds that it noted no degradation."""
+    with degradations.scoped():
+        turns = await fetch_raw_evidence(
+            search_input=MemorySearchInput(org="o", namespace=NS, query="q"),
+            hits=hits,
+            max_chars_per_memory=1000,
+            max_chars_total=5000,
+            held_out=True,
+            ch=ch,
+        )
+        assert degradations.current() == []
     return sorted((t.memory_keys, t.content) for t in turns)
 
 
@@ -231,3 +248,43 @@ async def test_a_turn_two_hits_link_opens_only_under_the_name_it_is_stored_in(
     hits = _hit("plain", "bob"), _hit("home", "alice", SHADOW)
     assert await _deep(ch, *hits) == [(("home",), "the turn stored apart")]
     assert await _passages(monkeypatch, ch, *hits) == {f"{SHADOW}/home": "the turn stored apart"}
+
+
+def _relabelled() -> LocalCH:
+    """Alice's fact of `home`, captured unlabelled with its link and its turn in the
+    namespace, then revised under a label: its next version is stored in the shadow under
+    the same memory id, and its namespace version is tombstoned. Nothing moves the link or
+    the turn. Bob's row of `home` in the namespace, linked to a turn of its own, stands
+    beside it."""
+    return LocalCH(
+        ddl("memory"),
+        ddl("memory_belief_sources"),
+        ddl("memory_evidence"),
+        _memory(NS, "alice", "home", RELABELLED),
+        _memory(NS, "alice", "home", RELABELLED, version=2, tombstoned=True),
+        _memory(SHADOW, "alice", "home", RELABELLED, READ, version=3),
+        _memory(NS, "bob", "home", HOME),
+        _link(NS, "home", RELABELLED, TURN_KEPT),
+        _link(NS, "home", HOME, TURN_HOME),
+        _turn(NS, TURN_KEPT, "the turn kept in the namespace"),
+        _turn(NS, TURN_HOME, "the namespace turn"),
+    )
+
+
+@pytest.mark.parametrize("form", ["reading", "requested", "own", "others", "none"])
+async def test_a_memory_revised_under_a_label_opens_the_turns_it_kept_in_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """A memory id is one logical row across a target and its shadow, so the head a
+    labelled revision stored in the shadow opens the turns its earlier version linked in
+    the namespace, for a reader of the head's set, in the deep pass and as its source
+    passage, and for no other reader. Bob's row of the same key opens nothing for it: the
+    namespace's links are followed by the memory id the head holds. Fails when a shadow
+    hit's links are read under the shadow alone."""
+    _labels(monkeypatch, form)
+    labelled = _hit("home", "alice", SHADOW)
+    reads = form in ("reading", "requested", "own")
+    kept = "the turn kept in the namespace"
+    assert await _deep(_relabelled(), labelled) == ([(("home",), kept)] if reads else [])
+    passages = await _passages(monkeypatch, _relabelled(), labelled)
+    assert passages == ({f"{SHADOW}/home": kept} if reads else {})

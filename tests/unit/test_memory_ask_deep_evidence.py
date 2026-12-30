@@ -26,6 +26,7 @@ from server.memory.api.models_search import (
 from server.memory.app import deep_evidence as deep
 from server.memory.app.deep_evidence import (
     EvidenceTurn,
+    _joined_order,
     candidate_lines,
     fetch_raw_evidence,
     join_links_to_evidence,
@@ -458,6 +459,7 @@ class _FakeCH:
             self.params = params
             return [
                 {
+                    "namespace": "ns",
                     "memory_key": r["memory_key"],
                     "memory_id": r["memory_id"],
                     "own_key": r["own_key"],
@@ -470,6 +472,7 @@ class _FakeCH:
             ]
         return [
             {
+                "namespace": "ns",
                 "evidence_id": f"ev-{i}",
                 "role": r["role"],
                 "observed_at": r["observed_at"],
@@ -520,16 +523,18 @@ async def test_fetch_prefers_scoped_rows_and_skips_the_window_when_scoped_exist(
     assert ch.params == {
         "org": "o",
         "ns": "ns",
+        "linked": ["ns"],
         "rows": [("a", "alice", "-", "m1")],
         "lk_n": ["ns"],
         "ls_t0": "ns",
     }
-    # Two keyed reads, neither FINAL: links by key, then evidence by id.
+    # Two keyed reads, neither FINAL: links by key, then evidence by name and id.
     assert len(ch.calls) == 2
     assert "FINAL" not in ch.calls[0][0] and "FINAL" not in ch.calls[1][0]
-    assert "LIMIT 1 BY memory_key, evidence_id" in ch.calls[0][0]
-    assert "LIMIT 1 BY evidence_id" in ch.calls[1][0]
-    assert ch.calls[1][1] == {"org": "o", "ns": "ns", "ids": ["ev-0", "ev-1", "ev-2"]}
+    assert "LIMIT 1 BY namespace, memory_key, evidence_id" in ch.calls[0][0]
+    assert "LIMIT 1 BY namespace, evidence_id" in ch.calls[1][0]
+    pairs = [("ns", "ev-0"), ("ns", "ev-1"), ("ns", "ev-2")]
+    assert ch.calls[1][1] == {"org": "o", "linked": ["ns"], "pairs": pairs}
 
 
 async def test_fetch_skips_the_evidence_read_when_no_link_is_live() -> None:
@@ -553,10 +558,10 @@ async def test_fetch_skips_the_evidence_read_when_no_link_is_live() -> None:
     assert len(ch.calls) == 1
 
 
-def test_join_orders_like_the_final_join_did_and_drops_dead_or_empty_evidence() -> None:
+def test_the_joined_order_is_the_final_join_s_and_dead_or_empty_evidence_drops() -> None:
     """The one-statement shape ordered by memory key, scoped support types
-    first, a real span before (0,0), then oldest first; the Python join
-    reproduces that on the two reads' rows, every live link of them."""
+    first, a real span before (0,0), then oldest first; the Python join keeps
+    every live link of the two reads' rows, and `_joined_order` orders them so."""
     links = [
         {
             "memory_key": "m2",
@@ -613,7 +618,7 @@ def test_join_orders_like_the_final_join_did_and_drops_dead_or_empty_evidence() 
         },
         {"evidence_id": "e5", "role": "user", "observed_at": "2026-01-01 00:00:03", "content": "z"},
     ]
-    out = join_links_to_evidence(links, evidence)
+    out = sorted(join_links_to_evidence(links, evidence), key=_joined_order)
     assert [(r["memory_key"], r["content"]) for r in out] == [
         ("m1", "a"),  # scoped, oldest
         ("m1", "b"),  # scoped
@@ -925,8 +930,9 @@ _ALICE_HOME = ("a", "alice", "-", "home")
 class _StoredCH:
     """Answers the two reads of `fetch_raw_evidence` from rows stored by namespace, as
     ClickHouse does: the links read takes the memories its `rows` term names under the
-    names its label condition reads (`lk_n`), then their links stored under the namespace
-    it binds (`ns`); the evidence read, the turns of its ids stored under that namespace."""
+    namespace it binds (`ns`), when its label condition reads that name (`lk_n`), then
+    their links stored under each name it links (`linked`); the evidence read, the turn of
+    each `(namespace, evidence_id)` pair it binds."""
 
     def __init__(
         self,
@@ -948,10 +954,11 @@ class _StoredCH:
             named = {
                 (row[-1], memory_id)
                 for name, row, memory_id in self.memories
-                if name in params["lk_n"] and row in params["rows"]
+                if name == params["ns"] and name in params["lk_n"] and row in params["rows"]
             }
             return [
                 {
+                    "namespace": name,
                     "memory_key": key,
                     "memory_id": memory_id,
                     "own_key": True,
@@ -961,17 +968,18 @@ class _StoredCH:
                     "evidence_id": evidence_id,
                 }
                 for name, key, memory_id, evidence_id in self.links
-                if name == params["ns"] and (key, memory_id) in named
+                if name in params["linked"] and (key, memory_id) in named
             ]
         return [
             {
+                "namespace": name,
                 "evidence_id": evidence_id,
                 "role": "user",
                 "observed_at": "2026-01-01 00:00:00",
                 "content": content,
             }
             for name, evidence_id, content in self.turns
-            if name == params["ns"] and evidence_id in params["ids"]
+            if (name, evidence_id) in params["pairs"]
         ]
 
 
@@ -1037,8 +1045,13 @@ async def test_a_labelled_hit_opens_the_turns_stored_beside_it_in_the_shadow(mon
     _labels(monkeypatch, shadow_read=True)
     ch = _stored_world()
     assert await _opened(ch, _labelled_hit("home", "alice")) == [(("home",), "the labelled turn")]
-    assert [params["ns"] for _sql, params in ch.calls] == [_SHADOW, _SHADOW]
-    assert ch.calls[0][1]["rows"] == [_ALICE_HOME]
+    (_, links), (_, turns) = ch.calls
+    assert (links["ns"], links["linked"], links["rows"]) == (
+        _SHADOW,
+        ["ns", _SHADOW],
+        [_ALICE_HOME],
+    )
+    assert turns["pairs"] == [(_SHADOW, "ev-apart")]
 
 
 async def test_a_hit_of_the_namespace_reads_as_it_did_beside_a_labelled_one(monkeypatch) -> None:
@@ -1054,7 +1067,7 @@ async def test_a_hit_of_the_namespace_reads_as_it_did_beside_a_labelled_one(monk
         (("home",), "the labelled turn"),
         (("plain",), "bob's turn"),
     ]
-    assert [call for call in ch.calls if call[1]["ns"] == "ns"] == alone.calls
+    assert [call for call in ch.calls if call[1]["linked"] == ["ns"]] == alone.calls
 
 
 async def test_a_hit_stored_in_a_shadow_the_caller_does_not_read_opens_nothing(
