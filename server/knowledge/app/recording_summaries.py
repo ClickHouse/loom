@@ -10,7 +10,9 @@ summary is sent again once its transcript moves to another revision. It is never
 (`mining.machine_authored`), and it retires with its transcript: a privacy removal of
 the transcript takes it (`document_removals.privacy_remove`), and a recording turn ends by
 retiring the summaries whose transcript holds no live copy, a turn that did not read every
-copy at most once every SWEEP_EVERY_S (`sweep`). A new summary takes
+copy at most once every SWEEP_EVERY_S (`sweep`). The same sweep links a stored summary whose
+`derived_from` its write did not apply (`_link_unlinked`): a later turn finds the summary at
+its revisions and does not write it again. A new summary takes
 room under the source's document bound as a new transcript does, and judging a
 meeting's summary costs one of the pass bound. A meeting whose summary was judged with
 nothing to write is judged again only once its transcript or its listed summary moves, or
@@ -44,7 +46,14 @@ from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import parse_iso_aware
 from server.erasure.domain.speaker_match import match_turn_map
 from server.knowledge.api.models_anchors import DerivedFromIn
-from server.knowledge.app import attribution_optout, discussion_writes, suppression
+from server.knowledge.app import (
+    attribution_optout,
+    discussion_writes,
+    document_effects,
+    link_targets,
+    source_claims,
+    suppression,
+)
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list, recording_copies
 from server.knowledge.domain.attribution_optout import OptOut
@@ -57,7 +66,13 @@ from server.knowledge.domain.recording_copies import (
     summary_revision,
 )
 from server.knowledge.domain.removals import Decided
-from server.knowledge.domain.sources import KnowledgeSource, home, recording_mirrored
+from server.knowledge.domain.sources import (
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    home,
+    json_object,
+    recording_mirrored,
+)
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.transcripts import OPTED_OUT_LABEL
 from server.knowledge.store import discussion_turns, documents
@@ -68,15 +83,21 @@ log = logging.getLogger("loom.knowledge.source_sync")
 
 ORPHANS_PER_TURN = 500  # not a setting: the orphaned summaries one statement lists
 MOVED_PER_TURN = 100  # not a setting: the summaries behind their transcript one page lists
+UNLINKED_PER_TURN = 100  # not a setting: the summaries without their link one page lists
+# not a setting: how many sweeps try one summary's link before it is given up, a day of them
+# at one every SWEEP_EVERY_S, so an outage shorter than that loses no link.
+LINK_TRIES = 24
 # not a setting: how often a turn that did not read every copy looks for summaries to
 # retire, each look two statements over every copy of the source.
 SWEEP_EVERY_S = 3600
 # The sync-state keys: the meetings whose summary was judged with nothing to write, each
 # at what it was judged on (`judged_key`), and the listing they were judged in
-# (`judged_of`); when the last sweep ran; and the page of moved summaries the last sweep
-# by statement reached.
+# (`judged_of`); when the last sweep ran; the page of moved summaries the last sweep by
+# statement reached; and, of the summaries without their link, the address the last sweep
+# reached and those whose link failed, each at its transcript's revision and the tries.
 JUDGED_KEY, JUDGED_IN_KEY = "summaries_judged", "summaries_judged_in"
 SWEPT_AT_KEY, MOVED_AFTER_KEY = "summaries_swept_at", "summaries_moved_after"
+UNLINKED_AFTER_KEY, LINK_FAILED_KEY = "summaries_unlinked_after", "summaries_link_failed"
 # The sync-state counts of a turn's summaries: written, read as gone (a 404, the stored
 # copy kept) and withheld for a person a speaker erasure or the opt-out list holds.
 COUNTS = ("summaries_written", "summary_gone", "summary_withheld")
@@ -383,8 +404,10 @@ async def sweep(
     """End a turn by retiring the summaries their transcript no longer stands behind,
     while the pass bound holds, each costing one of it: those whose transcript address
     holds no live copy (a person's delete, a retirement), then those an erasure's rewrite
-    of their transcript left retelling a person it took out (`_retire_erased`). A bound
-    that stops it marks the turn cut, and a later turn sweeps again.
+    of their transcript left retelling a person it took out (`_retire_erased`). Then link
+    the summaries that are stored without their link (`_link_unlinked`), a page the store
+    lists on any turn that sweeps. A bound that stops it marks the turn cut, and a later
+    turn sweeps again.
 
     A turn that read every copy (`turn.copies`) finds both among them with no statement,
     once it found a summary there, leaving what it wrote or retired since to a later
@@ -423,6 +446,8 @@ async def sweep(
         )
     if not bound:
         bound = await _retire_erased(src, run, turn, detail, moved)
+    if not bound:
+        bound = await _link_unlinked(src, run, turn, detail)
     if bound:
         turn.mark(sync.TurnMark.PASS_BOUND, bound=bound)
     else:
@@ -500,15 +525,109 @@ async def _retire_erased(
     return ""
 
 
+def _link_failures(detail: Mapping[str, Any]) -> dict[str, tuple[str, int]]:
+    """The summaries whose link failed: address -> (transcript revision, tries)."""
+    stored = detail.get(LINK_FAILED_KEY)
+    if not isinstance(stored, dict):
+        return {}
+    return {
+        uri: (str(v[0]), v[1])
+        for uri, v in stored.items()
+        if isinstance(v, list) and len(v) == 2 and isinstance(v[1], int)
+    }
+
+
+async def _link_unlinked(
+    src: KnowledgeSource, run: sync.Pass, turn: sync.TurnResult, detail: Mapping[str, Any]
+) -> str:
+    """Link the next page of UNLINKED_PER_TURN summaries that are stored without the edge
+    to the transcript revision they were built from (`store.summaries_unlinked`): the
+    write stored the text and its links failed, or were never tried beside a publication
+    that was pending. The stored rows decide it, so a restart loses none. Nothing is asked
+    of the meeting store and no text is embedded. The next sweep's page starts past this
+    one, and after a short page the walk starts again. A link that fails is logged and
+    tried again on a later walk, LINK_TRIES times at one transcript revision
+    (LINK_FAILED_KEY). A summary this turn wrote or retired, or whose transcript it did,
+    is left to a later sweep. Answers the pass bound that stopped it, '' when none did; a
+    stopped page is read again."""
+    after = str(detail.get(UNLINKED_AFTER_KEY) or "")
+    failed = _link_failures(detail)
+    page = await store.summaries_unlinked(src.org, *home(src), after=after, limit=UNLINKED_PER_TURN)
+    whole = len(page) < UNLINKED_PER_TURN
+    if whole and not after:  # the page is every one of them: the others are linked or gone
+        listed = {d["source_uri"] for d in page}
+        failed = {uri: v for uri, v in failed.items() if uri in listed}
+    bound = ""
+    for d in page:
+        uri, built = d["source_uri"], d["transcript_revision"]
+        revision, tries = failed.get(uri, (built, 0))
+        tries = tries if revision == built else 0
+        if tries >= LINK_TRIES or {uri, d["transcript_uri"]} & turn.addresses_touched:
+            continue
+        if bound := run.cut_by():
+            break
+        run.left -= 1
+        try:
+            await _link(src, uri, d["transcript_uri"], int(built))
+            failed.pop(uri, None)
+        except Exception as e:  # noqa: BLE001 — a link that fails must not end the turn; a later sweep tries it again
+            failed[uri] = (built, tries + 1)
+            given_up = ", given up" if tries + 1 >= LINK_TRIES else ""
+            log.warning(
+                "recording source %s: the link of a summary failed%s: %s",
+                src.source_id,
+                given_up,
+                type(e).__name__,
+            )
+    turn.kind_state[LINK_FAILED_KEY] = {uri: list(v) for uri, v in failed.items()}
+    if not bound:
+        turn.kind_state[UNLINKED_AFTER_KEY] = "" if whole else page[-1]["source_uri"]
+    return bound
+
+
+async def _link(src: KnowledgeSource, uri: str, transcript_uri: str, revision: int) -> None:
+    """Apply the `derived_from` of the stored summary at `uri` to its live row, under its
+    source's claim, as a write that settles `unchanged` applies the links it sent: no text
+    is stored. A summary that was retired or written again since the page was read is
+    left."""
+    namespace = home(src)[0]
+    sent = [DerivedFromIn(source_uri=transcript_uri, revision=revision)]
+    links = await link_targets.resolve(src.org, namespace, uri, derived_from=sent)
+    async with source_claims.holding_source(src.org, namespace, uri):
+        # not served: the row the effects run on
+        with own_write_reads():
+            live = await documents.get_one(src.org, namespace, uri)
+        if live is None or live.actor != SYNC_WORKER_ACTOR:
+            return
+        if json_object(live.metadata).get("source_transcript_revision") != str(revision):
+            return
+        await document_effects.after_publish(
+            document_effects.WriteContext(
+                src.org,
+                namespace,
+                uri,
+                "internal:source-sync",
+                SYNC_WORKER_ACTOR,
+                prior=live,
+                row=live,
+                links=links,
+            )
+        )
+
+
 __all__ = [
     "COUNTS",
     "JUDGED_IN_KEY",
     "JUDGED_KEY",
+    "LINK_FAILED_KEY",
+    "LINK_TRIES",
     "MOVED_AFTER_KEY",
     "MOVED_PER_TURN",
     "ORPHANS_PER_TURN",
     "SWEEP_EVERY_S",
     "SWEPT_AT_KEY",
+    "UNLINKED_AFTER_KEY",
+    "UNLINKED_PER_TURN",
     "Judged",
     "People",
     "Withheld",

@@ -4323,6 +4323,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         limit=100,
         ch=c,  # type: ignore[arg-type]
     ),
+    "summaries stored without their link": lambda c: source_store.summaries_unlinked(
+        "acme",
+        "docs",
+        "source:calls",
+        after="",
+        limit=100,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "a stored transcript's map a summary is judged on": lambda c: recording_summaries._stored_maps(
         "acme", [("docs", "https://api.example.com/v2/meetings/m1/recordings", 1)]
     ),

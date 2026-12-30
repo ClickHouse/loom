@@ -3609,6 +3609,61 @@ async def summaries_moved(
     ]
 
 
+async def summaries_unlinked(
+    org: str,
+    namespace: str,
+    tag: str,
+    *,
+    after: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """The live meeting summaries the sync wrote under `tag` that no live `derived_from`
+    edge links to the transcript revision they were built from
+    (`source_transcript_revision`), while the transcript holds a live copy at that revision
+    or a later one: each summary's address, its transcript's and that revision
+    (`transcript_revision`), in address order past `after`, at most `limit`. Each read
+    filters on its table's key prefix. Decision statement: a link is written from the
+    answer."""
+    summaries = (
+        f"FROM loom.documents FINAL {_TAGGED_COPIES} "
+        "AND JSONExtractString(metadata, 'ingested_format') = {summary:String} "
+        "AND source_uri > {after:String}"
+    )
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT s.source_uri AS source_uri, s.transcript_uri AS transcript_uri, "
+            "s.built AS built FROM (SELECT source_uri, "
+            "JSONExtractString(metadata, 'source_transcript_uri') AS transcript_uri, "
+            "toUInt64OrZero(JSONExtractString(metadata, 'source_transcript_revision')) AS built "
+            f"{summaries}) AS s INNER JOIN ("
+            f"SELECT source_uri, revision FROM loom.documents FINAL {_TAGGED_COPIES}"
+            ") AS t ON t.source_uri = s.transcript_uri "
+            "WHERE s.built > 0 AND t.revision >= s.built "
+            "AND (s.source_uri, s.transcript_uri, s.built) NOT IN ("
+            "SELECT source_uri, target_uri, target_revision FROM loom.document_links FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            f"AND source_uri IN (SELECT source_uri {summaries}) "
+            "AND kind = 'derived_from' AND target_namespace = {ns:String} "
+            "AND tombstoned_at IS NULL) "
+            "ORDER BY s.source_uri LIMIT {limit:UInt32}",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "summary": SUMMARY_FORMAT,
+                "after": after,
+                "limit": limit,
+            },
+        )
+    return [
+        {
+            "source_uri": str(r["source_uri"]),
+            "transcript_uri": str(r["transcript_uri"]),
+            "transcript_revision": str(r["built"]),
+        }
+        for r in rows
+    ]
+
+
 async def written_by_others(
     org: str, namespace: str, tag: str, uris: Collection[str], *, ch: _CHClient | None = None
 ) -> set[str]:
