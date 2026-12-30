@@ -28651,7 +28651,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_catalog_cards.py` and `tests/unit/test_memory_types.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1112. **A read of memory at a past time dates the namespace's history from the oldest
+1114. **A read of memory at a past time dates the namespace's history from the oldest
       version the caller may read, and widens past an identity that holds none** (no
       migration, no setting, no wire field; `past_time.oldest_version`,
       `before_retained_history`, `_holds`). A read of memory at a past time,
