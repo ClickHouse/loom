@@ -2917,7 +2917,8 @@ def test_the_whole_purge_sends_the_oldest_moved_days_no_hold_covers_at_its_read(
     not cover, in the source's org and the namespace the turn stores in, which here is
     not the source's own. The call takes the oldest days no hold covers at that read, in
     queued order; a day whose head another held source tags stays queued and takes none
-    of the call's places."""
+    of the call's places. The next due turn asks about the days kept again, and a turn
+    whose read keeps every day asked makes no call."""
     held = HeldSet({"plans": (1,)}, {})
     kept = _moved_days(docs, "kept", 100, 300, "eng-slack", "plans")
     free = _moved_days(docs, "free", 5, 120, "eng-slack")
@@ -2929,8 +2930,14 @@ def test_the_whole_purge_sends_the_oldest_moved_days_no_hold_covers_at_its_read(
     assert purge["uris"] == list(reversed(free))
     assert purge["removed_doc_ids"] == {u: {f"d-{u}"} for u in free}
     assert list(purge["removed_at"]) == list(reversed(free))
-    assert list(t.purge_whole) == list(kept)
+    # Naive UTC: the time the oldest day sent was queued at.
+    oldest_at = (T0 - timedelta(minutes=120, seconds=4)).replace(tzinfo=None)
+    assert purge["removed_at"]["free004"] == oldest_at
+    assert t.purge_whole == kept
     assert asked == [("acme", "b")] and docs.tags_asked == [("acme", "b", 105)]
+    asyncio.run(source_sync_slack._purge_queued(t))
+    assert len(docs.purges) == 1 and t.purge_whole == kept
+    assert asked == [("acme", "b")] * 2 and docs.tags_asked[1:] == [("acme", "b", 100)]
 
 
 def test_a_full_queue_of_moved_days_costs_one_read_and_one_call_of_a_hundred(
@@ -2941,7 +2948,8 @@ def test_a_full_queue_of_moved_days_costs_one_read_and_one_call_of_a_hundred(
     hold covers at that read. The days the turn's own set covers are not asked about."""
     own = _moved_days(docs, "own", 200, 600, "eng-slack")
     kept = _moved_days(docs, "kept", 150, 480, "eng-slack", "plans")
-    free = _moved_days(docs, "free", 150, 360, "eng-slack")
+    # In queued order a kept day and a free day alternate, 0.6 s and 0.4 s apart.
+    free = _moved_days(docs, "free", 150, 479.99, "eng-slack")
     held = HeldSet({"plans": (1,)}, {u: (2,) for u in own})
     t = _purging(held=held, whole={**free, **kept, **own})
     t.ns = "b"
@@ -2952,7 +2960,7 @@ def test_a_full_queue_of_moved_days_costs_one_read_and_one_call_of_a_hundred(
     assert purge["uris"] == sent
     assert purge["removed_doc_ids"] == {u: {f"d-{u}"} for u in sent}
     assert list(purge["removed_at"]) == sent
-    assert sorted(t.purge_whole) == sorted([*own, *kept, *list(free)[:50]])
+    assert t.purge_whole == {**own, **kept, **{u: free[u] for u in list(free)[:50]}}
     assert asked == [("acme", "b")] and docs.tags_asked == [("acme", "b", 300)]
 
 
@@ -2969,10 +2977,11 @@ def test_holds_unread_beside_the_whole_purge_keep_every_queued_day(
     asyncio.run(source_sync_slack._purge_queued(t))
     assert docs.purges == [] and asked == [("acme", "b")] * 2
     assert list(t.purge_below) == ["u1"] and t.purge_whole == days
-    _holds_now(monkeypatch, held_set_of([]))
+    asked = _holds_now(monkeypatch, held_set_of([]))
     asyncio.run(source_sync_slack._purge_queued(t))
     assert [p["uris"] for p in docs.purges] == [["u1"], list(reversed(days))[:100]]
-    assert t.purge_below == {} and list(t.purge_whole) == list(days)[:50]
+    assert asked == [("acme", "b")] * 2  # one read by each purge call
+    assert t.purge_below == {} and t.purge_whole == {u: days[u] for u in list(days)[:50]}
 
 
 def test_a_queue_of_moved_days_younger_than_an_hour_reads_no_holds(
