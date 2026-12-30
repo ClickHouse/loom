@@ -35,6 +35,16 @@ ENTITY_SUMMARY_PREFIX: Final = "entity_summary:"
 TRACE_KEYS_PAGE: Final = 10_000  # not a setting: a scale bound
 
 
+def names_memory_row(key: str) -> bool:
+    """Whether a search hit's key can name a memory row: not a chunk's id, an observation's
+    or an entity summary's hit key, nor a computed hit's. A session digest's key
+    (`summary:<session>`) can."""
+    return not (
+        key.startswith(("chunk:", OBSERVATION_PREFIX, ENTITY_SUMMARY_PREFIX))
+        or key in COMPUTED_KEYS
+    )
+
+
 async def keys_held(org: str, namespace: str, memory_keys: Sequence[str]) -> set[str]:
     """The keys among `memory_keys` at which the namespace holds a row that is not
     deleted, under any agent, user or session, and that the request's label condition
@@ -292,17 +302,18 @@ async def run_keys_served(
     next is read, until a page comes back short or `cut` keys are served and the page ends
     past the last of them, so a key left out takes no place in the cut, the last key's
     hits on the next page are read too, and no bound but the keys' own decides which
-    served keys are read. A page past the first is read only because hidden hits left the
-    cut short or the last key's hits ran past the page, so it and its judgment are private
-    work. So is the first: its statement runs on every call, but the bytes it reads
-    include those of hits hidden from the request. Each runs with the op in its
+    served keys are read. A page past the first is read only because hits left out made
+    the cut short or the last key's hits ran past the page, so it and its judgment are
+    private work. So is the first: its statement runs on every call, but the bytes it
+    reads include those of hits hidden from the request. Each runs with the op in its
     statements' `log_comment` and its log records kept (`ch.op_named`, `private_work`'s
-    `logs_after`). The label scope is taken first, on the request, and each page is judged
-    even when it lists no hit (`trace_hits_read` then waits for Postgres alone), so
-    neither the scope's notes nor a refusal while ClickHouse lags tell a run whose hits
-    are all hidden from one that recalled none. `since`, a time before the run began, lets
-    each read skip the rows logged before it; with none, each page reads every row the
-    namespace's log keeps."""
+    `logs_after`). The label scope is taken first, on the request, then the wait for
+    Postgres (`published_reads` of the namespace and its shadow), once for the run, before
+    its first page, which each page's judgment finds taken; each page is judged even when
+    it lists no hit. So neither the scope's notes nor a refusal while ClickHouse lags tell
+    a run whose hits are all hidden from one that recalled none, nor a run of one page
+    from one of more. `since`, a time before the run began, lets each read skip the rows
+    logged before it; with none, each page reads every row the namespace's log keeps."""
     judged_by = judge or partial(trace_hits_read, org, namespace)
     await label_scope.scope(org, [namespace])
     keys: list[str] = []
@@ -311,26 +322,30 @@ async def run_keys_served(
     held: set[str] = set()
     after = TraceHit("")
     with private_work(logs_after=True), op_named():
-        while True:
-            page = await memory_repo.run_trace_keys(
-                org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch
-            )
-            judged = await judged_by(set(page) | pending)
-            held |= {h.memory_key for h in pending if h in judged}
-            pending = set()
-            for h in page:
-                if h not in judged:
-                    continue
-                hits.append(h)
-                # A page is in key order, and so is each page after it.
-                if not keys or keys[-1] != h.memory_key:
-                    keys.append(h.memory_key)
-            # Hits come in key order: once the page ends past the cut's last key, every hit
-            # of that key has been read.
-            if len(page) < TRACE_KEYS_PAGE or (
-                len(keys) >= cut and (cut < 1 or page[-1].memory_key != keys[cut - 1])
-            ):
-                kept = keys[:cut]
-                inside = set(kept)
-                return RunKeys(kept, held, [h for h in hits if h.memory_key in inside])
-            after = page[-1]
+        # One wait for the whole run, before its first page; each page's judgment finds it
+        # taken. Whether it fails follows the lag alone, not how many pages hits left out
+        # took.
+        async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
+            while True:
+                page = await memory_repo.run_trace_keys(
+                    org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch
+                )
+                judged = await judged_by(set(page) | pending)
+                held |= {h.memory_key for h in pending if h in judged}
+                pending = set()
+                for h in page:
+                    if h not in judged:
+                        continue
+                    hits.append(h)
+                    # A page is in key order, and so is each page after it.
+                    if not keys or keys[-1] != h.memory_key:
+                        keys.append(h.memory_key)
+                # Hits come in key order: once the page ends past the cut's last key, every
+                # hit of that key has been read.
+                if len(page) < TRACE_KEYS_PAGE or (
+                    len(keys) >= cut and (cut < 1 or page[-1].memory_key != keys[cut - 1])
+                ):
+                    kept = keys[:cut]
+                    inside = set(kept)
+                    return RunKeys(kept, held, [h for h in hits if h.memory_key in inside])
+                after = page[-1]

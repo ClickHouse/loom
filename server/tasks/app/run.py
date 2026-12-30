@@ -55,6 +55,7 @@ from server.memory.app import (
     run_retention,
 )
 from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label, one_call
+from server.memory.app.search import pg_validation
 from server.memory.domain import labels
 from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.read_receipts import MEMORY
@@ -536,7 +537,8 @@ async def _recalled(
 
 
 def _recalled_count(recalled: list[str] | None) -> int:
-    """`recalled` as an answer counts it: -1 for None (the trace log is off)."""
+    """`recalled` as an answer counts it: -1 for None (the trace log is off, or a client's
+    close found the wait for Postgres failed)."""
     return -1 if recalled is None else len(recalled)
 
 
@@ -1393,7 +1395,14 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     # Before any write: the count of the run's recalled keys the caller is served reads
     # the trace log and judges its keys, and a read that fails closes nothing, so a retry
     # never counts the run's usage twice.
-    recalled, _ = await _recalled(ch, input.org, input.namespace, existing)
+    try:
+        recalled, _ = await _recalled(ch, input.org, input.namespace, existing)
+    except pg_validation.UNPUBLISHED_ERRORS:
+        # The wait for Postgres failed. A session's end sends its close once, so the close
+        # is stored as the log being off would store it, counting no recalled key (-1):
+        # nothing it writes follows the count, and the wait comes before any page is read,
+        # so the answer follows the lag alone, never the keys hidden from the caller.
+        recalled = None
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
     # usage twice.

@@ -240,8 +240,9 @@ def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads
     served hit came from, or reads the recalled rows beyond the namespace's own: a
     labelled row, stored in the derived shadow, would be credited and counted in `applied`
     under the namespace named, where the usage fold finds no memory of the shadow's
-    (`_recalled_rows`). A key the trace names no row for, as one an older build logged, is
-    counted when the caller reads every row it could mean, and credits none."""
+    (`_recalled_rows`). A key whose hits name no row of the namespace's own, a hit of the
+    shadow or one an older build logged, can take no credit: it is neither judged nor
+    counted."""
     from server.core import label_scope
     from server.memory import store as memory_repo
     from server.memory.app.ops import handle_memory_outcome_run
@@ -254,7 +255,8 @@ def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads
     asked: list[list[Any]] = []
 
     async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
-        asked.append(sorted(keys))
+        if keys:  # the store sends no statement for no key
+            asked.append(sorted(keys))
         return HiddenKeys(set(), set(keys), {"k3": [{"memory_key": "k3"}]}, {("n", "k3"): True})
 
     async def rows_read(org: str, namespace: str, rows: Any, **_: Any) -> set[Any]:
@@ -278,13 +280,12 @@ def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads
             MemoryOutcomeRunInput(org="o", namespace="n", outcome="positive", run_id="r1")
         )
     )
-    assert (out.applied, out.keys_matched) == (1, 3)
-    named = [("n", _ID_A, "k1"), ("n~derived", _ID_B, "k2"), ("n~derived", _ID_B, "secret")]
-    assert sorted(asked, key=repr) == sorted([["k3"], named], key=repr)
+    assert (out.applied, out.keys_matched) == (1, 1)
+    assert asked == [[("n", _ID_A, "k1")]]
     sql, params = fake.calls[-1]
     # The shadow is named nowhere in the read: its rows take no credit, and only the row
     # the served hit of the namespace's own came from is read.
-    assert "n~derived" not in repr(params) and params["keys"] == ["k1", "k2", "k3"]
+    assert "n~derived" not in repr(params) and params["keys"] == ["k1"]
     assert params["ids"] == [_ID_A] and "memory.memory_id IN {ids:Array(UUID)}" in sql
     assert [(e["memory_id"], e["namespace"]) for e in events] == [(_ID_A, "n")]
 
@@ -334,12 +335,16 @@ def _key_id(key: str) -> str:
     return str(uuid5(NAMESPACE_OID, key))
 
 
-def _paged_trace(fake: Any, monkeypatch: Any, keys: list[str]) -> list[tuple[str, int]]:
-    """The run's trace lists `keys`, each a hit of the namespace's row `_key_id`: a read of
-    it answers, in key order, at most its `lim` hits after its `after`, as the statement
-    does; each read's `after` key and `lim` are kept."""
+def _paged_trace(
+    fake: Any, monkeypatch: Any, keys: list[str], rows: dict[str, tuple[str, str]] | None = None
+) -> list[tuple[str, int]]:
+    """The run's trace lists `keys`, each a hit of the namespace's row `_key_id`, or of the
+    (namespace, memory id) `rows` names for it: a read of it answers, in key order, at most
+    its `lim` hits after its `after`, as the statement does; each read's `after` key and
+    `lim` are kept."""
     answered = fake.query_all
     reads: list[tuple[str, int]] = []
+    named = {k: (rows or {}).get(k, ("n", _key_id(k))) for k in keys}
 
     async def query_all(sql: str, params: dict[str, Any] | None = None) -> Any:
         if "loom.search_trace_log" not in sql:
@@ -351,7 +356,7 @@ def _paged_trace(fake: Any, monkeypatch: Any, keys: list[str]) -> list[tuple[str
         assert "since" not in bound
         reads.append((bound["after"], bound["lim"]))
         after = (bound["after"], bound["after_ns"], bound["after_id"])
-        later = sorted(h for h in {(k, "n", _key_id(k)) for k in keys} if h > after)
+        later = sorted(h for h in {(k, *named[k]) for k in keys} if h > after)
         return [
             {"memory_key": k, "row_namespace": ns, "row_id": i}
             for k, ns, i in later[: bound["lim"]]
@@ -445,3 +450,51 @@ def test_an_outcome_of_a_run_whose_keys_are_all_hidden_counts_as_one_that_recall
         counts.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
     assert counts[0] == counts[1] == (1, 10, 100)
     assert events == []
+
+
+@pytest.mark.parametrize("digest_row", [False, True], ids=["digest-alone", "digest-row"])
+def test_an_outcome_of_a_runs_keys_gives_no_place_in_the_cut_to_a_hit_that_names_no_row(
+    env, monkeypatch, digest_row
+) -> None:
+    """Fails when memory.outcome_run fills `max_keys` with trace keys no credit can reach:
+    a chunk's, a current-state hit's (whose trace names the row it quotes), an entity
+    summary's or a computed hit's, and a session digest's key no memory row stands behind,
+    whose hit names no row. They sort before creditable keys such as `proc:b`, match no
+    row, and would leave those uncredited and uncounted. A digest's key whose hit names a
+    memory row the caller reads keeps its place and takes the credit."""
+    from server.memory import store as memory_repo
+    from server.memory.app.ops import handle_memory_outcome_run
+
+    judged: list[Any] = []
+
+    async def rows_read(org: str, namespace: str, rows: Any, **_: Any) -> set[Any]:
+        judged.append(sorted(rows))
+        return set(rows)
+
+    monkeypatch.setattr(memory_repo, "rows_read", rows_read)
+    fake, events = env
+    digest_id = _key_id("summary:s1") if digest_row else ""
+    rows = {
+        "chunk:s1:0": ("n", ""),
+        "derived_aggregate": ("", ""),
+        "entity_summary:e": ("n", ""),
+        "observation:proc:b": ("n", _key_id("proc:b")),
+        "summary:s1": ("n", digest_id),
+        "temporal_diff": ("", ""),
+    }
+    _paged_trace(fake, monkeypatch, [*rows, "proc:b"], rows)
+    credited = [("proc:b", _key_id("proc:b"))] + ([("summary:s1", digest_id)] if digest_row else [])
+    fake.all.append([{"memory_id": i, "memory_key": k, "namespace": "n"} for k, i in credited])
+    out = asyncio.run(
+        handle_memory_outcome_run(
+            MemoryOutcomeRunInput(
+                org="o", namespace="n", outcome="positive", run_id="r1", max_keys=2
+            )
+        )
+    )
+    keys = [k for k, _ in credited]
+    assert fake.calls[-1][1]["keys"] == keys
+    assert (out.keys_matched, out.applied) == (len(keys), len(keys))
+    assert [e["memory_id"] for e in events] == [i for _, i in credited]
+    # Only the hits that can take credit are judged, each by its row.
+    assert judged == [sorted(("n", i, k) for k, i in credited)]

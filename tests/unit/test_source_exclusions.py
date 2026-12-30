@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from server.auth import machines
+from server.core import request_work
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceExcludeInput,
@@ -26,7 +27,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import catalog_tags, mirrors, source_sync
 from server.knowledge.app import source_exclusions as app
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256, requester_hmac
+from server.knowledge.app.removal_audit import address_hmac, address_sha256, requester_hmac
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
@@ -174,7 +175,7 @@ def test_excluding_retires_the_copy_at_once(
     assert library.copies(src.source_id) == [kept]
     assert library.deletes == [[gone]] and wrote == [1]
     # One audit row for the retirement: the source, the count, why and the address's
-    # hash, which a document check matches; no address.
+    # keyed hash, which a document check matches; no address.
     (row,) = library.audits
     assert row["event_type"] == "knowledge.delete"
     assert row["subject"].pop("pass_id").startswith("p_")
@@ -185,7 +186,7 @@ def test_excluding_retires_the_copy_at_once(
         "reason": "excluded",
         "mechanism": "privacy_exclusion",
         "profile_digest": ops.DIGEST,
-        "address_sha256s": [address_sha256(gone)],
+        "address_hmacs": [address_hmac(ORG, HOME, gone)],
     }
     # An address already on the list is no error and changes nothing.
     again = _exclude(add=[gone])
@@ -525,9 +526,10 @@ def test_only_who_may_remove_the_source_changes_its_list(
 
 
 def test_the_op_is_audited() -> None:
-    """Fails when the op writes no audit row, its subject carries an address, an upstream
-    id or a title, or it leaves out the hashes of the addresses excluded and let back in
-    (a document check finds the row by them)."""
+    """Fails when the op writes no audit row, its subject carries an address, an unkeyed
+    hash of one, an upstream id or a title, or it leaves out the keyed hashes of the
+    addresses excluded (a document check finds the row by them). Those let back in are
+    keyed only as the handler noted them, which no call here did."""
     op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
     assert op.audit is True and op.required_role.name == "WRITER" and not op.idempotent
     uri = assigned_uri("11111111-2222-4333-8444-000000000005", "page-1")
@@ -546,10 +548,38 @@ def test_the_op_is_audited() -> None:
         "remove": 1,
         "excluded": 4,
         "retired": 1,
-        "address_sha256s": [address_sha256(uri)],
-        "released_sha256s": [address_sha256("source-doc:gone")],
+        "address_hmacs": [address_hmac(ORG, HOME, uri)],
+        "released_hmacs": [],
     }
-    assert uri not in json.dumps(subject) and "source-doc" not in json.dumps(subject)
+    stored = json.dumps(subject)
+    assert uri not in stored and "source-doc" not in stored
+    assert address_sha256(uri) not in stored and address_sha256("source-doc:gone") not in stored
+
+
+def test_a_remove_keys_only_the_entries_the_list_held(
+    world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
+) -> None:
+    """Fails when the audit row of a call that lets entries back in keys an address the
+    list did not hold, or leaves out one it held: whoever may change a connected source's
+    list could otherwise have the server key any address they guess, and a document
+    check would not find the entry let back in."""
+    src = world.assign()
+    uri = library.seed(src.source_id, "page-1")
+    _exclude(add=[uri])
+    guess = assigned_uri(src.source_id, "page-7")
+    op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
+    input = KnowledgeSourceExcludeInput(org=ORG, namespace=HOME, name="notes", remove=[uri, guess])
+
+    async def call() -> dict[str, Any]:
+        request_work.begin()
+        with acting_as(_host()):
+            answer = await app.handle_knowledge_source_exclude(input)
+        return op.audit_subject(input, answer.model_dump(mode="json"))
+
+    subject = asyncio.run(call())
+    assert _stored(exclusion_rows) == ()
+    assert (subject["remove"], subject["released_hmacs"]) == (2, [address_hmac(ORG, HOME, uri)])
+    assert address_hmac(ORG, HOME, guess) not in json.dumps(subject)
 
 
 def _mirrored(
