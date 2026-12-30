@@ -2555,7 +2555,7 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     edge: Any = SimpleNamespace(source_uri=f"page-1#{source_id}")
     pinned = {"k": m._Judged(head, [edge], "pinned", [edge])}
     assert await m._carried("acme", docs, pinned, sent_to="team") == ({}, set())
-    assert await m._strays("acme", {"k": str(head.memory_id)}, **stores, renamed={}) == set()
+    assert await m._strays("acme", {"k": str(head.memory_id)}, **stores, renamed={}) == m._Found()
     assert await m._copy_versions("acme", head, **stores, to_key="k") == (
         0,
         {str(head.memory_id)},

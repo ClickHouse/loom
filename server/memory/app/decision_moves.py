@@ -382,6 +382,19 @@ class _Copied:
 
 
 @dataclass(frozen=True, slots=True)
+class _Found:
+    """What a stopped move copied that its target still holds, by the source's key: the
+    keys holding its rows (`rows`), and the live or kept edges of the decision the target
+    holds at each key that has any (`edges`)."""
+
+    rows: set[str] = field(default_factory=set)
+    edges: dict[str, list[LineageEdge]] = field(default_factory=dict)
+
+    def keys(self) -> set[str]:
+        return self.rows | self.edges.keys()
+
+
+@dataclass(frozen=True, slots=True)
 class _Strays:
     """What a removal of a move's copies left, by the source's key: copies whose removal
     is not confirmed (`left`), and copies a write made at the target since keeps
@@ -742,43 +755,48 @@ async def _strays(
     from_store: str,
     to_store: str,
     renamed: Mapping[str, str],
-) -> set[str]:
-    """The keys of `memory_ids` (key -> the memory id of its head at the source) whose
-    target holds, at the key a move writes it at (`_at`), rows a move copied from the
+) -> _Found:
+    """What the target holds, at the key a move writes each of `memory_ids` (key -> the
+    memory id of its head at the source) at (`_at`), of rows a move copied from the
     source, whole or in part: a row under a memory id the source's versions of the key
     held, a record whose id the source's records of the key hold, or a live or kept edge
-    under the head's memory id, which is what a removal leaves once its rows are gone and
+    under such a memory id, which is what a removal leaves once its rows are gone and
     before its edges are written `deleted`. Ids are kept by a copy and drawn afresh by
     every other write, so no other decision's rows match."""
     keys = sorted(memory_ids)
     if not keys:
-        return set()
+        return _Found()
     of_target = {_at(renamed, k): k for k in keys}
     with decision_reads(), own_write_reads():
         edges = await decision_sources.edges_of_decisions(
             org, [extractor_key(to_store, t) for t in of_target]
         )
-    edged = {
-        of_target[key[4]]
-        for key, of_key in edges.items()
-        if any(
-            e.state in SUPPORTING_STATES and str(e.memory_id) == memory_ids[of_target[key[4]]]
-            for e in of_key
-        )
-    }
+    edges_at = {key[4]: of_key for key, of_key in edges.items() if of_key}
     ids_there = await purge_store.incarnations(org, to_store, sorted(of_target))
     records_there = await purge_store.record_ids(org, to_store, sorted(of_target))
-    held = sorted(of_target[t] for t in set(ids_there) | set(records_there))
-    if not held:
-        return edged
-    ids = await purge_store.incarnations(org, from_store, held)
-    held_records = await purge_store.record_ids(org, from_store, held)
-    return edged | {
-        k
-        for k in held
-        if ids_there.get(_at(renamed, k), set()) & ids.get(k, set())
-        or records_there.get(_at(renamed, k), set()) & held_records.get(k, set())
+    found = sorted(of_target[t] for t in set(ids_there) | set(records_there) | set(edges_at))
+    if not found:
+        return _Found()
+    ids = await purge_store.incarnations(org, from_store, found)
+    held_records = await purge_store.record_ids(org, from_store, found)
+    mine = {k: ids.get(k, set()) | {memory_ids[k]} for k in found}
+    edged = {
+        k: [
+            e
+            for e in edges_at.get(_at(renamed, k), [])
+            if e.state in SUPPORTING_STATES and str(e.memory_id) in mine[k]
+        ]
+        for k in found
     }
+    return _Found(
+        {
+            k
+            for k in found
+            if ids_there.get(_at(renamed, k), set()) & mine[k]
+            or records_there.get(_at(renamed, k), set()) & held_records.get(k, set())
+        },
+        {k: of_key for k, of_key in edged.items() if of_key},
+    )
 
 
 async def _remove_held_strays(
@@ -795,25 +813,31 @@ async def _remove_held_strays(
     memory id) that the source still holds under that id (`_strays`), at the key the move
     writes each at (`_at`): a move that stopped before the source's deletes ran. The caller
     holds the review leases `leased` names, those of `memory_ids` among them. A target head
-    that is not one of the source's own versions of the key under the decision's memory id
-    (`_copied_head`) is a write made there since the copy, which keeps its rows, as does one
-    written while the purge waits for its fence (`decision_purge.HeadsMoved`). The purge is
-    called again while a key is not confirmed, until `until` (`_purge`). The keys whose copy
-    is left, their removal not confirmed (or, on a failure, logged, every key of
-    `memory_ids`), and those whose copy a write there keeps. A later widening finds such a
-    copy again by its rows or its edges."""
+    that is not one of the source's own versions of the key under a memory id the source's
+    key held (`_copied_head`) is a write made there since the copy, which keeps its rows,
+    as does one written while the purge waits for its fence (`decision_purge.HeadsMoved`).
+    Where such a write finds only the decision's edges, a removal whose rows went before
+    the key was written again, those edges alone are written `deleted` (`_edges_deleted`):
+    the purge would take the other write's rows with them. The purge is called again while
+    a key is not confirmed, until `until` (`_purge`). The keys whose copy is left, their
+    removal not confirmed (or, on a failure, logged, every key of `memory_ids`), and those
+    whose copy a write there keeps. A later widening finds such a copy again by its rows or
+    its edges."""
     try:
         heads = await _heads(org, from_store, memory_ids)
         held = {k: i for k, i in memory_ids.items() if k in heads and str(heads[k].memory_id) == i}
-        strays = await _strays(org, held, from_store=from_store, to_store=to_store, renamed=renamed)
-        at = {k: _at(renamed, k) for k in strays}
+        found = await _strays(org, held, from_store=from_store, to_store=to_store, renamed=renamed)
+        at = {k: _at(renamed, k) for k in found.keys()}
         there = await _heads(org, to_store, at.values())
-        kept = {
+        taken = {
             k
             for k, t in at.items()
             if t in there and not await _copied_head(org, there[t], from_store, k, held[k])
         }
-        left = {t: k for k, t in at.items() if k not in kept}
+        edged = {k: found.edges[k] for k in taken - found.rows}
+        undeleted = await _edges_deleted(edged)
+        kept = taken - edged.keys()
+        left = {t: k for k, t in at.items() if k not in taken}
         versions = {t: int(there[t].version) for t in left if t in there}
         # The decision stays in the source: a link to its copy names it there again.
         confirmed, stale = await _purge(
@@ -827,10 +851,25 @@ async def _remove_held_strays(
             leased=leased,
         )
         kept |= {k for t, k in left.items() if t in stale}
-        return _Strays({k for t, k in left.items() if t not in confirmed | stale}, kept)
+        return _Strays({k for t, k in left.items() if t not in confirmed | stale} | undeleted, kept)
     except Exception as e:  # noqa: BLE001 — a copy left behind is removed by the next widening
         log.warning("decisions of %s: copies in %s not removed: %s", from_store, to_store, e)
         return _Strays(set(memory_ids))
+
+
+async def _edges_deleted(edges: Mapping[str, list[LineageEdge]]) -> set[str]:
+    """Write `deleted` the edges a removal left (key -> the decision's live or kept edges
+    at the key it was copied to), as a confirmed purge writes them, at a key whose rows
+    another decision holds since. The keys whose edges are not all written: one rewritten
+    since its read waits for the next removal."""
+    left: set[str] = set()
+    for memory_key, of_key in sorted(edges.items()):
+        written = await decision_sources.set_edge_state(
+            of_key, state="deleted", cause="moved", pass_id=_PASS
+        )
+        if written != len(of_key):
+            left.add(memory_key)
+    return left
 
 
 async def _copied_head(
@@ -878,7 +917,7 @@ async def _remove_strays(
             to_store=to_store,
             renamed=renamed,
         )
-        ids = {k: str(heads[k].memory_id) for k in found}
+        ids = {k: str(heads[k].memory_id) for k in found.keys()}
         if not ids:
             return _Strays()
         async with _leased(org, ids, until=until) as missed:
@@ -1495,7 +1534,8 @@ async def remove_moved(
     such a copy (`_remove_strays`); a link another decision holds to the copy names the
     decision at the source again. '' once nothing of the copy is left, waiting up to
     `PURGE_WAIT_S`; `busy` for a lease another holds or a removal not confirmed;
-    `refused` for a copy a write made at `to_key` since keeps (`_copied_head`)."""
+    `refused` for a copy a write made at `to_key` since keeps (`_copied_head`). Where that
+    write finds only the copy's edges, those are written `deleted` (`_edges_deleted`)."""
     out = await _remove_strays(
         org,
         [memory_key],

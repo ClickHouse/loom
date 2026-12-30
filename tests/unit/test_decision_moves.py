@@ -573,11 +573,19 @@ def test_a_copy_written_short_copies_no_edge_and_is_removed(world: _World) -> No
     assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
 
 
-def test_another_decision_at_the_target_key_is_refused_before_any_write(world: _World) -> None:
+@pytest.mark.parametrize(
+    "memory_id", [OTHER_ID, EARLIER_INCARNATION], ids=["its own", "an earlier incarnation's"]
+)
+def test_another_decision_at_the_target_key_is_refused_before_any_write(
+    world: _World, memory_id: str
+) -> None:
     """Fails when a target that holds another decision at the key, its edges included, is
     taken for a landed copy, which would purge the source's decision uncopied, written
-    over, or purged as a copy."""
-    world.there = _row(namespace=COLLECTION, memory_id=OTHER_ID)
+    over, or purged as a copy: a head under a memory id the source's key never held, or
+    under an earlier incarnation's at a version the source does not hold, a write made
+    there since."""
+    world.earlier = {EARLIER_INCARNATION}
+    world.there = _row(namespace=COLLECTION, memory_id=memory_id, version=50)
     world.target_edges = True
     assert _move() == decision_moves.Moved(KEY, "refused")
     assert _names(world) == ["lease", "released"]
@@ -679,11 +687,16 @@ class _LeftCopy:
     decision under `ID`: the mirror's newest row there (`there`, None for records alone),
     the versions the collection holds of the key, whether a removal is confirmed, whether
     another holds the decision's lease, the scope links each decision's set holds by its
-    store and key, and what the removal did, in order (`log`)."""
+    store and key, and what the removal did, in order (`log`); whether the mirror's rows
+    there carry the decision's records (`copied`), its edges there, and how many of them an
+    edge write lands (`landed`, None for all)."""
 
     there: Any = None
     versions: list[int] = field(default_factory=lambda: [40, 41, 42])
     incarnations: set[str] = field(default_factory=lambda: {ID})
+    copied: bool = True
+    edges: list[LineageEdge] = field(default_factory=list)
+    landed: int | None = None
     confirmed: bool = True
     busy: bool = False
     links: dict[tuple[str, str], list[ScopeLink]] = field(default_factory=dict)
@@ -708,7 +721,11 @@ def left_copy(monkeypatch: pytest.MonkeyPatch) -> _LeftCopy:
         return {k: w.there for k in keys if k == NEW_KEY and w.there is not None}
 
     async def edges_of(org: str, keys: list[Any], **_: Any) -> dict[Any, list[LineageEdge]]:
-        return {}
+        return {k: [e for e in w.edges if e.key == k] for k in keys}
+
+    async def set_edge_state(edges: list[LineageEdge], **kw: Any) -> int:
+        w.log.append(("edges", [(e.memory_id, e.state) for e in edges], kw))
+        return len(edges) if w.landed is None else w.landed
 
     async def ids_of(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
         if namespace == COLLECTION:
@@ -716,8 +733,14 @@ def left_copy(monkeypatch: pytest.MonkeyPatch) -> _LeftCopy:
         return {k: {str(w.there.memory_id) if w.there else ID} for k in keys if k == NEW_KEY}
 
     async def record_ids(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
-        at = KEY if namespace == COLLECTION else NEW_KEY
-        return {k: {"22222222-2222-4222-8222-222222222222"} for k in keys if k == at}
+        if namespace == COLLECTION:
+            return {k: {"22222222-2222-4222-8222-222222222222"} for k in keys if k == KEY}
+        rid = (
+            "22222222-2222-4222-8222-222222222222"
+            if w.copied
+            else "33333333-3333-4333-8333-333333333333"
+        )
+        return {k: {rid} for k in keys if k == NEW_KEY}
 
     async def memory_versions(org: str, namespace: str, memory_key: str, **_: Any) -> list[int]:
         assert (namespace, memory_key) == (COLLECTION, KEY)
@@ -742,6 +765,7 @@ def left_copy(monkeypatch: pytest.MonkeyPatch) -> _LeftCopy:
     monkeypatch.setattr(m, "review_lease", lease)
     monkeypatch.setattr(m, "_heads", heads)
     monkeypatch.setattr(m.decision_sources, "edges_of_decisions", edges_of)
+    monkeypatch.setattr(m.decision_sources, "set_edge_state", set_edge_state)
     monkeypatch.setattr(m.purge_store, "incarnations", ids_of)
     monkeypatch.setattr(m.purge_store, "record_ids", record_ids)
     monkeypatch.setattr(m.store, "memory_versions", memory_versions)
@@ -812,22 +836,64 @@ def test_a_removal_not_confirmed_or_under_a_lease_another_holds_is_busy(
         _row(NEW_KEY, version=50),
         _row(NEW_KEY, version=39),
         _row(NEW_KEY, version=42, memory_id=OTHER_ID),
+        _row(NEW_KEY, version=50, memory_id=EARLIER_INCARNATION),
     ],
-    ids=["past the source's head", "stamped below it", "under another memory id"],
+    ids=[
+        "past the source's head",
+        "stamped below it",
+        "under another memory id",
+        "under an earlier incarnation, at no version of the source's",
+    ],
 )
 def test_a_copy_a_write_there_since_keeps_is_refused_never_purged(
     left_copy: _LeftCopy, there: Any
 ) -> None:
     """The mirror's newest row at the key is no version the collection holds of the
-    decision under its memory id: a write made there since the copy. Fails when it is
-    purged with the copy, which would delete a write no one asked to delete (the two
-    stores stamp versions each on their own, so one below the collection's head is no
-    older write), or when the removal reads as done or as one to wait for, which would
-    leave the narrowing asking again for ever, rather than `refused`."""
+    decision under a memory id the collection's key held: a write made there since the
+    copy. Fails when it is purged with the copy, which would delete a write no one asked
+    to delete (the two stores stamp versions each on their own, so one below the
+    collection's head is no older write, and a head under an earlier incarnation is the
+    copy's only at a version the collection holds), or when the removal reads as done or
+    as one to wait for, which would leave the narrowing asking again for ever, rather
+    than `refused`."""
+    left_copy.incarnations = {ID, EARLIER_INCARNATION}
     left_copy.there = there
     got = _remove_moved()
     assert left_copy.log == [("lease", ID)]
     assert got == "refused"
+
+
+@pytest.mark.parametrize("landed", [None, 1], ids=["written", "one rewritten since its read"])
+def test_edges_a_removal_left_where_another_decision_took_the_key_are_written_deleted(
+    left_copy: _LeftCopy, landed: int | None
+) -> None:
+    """The removal of a move's copy purged its rows and stopped before its edges were
+    written `deleted`, and the mirror then mined the item's copy at that key under a new
+    memory id: the key holds the decision's live and kept edges beside the mined
+    decision's rows and edge. Fails when the removal answers `refused` there, which would
+    leave the decision in the collection and its edges in the mirror for every later run;
+    when it purges the key, which would delete the mined decision; or when it writes any
+    edge but the decision's live and kept ones (`retired` and `deleted` are left as they
+    are) or reads as done while one is not written."""
+    copy = _row(NEW_KEY)
+    mined = _row(NEW_KEY, memory_id=OTHER_ID, version=3)
+    left_copy.there, left_copy.copied, left_copy.landed = mined, False, landed
+    left_copy.edges = [
+        _edge(copy, "page-1"),
+        _edge(copy, "page-2", state="kept"),
+        _edge(copy, "page-3", state="retired"),
+        _edge(copy, "", state="deleted"),
+        _edge(mined, "page-4"),
+    ]
+    assert _remove_moved() == ("busy" if landed else "")
+    assert left_copy.log == [
+        ("lease", ID),
+        (
+            "edges",
+            [(ID, "live"), (ID, "kept")],
+            {"state": "deleted", "cause": "moved", "pass_id": "decision.move"},
+        ),
+    ]
 
 
 def test_a_write_since_the_copy_keeps_the_source_and_removes_the_copy(world: _World) -> None:

@@ -1668,8 +1668,8 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   at the decision's own key. Before then a narrowing, as an earlier build's, moves a
   decision whole under its own key and copies a part at a key with a second suffix, so a
   mirror may hold decisions at keys of the whole namespace and such copies
-  (rolling-upgrade rule 1094), but for a move begun once every live server wrote those
-  forms, which goes on under or beside the part's key if that stops holding. A new
+  (rolling-upgrade rule 1094), but for a move and a split begun once every live server
+  wrote those forms, which go on at the keys they began at if that stops holding. A new
   decision of the whole namespace, from the extractor
   or from `decision.record`, takes the key it derives with no read of a mirror's
   decisions: the key a writer is answered says nothing of what a mirror holds, which the
@@ -2108,25 +2108,26 @@ what an earlier one left.
 - **Copies left behind.** A move that stops after its copy began and before the mirror's
   deletes ran removes, under the same leases, what it copied: the decision purge of the
   namespace's rows of the key that carry a memory id or record id the mirror's rows of the
-  key hold, which no other decision's rows do, or a live or kept edge under the mirror
-  head's memory id, which a removal whose rows went leaves until its edges are written
-  `deleted`. A head in the namespace is the copy's only under a memory id the mirror's key
-  held, the decision's or an earlier incarnation's, at a version the mirror holds of the
-  key: a copy keeps both and every other write draws them afresh, and the two stores'
-  stamps say nothing of which write came last. Any other head is a write made there since
-  the copy, which keeps its rows. A copy stopped partway, whose newest row is an earlier
-  incarnation's since the versions copy oldest first, is the copy's, removed, and a repeat
-  of the move goes on over it. A link another decision holds to the copy names the
-  decision at its mirror address again, where it stays. The removal is purged again while
-  it is not confirmed, as the mirror's purge is. A widening also looks for such a copy of
-  a decision that stays in the mirror (one about to retire, one a person deleted, one
-  another source also supports, one whose items all left) and removes it under the
-  decision's review lease, so no copy a move is still writing is taken for one. A decision
-  whose copy is not removed by the end of the widening (its removal unconfirmed, or its
-  lease busy) does not retire yet, since the retire drops the edges by which the next
-  widening finds the copy, and is named `purging`. A key with no row in the mirror whose
-  namespace edges have no head beside them is such a removal, finished there, never a
-  landed move.
+  key hold, which no other decision's rows do, or a live or kept edge under a memory id
+  the mirror's key held, which a removal whose rows went leaves until its edges are
+  written `deleted`. A head in the namespace is the copy's only under a memory id the
+  mirror's key held, the decision's or an earlier incarnation's, at a version the mirror
+  holds of the key: a copy keeps both and every other write draws them afresh, and the two
+  stores' stamps say nothing of which write came last. Any other head is a write made
+  there since the copy, which keeps its rows; where it finds only the copy's edges, the
+  removal writes those `deleted` and purges nothing, since the purge would take that
+  write's rows. A copy stopped partway, whose newest row is an earlier incarnation's since
+  the versions copy oldest first, is the copy's, removed, and a repeat of the move goes on
+  over it. A link another decision holds to the copy names the decision at its mirror
+  address again, where it stays. The removal is purged again while it is not confirmed, as
+  the mirror's purge is. A widening also looks for such a copy of a decision that stays in
+  the mirror (one about to retire, one a person deleted, one another source also supports,
+  one whose items all left) and removes it under the decision's review lease, so no copy a
+  move is still writing is taken for one. A decision whose copy is not removed by the end
+  of the widening (its removal unconfirmed, or its lease busy) does not retire yet, since
+  the retire drops the edges by which the next widening finds the copy, and is named
+  `purging`. A key with no row in the mirror whose namespace edges have no head beside
+  them is such a removal, finished there, never a landed move.
 - **Budget.** A widening starts retires and moves for 20 seconds (`SWITCH_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.

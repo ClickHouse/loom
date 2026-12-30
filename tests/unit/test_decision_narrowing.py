@@ -2118,6 +2118,134 @@ async def test_what_a_move_left_in_the_mirror_is_removed_before_a_split_copies_a
     assert asked == [("acme", KEY, {"from_store": COLLECTION, "to_store": MIRROR, "to_key": at})]
 
 
+@dataclass
+class _Removal:
+    """The collection's side of `decision_moves.remove_moved` over the `mirror` fixture's
+    rows: the edges it wrote `deleted` (`deleted`, by key and memory id) and the keys it
+    purged (`purged`)."""
+
+    deleted: list[tuple[str, str]] = field(default_factory=list)
+    purged: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+def removal(mirror: _Mirror, monkeypatch: pytest.MonkeyPatch) -> _Removal:
+    """`decision_moves.remove_moved` run for real, the collection holding the decision
+    `HEAD` at `KEY`."""
+    out = _Removal()
+    m = dn.decision_moves
+
+    @contextlib.asynccontextmanager
+    async def lease(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        yield
+
+    async def heads(_org: str, namespace: str, keys: Any, **_k: Any) -> dict[str, Any]:
+        if namespace == COLLECTION:
+            return {k: HEAD for k in keys if k == KEY}
+        return {k: mirror.heads[k] for k in keys if mirror.heads.get(k) is not None}
+
+    async def set_edge_state(edges: list[LineageEdge], **kw: Any) -> int:
+        assert (kw["state"], kw["cause"]) == ("deleted", "moved")
+        out.deleted += [(e.key[4], e.memory_id) for e in edges]
+        mirror.edges = [
+            dataclasses.replace(e, state="deleted", source_uri="") if e in edges else e
+            for e in mirror.edges
+        ]
+        return len(edges)
+
+    async def purge_keys(_org: str, keys: list[Any], **_k: Any) -> list[Any]:
+        out.purged += [k[4] for k in keys]
+        return list(keys)
+
+    monkeypatch.setattr(m, "review_lease", lease)
+    monkeypatch.setattr(m, "_heads", heads)
+    monkeypatch.setattr(m.decision_sources, "set_edge_state", set_edge_state)
+    monkeypatch.setattr(m.decision_purge, "purge_keys", purge_keys)
+    return out
+
+
+def _mined_beside_edge(mirror: _Mirror) -> tuple[str, str]:
+    """The state a keeper move to the part's key leaves once its copy's removal purged the
+    rows and stopped before the edges went, and the mirror then mined the item's copy at
+    that key under a new memory id: the decision's live edge there beside the mined
+    decision's record, row and edge. The key, and that key disambiguated by the part's
+    scope."""
+    item = f"drive/a#{SOURCE_ID}"
+    under = under_origin(KEY, item)
+    mirror.records["x1"] = _record("x1", under, 3, "We retry twice.")
+    mirror.heads[under] = SimpleNamespace(memory_id="m-mined", value="served:x1")
+    mirror.edges = [
+        dataclasses.replace(_edge("drive/a", "r1", "r2"), key=extractor_key(MIRROR, under)),
+        dataclasses.replace(
+            _edge(item, "x1"),
+            key=extractor_key(MIRROR, under),
+            doc_namespace=MIRROR,
+            memory_id="m-mined",
+        ),
+    ]
+    return under, disambiguated(under, item_scope(COLLECTION, MIRROR, item, item))
+
+
+async def test_edges_a_move_left_where_the_mirror_mined_since_are_written_deleted_and_the_part_copied(
+    mirror: _Mirror, runs: _Runs, removal: _Removal
+) -> None:
+    """A keeper move to the part's key stopped, its copy's removal purged the rows and
+    stopped before the edges went, and the mirror then mined the item's copy at that key.
+    The next run, a version staying, copies the part. Fails when the removal answers
+    `refused` there, which leaves the decision unsplit, readable to every reader of the
+    collection, at every later run; when it purges the key, which deletes the mined
+    decision; or when the decision's edge stays live under its memory id in the mirror.
+    The decision's edge there is written `deleted`, and the part copied beside the mined
+    decision."""
+    mirror.held = dict(HELD)
+    under, beside = _mined_beside_edge(mirror)
+    runs.queueing = _queued(r1=(WIDE,))
+    assert await dn._narrow_one(CHANGE, _shared("r1", "r2")) == ("split", "")
+    assert (removal.deleted, removal.purged) == ([(under, "m-1")], [])
+    assert runs.steps == ["settle", f"join {beside}"]
+    assert {k: h.memory_id for k, h in mirror.heads.items()} == {
+        under: "m-mined",
+        beside: "m-copy",
+    }
+    assert [(e.key[4], e.memory_id, e.state) for e in mirror.edges] == [
+        (under, "m-1", "deleted"),
+        (under, "m-mined", "live"),
+        (beside, "m-copy", "live"),
+    ]
+
+
+async def test_a_keeper_move_beside_a_key_the_mirror_mined_since_writes_its_edges_there_deleted(
+    mirror: _Mirror, removal: _Removal
+) -> None:
+    """The same state, nothing staying by the next run: the keeper moves beside the key,
+    and what its earlier move left there is removed first. Fails when that removal answers
+    `refused`, which leaves the decision unmoved at every later run, or purges the key."""
+    under, beside = _mined_beside_edge(mirror)
+    read, _ = _forked("r1", "r2")
+    to_key, left_at = await dn._keeper_key(CHANGE, read, "drive/a")
+    assert (to_key, left_at) == (beside, [under])
+    assert await dn._remove_moved(CHANGE, read, left_at) == ""
+    assert (removal.deleted, removal.purged) == ([(under, "m-1")], [])
+
+
+@pytest.mark.parametrize("state", ["live", "kept", "retired", "deleted"])
+async def test_only_a_live_or_kept_edge_marks_a_key_the_decisions_own(
+    mirror: _Mirror, state: str
+) -> None:
+    """Fails when a `retired` or `deleted` edge under the decision's memory id at a key
+    the mirror holds no row of is read as what a move left there, which would ask a
+    removal of nothing at every run, or when a live or kept one is not."""
+    under = under_origin(KEY, f"drive/a#{SOURCE_ID}")
+    mirror.edges = [
+        dataclasses.replace(
+            _edge("drive/a", "r1", "r2"), key=extractor_key(MIRROR, under), state=state
+        )
+    ]
+    read, _ = _forked("r1", "r2")
+    held = {under} if state in ("live", "kept") else set()
+    assert await dn._rows_at(CHANGE, read, [under]) == (held, set())
+
+
 def _scoped_part() -> tuple[dn._Read, Part, str, str]:
     """A decision at a scope's key (`~s`) with one part, and the part's key in either form:
     under the base key (`under_origin`) and after the whole key (`after_key`)."""

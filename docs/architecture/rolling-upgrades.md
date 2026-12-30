@@ -27916,26 +27916,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       writes N-1's (`decision_scope.after_key`), so N-1 reads every narrowing N writes as
       its own: a move N stopped partway is at the decision's own key, where N-1 goes on
       with it, and a part N copied is at N-1's copy key, where N-1 goes on from it. The
-      one exception is a move N began after the gate held: if the gate closes again, N
-      goes on with it under or beside the part's key, where it began. The
-      two copy keys are one for a plain key; for a `~s` or widened key N-1's is
-      `K~s<8hex>~<16hex>` or `K~<16hex>~<16hex>`, which no decision key pattern of either
-      build reads as a per-item key, and N's is `K~<16hex>`. A widened decision narrowed
-      back to its own list origin derives its own key, which the collection holds, so N
-      copies a part of it at that key with a `~s` suffix and moves it whole under its own
-      key. Once the gate holds, N goes on from a copy begun at either form. Whatever the
-      gate, N goes on from a move where it began: at the decision's own key, beside the
-      part's key, or under it while no other decision holds it
-      (`decision_narrowing._keeper_key`); before the gate, a move under a key another
-      decision took since goes to the decision's own key instead. Before it moves the
-      decision to another of those keys or copies a part, N removes what a move left at
-      them and at the decision's own key, its rows or the live edges a removal whose
-      rows went leaves (`decision_narrowing._moves_left`), and answers `busy` while any
-      of it is left, or `refused` while a write made there since keeps it, the rows
-      staying. So a split or a move begun on either side of the gate leaves no second
-      decision of a part, and no rows of the decision in the mirror under its memory id
-      while the collection holds it but those a write made there since keeps. N reads no
-      mirror when it keys a new decision of the whole collection
+      exceptions are a move and a split N began after the gate held: if the gate closes
+      again, N goes on with each at N's form, where it began. The two copy keys are one
+      for a plain key; for a `~s` or widened key N-1's is `K~s<8hex>~<16hex>` or
+      `K~<16hex>~<16hex>`, which no decision key pattern of either build reads as a
+      per-item key, and N's is `K~<16hex>`. A widened decision narrowed back to its own
+      list origin derives its own key, which the collection holds, so N copies a part of
+      it at that key with a `~s` suffix and moves it whole under its own key. Whatever the
+      gate, N goes on from a copy begun at either form, and from a move where it began: at
+      the decision's own key, beside the part's key, or under it while no other decision
+      holds it (`decision_narrowing._keeper_key`); before the gate, a move under a key
+      another decision took since goes to the decision's own key instead. Before it moves
+      the decision to another of those keys or copies a part, N removes what a move left
+      at them and at the decision's own key, its rows or the live edges a removal whose
+      rows went leaves (`decision_narrowing._moves_left`), and answers `busy` while any of
+      it is left, or `refused` while a write made there since keeps it, the rows staying;
+      where that write finds only the edges, N writes them `deleted`
+      (`decision_moves.remove_moved`). So a split or a move begun on either side of the
+      gate leaves no second decision of a part, and no rows of the decision in the mirror
+      under its memory id while the collection holds it but those a write made there since
+      keeps. N reads no mirror when it keys a new decision of the whole collection
       (`decision_scope_keys.may_be_disambiguated`, which reads only the registry of the
       collection's mirrors); N-1 reads every mirror the collection has had and gives the
       decision a `~s` key when one holds the plain key. N revises a decision of the whole
