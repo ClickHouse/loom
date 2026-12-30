@@ -5283,7 +5283,9 @@ no search leg returns it. The other reads that could serve its value follow thre
   the version before a sweep labelled the row holds the same value unlabelled; a redacted
   version, which served no value, is not) and `memory.evidence` each write a
   `memory.sensitive_read` row. The admin dumps `namespace.snapshot` and `erasure.export`
-  carry `high` rows on purpose and write one per row. `loom instance export` is an
+  carry `high` rows on purpose and write one per row once the answer is read whole: a
+  snapshot once its payload is built, an export once every section of its page is read.
+  `loom instance export` is an
   operator's dump, like `dev/backup_loom.py`: it reads the deployment's stores with its
   own credentials, carries `high` rows into its owner-only bundle, and writes none. The
   same export over the API (`instance.export`) answers only a token that wields

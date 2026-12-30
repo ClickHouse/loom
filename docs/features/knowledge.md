@@ -10777,7 +10777,9 @@ document, so no placeholder links two documents' values. A later revision whose 
 keeps the placeholder, such as a speaker erasure's rewrite or a rechunk, keeps the held
 value, its preview cut again from the new text, and `knowledge.move` takes the held values
 to where the document goes; a held value whose placeholder the text no longer holds is
-deleted with its sealed copy and preview.
+deleted with its sealed copy and preview, under a
+[legal hold](../architecture/legal-holds.md#held-values) too: a hold covers the document's
+text and keeps no sealed copy apart from it.
 The held rows of a write whose document row does not land are taken back with it.
 
 `knowledge_secret_policy_default` (default `redact`, changed at runtime) is the policy of
@@ -10837,17 +10839,21 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   as any other, so a search finds its words, and a later copy of the same value in the
   same document stays released.
 - `action: "purge"` with `item_id` stores the decision and empties the sealed value,
-  rewrites the head with `[secret removed: <kind>]` in place of each placeholder, then
-  deletes every version of the document below that rewrite (its chunks, postings,
-  parses, turns and originals) and the older versions of the value's row. The purge is a
-  removal the governance journal records first. A later copy of the same value in the
-  same document is masked. A purge of a document a legal hold covers is refused before
-  its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and 503
-  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge reads
-  the holds again after it rewrote the head and before it deletes: it answers the same
-  codes there, the decision and the rewritten head stand, no version of the document is
-  deleted, and the same call sent again after the release, or once the holds can be
-  read, deletes them. A release makes neither read, since it deletes nothing.
+  rewrites the head with `[secret removed: <kind>]` in place of each placeholder, a
+  write that deletes the versions of the value's row that hold it sealed, as any write
+  that drops a placeholder deletes a held value's row, then deletes every version of the
+  document below that rewrite (its chunks, postings, parses, turns and originals) and
+  what is left of the older versions of the value's row. The deletes that follow the
+  rewrite are a removal the governance journal records first. A later copy of the same
+  value in the same document is masked. A purge of a document a legal hold covers is
+  refused before its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and
+  503 `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge
+  reads the holds again after it rewrote the head and before it deletes the document's
+  versions: it answers the same codes there, the decision and the rewritten head stand,
+  no version of the document is deleted, and the same call sent again after the release,
+  or once the holds can be read, deletes them. A hold placed between the two reads keeps
+  those versions and no sealed copy. A release makes neither read, since it deletes
+  nothing.
 
 A decision outlives every purge of the document's older versions, a purge's own, an
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
