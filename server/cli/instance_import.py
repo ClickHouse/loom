@@ -38,6 +38,7 @@ from server.auth import pg_sso_links
 from server.cli.instance_bundle import (
     ACTIVITY_VERSION,
     MIRRORED_VERSION,
+    MIRRORED_VERSIONS,
     SECTIONS,
     Bundle,
     BundleError,
@@ -291,10 +292,10 @@ def build_plan(
     for r in rows:
         if not is_account(r) and r.get("owner_email"):
             add(r, "owner", r["owner_email"])
-    if bundle.manifest.get("version") in (ACTIVITY_VERSION, MIRRORED_VERSION):
+    if bundle.manifest.get("version") in (ACTIVITY_VERSION, *MIRRORED_VERSIONS):
         sections = (
             ("turns", "mirrored_turns")
-            if bundle.manifest["version"] == MIRRORED_VERSION
+            if bundle.manifest["version"] in MIRRORED_VERSIONS
             else ("turns",)
         )
         for turn in (t for section in sections for t in bundle.records(section)):
@@ -2355,12 +2356,17 @@ def _content_lines(bundle: Bundle) -> list[str]:
             f"{bundle.rows('todos')} unclaimed task(s). The import opens separate threads "
             "and inboxes. Tasks follow the inbox owner, including posts from outside."
         )
-        if bundle.manifest.get("version") == MIRRORED_VERSION:
+        if bundle.manifest.get("version") in MIRRORED_VERSIONS:
+            readers = (
+                "no additional reader grants"
+                if bundle.manifest["version"] == MIRRORED_VERSION
+                else "identical reader lists"
+            )
             lines.append(
                 f"{bundle.rows('mirrored_turns')} restricted turn(s) require matching "
-                "live documents and reader lists. Destination mirrors control future access."
+                f"live documents and {readers}. Destination mirrors control future access."
             )
-        if bundle.manifest.get("version") in (ACTIVITY_VERSION, MIRRORED_VERSION):
+        if bundle.manifest.get("version") in (ACTIVITY_VERSION, *MIRRORED_VERSIONS):
             lines.append(
                 f"{bundle.rows('review_tasks')} task(s) land in triage for review. "
                 "No claim transfers. Check the source before accepting unfinished work."
