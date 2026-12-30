@@ -221,10 +221,6 @@ _IN_SHADOW = "namespace != {ln_ns:String}"
 # Whether the request may read a version, tested on its own label columns inside the
 # aggregate (`label_scope.fill`), so each version is judged on its own row.
 _READ = "/*label*/"
-# A version the request may read that is not a delete.
-_UNDELETED_READ = f"tombstoned_at IS NULL AND {_READ}"
-# A version the request may read and a read with no time field serves.
-_SERVED_READ = f"{SERVED_ROWS} AND {_READ}"
 
 
 def _and(*tests: str) -> str:
@@ -232,10 +228,22 @@ def _and(*tests: str) -> str:
     return " AND ".join(t for t in tests if t)
 
 
+# The rule's test of a version at the record bound (`domain.past_time._counts`): stamped
+# at or below it, and a judged retirement only once its `invalid_at` second had come.
+_COUNTED = (
+    "version <= {k:UInt64} AND (invalid_at IS NULL"
+    " OR toUInt64(toUnixTimestamp(assumeNotNull(invalid_at))) * 1000000000 <= {k:UInt64})"
+)
+# When a version begins to count (`_COUNTED`): its stamp, or a judged retirement's
+# `invalid_at` where that is later.
+_EFFECTIVE = (
+    "greatest(version, if(invalid_at IS NULL, toUInt64(0),"
+    " toUInt64(toUnixTimestamp(assumeNotNull(invalid_at))) * 1000000000))"
+)
 # Of a version, whether the request may read it (4), whether it may read it and it is no
 # delete (2), and whether it may read it and it is served (1), so of two names' newest
-# versions the higher stands first: 0, 4, 6 or 7.
-_STANDS_BITS = f"toUInt8(({_READ}) * 4 + ({_UNDELETED_READ}) * 2 + ({_SERVED_READ}))"
+# versions the higher stands first: 0, 4, 6 or 7. The label condition is written once.
+_STANDS_BITS = f"toUInt8(if({_READ}, 4 + 2 * (tombstoned_at IS NULL) + ({SERVED_ROWS}), 0))"
 # A row's place among the rows of its key: its version, then its state (`_state`). A
 # head is the counted row that is highest in it, so every column of a head is read from
 # one row. One number, not a pair: an aggregate function compares a number in less time
@@ -282,29 +290,35 @@ def _first(a: str, b: str) -> str:
     return f"arrayMin(arrayFilter(v -> v != 0, [{a}, {b}]))"
 
 
-def _ended(deletes: str = "", gathered: str = "", seeds: tuple[str, str] | None = None) -> str:
+def _ended(
+    deletes: str = "",
+    gathered: str = "",
+    seeds: tuple[str, str] | None = None,
+    versions: bool = False,
+) -> str:
     """The newest delete that ended the key, of those that pass `deletes` (every delete
-    for ''); 0 for none. A delete under one name ended the key when the other name's
-    newest version at or below it was not one the request may read that is no delete
-    (`_UNDELETED_READ`), or the other name held none: a read with no time field, which
-    leaves out a delete and a version the request may not read and serves any other
-    (`reads.get_by_key`), then found no version. A delete stamped while the other name
-    held such a version ended its own line alone.
+    for ''), by the time it counts from (`_EFFECTIVE`); 0 for none. A delete under one
+    name ended the key when the other name's newest version at or below it was not one
+    the request may read that is no delete, or the other name held none: a read with no
+    time field, which leaves out a delete and a version the request may not read and
+    serves any other (`reads.get_by_key`), then found no version. A delete stamped while
+    the other name held such a version ended its own line alone.
 
-    One array a key, of its versions in version order with the deletes of a version after
-    its other rows, gathered as two arrays of numbers (a version and its bits), which hold
-    a fraction of the memory one array of tuples does: each row carries whether it is a
-    delete (32), whether it lies under the shadow (16), whether it is a delete that passes
-    `deletes` (8), and its `_STANDS_BITS` (whether it is readable and no delete is 2).
-    Each name's bit of 2 is carried forward over the other name's rows (`arrayFill`), so
-    a delete reads the other name's at its place in one pass: a sort and two scans of the
-    key's versions. The sorted array is named `ended_rows`, which the change statement
-    reads again (`_line_turned`).
+    One array a key, of its versions in the order they count from with the deletes of a
+    time after its other rows, gathered as two arrays of numbers (that time and the row's
+    bits), which hold a fraction of the memory one array of tuples does: each row carries
+    whether it is a delete (32), whether it lies under the shadow (16), whether it is a
+    delete that passes `deletes` (8), and its `_STANDS_BITS` (whether it is readable and
+    no delete is 2). Each name's bit of 2 is carried forward over the other name's rows
+    (`arrayFill`), so a delete reads the other name's at its place in one pass: a sort and
+    two scans of the key's versions. The sorted array is named `ended_rows`, which the
+    change statement reads again (`_line_turned`); with `versions`, each row carries its
+    version third, by which that replay finds the newer of two names that rank alike.
 
-    With `gathered`, the arrays hold only the rows that pass it: the rows counted at a
-    bound, or with `seeds` the rows above a bound, where `seeds` are the namespace's bit
-    of 2 and the shadow's of each name's newest row at the bound, which a name that holds
-    no row gathered yet at a place reads."""
+    With `gathered`, the arrays hold only the rows that pass it, and `seeds` are the
+    namespace's bit of 2 and the shadow's at the bound the rows gathered count past: the
+    rows above a bound, or those in a window, beside each name's version at its start. A
+    name that holds no row gathered yet at a place reads its seed."""
     bits = (
         f"toUInt8((tombstoned_at IS NOT NULL) * 32 + ({_IN_SHADOW}) * 16"
         f" + ({_and(deletes, 'tombstoned_at IS NOT NULL')}) * 8 + {_STANDS_BITS})"
@@ -314,7 +328,8 @@ def _ended(deletes: str = "", gathered: str = "", seeds: tuple[str, str] | None 
         return f"groupArrayIf({column}, {gathered})" if gathered else f"groupArray({column})"
 
     # Written once and named (`ended_rows`), as the other two scans read it.
-    rows = f"(arraySort(arrayZip({gather('version')}, {gather(bits)})) AS ended_rows)"
+    columns = [gather(_EFFECTIVE), gather(bits), *([gather("version")] if versions else [])]
+    rows = f"(arraySort(arrayZip({', '.join(columns)})) AS ended_rows)"
 
     def stood(shadow: int) -> str:
         # The bit of 2 of the name's newest row at or before each place: 1 or 0 at its
@@ -335,47 +350,49 @@ def _ended(deletes: str = "", gathered: str = "", seeds: tuple[str, str] | None 
     )
 
 
-def _line_turned(stands: str, otherwise: str) -> str:
-    """The version from which the line `stands` names (`_shadow_stands`) has stood with
-    no break, over the rows `ended_rows` holds (`_ended`), all counted at one bound: the
-    row after the last place where the other line stood, by each name's `_STANDS_BITS`
-    and version at each place. Where that row is one the request may not read, or there
-    is none, `otherwise`: a turn is dated by rows the request reads alone."""
+def _line_turned(stands: str, seeds: tuple[str, str]) -> str:
+    """The time from which the line `stands` names (`_shadow_stands`) has stood with no
+    break, over the rows `ended_rows` holds (`_ended` with `versions`), those of a window
+    in the order they count from: the row after the last place where the other line
+    stood, by each name's `_STANDS_BITS` and version at each place as one number, where
+    `seeds` are the namespace's and the shadow's at the window's start (0 for none). A
+    row the request may not read dates the turn as it ends the line it lies under, as
+    `_next_above` dates the version it supersedes; 0 where the other line stood at the
+    last place."""
 
-    def line(shadow: int) -> str:
-        # The name's `_STANDS_BITS` and version at its newest row at or before each place,
-        # as one number: 0 where it held none yet.
+    def line(shadow: int, seed: str) -> str:
         own = (
             f"if(bitTest(r.2, 4) = {shadow},"
-            " bitOr(bitShiftLeft(toUInt128(bitAnd(r.2, 7)), 64), toUInt128(r.1)), toUInt128(0))"
+            " bitOr(bitShiftLeft(toUInt128(bitAnd(r.2, 7)), 64), toUInt128(r.3)), toUInt128(0))"
         )
-        return f"arrayFill(s -> s > 0, arrayMap(r -> {own}, ended_rows))"
+        filled = f"arrayFill(s -> s > 0, arrayMap(r -> {own}, ended_rows))"
+        return f"arrayMap(s -> if(s = 0, {seed}, s), {filled})"
 
-    other = f"arrayMap((sh, ns) -> (sh > ns) != {stands}, {line(1)}, {line(0)})"
-    turn = f"(ended_rows[arrayLastIndex(x -> x, {other}) + 1] AS line_turn)"
-    return f"if(bitTest({turn}.2, 2), line_turn.1, {otherwise})"
+    other = f"arrayMap((sh, ns) -> (sh > ns) != {stands}, {line(1, seeds[1])}, {line(0, seeds[0])})"
+    return f"ended_rows[arrayLastIndex(x -> x, {other}) + 1].1"
 
 
 def _next_above() -> str:
-    """The first version above the bound that changes the version the key's lines decide:
-    the next version of the line that decides at the bound, or the first version of the
+    """The first time above the bound that changes the version the key's lines decide:
+    the next of the line that decides at the bound, or the first of a version of the
     other line that ranks with that line's head or above it (`_STANDS_BITS`), which then
-    stands as the newer, whichever is lower."""
-    above, at = "version > {k:UInt64}", "version <= {k:UInt64}"
+    stands as the newer, whichever is lower. A version counts at the bound, and from the
+    time it counts, as the rule counts it (`_COUNTED`, `_EFFECTIVE`)."""
+    above = f"NOT ({_COUNTED})"
 
     def first(line: str, test: str = "") -> str:
-        return f"minIf(version, {_and(above, test, line)})"
+        return f"minIf({_EFFECTIVE}, {_and(above, test, line)})"
 
     def outranks(line: str, standing: str) -> str:
-        head = f"argMaxIf({_STANDS_BITS}, version, {_and(at, standing)})"
+        head = f"argMaxIf({_STANDS_BITS}, version, {_and(_COUNTED, standing)})"
         return (
-            f"multiIf({head} = 7, {first(line, _SERVED_READ)},"
-            f" {head} = 6, {first(line, _UNDELETED_READ)},"
-            f" {head} = 4, {first(line, _READ)}, {first(line)})"
+            f"multiIf({head} = 7, {first(line, f'{_STANDS_BITS} = 7')},"
+            f" {head} = 6, {first(line, f'{_STANDS_BITS} >= 6')},"
+            f" {head} = 4, {first(line, f'{_STANDS_BITS} >= 4')}, {first(line)})"
         )
 
     return (
-        f"if({_shadow_stands(at)},\n"
+        f"if({_shadow_stands(_COUNTED)},\n"
         f"                  {_first(first(_IN_SHADOW), outranks(_IN_NAMESPACE, _IN_SHADOW))},\n"
         f"                  {_first(first(_IN_NAMESPACE), outranks(_IN_SHADOW, _IN_NAMESPACE))})"
     )
@@ -1239,13 +1256,6 @@ class ScopeQuery:
     head: HeadFilters | None = None
 
 
-# The rule's test of a version at the record bound (`domain.past_time._counts`): stamped
-# at or below it, and a judged retirement only once its `invalid_at` second had come.
-_COUNTED = (
-    "version <= {k:UInt64} AND (invalid_at IS NULL"
-    " OR toUInt64(toUnixTimestamp(assumeNotNull(invalid_at))) * 1000000000 <= {k:UInt64})"
-)
-
 # The keys after a position, in the mirror's sort order. Written out column by column:
 # a tuple comparison does not narrow the primary-key range, and this form does.
 _AFTER = """
@@ -1485,7 +1495,7 @@ class ReducedKey:
     """One key the reduction returned."""
 
     key: KeyId
-    # The key's newest counted version at the bound.
+    # The key's version that stands at the bound: under two names, of the line that stands.
     head_version: int
     # Rows of that version differ in state: the reduction did not test the key's head.
     head_differs: bool
@@ -1788,7 +1798,7 @@ async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = N
 
 @dataclass(frozen=True, slots=True)
 class ChangeQuery:
-    """The keys of a namespace whose newest counted version differs between two record
+    """The keys of a namespace whose version that stands differs between two record
     bounds."""
 
     org: str
@@ -1819,7 +1829,8 @@ class ChangedKey:
     key: KeyId
     # `domain.past_time.change_kind` of the key, as the statement computed it.
     kind: str
-    # The key's newest counted version at each bound; None for none at the earlier one.
+    # The key's version that stands at each bound (under two names, of the line that
+    # stands there); None for none at the earlier one.
     version_before: int | None
     version_after: int
     # The `invalid_at` of the after version: when a judged retirement took effect, or
@@ -1831,9 +1842,9 @@ class ChangedKey:
     # The content hashes of the two versions differ.
     text_changed: bool
     versions_in_window: int
-    # Where the after version lies under the other name, the version from which its line
-    # stood at `until` with no break, of a row the request may read, and never below
-    # `since_ns`: the change took effect then. None otherwise.
+    # Where the after version lies under the other name, the time from which its line
+    # stood at `until` with no break (the row that began it, whatever its label), and
+    # never below `since_ns`: the change took effect then. None otherwise.
     ended: int | None = None
 
 
@@ -1926,7 +1937,7 @@ class _ChangeLines:
     # The newest delete that ended the key between the two versions, which the kind's
     # `restored` reads.
     last_delete: str
-    # Where the after version lies under the other name, the version from which its line
+    # Where the after version lies under the other name, the time from which its line
     # stood at `until` with no break (`_line_turned`), and never below `since_ns`: the
     # change took effect then. 0 otherwise.
     ended: str
@@ -1989,18 +2000,23 @@ def _change_lines(two: bool) -> _ChangeLines:
             f" bitTest({at}_bits, 4), bitTest({at}_bits, 2))"
         )
 
-    # Where the after version's line is not the before version's, the change took effect
-    # when the after version's line last began to stand (`_line_turned`); where the row it
-    # began at is one the request may not read, at the newest version of the before
-    # version's line at `until` the request may read, which a hidden row never moves.
-    newest_read = _of_line(
-        lambda line: f"maxIf(version, {_and(_AT_UNTIL, line, _READ)})", "at_since_shadow"
-    )
-    turned = _line_turned("at_until_shadow", newest_read)
+    # The window's rows alone are replayed (`_IN_WINDOW`), each name seeded with its
+    # version at `since`: a delete that ended the key after the before version lies in
+    # the window, and so does the turn. Where the after version's line is not the before
+    # version's, the change took effect when the after version's line last began to stand
+    # (`_line_turned`).
+    def seed(name: str) -> str:
+        return (
+            f"bitOr(bitShiftLeft(toUInt128(bitAnd(at_since_{name}_bits, 7)), 64),"
+            f" toUInt128(at_since_{name}_version))"
+        )
+
+    stood = ("bitTest(at_since_ns_bits, 1)", "bitTest(at_since_shadow_bits, 1)")
+    turned = _line_turned("at_until_shadow", (seed("ns"), seed("shadow")))
     return _ChangeLines(
         before=version(_AT_SINCE, "at_since"),
         after=version(_AT_UNTIL, "at_until"),
-        last_delete=_ended(f"{_AT_UNTIL} AND {_READ}", _AT_UNTIL),
+        last_delete=_ended(f"{_AT_UNTIL} AND {_READ}", _IN_WINDOW, stood, versions=True),
         ended=(
             "if(rows_before > 0 AND at_since_shadow != at_until_shadow,"
             f" greatest({turned}, {{since:UInt64}}), 0)"
@@ -2022,7 +2038,7 @@ def _changes(
     parameters.
 
     A key is returned when a version of it counts at `until_ns` and not at `since_ns`
-    and its newest counted version differs between the two. The counted test is the
+    and the version that stands differs between the two. The counted test is the
     rule's (`_COUNTED`), so a judged retirement is dated by its `invalid_at`. The kind
     is `domain.past_time.change_kind` written as a `multiIf` over the two versions.
 
@@ -2054,8 +2070,10 @@ def _changes(
     key's line that stands there (`_change_lines`): a delete under one name stamped while
     the other held a version the request reads changes nothing and restores nothing after
     it, and a change to a version under the other name is dated by when that version's
-    line last began to stand (`line_ended`): the delete that ended the before version's
-    line, or the after version itself.
+    line last began to stand (`line_ended`), never before `since`: the after version
+    itself, or the version that ended the other line's stand, whether a delete, a version
+    stored unserved, a judged retirement from when it counts, or a version the request
+    may not read (whose time a read at a past time already gives as `superseded_at`).
 
     A key is returned only when its head passes the head check a read by key applies
     (`app.past_time.head_verdict`), written over each key's row in `loom.memory` with

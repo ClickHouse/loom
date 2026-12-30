@@ -194,12 +194,12 @@ def as_of_set(
     key (`past_time._ended`), which a read by key reads as `since: deleted`: a delete
     under one name stamped while the other held a version the request may read ends its
     own line alone. Only a delete above the bound can end a key whose head passes, so
-    that test gathers the key's versions above the bound alone, of every life, as a read
-    by key reads them, and reads each name's version at the bound from its head; that
-    statement reads every partition of the key, where the one-name statement reads those
-    of the lives begun by the bound, and its other tests read those lives alone. A key
-    whose standing line turns on which of a version's rows the mirror keeps is
-    `head_differs`."""
+    that test gathers the key's versions that do not count at the bound alone
+    (`_COUNTED`), of every life, as a read by key reads them, and reads each name's
+    version at the bound from its head; that statement reads every partition of the key,
+    where the one-name statement reads those of the lives begun by the bound, and its
+    other tests read those lives alone. A key whose standing line turns on which of a
+    version's rows the mirror keeps is `head_differs`."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     two = _two_names(label, search.query.namespace, params)
@@ -258,7 +258,7 @@ def as_of_set(
         # name's newest row at the bound is its head (`placed_head_*`), whose bit of 4 says
         # whether the request may read it and it is no delete.
         seeds = ("bitAnd(placed_head_ns, 4) != 0", "bitAnd(placed_head_shadow, 4) != 0")
-        newest_delete = _ended("", "version > {k:UInt64}", seeds)
+        newest_delete = _ended("", f"NOT ({_COUNTED})", seeds)
         # The other facts are of the lives begun by the bound alone, which the one-name
         # statement reads.
         lives, of_begun = "", f" AND {begun}"

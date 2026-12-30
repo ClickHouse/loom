@@ -340,9 +340,8 @@ def _change(row: ChangedKey) -> MemoryChange:
     agent, user_id, session_id, memory_key = row.key
     recorded_after = bound_time(row.version_after)
     # A later write of a retired key carries the key's `invalid_at` forward, older than
-    # the write's own stamp: the change is then dated by the write. An after version older
-    # than the before one, under the other name, took effect when the before version's
-    # line stopped standing (`ChangedKey.ended`).
+    # the write's own stamp: the change is then dated by the write. An after version under
+    # the other name took effect when its line last began to stand (`ChangedKey.ended`).
     retired_at = None if row.retired_at is None else as_aware_utc(row.retired_at)
     ended = None if row.ended is None else bound_time(row.ended)
     took_effect = [t for t in (retired_at, ended) if t is not None]

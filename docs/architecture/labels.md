@@ -1132,9 +1132,9 @@ The other labelled tables follow the same placement:
   that stand at each bound, so a delete under one name stamped while the other name held a
   version the request may read that is no delete changes nothing and restores nothing
   after it, and dates a change to a version under the other name by when that version's
-  line last began to stand, and never before `since`: by the row that began it, or, where
-  the request may not read that row, by the newest version of the before version's name at
-  `until` it may read. The upstream ladder ends a key's list above its first hidden
+  line last began to stand, and never before `since`: by the row that began it, whatever
+  its label, as a read at a past time already gives that row's time as the
+  `superseded_at` of the version it ended. The upstream ladder ends a key's list above its first hidden
   version, which then reads as cut, and selects and judges the label columns only while
   the condition reads them. An identity's list there holds its versions under the target
   and the derived shadow together, less another person's kept version, which it leaves out

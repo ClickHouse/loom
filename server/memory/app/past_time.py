@@ -88,6 +88,7 @@ from server.memory.domain.past_time import (
     CHANGE_KINDS,
     Decision,
     Verdict,
+    counts_from,
     decide,
     lines_unread,
     standing_lines,
@@ -323,7 +324,9 @@ def _since(row: MemoryRow, bounds: KeyBounds) -> Since:
 
 
 def _superseded_at(row: MemoryRow, rows: Sequence[MemoryRow], bounds: KeyBounds) -> datetime | None:
-    above = [r.version for r in rows if r.version > row.version]
+    """When the first version above `row` began to count (`counts_from`): a judged
+    retirement from its `invalid_at`, after its stamp."""
+    above = [counts_from(r) for r in rows if r.version > row.version]
     nxt = min(above) if above else bounds.next_above
     return None if nxt is None else version_time(nxt)
 

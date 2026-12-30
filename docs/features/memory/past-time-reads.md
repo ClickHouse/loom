@@ -90,14 +90,14 @@ version's text and `status: rejected`.
 
 A `value` answer also carries:
 
-| Field           | Meaning                                                                                                                     |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `recorded_at`   | When the version was written.                                                                                               |
-| `superseded_at` | When the next version of the key was written; null when it is the newest.                                                   |
-| `since`         | `current` when the key still holds this content, `changed` when it does not, `deleted` when the key has been deleted since. |
-| `valid_from`    | The date the version holds from; null when it held from an unknown time until its `valid_to`.                               |
-| `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`; with no `valid_from`, where it would.  |
-| `withheld`      | `refused` when the text matches a deletion: the answer names the version and omits its text.                                |
+| Field           | Meaning                                                                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `recorded_at`   | When the version was written.                                                                                                         |
+| `superseded_at` | When the next version of the key took effect: when it was written, or the time a judged retirement names; null when it is the newest. |
+| `since`         | `current` when the key still holds this content, `changed` when it does not, `deleted` when the key has been deleted since.           |
+| `valid_from`    | The date the version holds from; null when it held from an unknown time until its `valid_to`.                                         |
+| `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`; with no `valid_from`, where it would.            |
+| `withheld`      | `refused` when the text matches a deletion: the answer names the version and omits its text.                                          |
 
 With `fields` on `memory.get` or `memory.bulk_get`, an answer for another time keeps
 `verdict`, `since`, `withheld` and `coverage` beside the fields named, so a text that is

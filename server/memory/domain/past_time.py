@@ -148,6 +148,14 @@ def retirement_time(version: int, invalid_at: datetime | None) -> datetime | Non
     return as_aware_utc(invalid_at)
 
 
+def counts_from(row: HeldVersion) -> int:
+    """When a version begins to count (`_counts`): its stamp, or a judged retirement's
+    `invalid_at` second where that is later."""
+    if row.invalid_at is None:
+        return row.version
+    return max(row.version, _second_ns(row.invalid_at))
+
+
 def _counts(row: HeldVersion, record_ns: int) -> bool:
     """A version counts at K once it is stamped and, for a retirement, once it happened.
     A judged retirement is stamped one above the version it retires, whenever it is
