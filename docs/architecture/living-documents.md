@@ -1437,11 +1437,14 @@ describes, so a reader is served those of the versions it reads. An episode of a
 of another label that a later wave closes or carries there, one carried while another
 text's parse is in force, and one a pass raises from the replaced version before the
 head's parse lands keep the label of the version they describe and are withheld from every
-reader (`withheld`), so a reach erasure of that label still finds them. No ended edge of
-such a document is read, since an edge row carries no label. The report also reads the
-episodes the other name holds when a write moved the document between the target
-and its shadow, and the target's ended edges when it moved from there
-(`serving.in_history_of`, [labels](labels.md#reading-a-shadow)).
+reader (`withheld`), so a reach erasure of that label still finds them. Its open marks, on
+every page and in the report, are those whose episode the caller's condition admits on its
+newest version and that is not withheld (`document_marks.open_reads`): an open row carries
+no label. No ended edge of such a document is read, since an edge row carries no label.
+The report also reads the episodes the other name holds when a write moved the document
+between the target and its shadow, and the target's ended edges when it moved from there
+(`serving.in_history_of`, [labels](labels.md#reading-a-shadow)), and no open mark, parse
+record or live edge under the other name, whose document is deleted.
 `knowledge.outline` reads the open marks beside its chunks and anchors and serves each
 section's code mark on its entry, the rest in `document_marks`.
 

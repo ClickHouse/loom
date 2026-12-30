@@ -1013,11 +1013,82 @@ async def test_on_the_real_tables_a_release_finds_the_episodes_of_its_taken_vers
     )
     taken = await steps_labels.version_labels("o", "c~derived", {"doc": [1]}, ch=ch)
     assert taken == [("doc", 9, [])]
-    assert await steps_labels.labelled_episodes("o", "c~derived", taken, ch=ch) == []
+    left = await steps_labels.labelled_episodes("o", "c~derived", taken, leaving={}, ch=ch)
+    assert left == []
     found = await steps_labels.labelled_episodes(
         "o", "c~derived", taken, leaving={"doc": [1]}, ch=ch
     )
     assert [(k[2], int(k[4][-2:])) for k in found] == [("doc", 1), ("doc", 2)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_a_release_takes_an_episode_a_wave_wrote_while_its_versions_went(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release of a document written again during the hold, on the real tables: version 1
+    (set 9) is taken and version 2 (set 7) stays. Its sweep takes mark 1, of set 9, with its
+    open row. While the versions' steps run, a pass raises mark 3 from version 1's parse,
+    still in force, so it carries set 9, withheld, and writes its open row, before version
+    1's row goes. The sweep after the versions takes mark 3 too; mark 2, of set 7, stays.
+    Fails when the release sweeps only before the versions go: mark 3 and its open row,
+    which holds the erased version's section and parts, stay for good."""
+    ids = "00000000-0000-4000-8000-{:012d}"
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("document_marks"),
+        clickhouse_local.ddl("document_open_marks"),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at,"
+        " label_set_id) VALUES ('o', 'c~derived', 'doc', 'x', 1, toDateTime('2026-01-05'), 9),"
+        " ('o', 'c~derived', 'doc', 'y', 2, toDateTime('2026-02-05'), 7)",
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id, version,"
+        f" label_set_id) VALUES ('o', 'c~derived', 'doc', 'code', '{ids.format(1)}', 1, 9),"
+        f" ('o', 'c~derived', 'doc', 'code', '{ids.format(2)}', 1, 7)",
+        "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key, cause,"
+        f" mark_id, version) VALUES ('o', 'c~derived', 'doc', 's1', 'code', '{ids.format(1)}', 1),"
+        f" ('o', 'c~derived', 'doc', 's2', 'code', '{ids.format(2)}', 1)",
+    )
+
+    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE WHERE org = {{org:String}} AND {scope_where}"
+            " SETTINGS mutations_sync = 2",
+            {"org": org, **params},
+        )
+        return 0
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
+    async def erase_versions(org: str, erasure_id: str, ns: str, versions: Any) -> int:
+        assert versions == {"doc": [1]}
+        # The pass's wave, between the versions' first step and their rows' delete.
+        await ch.execute(
+            "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id,"
+            f" version, label_set_id, withheld) VALUES ('o', 'c~derived', 'doc', 'code',"
+            f" '{ids.format(3)}', 1, 9, 1)"
+        )
+        await ch.execute(
+            "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key,"
+            f" cause, mark_id, version) VALUES ('o', 'c~derived', 'doc', 's3', 'code',"
+            f" '{ids.format(3)}', 1)"
+        )
+        await ch.execute(
+            "ALTER TABLE loom.documents DELETE WHERE source_uri = 'doc' AND version = 1"
+            " SETTINGS mutations_sync = 2"
+        )
+        return 1
+
+    monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    monkeypatch.setattr(label_reach, "_erase_versions", erase_versions)
+    await label_reach.release_reached(
+        "o", "c~derived", ["doc"], erasure_id="e", rows=_waits({"doc": [1]})
+    )
+    for table in ("loom.document_open_marks", "loom.document_marks"):
+        rows = await ch.query_all(f"SELECT toString(mark_id) AS mark FROM {table}")
+        assert [r["mark"] for r in rows] == [ids.format(2)], table
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1733,16 +1804,15 @@ async def test_a_release_takes_the_versions_its_wait_row_names_and_never_a_newer
     assert released["docs"] == [["same", "gone"]]
     assert released["versions"] == [{"older": [1], "rewritten": [2]}]
     # A shadow's taken versions' labels are read, and the episodes no version left once
-    # they go carries one of go, before the versions.
+    # they go carries one of go, before the versions and again after them.
     taken = {"older": [1], "rewritten": [2]}
     labelled = [("older", 7, []), ("rewritten", 7, [])]
     at = ("acme", "c~derived")
-    assert released["order"] == [
-        ("labels", taken),
+    swept = [
         ("episodes", labelled, taken),
         ("deleted", [(*at, uri, "code", "m1") for uri in ("older", "rewritten")]),
-        "versions",
     ]
+    assert released["order"] == [("labels", taken), *swept, "versions", *swept]
     released["order"].clear()
     with pytest.raises(hold_waits.ReleaseLeft):
         await label_reach.release_reached("acme", "c", docs, erasure_id="e", rows=rows)

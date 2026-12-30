@@ -114,6 +114,7 @@ class _Sections:
             tracking: bool = True,
             history: bool = False,
             replaced_by: bool = False,
+            lent: Any = (),
         ) -> PageMarks:
             if history:
                 self.histories.append(sorted(keys))
@@ -238,6 +239,48 @@ async def test_a_documents_mark_history_follows_it_out_of_the_target(
     (doc,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
     assert reads.histories == [keys]
     assert sorted(m.mark_id for m in doc.stale_history or []) == sorted(f"m-{ns}" for ns, _ in keys)
+
+
+@pytest.mark.asyncio
+async def test_a_document_moved_back_takes_the_shadows_episodes_and_none_of_its_open_marks(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unlabelled write moved a labelled document back to the target, and the shadow
+    document's delete left an open mark at the shadow address: its delete effects failed,
+    were deferred or wait for their publication. The target document's history takes the
+    shadow's episodes the caller's label condition admits (`history_reads`), and reads no
+    open mark, parse record or live edge there, since the document there is deleted. Fails
+    when the open mark left at the shadow address is served, which words a labelled
+    document's section and parts to a reader of the target who holds none of its labels."""
+    _shadow_sets(monkeypatch)
+    reads = _Sections(stubs, monkeypatch)
+    monkeypatch.setattr(ki.marks_read, "marks_for", MARKS_FOR)
+    opened: list[Key] = []
+    parsed: list[Key] = []
+
+    async def history_reads(org: str, ns: str, uri: str, *, limit: int) -> Any:
+        closed = replace(
+            _mark(mark_id=f"m-old-{ns}"), open=False, closed_at=T1, closed_how="document_deleted"
+        )
+        return [_read(closed)]
+
+    async def open_reads(org: str, keys: Any) -> Any:
+        opened.extend(keys)
+        return {k: [_read(_mark(mark_id=f"m-open-{k[0]}"))] for k in keys}
+
+    async def section_index(org: str, keys: Any, **_: Any) -> Any:
+        parsed.extend(keys)
+        return {}
+
+    edges = _real_marks_reads(monkeypatch, history_reads, open_reads)
+    monkeypatch.setattr(marks_read.document_parses, "section_index", section_index)
+    reads.one = [_row("ns", 6)]
+    stubs.answers["stored_names"] = [_stored("ns", URI), _stored(SHADOW, URI, live=False, label=8)]
+    (doc,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
+    assert set(opened) == set(parsed) == {SHARED}
+    assert all(KEPT not in docs for docs, _ended in edges.reads)
+    served = sorted(m.mark_id for m in doc.stale_history or [])
+    assert served == sorted(["m-old-ns", "m-open-ns", f"m-old-{SHADOW}"])
 
 
 # The shadow address in turn: the caller's kept document (an episode closed when another

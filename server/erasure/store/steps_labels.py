@@ -33,8 +33,8 @@ rows of the revisions only they hold (`taken_revisions`), and last their rows of
 (`taken_originals`). In a derived shadow then go, each with its open row and every
 version, the episodes with a reached version the plan admits whose label no version left at
 their address carries (`reached_episodes`, `delete_episodes`), and at a release, before the
-taken versions go, those of a taken version's label that no other version carries
-(`labelled_episodes`).
+taken versions go and again after, those of a taken version's label that no other version
+carries (`labelled_episodes`).
 
 A publication request (`loom.publication_requests`) names the shadow of the row it asks
 about, its person and the people it asks: it goes with the shadow's namespace, and with any
@@ -616,7 +616,7 @@ async def labelled_episodes(
     namespace: str,
     labels: Sequence[tuple[str, int, Sequence[str]]],
     *,
-    leaving: Mapping[str, Sequence[int]] | None = None,
+    leaving: Mapping[str, Sequence[int]],
     ch: _CHClient | None = None,
 ) -> list[EpisodeKey]:
     """In a derived shadow: each episode with a version of one of `labels` (address, label
@@ -628,7 +628,7 @@ async def labelled_episodes(
     at: dict[str, tuple[list[Any], list[tuple[str, int]]]] = {}
     for uri, set_id, removed in sorted((u, s, list(r)) for u, s, r in labels):
         at.setdefault(uri, ([], []))[0].append((uri, set_id, removed))
-    for uri, version in _version_pairs(leaving or {}):
+    for uri, version in _version_pairs(leaving):
         if uri in at:
             at[uri][1].append((uri, version))
 
@@ -644,24 +644,28 @@ async def labelled_episodes(
             "labels": [row for uri in part for row in at[uri][0]],
             "pairs": [pair for uri in part for pair in at[uri][1]],
         }
-        out += await _unborne(client, org, term, params, leaving=bool(params["pairs"]))
+        out += await _unborne(client, org, term, params, kept=_LEFT)
     return out
 
 
+# The rows of `loom.documents` a subquery reads: none of the versions `pairs` names.
+_LEFT: Final = f" AND (source_uri, version) NOT IN {_PAIRS}"
+
+
 async def _unborne(
-    ch: _CHClient, org: str, hit: str, params: dict[str, Any], *, leaving: bool = False
+    ch: _CHClient, org: str, hit: str, params: dict[str, Any], *, kept: str = ""
 ) -> list[EpisodeKey]:
     """Each episode of the namespace with a `hit` version whose label (its label set and
-    removals) no row of `loom.documents` at its address carries, with `leaving` none of the
-    `pairs` either: no version that holds it is left (the erasure took it, a tombstone or
-    retired-version purge did, or a merge kept a newer one), or none once the caller takes
-    those. Each episode version this build writes carries the label of the document version
-    it describes, withheld or served, so the version a merge keeps still names it; an older
-    build's carries none. `hit` is a term of the label columns alone, so a row the subquery
-    leaves out carries no label the term matches. Read sequentially consistent: a version
-    written on another replica keeps the episodes of its label."""
+    removals) no row of `loom.documents` at its address carries, of the rows `kept` (a term
+    of the subquery, `_LEFT` for a release) leaves in: no version that holds it is left (the
+    erasure took it, a tombstone or retired-version purge did, or a merge kept a newer one),
+    or none once the caller takes the versions `kept` leaves out. Each episode version this
+    build writes carries the label of the document version it describes, withheld or
+    served, so the version a merge keeps still names it; an older build's carries none.
+    `hit` is a term of the label columns alone, so a row the subquery leaves out carries no
+    label the term matches. Read sequentially consistent: a version written on another
+    replica keeps the episodes of its label."""
     at = f"org = {{org:String}} AND {NS_EQ} AND {hit}"
-    kept = f" AND (source_uri, version) NOT IN {_PAIRS}" if leaving else ""
     with sequential_reads():
         rows = await ch.query_all(
             "SELECT DISTINCT source_uri, cause, toString(mark_id) AS mark "

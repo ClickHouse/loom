@@ -308,11 +308,11 @@ async def _erase_versions(
     turn maps, held values, anchors, datasets, audit samples and published copies), and
     last their rows of `loom.documents`, which a rerun reads the versions from again. A
     derived shadow's mark episodes go by their own labels: after the step's versions
-    (`_erase_episodes`), and before a release's, whose labels a rerun reads from those rows
-    (`release_reached`). A version that shares its revision with one that stays holds that
-    one's text, which stays. Versions with vector copies note the document index's rebuild
-    first, so a delete that stops part way still has it asked. The number of versions
-    taken, once every delete returned."""
+    (`_erase_episodes`), and before a release's, whose labels a rerun reads from those rows,
+    and again after them (`release_reached`). A version that shares its revision with one
+    that stays holds that one's text, which stays. Versions with vector copies note the
+    document index's rebuild first, so a delete that stops part way still has it asked. The
+    number of versions taken, once every delete returned."""
     # The knowledge writes it loads import the saga's steps, which import this module.
     from server.knowledge.app import speaker_documents
 
@@ -399,14 +399,18 @@ async def release_reached(
     read loses the named versions alone, since the release cannot judge the newer ones. In
     a derived shadow, before those versions go, go the open row and every version of each
     episode with a version of a taken version's label that no other version carries
-    (`steps_labels.labelled_episodes`): the labels are read from the rows of
-    `loom.documents` the versions' delete takes last, so a release stopped part way finds
-    them again while one is left, and none is lost once the sweep ran. An episode at such
-    an address whose label is none of theirs stays, as one of a label whose version went
-    before the hold. Both note their vector copies for the leg's index rebuild
-    (`hold_waits.note_index_due`), whose rows wait until the copies are gone. ReleaseLeft
-    for those still held or left by a step. Decision statements: a short read erases a
-    document a hold still keeps."""
+    (`_sweep`): the labels are read from the rows of `loom.documents` the versions' delete
+    takes last, so a release stopped part way reads them again while one is left. The sweep
+    runs again once the versions went, with the labels read: a wave that read a taken
+    version's label while its row was stored (a pass raising an episode from its parse,
+    still in force) may have written an episode of it since. A wave that read the label
+    before the row went and writes after the second sweep, or one that writes between the
+    rows' delete and a second sweep a failure stopped, leaves its episode, served to no
+    reader. An episode at such an address whose label is none of theirs stays, as one of a
+    label whose version went before the hold. Both note their vector copies for the leg's
+    index rebuild (`hold_waits.note_index_due`), whose rows wait until the copies are gone.
+    ReleaseLeft for those still held or left by a step. Decision statements: a short read
+    erases a document a hold still keeps."""
     named = _named_versions(rows)
     with decision_reads():
         held = await legal_holds.held_documents(org, namespace, docs)
@@ -422,11 +426,25 @@ async def release_reached(
         shadow = is_shadow(namespace) and any(taken.values())
         labelled = await steps_labels.version_labels(org, namespace, taken) if shadow else []
         if labelled:
-            found = await steps_labels.labelled_episodes(org, namespace, labelled, leaving=taken)
-            await steps_labels.delete_episodes(org, namespace, found)
+            await _sweep(org, namespace, labelled, taken)
         await _erase_versions(org, erasure_id, namespace, taken)
+        if labelled:
+            await _sweep(org, namespace, labelled, taken)
     if left:
         raise hold_waits.ReleaseLeft(sorted(left))
+
+
+async def _sweep(
+    org: str,
+    namespace: str,
+    labelled: Sequence[tuple[str, int, Sequence[str]]],
+    taken: Mapping[str, Sequence[int]],
+) -> None:
+    """The open row and every version of each episode of the derived shadow `namespace`
+    with a version of one of the taken versions' labels (`labelled`) that no version but
+    those of `taken` carries (`steps_labels.labelled_episodes`)."""
+    found = await steps_labels.labelled_episodes(org, namespace, labelled, leaving=taken)
+    await steps_labels.delete_episodes(org, namespace, found)
 
 
 hold_waits.RELEASE_RUNNERS[WAIT_SCOPE] = hold_waits.ReleaseRunner(run=release_reached)

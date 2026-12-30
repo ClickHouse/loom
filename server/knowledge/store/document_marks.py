@@ -6,10 +6,11 @@ This module builds their rows and holds their statements. `mark_writes.write_wav
 the one caller of the inserts, so every mark version lands in one wave under the claims
 of its documents. An episode version of a document stored in a derived shadow carries the
 label set and removals of the document version it describes, withheld from every reader
-when it holds another version's text (`DocRow`), and a history reads the episodes under
-the reader's label condition (`history_reads`): one shadow address holds in turn the
-documents of label sets a reader may not read. The erasure statements live in
-`server/erasure/store/steps_living_documents.py`.
+when it holds another version's text (`DocRow`). A history reads the episodes under the
+reader's label condition (`history_reads`), and a read of a shadow's open marks reads an
+open row only when its episode is one that condition admits (`open_reads`): one shadow
+address holds in turn the documents of label sets a reader may not read. The erasure
+statements live in `server/erasure/store/steps_living_documents.py`.
 """
 
 from __future__ import annotations
@@ -552,12 +553,32 @@ class OpenRead(NamedTuple):
 async def open_reads(
     org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], list[OpenRead]]:
-    """(namespace, source_uri) -> the open marks of each of `docs` with their stored flags,
-    over point ranges of the open table's key, a form field's worth of documents a
-    statement; no identity column is read."""
+    """(namespace, source_uri) -> the open marks of each of `docs` the request may read, with
+    their stored flags, over point ranges of the open table's key, a form field's worth of
+    documents a statement; no identity column is read. An open row carries no label, and one
+    shadow address holds in turn the documents of label sets a reader may not read: an open
+    mark a document its writer was not served left there, one carried through or raised from
+    another text's parse, and one whose episode lost its stored versions hold the section and
+    parts of a version the head's readers may not read, and their episodes are withheld or
+    carry that version's label. So a derived shadow's open row is read only when its
+    episode's newest version is one the request's label condition admits, not withheld (as
+    `history_reads` judges it), in the same statement; a target's are read whole."""
     wanted = sorted(set(docs))
     if not wanted:
         return {}
+    params: dict[str, Any] = {"org": org, "docs": wanted, "limit": _OPEN_READ_MAX}
+    admitted = ""
+    if shadows := sorted({ns for ns, _ in wanted if naming.is_shadow(ns)}):
+        scope = await label_scope.scope(org, [naming.target_of(ns) for ns in shadows])
+        names = label_scope.namespaces_sql(scope, params, shadows_only=True)
+        params["shadows"] = shadows
+        admitted = (
+            " AND (namespace NOT IN {shadows:Array(String)}"
+            " OR (namespace, source_uri, cause, mark_id) IN ("
+            f"SELECT namespace, source_uri, cause, mark_id FROM {EPISODES} FINAL"
+            " WHERE org = {org:String} AND (namespace, source_uri) IN"
+            f" {{docs:Array(Tuple(String, String))}} AND {names} AND withheld = 0))"
+        )
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -569,10 +590,10 @@ async def open_reads(
         FROM {OPEN} FINAL
         WHERE org = {{org:String}}
           AND (namespace, source_uri) IN {{docs:Array(Tuple(String, String))}}
-          AND tombstoned_at IS NULL
+          AND tombstoned_at IS NULL{admitted}
         LIMIT {{limit:UInt32}}
         """,
-        {"org": org, "docs": wanted, "limit": _OPEN_READ_MAX},
+        params,
         "docs",
     )
     out: dict[tuple[str, str], list[OpenRead]] = defaultdict(list)

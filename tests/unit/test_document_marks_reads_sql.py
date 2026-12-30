@@ -13,7 +13,7 @@ import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
-from server.knowledge.app import copy_freshness, mark_writes
+from server.knowledge.app import copy_freshness, mark_writes, marks_read
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import marks
 from server.knowledge.domain.assigned_source import assigned_uri
@@ -372,18 +372,20 @@ async def _episode(
     opened: timedelta = timedelta(0),
     version: int = 1,
     withheld: int = 0,
+    open: bool = False,
 ) -> None:
-    """One version of a closed episode of `doc://a.md` that carries the label `label` with
-    the removals `removed`, withheld from every reader when `withheld`."""
+    """One version of a closed episode of `doc://a.md` (`open`: an open one, at section
+    `s<n>`) that carries the label `label` with the removals `removed`, withheld from every
+    reader when `withheld`."""
     at = T0 + opened
+    closed = "NULL, ''" if open else f"toDateTime64('{at}', 3), 'document_deleted'"
     await ch.execute(
         "INSERT INTO loom.document_marks (org, namespace, source_uri, section_key, cause,"
         " mark_id, open, worst_state, opened_at, changed_at, closed_at, closed_how, version,"
         " label_set_id, reach_removed, withheld) VALUES"
-        f" ('acme', '{namespace}', 'doc://a.md', 's{n}', 'code', '{MARK.format(n)}', 0,"
-        f" 'changed', toDateTime64('{at}', 3), toDateTime64('{at}', 3),"
-        f" toDateTime64('{at}', 3), 'document_deleted', {version}, {label}, {list(removed)},"
-        f" {withheld})"
+        f" ('acme', '{namespace}', 'doc://a.md', 's{n}', 'code', '{MARK.format(n)}', {int(open)},"
+        f" 'changed', toDateTime64('{at}', 3), toDateTime64('{at}', 3), {closed}, {version},"
+        f" {label}, {list(removed)}, {withheld})"
     )
 
 
@@ -427,6 +429,43 @@ async def test_a_history_reads_each_episode_under_the_label_of_the_head_it_was_w
     assert await history(SHADOW, 10) == [MARK.format(4), MARK.format(1)]
     assert await history(SHADOW, 1) == [MARK.format(4)]
     assert await history("docs", 10) == [MARK.format(8)]
+
+
+async def test_a_shadow_keys_open_mark_is_served_when_its_episode_is_on_a_page_and_in_a_history(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader of set 7 at a shadow address whose open marks are each the open row of an
+    episode: mark 1's episode carries set 7, served; mark 2's was carried while another
+    text's parse was in force, so its newest version is withheld; mark 3 was raised from a
+    parse of another text, of the version of set 7 that parse was taken from, withheld;
+    mark 4's episode has no stored version (an erasure took them); mark 5's carries set 9,
+    which the reader does not read. A page (`open_reads`) and a history (`with_history`
+    over `history_reads`) serve mark 1 alone, and the target's open mark at the address,
+    whose episodes carry no label, is served as before. Fails when an open row is served
+    whose episode the reader's condition does not admit on its newest version, which words
+    another document's section and parts to the readers of the head."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    for n in range(1, 6):
+        await _mark(ch, n, "doc://a.md", namespace=SHADOW, section=f"s{n}")
+    await _mark(ch, 6, "doc://a.md", section="s6")
+    await _episode(ch, 1, label=7, open=True)
+    await _episode(ch, 2, label=7, open=True)
+    await _episode(ch, 2, label=7, open=True, version=2, withheld=1)
+    await _episode(ch, 3, label=7, open=True, withheld=1)
+    await _episode(ch, 5, label=9, open=True)
+    docs = [(SHADOW, "doc://a.md"), ("docs", "doc://a.md")]
+    page = await document_marks.open_reads("acme", docs, ch=ch)
+    assert {k: [r.mark.mark_id for r in rs] for k, rs in page.items()} == {
+        (SHADOW, "doc://a.md"): [MARK.format(1)],
+        ("docs", "doc://a.md"): [MARK.format(6)],
+    }
+    episodes = await document_marks.history_reads("acme", SHADOW, "doc://a.md", limit=10, ch=ch)
+    history = marks_read.with_history(page[(SHADOW, "doc://a.md")], episodes)
+    assert [(r.mark.mark_id, r.mark.open) for r in history] == [(MARK.format(1), True)]
 
 
 def _open_mark(section: str, at: datetime) -> marks.Mark:
@@ -539,6 +578,17 @@ async def test_a_wave_that_closes_another_documents_open_mark_leaves_its_episode
     assert await history(7) == [own.mark_id]
     assert await history(9) == []
     assert await history(5) == []
+
+    async def page(*sets: int) -> list[str]:
+        reader[:] = sets
+        reads = await document_marks.open_reads("acme", [(SHADOW, "doc://a.md")])
+        return [r.mark.mark_id for r in reads.get((SHADOW, "doc://a.md"), [])]
+
+    # The head's readers are served neither the pass's open mark nor the open mark the set 7
+    # document left; that document's readers are served its own.
+    assert await page(5) == []
+    assert await page(9) == []
+    assert await page(7) == [own.mark_id]
     keys = [("acme", SHADOW, "doc://a.md", "code", m.mark_id) for m in (hidden, own, raised)]
     stored = await document_marks.episode_labels(keys)
     assert stored == dict(

@@ -1401,11 +1401,13 @@ class _Inspect:
         of the name that stores it and of the other name at its address when its
         ingestions there are in its history (`serving.in_history_of` over `names`, as its
         revisions take them): a document a write moved between the namespace and its
-        derived shadow keeps the episodes it left under the other name. A shadow address
-        holds in turn documents of label sets the caller may not read, so each of its
-        episodes carries the label of the document version it describes and is read under
-        the caller's label condition (`document_marks.history_reads`). Left null when what
-        each name holds could not be read."""
+        derived shadow keeps the episodes it left under the other name, and none of the
+        open marks a failed or deferred delete left there (`marks_read.marks_for`'s
+        `lent`). A shadow address holds in turn documents of label sets the caller may not
+        read, so each of its episodes carries the label of the document version it
+        describes and is read under the caller's label condition
+        (`document_marks.history_reads`). Left null when what each name holds could not be
+        read."""
         # not served: the row's owner alone
         if names is None:
             return
@@ -1416,8 +1418,9 @@ class _Inspect:
         other = naming.shadow_of(target) if target == stored else target
         lends = serving.in_history_of(stored, other, names.get(uri, {}))
         keys = [(stored, uri), *([(other, uri)] if lends else [])]
+        # The other name's document is deleted: its episodes alone are lent.
         page = await marks_read.marks_for(
-            i.org, keys, tracking=False, history=True, replaced_by=True
+            i.org, keys, tracking=False, history=True, replaced_by=True, lent=keys[1:]
         )
         served = marks_read.served(page)
         row = None
