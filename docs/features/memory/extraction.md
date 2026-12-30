@@ -218,7 +218,8 @@ A fact a user turn said that is listed against the nearest such memory among its
 adopts it: the write revises that row into a new version of the same row, the decision as
 its value, without `decision:proposed`, its `source_role:` tags joined with the user's, so
 it reads decided and loads at session start. The reply's `adopted` counts these, and the
-adopting turns are linked as the row's evidence. A fact the assistant alone said, or an
+adopting turns are linked as the row's evidence; a link that fails is retried by the
+projection repair, by the row's key and id. A fact the assistant alone said, or an
 option, that is listed against an idea is a restatement: it is dropped `already_stored`
 and the idea gets one `evidence` usage event. A listed fact that cites no turn keeps the
 verdict it had without the listing. A capture with no writer identity, an inline call to a

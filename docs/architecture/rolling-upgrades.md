@@ -28162,6 +28162,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_projection_failures.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1100. **A failed evidence link is linked again to the memories its capture adopted** (no
+      migration, no setting, no wire field; the payload of a `memory_belief_sources`
+      failure also holds `adopted`, and a repair gives a failure up as `no_rows_named`). N
+      records in the payload of a failed `memory_belief_sources` link the key and id of
+      each stored undecided memory the capture adopted (`adopted`): a row of the
+      capture's agent and user that keeps the session it was written in. N's repair links
+      each such row that is live under that agent and user, by its key and id, beside the
+      rows of the failure's keys under the capture's session, and links neither when that
+      session does not read (`unread_session`). A failure N-1 recorded names no adopted
+      row: N links what it names, the rows of its keys, and the rows its capture adopted
+      stay without that link, as they do on N-1. One that names no key either, from a
+      capture that only adopted, N gives up as `no_rows_named` before any read, since no
+      pass can tell which rows its capture adopted; N-1 fails its retry on every pass and
+      leaves it active. N-1 reads no `adopted`: it replays N's failure by its keys alone,
+      so an adopted row stays without that link when an N-1 replica resolves the failure,
+      and an N failure from a capture that only adopted fails N-1's retry and stays active
+      until an N replica links it. No pass removes a link an earlier repair wrote. A
+      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N gave
+      up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -563,12 +563,17 @@ async def _project_extraction(
                 )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_belief_sources link failed (non-fatal): %s", e)
+            payload: dict[str, Any] = {"evidence_ids": evidence_ids, "session_id": input.session_id}
+            if state.adopted_links:
+                # An adopted row keeps its own session, which the retry's read of `own_keys`
+                # does not reach: it is linked again by the key and id named here.
+                payload["adopted"] = [[k, mid] for k, mid, _ in state.adopted_links]
             await record_input_projection_failure(
                 input,
                 projection="memory_belief_sources",
                 error=e,
                 memory_keys=own_keys,  # linked again under the call's identity alone
-                payload={"evidence_ids": evidence_ids, "session_id": input.session_id},
+                payload=payload,
             )
             return 0
 

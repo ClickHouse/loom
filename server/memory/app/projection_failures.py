@@ -174,6 +174,10 @@ TEXT_REASON = "-"
 # no later pass reads it either, and a guessed session would serve the capture's turns or
 # links to another session's readers.
 UNREAD_SESSION = "unread_session"
+# Why a retry gives up a `memory_belief_sources` failure that names no row: a capture that
+# only adopted rows (`adopted`), recorded by a build that did not name them, left nothing
+# any pass can link.
+NO_ROWS_NAMED = "no_rows_named"
 
 
 def projection_failure_row(
@@ -1019,48 +1023,59 @@ async def _retry_belief_sources(
     (`evidence_ids`); the reason that gives the failure up, or ''. A
     `memory_belief_sources` failure's rows are those its capture linked: the live rows of
     its keys under the capture's agent, user and session, one a key, as
-    `extract.evidence._written_links` read them; with no session read
-    (`_failure_session`) it links nothing. Rows stored apart (`BELIEF_SOURCES_APART`) are
-    those of the ids the failure names. So no other user's or session's row of a key takes
-    the capture's turns, and no key names two rows. The table keeps one link per key and
-    turn, so a second row of a key would replace the capture's link under FINAL."""
+    `extract.evidence._written_links` read them, and the rows it adopted, which keep
+    their own sessions, by the key and id it names (`adopted`) under that agent and user;
+    with no session read (`_failure_session`) it links nothing. Rows stored apart
+    (`BELIEF_SOURCES_APART`) are those of the ids the failure names. So no row the capture
+    did not link takes its turns: the table keeps one link per key and turn, so a second
+    row of a key would replace the capture's link under FINAL."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
-    if not evidence_ids or not failure.memory_keys:
-        raise ValueError("memory_belief_sources retry requires memory_keys and evidence_ids")
+    if not evidence_ids:
+        raise ValueError("memory_belief_sources retry requires evidence_ids")
     apart = failure.projection == BELIEF_SOURCES_APART
+    # Rows stored apart are linked by the ids their failure names: another user's row of
+    # the same key in that namespace is not theirs to link.
+    ids = {str(mid) for mid in failure.payload.get("memory_ids") or ()} if apart else set()
+    adopted = set() if apart else _adopted_rows(failure)
+    if not (failure.memory_keys or adopted):
+        return NO_ROWS_NAMED
     params: dict[str, Any] = {
         "org": failure.org,
         "ns": failure.namespace,
         "agent": failure.agent,
-        "keys": failure.memory_keys,
+        "keys": sorted({*failure.memory_keys, *(key for key, _ in adopted)}),
     }
+    session: str | None = None
     if not apart:
         session = _failure_session(failure)
         if session is None:
             return UNREAD_SESSION
         params["uid"] = str(failure.payload.get("user_id") or "-")
         params["sid"] = session
+        params["adopted"] = sorted(mid for _, mid in adopted)
     rows = await ch.query_all(
         f"""
-        SELECT memory_key, toString(memory_id) AS memory_id
+        SELECT memory_key, toString(memory_id) AS memory_id, session_id
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND agent = {{agent:String}}
-          {"" if apart else "AND user_id = {uid:String} AND session_id = {sid:String}"}
+          {"" if apart else _CAPTURE_ROWS}
           AND memory_key IN {{keys:Array(String)}}
           AND tombstoned_at IS NULL
         """,
         params=params,
     )
-    # Rows stored apart are linked by the ids their failure names: another user's row of
-    # the same key in that namespace is not theirs to link.
-    ids = {str(mid) for mid in failure.payload.get("memory_ids") or ()} if apart else None
-    links = [
-        (str(row["memory_key"]), str(row["memory_id"]))
-        for row in rows
-        if row.get("memory_id") and (ids is None or str(row["memory_id"]) in ids)
-    ]
+    own = set(failure.memory_keys)
+    links = []
+    for row in rows:
+        key, mid = str(row["memory_key"]), str(row.get("memory_id") or "")
+        if apart:
+            linked = mid in ids
+        else:
+            linked = (key, mid) in adopted or (key in own and row["session_id"] == session)
+        if mid and linked:
+            links.append((key, mid))
     if not links:
         raise ValueError("no live memories found for belief-source retry")
     from server.memory.app.evidence import link_belief_sources
@@ -1074,6 +1089,20 @@ async def _retry_belief_sources(
         ch=ch,
     )
     return ""
+
+
+# A capture's rows under its user: those of its session, and the rows it adopted by id.
+_CAPTURE_ROWS = (
+    "AND user_id = {uid:String}"
+    " AND (session_id = {sid:String} OR toString(memory_id) IN {adopted:Array(String)})"
+)
+
+
+def _adopted_rows(failure: ProjectionFailureRow) -> set[tuple[str, str]]:
+    """The (memory_key, memory_id) of each stored row a capture adopted (`pipeline._adopt`)
+    that its failed link names; none for a failure an older build recorded, which names
+    only the rows the capture wrote."""
+    return {(str(key), str(mid)) for key, mid in failure.payload.get("adopted") or ()}
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:
