@@ -2253,6 +2253,7 @@
 40df91688eeb	SELECT count() AS n FROM loom.memory_chunks WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 40dfc081e57b	SELECT memory_id, version, confidence, source_trace, pinned, created_at, updated_at, expires_at, tombstoned_at, redacted_at, redaction_reason, actor, source_class, agent, user_id, session_id, status,
 40f19524c44e	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+40f5274d2722	WITH RECURSIVE links AS ( SELECT DISTINCT org, namespace, from_key, to_key, relation FROM loom.operator_edges FINAL WHERE tombstoned_at IS NULL AND org = {org:String} AND namespace = {ns:String} ), re
 40fc8f939169	SELECT count() AS n FROM loom.memory_record_versions WHERE org = {org:String} AND user_id = {uid:String} AND tombstoned_at <= {cut:DateTime}
 4106108d555a	SELECT qualified_name, symbol_id, last_name AS name, last_kind AS kind, last_path AS path FROM ( SELECT qualified_name, symbol_id, argMax(name, version) AS last_name, argMax(kind, version) AS last_kin
 410b66c1f082	SELECT ? AS held FROM loom.memory_versions WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND user_id = {scope_uid:String} AND session_id = {scope_sid:String} AND version <= {k:UInt64} LIMI
@@ -6956,6 +6957,7 @@ c7e3e6f81941	WITH ( SELECT groupArray((src, dst, relation, direction, pair_co_oc
 c7e71a5a3bea	SELECT count() AS n FROM loom.memory_suggestion_rejections WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 c7f17c383b0c	SELECT count() AS n FROM loom.task_events WHERE org = {org:String} AND has({spellings:Array(String)}, kept_person)
 c7fcea401587	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
+c8044bf035c2	WITH RECURSIVE links AS ( SELECT DISTINCT org, namespace, from_key, to_key, relation FROM loom.operator_edges FINAL WHERE tombstoned_at IS NULL ), replaced AS ( SELECT org, replaceRegexpOne(namespace,
 c80b756f2d3a	SELECT count() OVER () AS total, memory_key, toString(memory_id) AS memory_id, expires_at FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND
 c8167139ec34	DELETE FROM loom.memory_embeddings WHERE (org = {org:String} AND has(tags, ?) AND hasAny(tags, {src:Array(String)}) AND hasAny(arrayMap(t -> (namespace, t), tags), {pairs:Array(Tuple(String, String))}
 c81da418c097	SELECT c.namespace AS namespace, c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding,

@@ -224,8 +224,10 @@ async def dangling_links(
 
     A key is gone when `loom.memory` holds rows at it, in the namespace or in its derived
     shadow, and none is present. A key no row holds is not judged: a link may name an
-    entity, or a session's digest (`summary:<session>`), which another table holds. Nor is
-    a key gone whose row names a present one in its place, since reads follow a link to the
+    entity, or a session's digest (`summary:<session>`), which another table holds. A digest
+    key can also be the key of a deleted memory: with no memory present there, the key names
+    the digest (`memory/app/link_ends.py`), and is gone only when no live digest is. Nor is a
+    key gone whose row names a present one in its place, since reads follow a link to the
     memory that was moved. The named row is looked up in the same org and namespace, its
     derived shadow included: two namespaces can hold one id, as after a snapshot restore.
 
@@ -272,11 +274,21 @@ async def dangling_links(
             GROUP BY org, target, memory_key
             HAVING countIf({_PRESENT} OR (org, target, toString(memory_id)) IN (
                 SELECT org, target, id FROM followed)) = 0
+        ),
+        digests AS (
+            SELECT org, {target} AS target, concat('summary:', session_id) AS digest_key
+            FROM loom.session_summaries FINAL
+            WHERE tombstoned_at IS NULL {row_scope}
+              AND (org, target, digest_key) IN (SELECT org, target, memory_key FROM gone)
+        ),
+        dangling AS (
+            SELECT org, target, memory_key FROM gone
+            WHERE (org, target, memory_key) NOT IN (SELECT org, target, digest_key FROM digests)
         )
         SELECT org, namespace, relation, count() AS n
         FROM links
-        WHERE (org, namespace, from_key) IN (SELECT org, target, memory_key FROM gone)
-           OR (org, namespace, to_key) IN (SELECT org, target, memory_key FROM gone)
+        WHERE (org, namespace, from_key) IN (SELECT org, target, memory_key FROM dangling)
+           OR (org, namespace, to_key) IN (SELECT org, target, memory_key FROM dangling)
         GROUP BY org, namespace, relation
         ORDER BY n DESC, org, namespace, relation
         LIMIT {{lim:UInt32}}

@@ -11,7 +11,7 @@ from uuid import UUID
 import pytest
 
 from server.memory.store import integrity
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -33,9 +33,16 @@ def link(from_key: str, to_key: str, relation: str = "depends_on", **over: Any) 
     return row | {"relation": relation, "author": "ana", "created_at": PAST} | over
 
 
+def digest(session: str, **over: Any) -> dict[str, Any]:
+    row = {"org": "o", "namespace": "team", "agent": "a", "session_id": session, "version": 1}
+    return row | {"summary_text": session, "embedding_model": "m", "created_at": PAST} | over
+
+
 @pytest.fixture
 def local(tmp_path: Path) -> KeptCH:
-    return KeptCH(tmp_path, ddl("memory"), ddl("operator_edges"))
+    return KeptCH(
+        tmp_path, ddl("memory"), ddl("operator_edges"), ddl_less_vector_codec("session_summaries")
+    )
 
 
 async def _found(ch: KeptCH, **scope: Any) -> list[tuple[str, str, str, int]]:
@@ -92,6 +99,33 @@ async def test_an_end_that_is_no_gone_memory_is_not_counted(local: KeptCH) -> No
         "loom.operator_edges", [link("live", end) for end in (*ends, *never_a_memory)]
     )
     assert await _found(local) == []
+
+
+async def test_a_deleted_memory_at_a_live_digests_key_leaves_the_digests_links_alone(
+    local: KeptCH,
+) -> None:
+    """With no memory present at `summary:<session>`, a link to the key names the digest."""
+    sessions = ("s1", "s2", "s3", "s4")
+    await local.insert("loom.memory", [memory(f"summary:{s}", **GONE) for s in sessions])
+    await local.insert(
+        "loom.session_summaries",
+        [
+            digest("s1"),
+            digest("s2", tombstoned_at=PAST),  # deleted as well
+            digest("s3", namespace="other"),
+            digest("s4", org="p"),
+            digest("s5"),
+        ],
+    )
+    await local.insert("loom.operator_edges", [link("summary:s1", "summary:s5", "precedes")])
+    assert await _found(local) == []
+    assert await _found(local, org="o", namespace="team") == []
+
+    gone = [link("summary:s5", f"summary:{s}", "precedes") for s in ("s2", "s3", "s4")]
+    await local.insert("loom.operator_edges", gone)
+    expected = [("o", "team", "precedes", 3)]
+    assert await _found(local) == expected
+    assert await _found(local, org="o", namespace="team") == expected
 
 
 async def test_a_moved_memory_is_gone_only_with_the_row_it_moved_to(local: KeptCH) -> None:
