@@ -183,8 +183,8 @@ async def header_context(
     """The declarations of the headers this source file reaches, for the
     sites the file alone could not bind; None when there are none, when the
     path is not a C++ source, or when no reachable header is indexed. A header that cannot
-    be parsed is left out, and raises for an edges-only file: without it the edges bound
-    through it would be retired."""
+    be parsed, or that the parses before it left no time for, is left out, and raises for
+    an edges-only file: without it the edges bound through it would be retired."""
     if pf.lang != "cpp" or pf.tree is None or not path.endswith(_SOURCE_EXTS):
         return None
     if not _needs_header(pf, None):
@@ -204,22 +204,22 @@ async def header_context(
     # so they spend up to about three deadlines (the last header starts just under one
     # and its parse runs twice)
     spent = 0.0
-    while read < _HEADER_CAP and spent < settings.code_parse_timeout_s:
+    while read < _HEADER_CAP:
         if not queue:
             if includes_done:
                 break
             includes_done = True
             # the sibling's includes first: the class's field and base types
             # live there; the source's own includes name what its bodies use
-            more: list[str] = []
-            for hp in sorted(sibling_set):
-                more.extend(sibling_includes.get(hp, ()))
-            more.extend(pf.includes)
-            for hp in await _present_includes(repo, org, ns, path, more):
-                if hp not in hd.paths and hp not in sibling_set:
-                    queue.append(hp)
+            more = [i for hp in sorted(sibling_set) for i in sibling_includes.get(hp, ())]
+            found = await _present_includes(repo, org, ns, path, [*more, *pf.includes])
+            queue = [hp for hp in found if hp not in hd.paths and hp not in sibling_set]
             continue
         hp = queue.pop(0)
+        if spent >= settings.code_parse_timeout_s:
+            if stats.edges_only:
+                raise ParseTimeout(f"the headers before {hp} spent the parse limit")
+            break
         text, from_db = await _header_text(repo, org, ns, hp)
         read += 1
         stats.headers_read += int(from_db)

@@ -25,7 +25,7 @@ import pytest
 import pytest_asyncio
 
 from server.core import governance_journal, instances
-from tests.integration import _in_process
+from tests.integration import _in_process, _mirrored_copy
 from tests.integration import _lineage as lineage
 from tests.integration._resources import (
     grant_rows,
@@ -469,6 +469,10 @@ async def test_a_narrowing_preview_names_who_loses_reach_and_the_decisions_it_ke
     citation = f"knowledge:{leaf}/pages/{ITEM}#Plan"
     key = await lineage.record_as_extractor(w.org, leaf, citation, "export date", outcome)
     tags = {"_tags": [f"source:{name}"]}
+    # The switch carries a kept decision only while a copy it was mined from is live.
+    await _mirrored_copy.document(
+        w.org, leaf, f"pages/{ITEM}", outcome, title="Plan", tags=(f"source:{name}",)
+    )
     await lineage.record_mined(w.org, leaf, key, leaf, f"pages/{ITEM}", "Plan", outcome, tags)
     await lineage.pin(w.org, leaf, key)
 
@@ -481,6 +485,10 @@ async def test_a_narrowing_preview_names_who_loses_reach_and_the_decisions_it_ke
     assert narrow["losing_reach"] == sorted(narrow["losing_reach"])
     assert narrow["losing_reach_truncated"] is False
     assert narrow["readers"] == held.collection_wide_ack["reader_count"]
-    assert narrow["decisions"] == {"move": 1}
+    decisions = narrow["decisions"]
+    assert (decisions["move"], decisions["retire"]) == (1, 0)
+    (affected,) = decisions["affected"]
+    assert affected["memory_key"] == key and decisions["affected_total"] == 1
+    assert affected["moving"] and not affected["staying"] and not affected["rederive"]
     after = await _stored(w.org, leaf, name)
     assert (after.access, after.version) == (held.access, held.version)

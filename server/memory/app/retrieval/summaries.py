@@ -329,7 +329,9 @@ async def fetch_entity_summaries(
     that compete in RRF as additive dense rows — they do NOT bypass fusion or
     displace pool hits. Pure CH read of pre-built rows, no LLM on the hot path. A
     summary keeps its key facts but not the memories they came from, which may be
-    copied, so its hit names `imported`.
+    copied, so its hit names `imported` and carries the key of none of them: memory.ask
+    keeps a model call that prints the hit outside the response cache
+    (`ask.synthesis._unkeyed_hit`).
 
     Scoped to the query's entities (``entity_filter``, already canonical/alias-
     expanded by the caller); an empty filter yields ``[]``. Agent scope mirrors

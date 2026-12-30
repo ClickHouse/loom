@@ -1488,7 +1488,9 @@ async def test_edges_only_keeps_a_live_inherited_call_when_the_hierarchy_read_fa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fails", ["lookup", "parse-could-not-run", "parse-past-its-limits"])
+@pytest.mark.parametrize(
+    "fails", ["lookup", "parse-could-not-run", "parse-past-its-limits", "budget-spent"]
+)
 async def test_an_edge_pass_keeps_every_header_bound_edge_when_its_header_fails(
     monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
@@ -1502,7 +1504,9 @@ async def test_an_edge_pass_keeps_every_header_bound_edge_when_its_header_fails(
     from server.code.domain.extract.edges_treesitter import HeaderDecls
     from tests.unit.test_code_ctor_edges_header import _HEADER, _SOURCE, _chunks_rows
 
-    path, header = "src/Processors/Holder.cpp", "src/Processors/Holder.h"
+    path, header = "src/Processors/Holder.cpp", "src/Processors/Holder.hpp"
+    unrelated = "src/Processors/Holder.h"  # read first
+    present = {header, unrelated} if fails == "budget-spent" else {header}
 
     class _HeaderRepo(_GuardsRepo):
         parsed: dict[str, Any] = {}
@@ -1511,10 +1515,10 @@ async def test_an_edge_pass_keeps_every_header_bound_edge_when_its_header_fails(
         async def live_paths_present(self, _o, _n, paths):
             if self.timed_out:
                 raise TimeoutError("live path read timed out")
-            return {p for p in paths if p == header}
+            return present & set(paths)
 
         async def chunks_of_path(self, _o, _n, p, *, limit=400):
-            return _chunks_rows(p, _HEADER) if p == header else []
+            return _chunks_rows(p, _HEADER if p == header else b"struct Unrelated {};\n")
 
     async def one(repo: _HeaderRepo) -> _Resolver:
         cfg = SimpleNamespace(org="o", namespace="n", label="code")
@@ -1531,7 +1535,16 @@ async def test_an_edge_pass_keeps_every_header_bound_edge_when_its_header_fails(
     repo = _HeaderRepo(existing_edges=saved)
     repo.timed_out = fails == "lookup"
     parses: list[str] = []
-    if fails != "lookup":
+    if fails == "budget-spent":
+        add_header = ingest_headers._add_header
+
+        def slow(hd: Any, p: str, text: str) -> float:
+            parses.append(p)
+            add_header(hd, p, text)
+            return settings.code_parse_timeout_s
+
+        monkeypatch.setattr(ingest_headers, "_add_header", slow)
+    elif fails != "lookup":
 
         def stopped(_self: Any, p: str, _source: bytes) -> None:
             parses.append(p)
@@ -1539,12 +1552,18 @@ async def test_an_edge_pass_keeps_every_header_bound_edge_when_its_header_fails(
 
         monkeypatch.setattr(HeaderDecls, "add_source", stopped)
     ingest_headers.forget_headers()
-    past_limits = fails == "parse-past-its-limits"
+    past_limits = fails in ("parse-past-its-limits", "budget-spent")
     for _ in range(2):
         resolver = await one(repo)
         assert resolver.failed == ([] if past_limits else [path])
         assert [r for t, rows in repo.inserts if t == "code_edges" for r in rows] == []
-    assert len(parses) == {"lookup": 0, "parse-could-not-run": 2}.get(fails, 1)
+    expected = {
+        "lookup": [],
+        "parse-could-not-run": [header] * 2,
+        "parse-past-its-limits": [header],
+        "budget-spent": [unrelated] * 2,
+    }
+    assert parses == expected[fails]
     ingest_headers.forget_headers()
 
 

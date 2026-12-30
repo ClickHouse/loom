@@ -14,6 +14,7 @@ from server.code.app.index import gitrepo, ingest_edges, ingest_resolve
 from server.code.app.index.ingest_parse import parse_file
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract import go_range_fields, go_receivers, lang_java, py_member_reads
+from server.code.domain.extract.bounded_parse import ParseTimeout
 
 Run = Callable[[bool], Awaitable[object]]
 
@@ -126,6 +127,22 @@ def _rust_calls(monkeypatch: pytest.MonkeyPatch) -> Run:
         return ingest_edges._language_pass_edges(None, "o", "n", pf, [], names, stats)  # type: ignore[arg-type]
 
     return run
+
+
+async def test_a_rust_module_parse_past_its_limits_keeps_the_parser_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step only confirms calls the parser bound: a retry would stop the same way."""
+
+    async def stopped(*_a: object) -> list[Any]:
+        raise ParseTimeout("ran past its limits")
+
+    monkeypatch.setattr(ingest_edges, "_rust_edges", stopped)
+    pf = SimpleNamespace(lang="rust", includes=["src/b.rs"], path="src/a.rs", symbols=[])
+    names = ingest_edges._EdgeNames({"f": [("id", "f", "function")]}, {}, [], {})
+    stats = FileIngestStats(path=pf.path, edges_only=True)
+    edges: list[Any] = [object()]
+    assert await ingest_edges._language_pass_edges(None, "o", "n", pf, edges, names, stats) == edges  # type: ignore[arg-type]
 
 
 def _python_reads(monkeypatch: pytest.MonkeyPatch) -> Run:

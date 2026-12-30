@@ -339,7 +339,9 @@ async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
-    embedder = get_embedder() if args.embed else None
+    # A full `--embed` indexes here and fills embeddings in the parent afterwards, so a
+    # worker parses only. A repair embeds each re-read chunk as it writes it.
+    embedder = get_embedder() if args.embed and not _defer_embeddings(args) else None
     _share_cpus(embedder, started)  # not `--workers`: a run starts no more than it has batches
     return await _Run.open(CodeRepo(), cfg, args, head, org=org, ns=ns, embedder=embedder)
 
@@ -468,9 +470,7 @@ async def _index_phase(
 
 
 async def _backfill(args: argparse.Namespace) -> int:
-    # The run's `--workers` processes close on this stack once the run returns, its records
-    # written, as one process retires after its command returns; the refresh lease the run
-    # takes is released after them.
+    # Keep the refresh lease until both the workers and any deferred fill have finished.
     rc: int | None = None
     try:
         async with contextlib.AsyncExitStack() as stack:
@@ -555,7 +555,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         + (f", vectors reused from {cfg.embed_reuse_from}" if cfg.embed_reuse_from else "")
         + ")"
     )
-    if embedder is not None:
+    defer = _defer_embeddings(args)
+    if embedder is not None and defer:
+        print(f"embeddings for {embedder.model_name} follow once this index is searchable")
+        embedder = None
+    elif embedder is not None:
         print(f"embedding inline with {embedder.model_name}")
     else:
         label = served_model_label(settings.embedding_model)
@@ -566,8 +570,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     mode = "repair" if repair else "twin" if suffix else "backfill"
     with sequential_reads():  # as the worker reads them: never a replica's older copy
         done_upto = "" if repair else await repo.get_state(org, ns, cursor_key)
-        on_record = "" if repair else await repo.get_state(org, ns, owed_key)
-    recorded = owed_reason(on_record)
+        on_record = await repo.get_state(org, ns, owed_key)
+    recorded = "" if repair else owed_reason(on_record)
     owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
     # A chunk with a live row under the run's label is not embedded again.
     indexed = not suffix and await repo.get_state(org, ns, "git_head")
@@ -587,14 +591,17 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     batches = _cursor_batches(paths, start_idx, size=size)
     side_by_side = args.workers > 1 and code_backfill_workers.side_by_side(batches)
     owed = _edge_pass(args, done_upto, recorded, side_by_side=side_by_side)
-    if not repair and (record := _owed_record(args, owed, on_record, done_upto)) is not None:
+    if (record := _owed_record(args, owed, on_record, done_upto)) is not None:
         # Before the first batch: files indexed next can define what a resolved one uses.
         await repo.set_state(org, ns, owed_key, record)
     started = time.monotonic()
     counters = index_counters()
     second: dict[str, int] | None = None
     edge_batches = len(_cursor_batches(paths, size=size)) if owed else 0
-    workers = await stack.enter_async_context(_workers_for(args, head, len(batches), edge_batches))
+    worker_stack = await stack.enter_async_context(contextlib.AsyncExitStack())
+    workers = await worker_stack.enter_async_context(
+        _workers_for(args, head, len(batches), edge_batches)
+    )
     if workers is None:
         _share_cpus(embedder, 1)  # this process embeds only when it starts no worker
     held = await _index_phase(
@@ -647,33 +654,14 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     first_watermark = not await repo.get_state(org, ns, "git_head")
     publish = not repair and not suffix and not (sample and first_watermark)
     if publish:
-        from server.code.app.index import history_bound
-        from server.code.app.index.bootstrap import (
-            HEAD_KEY,
-            enter_embedding,
-            record_backfill_stamps,
-            settle_embedding_stage,
-        )
-
-        # A full run publishes the stage before the watermark: that is the evidence a
-        # `queued` entry's watermark is not a sample's, and a run that ends in between
-        # leaves `embedding`, which the worker finishes for a registry entry and a rerun
-        # of the full backfill settles for a configured one.
-        embedding = not sample and await enter_embedding(
-            repo, org, ns, configured=cfg.source == "config"
-        )
-        await repo.set_state(org, ns, "git_head", head, detail="backfill")
-        await record_backfill_stamps(repo, org, ns)
-        if embedding:
-            await settle_embedding_stage(repo, org, ns)
-        # Where the commit sits in the merged-PR ledger, so a backfill of an older
-        # commit is not ranked or linked by changes merged after it.
-        await history_bound.publish(cfg, repo)
+        await _publish_watermark(repo, cfg, org, ns, head, sample=sample)
     await _close_index(repo, counters, org, ns, model_name, started, head, mode)
     if not repair:
         # Cleared once the phase has published.
         await repo.set_state(org, ns, cursor_key, "")
     if publish:
+        from server.code.app.index.bootstrap import HEAD_KEY
+
         await repo.set_state(org, ns, HEAD_KEY, "")
     if repair:
         print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
@@ -681,11 +669,60 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if suffix:
         print(f"twin backfill complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])
+    if defer:
+        # The parse pool was sized without reserving memory for the local model.
+        await worker_stack.aclose()
+    return await _finish_embeddings(run, head, counters, paths=len(paths), defer=defer)
+
+
+async def _publish_watermark(
+    repo: Any, cfg: Any, org: str, ns: str, head: str, *, sample: bool
+) -> None:
+    """Write `git_head` and what a finished index publishes with it."""
+    from server.code.app.index import history_bound
+    from server.code.app.index.bootstrap import (
+        enter_embedding,
+        record_backfill_stamps,
+        settle_embedding_stage,
+    )
+
+    # A full run publishes the stage before the watermark: that is the evidence a
+    # `queued` entry's watermark is not a sample's, and a run that ends in between
+    # leaves `embedding`, which the worker finishes for a registry entry and a rerun
+    # of the full backfill settles for a configured one.
+    embedding = not sample and await enter_embedding(
+        repo, org, ns, configured=cfg.source == "config"
+    )
+    await repo.set_state(org, ns, "git_head", head, detail="backfill")
+    await record_backfill_stamps(repo, org, ns)
+    if embedding:
+        await settle_embedding_stage(repo, org, ns)
+    # Where the commit sits in the merged-PR ledger, so a backfill of an older
+    # commit is not ranked or linked by changes merged after it.
+    await history_bound.publish(cfg, repo)
+
+
+async def _finish_embeddings(
+    run: _Run, head: str, counters: dict[str, int], *, paths: int, defer: bool
+) -> int:
+    """Publish the index result before the optional embedding pass."""
+    from server.code.app.index.bootstrap import maybe_finish_embedding
+    from server.core.ch import sequential_reads
+
     print(f"backfill index phase complete at {head[:12]}: {counters}")
-    _note(phase="index", head=head[:12], total_paths=len(paths), **counters)
-    if not args.embed:
-        print(embed_line(args))
-    return backfill_index_exit_code(counters["files"], counters["errors"])
+    _note(phase="index", head=head[:12], total_paths=paths, **counters)
+    code = backfill_index_exit_code(counters["files"], counters["errors"])
+    if not defer:
+        if not run.args.embed:
+            print(embed_line(run.args))
+        return code
+    print(f"searchable at {head[:12]} before embeddings", flush=True)
+    rc = await _backfill_embed(run.repo, run.org, run.ns, run.args)
+    if rc != 0:
+        return rc
+    with sequential_reads():
+        await maybe_finish_embedding(run.cfg, run.repo)
+    return code
 
 
 def prefix_coverage_note(all_paths: list[str], prefixes: tuple[str, ...], *, top: int = 6) -> str:
@@ -868,6 +905,21 @@ def _fake_embedder_refusal(
     return refused + " or pass --allow-fake-embedder for a dev run."
 
 
+def _defer_embeddings(args: argparse.Namespace) -> bool:
+    """A full index with `--embed` writes the structural index first, which lexical
+    search already serves, then fills embeddings in the same run. A repair embeds
+    inline: every re-read chunk is new. A twin label (`--embedding-model-suffix`)
+    embeds inline too, under the label it is building. A `--limit` sample embeds
+    inline as well: its coverage is not the tree, so it must not settle the stage."""
+    return (
+        bool(getattr(args, "embed", False))
+        and getattr(args, "phase", "index") == "index"
+        and not _is_repair(args)
+        and not getattr(args, "limit", None)
+        and not str(getattr(args, "embedding_model_suffix", "") or "")
+    )
+
+
 def _is_repair(args: argparse.Namespace) -> bool:
     """Whether the run re-reads chosen files (`--paths-file`, `--languages`,
     `--contract-facets`) and leaves the watermark, the cursor and the rest of the tree
@@ -946,8 +998,11 @@ def _owed_record(args: argparse.Namespace, owed: str, on_record: str, done_upto:
     nothing and only the owed pass resolves the files the sample left out. A sample that
     declines its own pass and starts the cursor records the whole tree's pass, which a
     full run resuming that cursor owes. No run keeps the worker's position in the pass:
-    the files it indexes can define what an already resolved one uses."""
-    if args.limit and not owed:
+    the files it indexes can define what an already resolved one uses. A repair records
+    nothing else."""
+    if _is_repair(args):
+        owed = owed_reason(on_record)
+    elif args.limit and not owed:
         owed = owed_reason(on_record) or ("" if done_upto else "first-backfill")
     return None if owed == on_record else owed
 
@@ -1491,10 +1546,12 @@ def _chunk_key(row: dict[str, Any]) -> tuple[str, str]:
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
     from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, OrgCalls, _embed_rows
     from server.core import org_registry
+    from server.core.ch import sequential_reads
     from server.embedding.embedder import get_embedder
     from server.settings import settings
 
     embedder = get_embedder()
+    _share_cpus(embedder, 1)  # the same one-thread streams an inline local embed uses
     total = 0
     started = time.monotonic()
     result = CodeEmbedRecoveryResult()
@@ -1536,16 +1593,16 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         return code
 
     async def _pending() -> list[Any]:
-        # --include-poisoned: rows that exhausted their attempts get one more
-        # pass (inputs are bounded now).
-        rows: list[Any] = await repo.pending_embed_chunks(
-            org,
-            ns,
-            embedder.model_name,
-            settings.code_embed_max_attempts,
-            500,
-            include_poisoned=bool(getattr(args, "include_poisoned", False)),
-        )
+        # Read the index workers' stubs and the vectors written by the preceding page.
+        with sequential_reads():
+            rows: list[Any] = await repo.pending_embed_chunks(
+                org,
+                ns,
+                embedder.model_name,
+                settings.code_embed_max_attempts,
+                500,
+                include_poisoned=bool(getattr(args, "include_poisoned", False)),
+            )
         return rows
 
     # The first page and the published chunk counts are read before the org is

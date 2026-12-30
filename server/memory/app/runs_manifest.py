@@ -165,7 +165,9 @@ async def fetch_manifest_rows(
     # The episodic rows under the request's label condition (after FINAL); the digests,
     # which hold no label column, by the namespace's names alone and the condition of the
     # rows they repeat.
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     where = ["org = {org:String}"]
     if agent and agent not in ("*", "-"):
         where.append("agent = {agent:String}")

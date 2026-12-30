@@ -777,9 +777,14 @@ resolved failure row leaves 30 days after its resolve (the table's TTL); an aban
 follows and audit row) is shielded from cancellation, and a cancelled pass ends only once
 it has finished. A flag is
 `mark_peers_conflicted`; a clear removes the pair from each side's `conflict_with`, and a
-row left with no flag is `active` again, on its vector row too. One hash-only
-`memory.conflict_resolver` audit row per judged row that changed memory lists the pairs,
-actions, verdicts and confidences, never the text.
+row left with no flag is `active` again, on its vector row too. The hash-only
+`memory.conflict_resolver` audit row lists actions, verdicts and confidences.
+It omits the claims and the model's explanation. When two memories already
+flag each other and the general policy leaves them alone, the resolver can
+record a reason with `action: nothing`. It checks both versions, flags and
+protections under the key locks. A comparison that can only explain a flag
+cannot retire either memory under a policy change. An omitted answer adds
+no comparison.
 
 **Invariants.**
 
@@ -2954,30 +2959,34 @@ plain `memory.set` or `memory.bulk_set` takes no lock under either authority, so
 sides check again after their insert, and a write after the named version stays whichever
 lands first. The delete stamps the version it removed in its tombstone's `source_trace`
 (`memory.delete_version:<v>`, or `memory.withdraw_version:<v>` for a withdrawal, below).
-Only that tombstone carries the marker; every other version
-drops it (restore, move, the cross-namespace copies), a `namespace.rollback` keeps it only
-on a tombstone, and no caller may write it (`memory.set`, `memory.bulk_set` and
-`profile.set` answer 422). The delete then reads the key's newest version other than its
-own tombstone after writing it. A live row means the key moved on (`version_changed`); one
-below the tombstone, a plain write between the check and the tombstone, is written back
-above it, at a version above the tombstone whatever the writing host's clock reads.
-Another remover's tombstone (a delete, a sweep, a dedup or a conflict resolution) means it
-removed the key (`found=false`); one below this tombstone is written back above it,
-stamped as this delete's own tombstone, unless this delete's tombstone already carries
-every column of that row a copy would carry, the remover's own stamps aside (that remover
-took the very row it checked), so a restore brings back the row it removed and a write
-after it lifts over the copy as over this tombstone. Under the Postgres authority the delete
-reads the key's history once ClickHouse holds every row of the key committed (a write can
-answer at its commit, before ClickHouse has its row). The delete's own call does not wait
-for its own tombstone, which the check sets aside; a retry and the background worker do,
-since they look for it. Other keys' rows are neither waited for nor published by the wait,
-which publishes only the key's own rows whose delivery lease ran out. A wait that runs out
-answers 503 and leaves the check owed. The worker's checks of one pass share one wait
-budget: once it is spent, a check whose key is still unpublished fails at once rather than
-hold the key's lock through a wait of its own. A write below the head never becomes the head
-there, so a row is copied back only when the head is this delete's tombstone, and only over
-that very head: a write since refuses the copy. The delete's own call runs its check again
-and answers 503 only after a second refusal; a retry or the worker leaves it owed.
+Only that tombstone carries the marker; every other version drops it (restore, move, the
+cross-namespace copies), a `namespace.rollback` keeps it only on a tombstone, and no
+caller may write it (`memory.set`, `memory.bulk_set` and `profile.set` answer 422). The
+delete then reads the key's newest version other than its own tombstone after writing it.
+A live row means the key moved on (`version_changed`); one below the tombstone, a plain
+write between the check and the tombstone, is written back above it, at a version above
+the tombstone whatever the writing host's clock reads. Another remover's tombstone (a
+delete, a sweep, a dedup or a conflict resolution) means it removed the key
+(`found=false`); one below this tombstone is written back above it, stamped as this
+delete's own tombstone, unless this delete's tombstone already carries every column of
+that row a copy would carry, the remover's own stamps aside (that remover took the very
+row it checked), so a restore brings back the row it removed and a write after it lifts
+over the copy as over this tombstone. A newest version the caller's label scope leaves out
+answers `found=false`, live or a tombstone, and is still written back, and every answer of
+a key that moved on leaves its statement counts and bytes read out of `Server-Timing` and
+its ledger row ([labels](labels.md#one-current-version-per-key)). Under the Postgres
+authority the delete reads the key's history once ClickHouse holds every row of the key
+committed (a write can answer at its commit, before ClickHouse has its row). The delete's
+own call does not wait for its own tombstone, which the check sets aside; a retry and the
+background worker do, since they look for it. Other keys' rows are neither waited for nor
+published by the wait, which publishes only the key's own rows whose delivery lease ran
+out. A wait that runs out answers 503 and leaves the check owed. The worker's checks of
+one pass share one wait budget: once it is spent, a check whose key is still unpublished
+fails at once rather than hold the key's lock through a wait of its own. A write below the
+head never becomes the head there, so a row is copied back only when the head is this
+delete's tombstone, and only over that very head: a write since refuses the copy. The
+delete's own call runs its check again and answers 503 only after a second refusal; a
+retry or the worker leaves it owed.
 
 Only when the key did not move on does the delete stand and retire the removed version's
 vectors and chunks: every chunk row its value's passages can hold (`passage_identities`:
@@ -3020,12 +3029,10 @@ same version is another remover's while the removal has none of its own in the k
 history: a delete whose tombstone was refused because a withdrawal's landed first
 answers `found=false` and writes no tombstone, so it never says the text is refused when
 no refusal was recorded, and a withdrawal that lost to a delete answers `found=false`
-too. Neither copies the other's tombstone under its own marker. Under the Postgres
-authority the removal that lost keeps no removal record: the one its tombstone's commit
-would have carried is dropped. Under the ClickHouse authority the record is written
-before the tombstone, so a deployment with a journal store keeps a
-`memory.delete_version` record of the call that removed nothing, with `withdrawn` for a
-withdrawal and without it for a delete
+too. Neither copies the other's tombstone under its own marker. Under either authority
+the removal that lost keeps no removal record: its record goes only with a tombstone the
+head compare admitted, in the tombstone's commit under Postgres and inside its write fence
+on ClickHouse, so the refused one never carried it
 ([governance journal](governance-journal.md#the-write-rule)).
 Should both tombstones be in, which the head compare of each tombstone's insert is
 there to exclude, each removal stands and retires what the version derived: the
@@ -3038,22 +3045,30 @@ under a delete's marker, which may be another run's retire; a run never withdraw
 served only once every live replica reads the choice
 ([rolling-upgrade rule 716](rolling-upgrades.md#the-rules)).
 
-Before its tombstone the delete records the check it owes in `loom.delete_version_checks`,
-and marks it done once the check has run; if its insert fails, the call answers the same
-503 as below: nothing is deleted unless the insert committed anyway, and then a retry or
-the worker finishes the delete. If the tombstone's insert or the read after it fails, the
-delete answers 503 and retires nothing. The transport audits only a call that succeeds, so
-a 503 writes the op's audit row itself, outcome `deferred`, after the key lock is released
-on a best-effort basis; the worker that finishes the delete writes none, and
-a retry is its own call with its own row.
+Inside the tombstone's write fence, once the head compare and the refusal checks passed,
+the delete writes its governance record and then the check it owes in
+`loom.delete_version_checks`, before the tombstone, and marks the check done once it has
+run. A tombstone the fence refuses leaves neither, and a check is never owed without the
+record a retry or the worker finishes it under ([governance
+journal](governance-journal.md#the-write-rule)). A protection placed since the call's
+own check refuses the tombstone in its checks, and that refusal is the call's answer,
+not a 503, since nothing is owed. A pending proposal that replaced the head since the
+read is refused there too (403), and the delete reconciles the key as for a head that
+moved. If the check's insert fails, the call
+answers the same 503 as below: nothing is deleted unless the insert committed anyway, and
+then a retry or the worker finishes the delete. If the tombstone's insert or the read
+after it fails, the delete answers 503 and retires nothing. The transport audits only a
+call that succeeds, so a 503 writes the op's audit row itself, outcome `deferred`, after
+the key lock is released on a best-effort basis; the worker that finishes the delete
+writes none, and a retry is its own call with its own row.
 
 Under the Postgres authority the check is a job of kind `delete_version_check` in
-`loom.jobs`, which the tombstone's commit inserts in place of the record: the two commit
-together or not at all, so a failed commit deleted nothing and leaves nothing owed, and
-the 503 asks for a retry. The finished check deletes its ready jobs, a retry finds an open
-one, and the worker claims each job and runs it under the job's lease, which bounds its
-ClickHouse writes, so an erasure that fenced the job waits out that lease
-(`memory/store/pg_delete_checks.py`). A job is named by its identity, its key and the
+`loom.jobs`, which the tombstone's commit inserts in place of the check's row: the two
+commit together or not at all, so a failed commit deleted nothing and leaves nothing
+owed, and the 503 asks for a retry. The finished check deletes its ready jobs, a retry
+finds an open one, and the worker claims each job and runs it under the job's lease,
+which bounds its ClickHouse writes, so an erasure that fenced the job waits out that
+lease (`memory/store/pg_delete_checks.py`). A job is named by its identity, its key and the
 version it removed, and a withdrawal's by its choice too. So the removal that loses to
 the other choice closes its own check and leaves the ready job of the one that won, which
 runs that check when the winner's own call does not finish it, and a retry never finds
@@ -3069,16 +3084,17 @@ retry's tombstone of the same version when one committed, or writes one first wh
 came after the removed version, at a new version so the namespace's watermark moves, and
 then runs as after any tombstone: the delete finishes. When the key moved on, it writes
 nothing and answers `version_changed` (a live row) or `found=false` (another remover's
-tombstone). An insert that timed out can still commit late: every tombstone aimed at the
-same version (a late or retried insert, or a copy written back) is this same delete, so
-the check judges the newest version other than those, writes a live one back above all of
-them, and copies another remover's tombstone on top unless the newest of them already
-carries that row in the same sense. A retry of the same delete runs the owed check and
-answers as the delete would have (when the tombstone's insert is what failed, the retry
-finds the row live and deletes it again); otherwise the `delete_version_check` worker runs
-it under the key lock (`memory/workers/delete_version_check.py`), by default within about
-six minutes (a 60-second grace, then a pass at most 300 seconds later). Until the check
-runs, `memory.get` and the list ops read the key as deleted (as live, when the tombstone's
+tombstone, or in a request a head the caller's label scope leaves out). An insert that
+timed out can still commit late: every tombstone aimed at the same version (a late or
+retried insert, or a copy written back) is this same delete, so the check judges the
+newest version other than those, writes a live one back above all of them, and copies
+another remover's tombstone on top unless the newest of them already carries that row in
+the same sense. A retry of the same delete runs the owed check and answers as the delete
+would have (when the tombstone's insert is what failed, the retry finds the row live and
+deletes it again); otherwise the `delete_version_check` worker runs it under the key lock
+(`memory/workers/delete_version_check.py`), by default within about six minutes (a
+60-second grace, then a pass at most 300 seconds later). Until the check runs,
+`memory.get` and the list ops read the key as deleted (as live, when the tombstone's
 insert failed), search can still return the removed value from its vectors and chunks, and
 a write the tombstone hid is not served; it comes back when the check runs. A write that
 lands under such a tombstone, aimed at an older version, writes itself again above it.
@@ -3423,6 +3439,28 @@ and content. `server/memory/domain/review_state.py` holds every fold, with no I/
   statement and source still match the row the caller can read. A private decision
   stays in the mirror. The response names the collection. The text is absent when the
   value is withheld. The editor checks the ID, namespace, key and hash before opening.
+  It sends the row's `version_text` as `if_version` and the active record's
+  `review_record_version` as `if_record_version` for both preview and save.
+  The row version is decimal text. The record version is a digest of the active
+  record ID and its exact version, or `absent`. Two records for one key can share
+  a version. A change to the reader's grants can switch which one they see.
+  A direct record write or the retirement of a revision
+  can change the owner while both the statement hash and the row version stay the same.
+  The server checks the row on entry and checks both versions under the review lease
+  before it saves a review.
+
+  A decision writer holds the record key from the row write through the record
+  write. The editor, the interactive command and `loom review show --save` use
+  `include_review_text` so the read of the active record waits for that key.
+  `memory.record.write` takes the same key when writing a decision. Once the
+  preceding writer releases the key, the editor reads the record with sequential
+  consistency. A replica can otherwise return the old owner with the new row version.
+  A review that supplies a version takes the review lease first and then the
+  record key before it reads the current row. It keeps both through a correction
+  or confirmation, including a repeated confirmation that finishes updating the
+  owner. The record key covers all writers of the same decision on both stores.
+  A preview takes neither lease and writes nothing.
+
 - **Attestations no record explains.** A build without records, or `namespace.restore`,
   can leave an attestation with no record behind it. Every read folds it as an `upgrade`
   record of its actor (`adopted`), whose id is a UUIDv5 of the decision, the content, the
@@ -3479,6 +3517,14 @@ principal, else the command's pipeline actor, else the body's `requester`, else 
 The saga's `erasure.started`, `erasure.failed` and `erasure.completed` rows name it, on
 a resumed run too (a row an older build checkpointed holds no actor, and its resume
 names the resuming process); the body's `requester` goes in their subject.
+On ClickHouse alone, after registration and before any step, the saga
+waits for an earlier import in its org to finish or lose its lease.
+New imports check the registered request under that same lease. If the
+wait uses up the call's budget, recovery resumes the request before
+the first step and counts the rows the importer wrote. An abandoned
+request stays failed if a manual resume cannot clear this wait. It
+needs another manual resume because recovery cannot pick it up.
+
 `erasure_recovery` replays sagas stuck `in_progress` and names itself on the
 `erasure.recovered` row; after `max_attempts` it marks the request `failed` and emits
 `erasure.abandoned`. A usage events step that finds a namespace's credit-retraction claim
@@ -3868,6 +3914,21 @@ declined or kept, and which clients load each file. `memory.instructions_sync`
 `memory.list` show a memory's refs as `instruction_refs`; and a session in the repository
 no longer receives a memory its instruction file already carries.
 
+A ref copies its memory's identity as `loom.memory` holds it when a sync first records
+it, so a labelled memory's ref is stored under the namespace's derived shadow
+(`<namespace>~derived`, [labels](labels.md)), as its row is. The ref stays under that name
+when a later write moves the key between the namespace and its shadow, which keeps the
+memory's id and deletes the version under the other name with the `superseded:label`
+trace, and follows the key: the sync judges the memory by its version under the ref's
+name, or under the other name when the version under the ref's name is the one a move
+left, and `memory.get`, `memory.get_by_id` and `memory.list` read a memory's refs by its
+id under its row's name and, by that same rule, under the other name. A person's kept
+version and the shared row beside it hold one identity and one memory id, both live, and
+each keeps its own refs. The hide matches a served row by its key under either name. What
+belongs to the namespace (the namespaces a call names and writes, the commit it applies,
+the watermark) belongs to the shadow's refs too: the shadow is never a namespace of its
+own here.
+
 The refs are a fact about a repository's tree, not about a memory, so they live in their
 own table and a sync writes no memory version, no revision and no webhook event: under
 belief revision a sync changes no belief. Under the Postgres memory authority the table
@@ -3893,8 +3954,13 @@ through `guidance_heads`, which reads Postgres heads there.
   all zeros, `user_id` `-`) holds the newest commit time a sync applied there. Markers
   apply only in a namespace whose watermark is older than the call's `committed_at`; a
   commit time more than a day ahead of the server's clock is refused. A marker missing
-  from a commit a namespace applies turns its `present` row into `declined`. Declines,
-  keeps and undone declines need no commit.
+  from a commit a namespace applies turns its `present` row into `declined`, its derived
+  shadow's rows included. The commit applies to the row of a memory the request does not
+  serve too, counted nowhere in the answer: its marker found sets it `present` at the
+  marker's hash, path and clients (`kept` stays kept at its hash) when it is the one ref
+  of the call's namespaces with that id, and its marker gone declines it. The call moves
+  the watermark past the commit, so a reader's sync of it would not apply it. A shadow
+  keeps no watermark. Declines, keeps and undone declines need no commit.
 - **Resolution.** A marker, decline or keep resolves against the stored refs of every
   namespace of the repository first; only ids no ref knows are looked up in `loom.memory`:
   one statement over the namespaces the call writes, and at most one more over those it
@@ -3903,30 +3969,109 @@ through `guidance_heads`, which reads Postgres heads there.
   past it leaves its ids unmatched and notes a partial answer. A located key is recorded
   only when its head is live, still has the same memory id, is active and carries the
   repository's tag. A ref whose marker the commit holds but that did not resolve (two refs
-  of a restored namespace share its id prefix) is left as it is, never declined.
-- **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in
-  sort-key order, at most 5,000, so a namespace that keeps any row past the cap keeps its
+  of a restored namespace share its id prefix) is left as it is, never declined. The
+  lookup reads the derived shadows the request's label scope reads, so a labelled memory
+  resolves to its shadow. A stored ref is read only when its memory lies in the request's
+  read scope (a token bounded to one user reads that user's rows alone) and the request's
+  label scope serves it where its key lives now (`instructions.unserved_refs`): the key's
+  label heads under the namespace and its shadow, read with no value in one statement
+  (`label_heads_by_identity_keys`), of which the head under the ref's name is judged by
+  `label_scope.admits`, live or deleted, or the head under the other name when the one
+  under the ref's name is the version a move left. A key with no head to judge admits
+  nothing, and a head read or label scope load that fails fails the call before it writes.
+  Any other ref is not there for the call: a marker, decline, keep or undo of its id stays
+  unmatched unless one served ref of the call shares the id (below), the commit applies to
+  it counted nowhere, and it names no namespace in `unwritable_namespaces`. There, for an
+  id the sync left unresolved, a marker no namespace the call tried can hold is left
+  alone, whatever refs its id has, and once any id is left the token's reach on the
+  namespaces tried is checked, whatever refs it has. An undone decline's id is never
+  looked up. A marker's, decline's or keep's id is known only by a served ref of the
+  call's namespaces or of a readable namespace the call tried: one whose every ref is
+  hidden, or whose refs sit only in namespaces the token does not read or the call did not
+  try, is looked up as one no ref knows. A failed head read, after the writes, names no
+  namespace from a ref, looks up no id a ref it was to judge knows, and notes a partial
+  answer. In the sync's own lookup a hidden ref still holds its id: its marker is not
+  looked up, as one whose refs sit in another namespace is not, so no lookup writes a
+  second ref of the id (another version of the key, or a restored namespace's copy) that
+  would leave the marker resolving nowhere for every caller. A caller who reads another
+  memory of the id, one no served ref of the call names, sees its marker unmatched where a
+  call without the hidden ref would resolve it, as a ref of any other namespace already
+  causes. A hidden ref does not count toward the several refs that leave an id unmatched:
+  beside one served ref of the id, a marker, decline, keep or undo of the id resolves to
+  that ref, as it would without the hidden one. The statements a sync runs still depend on
+  refs the caller does not read. The head read runs whenever the namespaces it names hold
+  a ref; a ref of a marker's id in any namespace spares the lookup of the id in the call's
+  namespaces, and the id then stays unresolved, so the ref also decides whether
+  `unwritable_namespaces` checks reach, looks the id up and names a namespace; a hidden
+  ref the commit applies to is written; the reach checks and the lookup behind
+  `unwritable_namespaces` run when a namespace tried is older than the commit by its
+  watermark row, whether or not the token reads that namespace; and that answer's head
+  read covers hidden refs of the readable namespaces tried, so whether it runs, whether it
+  can fail with the `unwritable_labels_unread` note, and which ids a failed one leaves
+  unlooked up can depend on them. So every sync's answer leaves its statement count and
+  bytes read out of `Server-Timing` (`request_work.withhold_store_parts`); its ledger row
+  and compute still count them. The read of the repository's refs selects every
+  namespace's, so it runs as private work, counted nowhere in the request, as
+  `memory.instructions_plan`'s read of them does. The head read binds two identity keys
+  per ref, a form field of them per statement (about 780 keys of common length): a
+  repository's 5,000 refs take about 13 statements, each a primary-key lookup.
+- **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in sort-key
+  order, at most 5,000, so a namespace that keeps any row past the cap keeps its
   watermark. No read filters `state` under `FINAL`: ClickHouse may move that predicate to
-  `PREWHERE` and resurrect an older row; every read selects `state` and filters in
-  Python. `memory.get` reads the newest row per repository with `argMax` by memory id,
-  `namespace` in the predicate (a restored namespace keeps its memory ids); an org that
-  holds no ref pays no read, from a per-process cache of whether the org has any. A
-  failed read serves the memory without refs and notes a partial answer. `memory.list`
-  reads the refs of a page's entries in one statement, and every entry carries them
-  (`LIST_ENTRY_ALWAYS`), so the dashboard gets them without naming the field.
-- **List filters.** `memory.list` `instruction_state` lists the memories whose newest
-  ref is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline
-  left out). The list, its counts and the score path filter on `memory_id IN` an
-  `argMax` subquery of the namespace's refs, so the ids stay in ClickHouse however many
-  there are: a bound list of them would outgrow one form field at about 3,000 ids. A
-  `LIMIT 1` probe of the same subquery, behind the cached answer of whether the org holds
-  any ref, answers an empty page without reading `loom.memory` when no memory is in the
-  state. A `known_version` poll under `instruction_state` is never answered `unchanged`: a
-  sync writes refs and no version of the namespace, so the namespace version stands while
-  the memories the filter matches change. `marker` lists the memory whose id starts with
-  the marker's 12 hex digits and reads `loom.memory` only, since a marker in an open rules
-  pull request has no ref yet. Both are refused beside a time field: they read today's
-  state.
+  `PREWHERE` and resurrect an older row; every read selects `state` and filters in Python.
+  `memory.get` reads the newest row per repository with `argMax` by the memory's id under
+  the namespace and its derived shadow, the name and the id both in the group: a restored
+  namespace keeps its memory ids, so another namespace's ref of the id is not the
+  memory's. A ref is shown on the row under its own name, or on the row under the other
+  name when the version under its own name, read under `FINAL` by the ref's identity in a
+  subquery of the same statement, is a deleted row with the `superseded:label` trace,
+  whose memory lives on there. So the version a move left carries none, and the shared row
+  beside a person's kept version carries none of the kept version's refs. Those heads are
+  ClickHouse's: under the Postgres authority, a move the projection has not taken yet
+  shows its refs beside the version it left until it does. An org that holds no ref pays
+  no read, from a per-process cache of whether the org has any. Both reads run as private
+  work: the request counts them in neither its statements nor its `Server-Timing`, their
+  `log_comment` names the op alone, and what they log is logged once they end. Whether the
+  org holds a ref is read over every namespace of the org, and the refs of the id under
+  both names, including those of a person's kept version the caller is not served, so
+  counted they would tell such a ref. A failed read serves the memory without refs and
+  notes a partial answer. The cached answer decides whether the refs read runs, so that
+  note, which shows only when the read fails, can tell the caller that the org holds refs
+  in a namespace it does not read; a probe on each read would cost a point read per get or
+  list page in every org that never synced. `memory.list` reads the refs of a page's
+  entries in one statement the same way. Every entry carries them (`LIST_ENTRY_ALWAYS`),
+  so the dashboard gets them without naming the field.
+- **List filters.** `memory.list` `instruction_state` lists the memories whose newest ref
+  is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline left
+  out). The list, its counts and the score path filter on `(namespace, memory_id) IN` an
+  `argMax` subquery of the refs of the namespace and its derived shadow, so the ids stay
+  in ClickHouse however many there are (a bound list of them would outgrow one form field
+  at about 3,000 ids). A ref names the row under its own name, or the row under the other
+  name when the version under its own name is the one a move left, as the reads above show
+  it, and the list's own label condition admits the row or leaves it out: a ref of a row
+  the caller's labels hide adds no entry, count or page. A `LIMIT 1` probe of the refs of
+  the namespace and its derived shadow answers an empty page without reading `loom.memory`
+  when no memory is in the state. It reads no other namespace, and when it finds a memory
+  it marks the org as holding refs in the cache the entries' refs read behind, so an entry
+  carries its refs at once even while that cache still holds an answer read before a sync
+  on another replica. The probe reads the refs whatever the caller's labels serve, so a
+  list whose answer notes what the request's per-item scope leaves out or asks for (its
+  `applied` entry and left-out count: under a scope that counts, or a recency list that
+  folds in or asks for the per-item decisions) skips the probe and reads `loom.memory`,
+  which answers it the same with or without a hidden row's ref, and every list under
+  `instruction_state` leaves its statement count and bytes read out of `Server-Timing`. A
+  list that takes the probe reads the shadow's refs whatever the caller's labels serve, so
+  whether it reads `loom.memory` after it, and what its subquery reads, depend on a
+  labelled row's ref the caller does not read, and its ledger row and compute count those
+  statements: only `Server-Timing` leaves them out. A score-ordered list the probe answers
+  empty loads no label scope: it serves no row, so the run's record holds the listed
+  namespace alone, as a loaded scope would leave it, and its coverage reads the audience
+  the gate noted. A `known_version` poll under `instruction_state` is never answered
+  `unchanged`: a sync writes refs and no version of the namespace, so the namespace
+  version stands while the memories the filter matches change. `marker` lists the memory
+  whose id starts with the marker's 12 hex digits and reads `loom.memory` only, since a
+  marker in an open rules pull request has no ref yet. Both are refused beside a time
+  field: they read today's state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,
@@ -3945,36 +4090,52 @@ through `guidance_heads`, which reads Postgres heads there.
   (`claude-code` or `codex`); both transports publish them on per-request context variables
   (`server/memory/domain/request_repo.py`). A served memory is left out while a
   `present` or `kept` ref of that repository holds it at its current hash, in a file the
-  request's client loads (`loaded_by`); a request with no `X-Loom-Client` leaves out only
-  what both clients load, and one with no `X-Loom-Repo` leaves out nothing. The check
-  runs on the search pool before the window is cut, after a duplicate is exchanged for
-  its canonical, so a seated canonical is judged too, on the `anchor_first` and
-  `recent_first` tier rows, on taken-up hits before their cut, on `context.pack`'s
-  startup recall before the cut to `top_k`, on another namespace's pins, and on
-  `memory.for_file`'s rows (`server/memory/app/instruction_hide.py`); a search inside
-  `context.pack` or `loom_search` goes through the search pool. A search whose hits are
-  not served to the agent runs as a request that names no repository
-  (`without_request_repo`): `memory.apply`'s search target, which a write acts on, the
-  `memory.ask` and `code.ask` pools, which Loom's model reads, and the decision
-  extractor's check for a frozen restatement. A hidden memory gives
-  its place to the next row, except in `memory.for_file`, which reads `top_k` rows and
-  is not refilled. The count is `retrieval_work.in_instruction_file_dropped` on a
-  search, the memories section's `in_instruction_file_dropped` on a startup pack, and
-  `in_instruction_file_dropped` on `memory.for_file`, each absent at 0, and the
-  `loom.memory.drops` counter at stage `instruction_file`. It is a serving decision, not
-  a belief change: no memory is written, and a revised memory, whose hash no longer
-  matches the line, is served again. The repository's present refs are read once a
-  minute per replica, by key prefix under `FINAL`, and an org with no refs reads only
-  the per-org probe; a sync drops its replica's cache at once, and another replica serves
-  the old answer for at most a minute. A failed read serves every memory and notes a
-  partial answer. The dashboard, the SDKs and a plain MCP client send no header and see
-  every memory. `memory.for_file`'s documents (`include_documents`) read the same
-  `X-Loom-Client`: no section of a repository file the client loads by itself is offered,
-  by the table of those files in `server/memory/domain/instruction_lines.py`
-  (`HOST_LOADED`), which the plugins copy in `lib/doc-context.mjs` with the same cases
-  checked on both sides. A request with no `X-Loom-Client` offers none that either client
-  loads, so a plugin asks for documents only as a client the table names (Claude Code,
-  Codex).
+  request's client loads (`loaded_by`). The hide matches a ref by the namespace's target,
+  agent, user, session, key and hash prefix, so a ref holds its key under either name of
+  the namespace. A request with no `X-Loom-Client` leaves out only what both clients
+  load, and one with no `X-Loom-Repo` leaves out nothing. The check runs on the search
+  pool before the window is cut, after a duplicate is exchanged for its canonical, so a
+  seated canonical is judged too, on the `anchor_first` and `recent_first` tier rows, on
+  taken-up hits before their cut, on `context.pack`'s startup recall before the cut to
+  `top_k`, on another namespace's pins, and on `memory.for_file`'s rows
+  (`server/memory/app/instruction_hide.py`); a search inside `context.pack` or
+  `loom_search` goes through the search pool. A search whose hits are not served to the
+  agent runs as a request that names no repository (`without_request_repo`):
+  `memory.apply`'s search target, which a write acts on, the `memory.ask` and `code.ask`
+  pools, which Loom's model reads, and the decision extractor's check for a frozen
+  restatement. A hidden memory gives its place to the next row, except in
+  `memory.for_file`, which reads `top_k` rows and is not refilled. The count is
+  `retrieval_work.in_instruction_file_dropped` on a search, the memories section's
+  `in_instruction_file_dropped` on a startup pack, and `in_instruction_file_dropped` on
+  `memory.for_file`, each absent at 0, and the `loom.memory.drops` counter at stage
+  `instruction_file`. It is a serving decision, not a belief change: no memory is
+  written, and a revised memory, whose hash no longer matches the line, is served again.
+  The repository's present refs are read once a minute per replica, by key prefix under
+  `FINAL`, in an org that holds no ref too: no probe of whether the org holds one gates
+  the read, since whether it ran, and so whether it could fail, would depend on refs of
+  namespaces the caller does not read. A sync drops its replica's cache at once, and
+  another replica serves the old answer for at most a minute; a read under way when a sync
+  drops the cache serves its request and is not kept. Each replica's cache holds at most
+  4,096 (org, repository) entries, a count `process_cache_entries` resizes by the name
+  `memory.instruction_refs_present`, and 500,000 present or kept refs in all: past either
+  bound the least recently used entry is dropped and read again at its next request, so
+  requests that name many repositories cost reads, never an answer. The read selects refs
+  of every namespace of the org, including those the caller does not read, so it runs as
+  private work: the request counts it in neither its statements nor its `Server-Timing`,
+  its `log_comment` names the op alone, and what it logs is logged once it ends. A failed
+  read serves every memory and notes a partial answer (`instruction_refs_unread`). A ref
+  in a namespace the caller does not read still changes the request's time, by the rows
+  the read selects: `app` and `handler` in `Server-Timing`, the ledger row's duration, and
+  the waits of its other statements for a share slot. The read keeps at most 5,000 refs of
+  the repository in sort-key order, by namespace and memory id, so refs of namespaces that
+  sort first can push the caller's out of it; their memories are then served. The
+  dashboard, the SDKs and a plain MCP client send no header and see every memory.
+  `memory.for_file`'s documents (`include_documents`) read the same `X-Loom-Client`: no
+  section of a repository file the client loads by itself is offered, by the table of
+  those files in `server/memory/domain/instruction_lines.py` (`HOST_LOADED`), which the
+  plugins copy in `lib/doc-context.mjs` with the same cases checked on both sides. A
+  request with no `X-Loom-Client` offers none that either client loads, so a plugin asks
+  for documents only as a client the table names (Claude Code, Codex).
 - **Planning an edit.** `memory.instructions_plan` (`server/memory/app/instructions_plan.py`,
   [repository instruction files](../features/memory/repo-instructions.md)) reads the refs and
   writes nothing: it returns line edits of the instruction file the client sent, which the
@@ -3998,20 +4159,33 @@ through `guidance_heads`, which reads Postgres heads there.
   scope leaves out. A forgotten key took a place among the locate's 20,000 keys, so the key
   just past the cap is not scanned, `scanned.repo_tagged` is lower by one, and
   `scanned.truncated` is set. The locate's row ceiling, the cap on a repository's refs and
-  the cap on the event refs of the out-of-date check count rows and refs the request may not
-  read too. The text match that marks a stated rule is one way and admits only a few filler
-  words around the rule's words; an embedding match lists the pair as close and never adds or
-  marks, since a cosine cannot tell a paraphrase from a contradiction. A block
-  `loom instructions sync` generated is read and never edited: its lines state rules and its
-  markers count, and the learned section ends at its header or is added above it, so a plan
-  leaves the copy current and below the lesson lines. The pure line logic (parse,
-  restatement, edits, diff) is `server/memory/domain/instruction_lines.py`; file text is
-  never logged or stored.
+  the cap on the event refs of the out-of-date check count rows and refs the request may
+  not read too. The read of the repository's refs selects every namespace's, so it runs as
+  private work, counted nowhere in the request, with the op alone in its `log_comment`. It
+  keeps the refs of each readable shadow name, a row under a label set the caller does not
+  read included; the read of label columns forgets those a marker names. A marker of such
+  a ref adds its key to that read, so whether the read runs, and how many rows it reads,
+  depend on a row the caller does not read: it runs as private work too, with no span. The
+  restricted names check items only when the shadows hold a tagged rule under a set that
+  carries items, which the plan never serves, so every plan's answer leaves its statement
+  count and bytes read out of `Server-Timing` (`request_work.withhold_store_parts`), as
+  the sync's does; its ledger row and compute count that check. The text match that marks
+  a stated rule is one way and admits only a few filler words around the rule's words; an
+  embedding match lists the pair as close and never adds or marks, since a cosine cannot
+  tell a paraphrase from a contradiction. A block `loom instructions sync` generated is
+  read and never edited: its lines state rules and its markers count, and the learned
+  section ends at its header or is added above it, so a plan leaves the copy current and
+  below the lesson lines. The pure line logic (parse, restatement, edits, diff) is
+  `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that
   carries it. An erasure N-1 runs misses the table
-  ([rule 203](rolling-upgrades.md#the-rules)).
+  ([rule 203](rolling-upgrades.md#the-rules)). N-1 records no `present` ref of a
+  labelled memory and reads a shadow's refs apart from its namespace's. Its sync judges
+  no stored ref, by read scope or by label, so every ref of the namespace's own name
+  counts for whoever calls. It reads and hides by the name a ref is stored under, so its
+  refs do not follow a moved key ([rule 1104](rolling-upgrades.md#the-rules)).
 
 ## Scoped memories
 
@@ -4615,7 +4789,7 @@ both tables (`server/memory/app/webhook_boot.py`).
   are not atomic.
 - Loom deletes only what its writer asked to delete
   ([retention](../concepts/memory.md#retention)), the memory retention window being a
-  removal the operator or a namespace's administrator asks for, with five exceptions: the
+  removal the operator or a namespace's administrator asks for, with six exceptions: the
   copies of a source assigned to a worker subject are retired once nobody has verified
   its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
@@ -4627,13 +4801,56 @@ both tables (`server/memory/app/webhook_boot.py`).
   erases the turns its derived shadow holds for readers other than the caller, and under
   the Postgres authority a turn stored in that shadow under a key whose head an undo
   tombstoned reads as removed, since the head names no label set
-  ([a conversation turn drawn from per-item reads](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
+  ([a conversation turn drawn from per-item reads](labels.md#a-conversation-turn-drawn-from-per-item-reads)),
+  and a `memory.link` re-point removes an author's row of the edge from the key it leaves
+  without writing it at a replacement that holds the author's removal dated after that
+  row but not after the author's last link of the edge (the newest live row of it the
+  author wrote, rather than a re-point moved, at any key), or an earlier re-point's
+  tombstone of the author's row dated after that row; when no replacement takes the row
+  (each holds a removal of the author's, or is the dependent's own key), that author's
+  link stands at no key (the authored-link invariant below).
 - An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's
   author rows as one edge, live while any of them is (`operator_edges.collapse`). A
-  re-point and a changed experiment outcome remove every author's row of the edge they
-  replace, as the writer asked for that edge to go.
+  re-point that moves an edge off its old key writes each author's live row of it, under
+  that author, at every key that replaced the upstream but the dependent's own, then removes
+  every author's row from the old key. An author keeps its position at a replacement, and
+  loses its row at the old key, when it holds a live row of the edge there, the re-point's
+  own copy included, or removed the edge there after it wrote its row at the old key. A
+  moved row is dated one second before the edge's newest live row at the replacement, or,
+  when later, one second after its author's older removal there, which it then outranks. A
+  moved row that also outranks the edge's newest live row there, by a later date or by the
+  author tie-break in the same second, becomes the edge's, and the notes there are judged on
+  its date, at most one second past the author's row at the old key, and on its author and
+  declaration, which a refutation or set-aside note reads (`edge_term` in
+  `server/memory/domain/upstream.py`). That can clear a note there, which the call lists in
+  `notes_settled` as `memory.move` lists the edges it refreshes, and through the author and
+  declaration it can also open a refutation or set-aside note. Otherwise that newest row
+  stays the edge's and its notes stay as they were. Each tombstone at the old key is dated
+  one second after the row it removes, so a later re-point back to that key moves back each
+  author's row dated after it. A later re-point judges an author's position at the key it
+  moves to against the author's row it leaves, not against the author's last link of the
+  edge (the newest live row of it the author wrote, rather than a re-point moved, at any
+  key), and reads a re-point's tombstone as the author's removal. A removal there dated
+  after that row but not after that link, or an earlier re-point's tombstone there dated
+  after that row, therefore holds the author, so the re-point writes its row at no such key,
+  and when no replacement takes the row (each holds a removal of the author's, or is the
+  dependent's own key), the author's link stands at no key (the sixth exception above); a
+  removal dated after that link but not after a moved row dated later is overridden. A moved
+  row's date comes from the rows at its new key, not from its author's last link, so it can
+  fall on either side of that link; each later move dates it again, and an author's own
+  older row at a replacement keeps its date. Judging by the last link needs its time stored
+  beside every moved row, a migration; dating every moved row at it instead would make the
+  row the edge's newest at each replacement rested on through older rows and clear the notes
+  there on every such move, not only past an author's own removal. So the re-point judges by
+  the row it reads. During a rolling upgrade a re-point the previous build serves still
+  removes the other authors' rows without moving them, and dates its tombstones at the call,
+  which then hold their authors as before ([rule 1106](rolling-upgrades.md#the-rules)). A
+  changed experiment outcome removes the caller's own row of the outcome it replaces and
+  leaves every other author's: an experiment record is its writer's own, so another author's
+  row of an outcome is that author's to remove. The author is the token subject, so the
+  writers under one subject share one row.
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner

@@ -38,6 +38,7 @@ SAGA_ENTRIES = frozenset(
         saga.run_saga,
         saga.run_erasure_detached,
         handlers.erase_namespace,
+        handlers.erase_user,
         namespace_purge.erase_namespaces,
         namespace_purge.erase_namespaces_detached,
         speaker_saga.prepare,
@@ -53,6 +54,7 @@ CLOSED = {
     "collection.delete": "hidden",
     "conversation.delete": "session",
     "erasure.request": "person_fields",
+    "person.remove": "hidden",
 }
 # The two ops this file holds to their refusal, each with a body its model takes.
 REMOVALS = {

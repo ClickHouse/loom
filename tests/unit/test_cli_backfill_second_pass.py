@@ -96,6 +96,12 @@ class _Store:
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         return [(path, "", "") for path in self.live]
 
+    async def pending_embed_chunks(self, *_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def published_chunks_behind(self, *_a: Any, **_k: Any) -> bool:
+        return False
+
     async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
         return 10, 10  # every chunk embedded
 
@@ -888,6 +894,22 @@ def test_a_sample_starts_the_worker_s_owed_edge_pass_over(
     assert store.state["backfill_head:index"] == "f" * 40
     assert store.state["backfill_cursor:index"] == "2" and plan["edges"] == 0
     assert store.state["backfill_edges_owed:index"] == "first-index"
+
+
+def test_a_repair_starts_the_worker_s_owed_edge_pass_over(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The worker resolved `a.py` against an index that lacked the repaired `b.py`."""
+    store, plan = _harness(monkeypatch, tmp_path, ["b.py"])
+    store.state |= {
+        "backfill_cursor:index": "2",
+        "backfill_head:index": "f" * 40,
+        "backfill_edges_owed:index": "first-index:1:5:0:0:",
+    }
+    assert _backfill(paths_file="paths.txt") == 0
+    assert plan["batches"] == ["b.py"] and plan["edges"] == 0
+    assert store.state["backfill_edges_owed:index"] == "first-index"
+    assert store.state["backfill_cursor:index"] == "2"
 
 
 def test_an_interrupted_first_sample_leaves_the_whole_tree_s_edge_pass_owed(

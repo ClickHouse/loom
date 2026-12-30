@@ -156,7 +156,7 @@ import {
   startPackBody,
   unfitBundleLine,
 } from "../lib/session-start.mjs";
-import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, writeCache } from "../lib/repo-scope.mjs";
+import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, missKey, writeCache } from "../lib/repo-scope.mjs";
 import { promptsGetPointers, setupNotice } from "../lib/agent-instructions.mjs";
 import {
   namespaceNotices,
@@ -439,7 +439,22 @@ async function main() {
   // and the lookup): the code block builds on it, and under Codex the pack
   // waits for it and the namespace read (`slotDecision`).
   const codeLookup = code && envSwitch("LOOM_CODE_MAP", true) ? lookupCheckout(token, checkout.root()) : null;
-  const attentionSlot = slotDecision({ scope, scopeKey, client, nsRead, codeLookup, view });
+  // The pack goes out once its slot is decided and the sync has settled, which it waits
+  // for at most SYNC_WAIT_MS: a slow one is retried next session.
+  const packReady = recall
+    ? Promise.all([
+        slotDecision({ scope, scopeKey, client, nsRead, codeLookup, view }),
+        settledWithin(synced, SYNC_WAIT_MS),
+      ]).then(([slot]) => slot)
+    : Promise.resolve(false);
+  const packAsked = recall
+    ? packReady.then((slot) =>
+        startPack(scope, payload, { tokenBudget, token, serverUrl, endedSince, attentionSlot: slot }),
+      )
+    : null;
+  // The other content reads follow the pack's request: an answer of theirs that serves
+  // per-item content flags the session, which would hold a pack not yet sent.
+  const afterPack = (read) => packReady.then(read);
   const [
     { versionLine, body: healthBody },
     started,
@@ -453,27 +468,25 @@ async function main() {
     providedItems,
   ] = await Promise.all([
     health,
-    recall
-      ? attentionSlot.then((slot) =>
-          startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot: slot }),
-        )
-      : null,
+    packAsked,
     // Code-plane orientation for an indexed checkout (the map's budget is
     // additive to the primer's).
     codeLookup ? buildCodeBlock(scope, token, codeLookup, endpoint, headerMay(payload) ? project : null) : null,
-    memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInbox(scope, token) : NO_TASKS,
-    recall && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
+    memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? afterPack(() => taskInbox(scope, token)) : NO_TASKS,
+    recall && briefPrimerEnabled() ? afterPack(() => savedBriefsLine(scope, token)) : "",
     // Read whenever memory runs, not only where the recording line is
     // printed: the notices read it too. `record_sessions` may turn recording
     // on from it (`recordOnce`), beside the other reads.
     nsRead ? nsRead.then((state) => recordOnce(scope, token, serverUrl, state)) : null,
-    memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
-    memory ? conflictCount(scope, token, serverUrl) : null,
+    memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? afterPack(() => collectionsLine(scope, token, endpoint)) : "",
+    memory ? afterPack(() => conflictCount(scope, token, serverUrl)) : null,
     // The person's open user-correction offers (lib/user-corrections.mjs).
-    recall ? userCorrectionsReply({ scope, token, serverUrl }).catch(() => null) : null,
+    recall ? afterPack(() => userCorrectionsReply({ scope, token, serverUrl })).catch(() => null) : null,
     Promise.all(
       [...attentionProviders, ...(recall ? [workPointerProvider] : [])].map((provide) =>
-        provide({ scope, token, serverUrl, root, client, payload, namespaceState: nsRead }).catch(() => []),
+        afterPack(() => provide({ scope, token, serverUrl, root, client, payload, namespaceState: nsRead })).catch(
+          () => [],
+        ),
       ),
     ).then((lists) => lists.flat()),
   ]);
@@ -794,9 +807,7 @@ function settledWithin(promise, ms) {
  *  (`recallFollows`) the pack runs no search and lists the pinned and newest
  *  memories; a continued one keeps the search, since under `first` its recall
  *  may be spent. */
-async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot }) {
-  // The sync waits at most SYNC_WAIT_MS: a slow one is retried next session.
-  await settledWithin(synced, SYNC_WAIT_MS);
+async function startPack(scope, payload, { tokenBudget, token, serverUrl, endedSince, attentionSlot }) {
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
   // The server leaves out what the checkout's instruction file already says and another
@@ -967,7 +978,10 @@ async function savedBriefsLine(scope, token) {
  *  cache the shunt and the MCP headers helper read. A fork resolves to its
  *  upstream's index. Without a remote nothing is asked: `entry` is null. */
 async function lookupCheckout(token, root) {
-  const remotes = checkoutRemotes(root);
+  // A git call that failed or timed out names no remote either: one more read tells it from a
+  // checkout that has none.
+  let remotes = checkoutRemotes(root);
+  if (root && !remotes.length) remotes = checkoutRemotes(root);
   if (!remotes.length) return { root, remotes, entry: null, status: null };
   const serverUrl = resolveServerUrl();
   const post = (op, body, o) => postBounded(op, body, { ...o, serverUrl });
@@ -991,8 +1005,9 @@ async function buildCodeBlock(scope, token, lookup, endpoint, project) {
   const { root, remotes, entry, status } = await lookup;
   if (!entry) {
     // No index can hold a checkout without a remote: the entry every other
-    // hook's lookup would write, so setup writes no block here either.
-    if (root) writeCache(root, { ts: Date.now(), indexed: false });
+    // hook's lookup would write, so setup writes no block here either. Its key is that of no
+    // remotes: a hook that reads one asks for itself.
+    if (root) writeCache(root, { ts: Date.now(), indexed: false, missKey: missKey(remotes) });
     const text = root
       ? "# Loom code index: this checkout has no git remote that names a repository, so no index was looked up.\n\n"
       : "# Loom code index: not inside a git checkout; set LOOM_CODE_REPO=<owner>/<name> " +

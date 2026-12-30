@@ -371,7 +371,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
         )
     out.ignored_args = ignored
     if input.scope_type == "user_id":
-        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+        out.memories_written_left, out.memories_written_left_truncated = await written_left(
             "erasure.request", input.org, input.scope_value
         )
     if row.get("mirror_marked"):
@@ -506,6 +506,25 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
         if row.get("mirror_marked")
         else out
     )
+
+
+async def erase_user(org: str, user_id: str, *, requester: str) -> ErasureRequestOutput:
+    """A `user_id` erasure run to its end, for an op that removes the user (`person.remove`,
+    whose caller is an org admin of the org on its own token). The answer is the saga's,
+    without the writes left and the hold fields `erasure.request` reads for its caller."""
+    input = ErasureRequestInput(
+        org=org, scope_type="user_id", scope_value=user_id, requester=requester
+    )
+    await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
+    async with saga_session():
+        input, row, erasure_id, now = await begin_erasure(input)
+        return await run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+        )
 
 
 def _serialize_row(row: Mapping[str, object]) -> dict[str, object]:
@@ -1037,22 +1056,43 @@ async def _receipts_page(export: _Export, after: Mapping[str, Any] | None) -> _P
 
 
 async def _section_page(export: _Export, section: str, after: Mapping[str, Any] | None) -> _Page:
-    """One page of `section` from `after` (None: its first), each high row it serves
-    audited as a read by key is."""
+    """One page of `section` from `after` (None: its first) as read, with no row audited:
+    a memory row keeps its label columns (`_served`)."""
     if section == export_pages.RECEIPTS:
         return await _receipts_page(export, after)
     if section in export_pages.PERSON_SECTIONS:
         assert export.person is not None  # a person section is a `speaker` export's alone
         rows, nxt = await person_export.page(export.person, section, after, export.limit)
-        page: _Page = (cast(list[dict[str, object]], rows), nxt)
-    else:
-        page = await _user_page(export, section, after)
+        return cast(list[dict[str, object]], rows), nxt
+    return await _user_page(export, section, after)
+
+
+async def _read_pages(
+    export: _Export, sections: Sequence[str], after: Mapping[str, Any] | None
+) -> dict[str, _Page]:
+    """The page of each of `sections` from `after` as read (`_section_page`), in the order
+    of `sections`, the answer's."""
+    # The receipts first, then the chunks: each can refuse the export, the receipts by
+    # their directory read (`_receipts_page`) and the chunks where a field class is hidden
+    # in a namespace that stores one (`_refuse_hidden_classes`), before another section's
+    # rows are read.
+    order = sorted(sections, key=lambda name: (name != export_pages.RECEIPTS, name != "knowledge"))
+    read = {section: await _section_page(export, section, after) for section in order}
+    return {name: read[name] for name in sections}
+
+
+async def _served(
+    export: _Export, section: str, rows: list[dict[str, object]]
+) -> list[dict[str, object]]:
+    """The rows of a section's page as the answer carries them, each high one audited as a
+    read by key is. Called once every section of the page is read, so a page that a read
+    refuses or fails writes no `memory.sensitive_read` row."""
     if subject := _HIGH_SUBJECTS.get(section):
-        await _audit_high_rows(export.org, page[0], subject, labelled=section == "memory")
+        await _audit_high_rows(export.org, rows, subject, labelled=section == "memory")
     if section == "memory":
         # Read for the audit rows alone: no reader is served a row's label columns.
-        page = ([{k: v for k, v in r.items() if k not in _MEMORY_LABEL} for r in page[0]], page[1])
-    return page
+        return [{k: v for k, v in r.items() if k not in _MEMORY_LABEL} for r in rows]
+    return rows
 
 
 async def _export_shown(
@@ -1192,14 +1232,16 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     export = _Export(input, shown, as_of, subjects, person)
     issued = int(time.time())
     carried = person.loom_users if person is not None else ()
+    read = await _read_pages(export, sections, cursor.after if cursor else None)
+    # A person's fields, beside the sections on its first page. Every read of the page
+    # comes before its first `memory.sensitive_read` row: one that refuses or fails
+    # leaves none of those written.
+    person_fields: dict[str, Any] = {}
+    if person is not None and cursor is None:
+        person_fields = person_export.fields(person, await person_export.matched_ids(person))
     pages: dict[str, ErasureExportSection] = {}
-    # The receipts first, then the chunks: each can refuse the export, the receipts by
-    # their directory read (`_receipts_page`) and the chunks where a field class is hidden
-    # in a namespace that stores one (`_refuse_hidden_classes`), before another section's
-    # rows are read or its high rows audited as read.
-    order = sorted(sections, key=lambda name: (name != export_pages.RECEIPTS, name != "knowledge"))
-    for section in order:
-        rows, nxt = await _section_page(export, section, cursor.after if cursor else None)
+    for section, (page_rows, nxt) in read.items():
+        rows = await _served(export, section, page_rows)
         follow = None
         if nxt is not None:
             at = export_pages.Cursor(section, nxt, as_of, issued, carried)
@@ -1207,13 +1249,9 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         pages[section] = ErasureExportSection(
             rows=rows, count=len(rows), truncated=follow is not None, next=follow
         )
-    pages = {name: pages[name] for name in sections}  # in the answer's order
     _note_exported(input, tuple(section.rows for section in pages.values()))
     counts = {name: section.count for name, section in pages.items()}
-    # The answer's sections, and a person's fields beside them on its first page.
-    body: dict[str, Any] = dict(pages)
-    if person is not None and cursor is None:
-        body |= person_export.fields(person, await person_export.matched_ids(person))
+    body: dict[str, Any] = {**pages, **person_fields}
     recorded: dict[str, Any] = {
         "scope_type": input.scope_type,
         "scope_value": _recorded_scope(input.org, input.scope_type, input.scope_value),
@@ -1465,7 +1503,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
         )
-        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+        out.memories_written_left, out.memories_written_left_truncated = await written_left(
             "erasure.status", str(row["org"]), scope_value
         )
     # `codes_only` keeps the sources: they are the organization's present collections,
@@ -1548,16 +1586,17 @@ async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, boo
     return listed, truncated
 
 
-async def _written_left(
-    op: str, org: str, user_id: str
+async def written_left(
+    op: str, org: str, user_id: str, *, spellings: list[str] | None = None
 ) -> tuple[list[MemoriesWrittenLeft] | None, bool]:
     """The memories the user wrote under their own account, deleted ones included, which a
     user erasure's scope (the rows filed under the user id) does not reach, in the
     namespaces an org-wide read shows the caller, and whether more namespaces hold one than
-    are listed. Their writers are the user's spellings and every token the person made,
-    directly or below a token of theirs, revoked or expired ones included
-    (`writes_left.memories_written_left`). `(None, False)` when a read failed: never a
-    partial list or "none"."""
+    are listed. Their writers are the user's spellings, `spellings` (lower-cased) when given,
+    else each the directory ties to them as a user erasure reads them (`folded_spellings`),
+    and every token the person made, directly or below a token of theirs, revoked or expired
+    ones included (`writes_left.memories_written_left`). `(None, False)` when a read failed:
+    never a partial list or "none"."""
     try:
         shown = erasure_exports.Shown()
         if auth_context.current_auth() is not None:
@@ -1571,8 +1610,10 @@ async def _written_left(
             )
         if pg.enabled():
             await mode_steps.ready(pg_service_accounts.STEP)  # the statement reads its tokens
+        if spellings is None:
+            spellings = await folded_spellings(org, user_id)
         counts, truncated = await writes_left.memories_written_left(
-            org, user_id, await folded_spellings(org, user_id), shown=shown
+            org, user_id, spellings, shown=shown
         )
     except Exception as e:  # noqa: BLE001 — the answer goes out without the counts
         log.warning(

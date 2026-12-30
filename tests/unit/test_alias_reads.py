@@ -408,8 +408,10 @@ async def test_the_postgres_reader_statement_reads_the_alias_head(
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
     assert await pg_sso_links.reader_rows("acme", "Lee@Old.example.com", "lee", 129) == []
     sql, *args = fetch_rows.call_args.args
-    accounts, arm = sql.split("UNION ALL")
-    assert "loom.namespaces" in accounts and "loom.person_aliases" not in accounts
+    *accounts, arm = sql.split("UNION ALL")
+    assert len(accounts) == 2  # by handle, and by email
+    for read in accounts:
+        assert "loom.namespaces" in read and "loom.person_aliases" not in read
     assert "loom.person_aliases AS a" in arm and "a.state = 'verified'" in arm
     # The alias arm matches the lowered owner as the rows keep it.
     assert "AND a.person = $4 LIMIT" in arm and "a.address" not in arm.split("WHERE")[1]

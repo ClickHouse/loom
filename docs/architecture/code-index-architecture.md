@@ -535,8 +535,9 @@ grammar or a tree-sitter parse past `code_parse_timeout_s` or `code_parse_memory
 (`bounded_parse`, one parse at a time), degrades to a chunk-only file with
 `code_files.index_error` set; `code.index_errors` reports it; a TLA+ spec instead falls
 back to its regex reader. A parse past its limits anywhere else takes its caller's
-fallback and records no error, except that a C++ header parsed for an edges-only file has
-that file skipped, so the edges bound through the header stay.
+fallback and records no error, except that an edges-only C++ source is skipped when a
+header it needs ran past the limits, or when the headers before it spent them, so the
+edges bound through the header stay.
 Tree-sitter modules import lazily, so a server with the code workers off boots without the
 `code` extras.
 

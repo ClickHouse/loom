@@ -6,7 +6,7 @@ name the step and that kind, and a release leaves its rows waiting."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -74,10 +74,12 @@ def reads(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Reads:
 
 
 def _list_delete_refuses(monkeypatch: pytest.MonkeyPatch, error: HeadMoved) -> None:
-    """The funnel's list delete raises `error`, as it does for a head written between the
-    funnel's own head read and the delete's."""
+    """The funnel's list delete raises `error`, as it does for an address written after
+    the removal read it: one at another version than the delete was handed (`over`)."""
 
-    async def bulk_delete(input: Any, *, review_route: str) -> None:
+    async def bulk_delete(
+        input: Any, *, review_route: str, over: Mapping[str, int] | None = None
+    ) -> None:
         raise error
 
     monkeypatch.setattr(document_removals.writes, "handle_knowledge_bulk_delete", bulk_delete)
