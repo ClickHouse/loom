@@ -78,7 +78,9 @@ def lead_units(paths: Sequence[str], ranked: list[CodeUnit]) -> list[CodeUnit]:
 async def entry_prior(
     repo: CodeRepo, org: str, ns: str, st: _SearchState, query: str, ranked: list[CodeUnit]
 ) -> EntryPrior:
-    """Read ranking hints once. Only a repository tour can add units to the pool."""
+    """Read ranking hints once. Only a repository tour can add units to the pool. A read
+    the deadline cut is left in `st.entries_cut`: the search names it once it has ranked,
+    since a partial answer turns off steps that need nothing of this read."""
     if not asks_for_implementation(query) or st.result.partial or not st.model:
         return EntryPrior()
     tour = is_orientation_query(query)
@@ -87,7 +89,7 @@ async def entry_prior(
     budget = st.result.budget
     seconds = None if budget is None else (budget.left_ms() - _PAGE_RESERVE_MS) / 1000
     if budget is not None and seconds is not None and seconds <= 0:
-        budget.drop("package entries skipped")
+        st.entries_cut = "package entries skipped"
         return EntryPrior()
     bound = asyncio.timeout(seconds)
     try:
@@ -103,7 +105,7 @@ async def entry_prior(
             return EntryPrior(paths, entries, tuple(unit_from_chunk(r, score=0.0) for r in rows))
     except Exception as e:  # noqa: BLE001 — an optional prior never fails the search
         if budget is not None and bound.expired():
-            budget.drop("package entries cut at the deadline")
+            st.entries_cut = "package entries cut at the deadline"
         else:
             degradations.partial("code_index", "entry_prior_dropped", e)
         log.debug("entry paths skipped: %s", type(e).__name__)

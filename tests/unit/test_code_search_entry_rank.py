@@ -426,7 +426,8 @@ async def test_entries_the_deadline_cuts_are_named_as_a_cut(
         cast(Any, packages), "acme", "code-entry", cast(Any, st), "where does this repo start?", []
     )
     assert prior == entries.EntryPrior()
-    assert budget.cut == [cut]
+    assert st.entries_cut == cut
+    assert budget.cut == []  # the search names it once it has ranked
     assert degradations.current() == []
 
 
@@ -435,12 +436,14 @@ async def test_a_store_timeout_within_the_deadline_is_a_failed_read(
 ) -> None:
     monkeypatch.setattr(packages, "get_state", AsyncMock(side_effect=TimeoutError("store")))
     budget = deadline.Budget(ms=60_000)
-    st = SimpleNamespace(result=SimpleNamespace(partial=False, budget=budget), model="twin")
+    st = SimpleNamespace(
+        result=SimpleNamespace(partial=False, budget=budget), model="twin", entries_cut=""
+    )
     degradations.begin()
     await entries.entry_prior(
         cast(Any, packages), "acme", "code-entry", cast(Any, st), "where does this repo start?", []
     )
-    assert budget.cut == []
+    assert st.entries_cut == ""
     assert degradations.current() == ["code_index: entry_prior_dropped (TimeoutError)"]
 
 
