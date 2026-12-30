@@ -751,12 +751,14 @@ def _by_namespace(keys: Iterable[MemoryKey]) -> dict[str, list[str]]:
 
 
 async def _active_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, str]:
-    """key -> the id of its writer's active decision record, one read per namespace."""
+    """key -> the id of its writer's active decision record, one read per namespace the
+    keys are stored under, each under the label scope of that name's target, as
+    `_records_round` reads them."""
     if not keys:
         return {}
     by_ns = _by_namespace(keys)
     found = await asyncio.gather(
-        *(active_decision_records(org, ns, names) for ns, names in by_ns.items())
+        *(active_decision_records(org, target_of(ns), names) for ns, names in by_ns.items())
     )
     return {
         (ns, *rec.identity, rec.memory_key): rec.record_id
@@ -1412,12 +1414,16 @@ async def _records_round(
     decision's sources speak by (`own_edge`), and its people fields as `read_people` serves
     them, with `with_addresses` their addresses for the reader (one lookup for the page,
     `served_addresses`): one record read per namespace, side by side, then the address
-    lookup, all within `timeout_s`. A decision whose record was not found is absent. A
-    record read that fails, or runs past its bound, finds none and names `decision_trust:
-    people_unread` in `degraded`; an address lookup that does serves no address
-    (`decision_people: person_unread`). A per-item decision, read in a mirror, serves as
-    a name alone an owner the list of its item no longer admits
-    (`decision_review_rights.served_owners`)."""
+    lookup, all within `timeout_s`. Each namespace's records are read under the label
+    scope of its target (`naming.target_of`), as `label_scope.where_stored` scopes a read
+    at stored names, and matched to the rows stored under that name: a scope built for a
+    derived shadow's own name holds none of its label sets and admits every row of it,
+    while the target's admits the shadow rows the request may read. A decision whose
+    record was not found is absent. A record read that fails, or runs past its bound,
+    finds none and names `decision_trust: people_unread` in `degraded`; an address lookup
+    that does serves no address (`decision_people: person_unread`). A per-item decision,
+    read in a mirror, serves as a name alone an owner the list of its item no longer
+    admits (`decision_review_rights.served_owners`)."""
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     by_ns: dict[str, dict[tuple[str, str, str, str], str]] = {}
     for r in decisions:
@@ -1428,7 +1434,7 @@ async def _records_round(
         found = await asyncio.gather(
             *(
                 _bounded(
-                    active_decision_records(org, ns, sorted({w[3] for w in by_ns[ns]})),
+                    active_decision_records(org, target_of(ns), sorted({w[3] for w in by_ns[ns]})),
                     timeout_s,
                 )
                 for ns in names

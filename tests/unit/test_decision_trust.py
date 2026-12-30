@@ -1008,6 +1008,24 @@ async def test_a_read_of_every_trust_field_reads_the_people_but_no_address(
 
 
 @pytest.mark.asyncio
+async def test_a_shadow_row_s_records_are_read_under_its_target_s_label_scope(reads, records):
+    """A decision stored in the derived shadow is matched to the records read under its
+    target's name, whose label scope admits the shadow rows the request may read, as a
+    read at stored names is scoped (`label_scope.where_stored`). Fails when the records
+    are read under the shadow's own name, whose scope holds none of its label sets and
+    admits every record stored there, another person's kept one among them."""
+    shadow = f"{NS}~derived"
+    row = _row("beta-date", agent="claude", ns=shadow)
+    records.by_ns = {
+        NS: [_people_record(row, owner="Ana Ruiz")],
+        shadow: [_people_record(row, owner="Mal Hidden")],
+    }
+    people = (await _one(row, want=frozenset({"owner"}))).people
+    assert people is not None and people.owner is not None and people.owner.name == "Ana Ruiz"
+    assert records.calls == [(NS, ["beta-date"])]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_people_read_leaves_them_unset_and_says_so(reads, records):
     row = _row("beta-date", agent="claude")
     records.error = ConnectionError("records")

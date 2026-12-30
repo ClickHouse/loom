@@ -452,6 +452,7 @@ async def test_the_conflict_listing_fetches_values_by_names_alone(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
     located = {
+        "namespace": NS,
         "memory_id": MID,
         "version": 1,
         "conflict_with": [],
@@ -480,6 +481,7 @@ async def test_a_conflict_names_no_peer_the_scope_hides_under_the_whole_namespac
 
     monkeypatch.setattr(label_scope, "_loader", load)
     located = {
+        "namespace": NS,
         "memory_id": "00000000-0000-0000-0000-000000000003",
         "version": 1,
         "conflict_with": [hidden, readable],

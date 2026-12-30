@@ -24,9 +24,10 @@ from tests.unit.test_decision_trust import records as records  # the fixture
 
 
 def _located(version: int, value: str | None, sensitivity: str = "") -> dict[str, Any]:
-    """One row as the store returns it: `value` None for a high row and for a row its
-    fetch did not return."""
+    """One row as the store returns it, stored in the namespace `n`: `value` None for a
+    high row and for a row its fetch did not return."""
     return {
+        "namespace": "n",
         "memory_id": f"m{version}",
         "memory_key": f"decision/{version}",
         "memory_type": "fact",
@@ -195,6 +196,7 @@ async def test_conflicts_list_projects_persisted_capture_origin(
     async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         return [
             {
+                "namespace": "n",
                 "memory_id": "m1",
                 "memory_key": "decision",
                 "memory_type": "fact",

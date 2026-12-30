@@ -2343,15 +2343,22 @@ review state, stage, writer or date: the key answers as one with no head, with t
 fields, in the same statement.
 
 `memory.timeline` and `memory.related` read their decisions' trust fields this way, and so
-does every decision trust read that lacks the head's columns, a search hit's and a
-`context.pack` section's among them. `memory.timeline`, `memory.related`, search,
-`context.pack` and `memory.evidence`, the row it finds under an open user or session axis
-included, key each such row by the name it is stored under, a shadow's included, so the
-head they read is that of the row served. Search reads its guidance, review and taken-up
-checks and its date window this way too, and a fresh search drops a hit whose head it
-cannot read, as it drops one whose head is gone. The other readers of those heads read them
-under the condition as well: the marker check of `memory.instructions_sync` and the
-decisions a links read resolves as ends.
+does every decision trust read that lacks the head's columns, a search hit's, a
+`context.pack` section's and a `conflicts.list` row's among them. `memory.timeline`,
+`memory.related`, search, `context.pack`, `conflicts.list` and `memory.evidence`, the row
+it finds under an open user or session axis included, key each such row by the name it is
+stored under, a shadow's included, so the head they read is that of the row served. A
+decision's people come from its writer's active record, read under the label scope of the
+target of that name and matched to the rows stored under it
+(`decision_trust._records_round`): a scope built for a shadow's own name would admit every
+record stored there. The trust read answers by id, so `conflicts.list` reads a page that
+lists a person's kept version beside the shared row, which keeps that row's id, in one
+call per name, and fetches each row's value by its name, id and version: each takes its
+own value, review records, attestation and confirmation. Search reads its guidance, review
+and taken-up checks and its date window this way too, and a fresh search drops a hit whose
+head it cannot read, as it drops one whose head is gone. The other readers of those heads
+read them under the condition as well: the marker check of `memory.instructions_sync` and
+the decisions a links read resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the
 version it lets in, so the head check of their rows under the Postgres authority
