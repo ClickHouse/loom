@@ -694,10 +694,10 @@ def _as_served(decided: Outcome, outcome: Outcome, *, hidden: bool) -> Outcome:
     """`outcome`, what the call did with a candidate the evaluation judged `decided`, as
     its caller is answered; `hidden` when the copy that answered for the candidate is a
     row the caller does not read. Such a copy tells the caller nothing. A proposal written
-    names its copy, a write that failed or a preview's write or deferral judged beside
-    the copy names none, and any other outcome, which the copy decided, here or when the
-    write judged the key again, answers as a live row of another identity at the key
-    does: `refused` with `collision` and no id."""
+    names its copy; a preview's new match, a deferral and a write that failed name none;
+    and every other outcome, which the copy decided, or a write refused or judged again
+    beside it, answers as a live row of another identity at the key does: `refused` with
+    `collision` and no id."""
     if not hidden or outcome.status == "applied":
         return outcome
     judged_beside = outcome == decided and (

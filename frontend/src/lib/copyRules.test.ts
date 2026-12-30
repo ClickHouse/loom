@@ -401,7 +401,8 @@ describe("what a preview and a run say", () => {
     expect(full.lines).toEqual([
       "2 memories would be proposed to team's reviewers.",
       "1 is already in team.",
-      "3 wait: a rule holds at most 25 undecided proposals and 23 are undecided now.",
+      // The bound counts proposals this caller may not see; `pending` is the ones it sees.
+      "3 wait: a rule holds at most 25 undecided proposals, counting those some readers do not see, and you see 23 undecided now.",
       "8 are held back.",
     ]);
     // In the order the table words them; codes this dashboard does not know are one line.
@@ -419,7 +420,7 @@ describe("what a preview and a run say", () => {
     expect(one.lines).toEqual([
       "1 memory would be proposed to team's reviewers.",
       "2 are already in team.",
-      "1 waits: a rule holds at most 25 undecided proposals.",
+      "1 waits: a rule holds at most 25 undecided proposals, counting those some readers do not see.",
       "1 is held back.",
     ]);
   });

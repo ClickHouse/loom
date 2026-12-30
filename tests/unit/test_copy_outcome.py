@@ -141,6 +141,17 @@ def test_a_live_copy_under_the_other_name_answers_before_its_tombstone() -> None
     assert outcome(gone, held(status="proposed")) == Outcome("noop", "pending", COPY_ID)
 
 
+def test_of_two_tombstones_of_a_copy_the_later_answers_in_either_order() -> None:
+    """A copy moved to the other name and then deleted leaves a tombstone under each.
+    Fails when the row order decides which one answers, so one call says `removed` and
+    the next a new write."""
+    moved = held(tombstoned_at=NOW - timedelta(days=1), content_sha256=OTHER)
+    deleted = held(tombstoned_at=NOW)
+    assert (
+        outcome(moved, deleted) == outcome(deleted, moved) == Outcome("refused", "removed", COPY_ID)
+    )
+
+
 @pytest.mark.parametrize("status", ["active", "conflicted", "duplicate", "superseded"])
 def test_a_served_copy_of_the_same_hash_is_already_copied(status: str) -> None:
     assert outcome(held(status=status)) == Outcome("already_copied", "", COPY_ID)

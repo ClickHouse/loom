@@ -979,6 +979,8 @@ async def test_a_run_names_a_copy_the_caller_does_not_read_only_for_what_it_wrot
     assert subject["applied_rows"] == [
         {"memory_key": "a", "target_memory_id": "hidden-a", "content_sha256": H2}
     ]
+    # The audit row keeps what the write judged again, which the answer hides.
+    assert (subject["refused"], subject["reasons"]) == (0, {"diverged": 1, "deferred": 1})
 
 
 async def test_the_local_single_user_runs_its_rules(

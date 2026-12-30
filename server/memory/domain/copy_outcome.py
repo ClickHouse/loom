@@ -91,9 +91,10 @@ def deciding_copy(
 ) -> Mapping[str, Any] | None:
     """The row of `rows_at_key` that is `source`'s copy and answers for it, or None: a
     live one before the tombstone a label change left under the other name, which carries
-    the same id."""
+    the same id, and of two tombstones the later, whatever order the rows come in."""
     copies = [r for r in rows_at_key if _is_copy_of(source, r)]
-    return next((r for r in copies if r["tombstoned_at"] is None), copies[0] if copies else None)
+    live = next((r for r in copies if r["tombstoned_at"] is None), None)
+    return live or max(copies, key=lambda r: r["tombstoned_at"], default=None)
 
 
 def destination_outcome(source: Any, rows_at_key: Sequence[Mapping[str, Any]]) -> Outcome:

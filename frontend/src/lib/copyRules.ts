@@ -266,8 +266,8 @@ export function previewSummary(answer: CopyRuleRun, namespace: string): PreviewS
   if (copied > 0) lines.push(`${fmtInt(copied)} ${isAre(copied)} already in ${namespace}.`);
   if (waits > 0)
     lines.push(
-      `${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"}: a rule holds at most ${RUN_BOUNDS.pending} undecided proposals` +
-        (undecided > 0 ? ` and ${fmtInt(undecided)} ${isAre(undecided)} undecided now.` : "."),
+      `${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"}: a rule holds at most ${RUN_BOUNDS.pending} undecided proposals, counting those some readers do not see` +
+        (undecided > 0 ? `, and you see ${fmtInt(undecided)} undecided now.` : "."),
     );
   if (held > 0) lines.push(`${fmtInt(held)} ${isAre(held)} held back.`);
   // A count is worded by its code alone: no code is both left as it is and not copied.
