@@ -12,8 +12,8 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core import lease_writes
-from server.core.errors import BackendUnavailableError
+from server.core import label_scope, lease_writes, naming
+from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
 from server.memory.api.models_context_offload import ContextFetchInput, ContextOffloadInput
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
@@ -25,6 +25,7 @@ from server.memory.app import context_offload, labels, offload_heads, private_ec
 from server.memory.app import working_memory as wm_handlers
 from server.memory.domain.labels import LabelSet
 from server.memory.store import pg_working_memory
+from tests.unit.claims_fake import FakeLeaseRows
 from tests.unit.clock_fake import ManualClock, idle_time
 
 UNLABELLED = LabelSet((), (), "person", "person")
@@ -510,8 +511,6 @@ async def test_an_overflow_refusal_names_the_option_only_where_it_archives(
     caller whose append with that option is refused: a token that reads below the
     namespace, a block whose label names a namespace or holds a removal entry, and an
     addition with no room beside the pointer once the whole block is archived."""
-    from server.core.errors import AuthInsufficientError
-
     refusal = _NOT_ARCHIVED[state]
     head, addition = refusal.head, refusal.addition
     ch = StubCH()
@@ -628,8 +627,6 @@ async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_
     the offload refuses with 422 naming `summary`; when that refusal reads or writes an
     archive or hands the store a row; or when the 422 leaves the option out for a summary
     Postgres stores."""
-    from server.core.errors import ValidationError
-
     head = _head_row(_OLDER, char_limit=320)
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
@@ -655,7 +652,7 @@ async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_
             append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
         )
     assert asked.value.extra["field"] == "summary"
-    assert rows == []
+    assert not ch.insert_calls and not rows
 
     with pytest.raises(HTTPException) as named:
         await wm_handlers.handle_working_memory_append(
@@ -688,15 +685,14 @@ _ALSO_REFUSED: dict[str, _Refusal] = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", sorted(_ALSO_REFUSED))
 async def test_text_postgres_cannot_store_is_refused_before_any_other_overflow_refusal(
-    monkeypatch, state: str
+    monkeypatch, lease_row_table: FakeLeaseRows, state: str
 ) -> None:
     """Fails when, under the Postgres authority, an overflowing append sent with
     `on_overflow="compact"` whose addition holds a NUL character and that meets one more
     refusal answers that one in place of the store's 422 for content it cannot store, or
-    when either refusal archives a slice or hands the store a row. The same append with
-    the NUL left out answers the other refusal, so both hold at once."""
-    from server.core.errors import AuthInsufficientError, ValidationError
-
+    when either refusal archives a slice, takes the archive's lease or hands the store a
+    row. The same append with the NUL left out answers the other refusal, so both hold
+    at once."""
     other = _ALSO_REFUSED[state]
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
@@ -722,7 +718,9 @@ async def test_text_postgres_cannot_store_is_refused_before_any_other_overflow_r
         pg_working_memory.refuse_unstorable_content("\x00")
     assert _answer(refused.value) == (422, "VALIDATION_FAILED", "")
     assert refused.value.message == stores.value.message
-    assert not ch.blobs and not rows
+    assert not ch.blobs and not ch.insert_calls and not rows
+    # Neither refusal takes the archive's lease, a row of `loom.leases` under Postgres.
+    assert lease_row_table.sent == []
 
 
 @pytest.mark.asyncio
@@ -1484,8 +1482,6 @@ async def test_ordinary_offload_cannot_shorten_committed_archive(monkeypatch, po
 async def test_compaction_refuses_item_restrictions_and_removals_before_archiving(
     monkeypatch: pytest.MonkeyPatch, postgres: bool, append: bool, removal: bool
 ) -> None:
-    from server.core import label_scope, naming
-
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
     shadow = naming.shadow_of("n")
