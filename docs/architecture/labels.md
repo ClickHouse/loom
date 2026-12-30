@@ -1259,7 +1259,25 @@ The other labelled tables follow the same placement:
   there, though a cut the ladder made under that name before the history holds the head
   still stands. A statement that only names keys or versions, or reads a fact of a key's
   whole history (its newest version, whether any version is `high`), reads the names
-  alone, and the text of a version is read again under the whole condition.
+  alone, and the text of a version is read again under the whole condition. Where the
+  namespace's history starts, which a read at a past time reports as
+  `before_retained_history` and `retained_from`, is read under the whole condition on
+  each version (`past_time.oldest_version`, `before_retained_history`), and a read that
+  found only versions the condition leaves out at the bound asks it as a read that found
+  none. Those statements pass over the versions the condition leaves out, so they run as
+  private work under the op's name and count in no `Server-Timing`. The statements that
+  read the versions of a key a read asks for (`past_time.versions_at`), its bounds
+  (`past_time.bounds_and_heads`) and the identity a read by key widens to
+  (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
+  judge the version that decides whatever the caller may read: the bytes read that
+  `Server-Timing` sums for such a key grow with its hidden versions by design. A read by
+  key at a past time widens past the caller's own identity when that identity's newest
+  version at the bound under each of the namespace's names is one the condition leaves
+  out (`past_time._holds`), as `past_time.holders_at` judges every other identity and as
+  a read with no time field falls back past a hidden head of its own.
+  `namespace.rollback` is bounded by the oldest version of the namespace and the oldest
+  of its derived shadow, each read by its own name with no label condition
+  (`history.earliest_version_in_namespace`).
   The upstream notes and the marks of a replaced decision read a served shadow row under
   the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
   shadow holds none of its label sets and reads every row of it, and the row's edges are
@@ -2527,11 +2545,12 @@ document's redraft command names the target, in every reader's notes
 (`text_owner.text_owner`). The open marks and live edges under the stored name are those
 every reader of the document's marks and links reads (`knowledge.get` among them),
 including what the write path leaves there: a write over a document its writer is not
-served decides and stores its own as over none, so the `derived_from` edges that document
-left stay live unless the write sends its own, and a removal refused for a legal hold, for
-holds that cannot be read, or for a head moved or not yet published
-(`writes._head_after_removing_unserved`) leaves that document's open marks and edges at
-the address.
+served decides and stores its own as over none, and ends what that document left at the
+address before it stores (`document_effects.end_left_behind`), so the new document holds
+none of its marks or edges; a removal that cannot finish, for a legal hold, for holds
+that cannot be read, or for a head moved or not yet published
+(`writes._head_after_removing_unserved`), refuses the write, which stores nothing above
+that document.
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
@@ -4106,9 +4125,10 @@ tombstoned one included.
   When the version under the other name cannot be tombstoned, or its record cannot be
   written, the summaries are judged all the same, and the delete fails only when that
   version is one the caller is served, which reads serve next; one it is not served is
-  logged and stays for the next delete. A record that could not be written fails it
-  with a plain `BACKEND_UNAVAILABLE`, not `governance_outbox_unavailable`, since the
-  served version is gone.
+  logged and stays for the next delete. A record that could not be written, or a
+  refusal of that version's tombstone (a protection placed since the delete's check),
+  fails it with a plain `BACKEND_UNAVAILABLE`, not `governance_outbox_unavailable` or
+  the refusal, which say nothing changed, since the served version is gone.
   A version only a person may delete refuses an agent's delete when the agent is served it,
   and otherwise stays, in no removal's record.
   The summaries that cite the key, read under both names, are judged once, after every
@@ -4304,6 +4324,21 @@ tombstoned one included.
   is served a newer version under the other name. A write of the text the head holds,
   which applies its links to that head, judges it so too. The write is refused 409, and
   its retry's read of the address refuses it (422 `row_key_held` or `kept_beside_shared`).
+  Once the write is decided, just before the store, what the deleted document then at the
+  address left there, the removed head or one deleted before, ends, so the row takes none
+  of its edges or marks (`document_effects.end_left_behind`): its `derived_from` edges,
+  which a delete leaves live for a restore, and what a delete whose effects did not land
+  or are still to publish leaves (anchors, parse record, open marks, `replaces` and
+  `rests_on` edges). The end's own statements run as private work, so the request's
+  counted work, spans and metrics leave them out, and a failure of the end refuses the
+  write. A write that then stores nothing, its end failed or its store known not to have
+  landed with its head unmoved, writes those `derived_from` edges back live, as private
+  work too and under the claim to its end (`EndedLineage.take_back`), so a restore of that
+  document observes them again. A store that may have landed leaves them ended: under the
+  ClickHouse authority a document insert that was sent and answered by a failure, under
+  the Postgres authority a commit whose answer was lost, and a row in that is still to
+  publish or whose older chunks were not retired. So does a store a moved head refused,
+  since another version then holds the address.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any
@@ -5194,9 +5229,9 @@ so every namespace step and census count reaches the shadow's rows. While it is 
 memory intake into the shadow waits for it ([memory consent](memory-consent.md)) as intake
 into its target does, so no labelled `loom.memory` write (the refusal policy's intake)
 lands in the shadow after the steps swept it: `scopes.may_cover_intake` judges a shadow row
-by its target. Knowledge document writes, conversation turns and working-memory blocks
-take no intake hold (a Postgres block write refuses only while an erasure page locks its
-names or its user, `refusals.lock_postgres`). The erasure's first step,
+by its target. Knowledge document writes, conversation turns, working-memory blocks and
+context offloads into the shadow wait for it the same way, judged by the target through
+their own ledger read (`server/erasure/domain/stored_hold.py`). The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
 the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
 same row and a replayed older erasure never takes a newer one back. A label entry of an

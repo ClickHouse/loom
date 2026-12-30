@@ -49,6 +49,7 @@ from server.memory.domain.memory_kinds import served_by_its_head, served_whole
 from server.memory.domain.probation import is_probationary, turn_is_probationary
 from server.memory.domain.provenance import strictest_of
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.search_sql import user_session_bounds
 from server.memory.domain.search_types import hit_row, is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
@@ -90,27 +91,26 @@ def _resolve_relative_words(hits: list[Any]) -> None:
 
 
 def _usage_scope(input: Any) -> dict[str, Any]:
-    """The reader's user (`uid`) and session (`sid`), each when the read is bounded to it."""
-    params: dict[str, Any] = {}
-    if getattr(input, "user_id", None) is not None:
-        params["uid"] = str(input.user_id)
-    if getattr(input, "session_id", None) is not None:
-        params["sid"] = str(input.session_id)
-    return params
+    """The user, the session and the session set the read is bounded to (None, None and
+    [] where it is not), as `_usage_rows` and `pg_memory.usage_rows` take them."""
+    user_id = getattr(input, "user_id", None)
+    session_id = getattr(input, "session_id", None)
+    return {
+        "user_id": None if user_id is None else str(user_id),
+        "session_id": None if session_id is None else str(session_id),
+        "session_ids": [str(s) for s in getattr(input, "session_ids", None) or []],
+    }
 
 
 # `include_usage`: the served fact keys' newest live row per key (the row recall credit
 # lands on), its pin and write-time counters, and every live row id of the key so the
-# ledger sums cover the session copies too — the copies the read may see: a user- or
-# session-scoped read sums only its own user's (session's) rows. Under Postgres the
-# same rows come from the heads (`pg_memory.usage_rows`). `names` is the namespace
-# condition the request reads the namespaces under (`label_scope.where`).
-def _usage_rows_sql(scope_params: dict[str, Any], names: str) -> str:
-    scope = ""
-    if "uid" in scope_params:
-        scope += " AND user_id = {uid:String}"
-    if "sid" in scope_params:
-        scope += " AND session_id = {sid:String}"
+# ledger sums cover the session copies too — the copies the read may see: a read bounded
+# to a user, a session or a session set sums only the rows inside those bounds (`bounds`,
+# the fact leg's terms from `user_session_bounds`). Under Postgres the same rows come
+# from the heads (`pg_memory.usage_rows`). `names` is the namespace condition the request
+# reads the namespaces under (`label_scope.where`).
+def _usage_rows_sql(bounds: Sequence[str], names: str) -> str:
+    scope = "".join(f" AND {bound}" for bound in bounds)
     return f"""
     SELECT namespace, memory_key,
            groupArray(toString(memory_id)) AS mids,
@@ -125,12 +125,21 @@ def _usage_rows_sql(scope_params: dict[str, Any], names: str) -> str:
 
 
 async def _usage_rows(
-    ch: CHClient, org: str, nss: list[str], keys: list[str], scope_params: dict[str, Any]
+    ch: CHClient,
+    org: str,
+    nss: list[str],
+    keys: list[str],
+    *,
+    user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
 ) -> list[dict[str, Any]]:
-    """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`."""
-    params: dict[str, Any] = {"org": org, "keys": keys, **scope_params}
+    """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`, inside the read's user,
+    session and session set."""
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    bounds = user_session_bounds(user_id, session_id, session_ids, params, alias="")
     names = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
-    return await ch.query_all(_usage_rows_sql(scope_params, names), params)
+    return await ch.query_all(_usage_rows_sql(bounds, names), params)
 
 
 # The usage ledger's sums for those ids: a primary-key read on
@@ -202,17 +211,11 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     folded_by_key: dict[tuple[str, str], int] = {}
     try:
         ch = get_client()
-        scope_params = _usage_scope(input)
+        scope = _usage_scope(input)
         if pg.enabled():
-            rows = await pg_memory.usage_rows(
-                input.org,
-                nss,
-                keys,
-                user_id=scope_params.get("uid"),
-                session_id=scope_params.get("sid"),
-            )
+            rows = await pg_memory.usage_rows(input.org, nss, keys, **scope)
         else:
-            rows = await _usage_rows(ch, input.org, nss, keys, scope_params)
+            rows = await _usage_rows(ch, input.org, nss, keys, **scope)
         key_of_mid: dict[tuple[str, str], tuple[str, str]] = {}
         for r in rows:
             ns, key = str(r["namespace"]), str(r["memory_key"])
@@ -246,7 +249,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 memory_keys=[k for n, k in rows_by_key if n == ns],
             )
             for (_agent, uid, key), hit in folded.items():
-                if "uid" in scope_params and str(uid) != scope_params["uid"]:
+                if scope["user_id"] is not None and str(uid) != scope["user_id"]:
                     continue  # another user's reinforcement of the key
                 prev = folded_by_key.get((ns, key), 0)
                 folded_by_key[(ns, key)] = max(prev, hit.score)

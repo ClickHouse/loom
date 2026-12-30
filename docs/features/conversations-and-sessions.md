@@ -435,9 +435,10 @@ older matches were left out says so.
   - **Who.** An admin of the namespace may delete any session. Any other writer may delete
     a session every row of which they wrote, as themselves or through a token they made
     that acts as them (the writer list of [session reach](../architecture/security.md)).
-    A caller who wrote none of it gets 404, as for a missing session. One who wrote part
-    of it gets 403: a session that holds another writer's turns, or turns from before
-    Loom recorded writers, needs an admin. Only the turns the caller reads count: a turn
+    A caller who wrote none of it gets 404, as for a missing session, unless their own
+    erasure of it is unfinished, which is answered instead. One who wrote part of it gets
+    403: a session that holds another writer's turns, or turns from before Loom recorded
+    writers, needs an admin. Only the turns the caller reads count: a turn
     drawn from a per-item read that is another reader's neither refuses the delete nor
     shows, and it is erased with the session.
   - **How.** The delete runs a [session erasure](./memory/retention-and-erasure.md#one-session)

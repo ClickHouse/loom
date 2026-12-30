@@ -304,19 +304,26 @@ class MemoryStore:
 
     async def served_heads_by_ids(
         self, org: str, namespace: str, memory_ids: Sequence[str], label: Any, **_: Any
-    ) -> dict[str, mr.MemoryRow]:
+    ) -> tuple[dict[str, mr.MemoryRow], set[str]]:
         """`reads.served_heads_by_ids`: each id's live head under `namespace` or its derived
-        shadow that `label` admits, keyed by the id."""
+        shadow that `label` admits, and the IDs held by multiple live keys."""
         names = {namespace, shadow_of(namespace)}
-        return {
-            str(r["memory_id"]): self._hydrate(r)
+        heads = [
+            self._hydrate(r)
             for r in self.final().values()
             if str(r["memory_id"]) in memory_ids
             and r["org"] == org
             and r["namespace"] in names
             and r["tombstoned_at"] is None
             and label_scope.admits(r, label, table="loom.memory")
-        }
+        ]
+        served = {}
+        repeated = set()
+        for head in sorted(heads, key=lambda row: row.version):
+            if head.memory_id in served:
+                repeated.add(head.memory_id)
+            served[head.memory_id] = head
+        return served, repeated
 
     async def namespaces_of_id(self, org: str, memory_id: str, **_: Any) -> list[str]:
         return sorted(
