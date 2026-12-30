@@ -4729,9 +4729,11 @@ class OrgOps:
         """`org.create`."""
         return cast("_ops.OrgClaimed", await self._agent.call("org.create", body, **options))
 
-    async def delete(self, body: _ops.OrgDeleteBody | None = None, /, **options: Any) -> _ops.Org:
+    async def delete(
+        self, body: _ops.OrgDeleteBody | None = None, /, **options: Any
+    ) -> _ops.OrgDeleteOutput:
         """`org.delete`."""
-        return cast("_ops.Org", await self._agent.call("org.delete", body, **options))
+        return cast("_ops.OrgDeleteOutput", await self._agent.call("org.delete", body, **options))
 
     async def domain_add(
         self, body: _ops.OrgDomainAddBody | None = None, /, **options: Any
@@ -4776,9 +4778,11 @@ class OrgOps:
             await self._agent.call("org.export_ontology", body, **options),
         )
 
-    async def get(self, body: _ops.OrgGetBody | None = None, /, **options: Any) -> _ops.Org:
+    async def get(
+        self, body: _ops.OrgGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgGetOutput:
         """`org.get`."""
-        return cast("_ops.Org", await self._agent.call("org.get", body, **options))
+        return cast("_ops.OrgGetOutput", await self._agent.call("org.get", body, **options))
 
     async def identity_source(
         self, body: _ops.OrgIdentitySourceBody | None = None, /, **options: Any
