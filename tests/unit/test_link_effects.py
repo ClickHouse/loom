@@ -24,6 +24,7 @@ edge built while the decision links gate is closed."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -115,7 +116,8 @@ class _Insert:
 class _Store:
     """The links and marks tables in memory, read by document, with the sources' heads;
     every insert is recorded with the claims held at it, and lands: an edge version
-    replaces the edge's, an open-mark version the document's source mark. Source claims
+    replaces the edge's unless that one's is higher (`ReplacingMergeTree(version)`), an
+    open-mark version the document's source mark. Source claims
     are taken in memory (`leases`) and documents the reconcile is asked to look at are
     kept (`focused`)."""
 
@@ -188,6 +190,9 @@ class _Store:
         async def links_in(rows: Any, **_: Any) -> None:
             self._landed(document_links.TABLE, rows)
             for r in rows:
+                held = [e for e in self.edges if e["edge_id"] == r["edge_id"]]
+                if held and held[0]["version"] > r["version"]:
+                    continue
                 self.edges = [e for e in self.edges if e["edge_id"] != r["edge_id"]] + [r]
 
         async def marks_in(table: str, rows: Any, **_: Any) -> None:
@@ -1503,40 +1508,85 @@ async def test_a_write_that_cannot_end_what_a_hidden_document_left_stores_nothin
     assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == ["h1"]
 
 
-@pytest.mark.asyncio
-@pytest.mark.document_anchors  # the write's effects run
-@pytest.mark.parametrize(
-    ("postgres", "landed"),
-    [(False, False), (True, False), (True, True)],
-    ids=["not-landed", "not-landed-postgres", "may-have-landed"],
-)
-async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_document_left(
-    store: _Store, monkeypatch: pytest.MonkeyPatch, postgres: bool, landed: bool
-) -> None:
-    """Fails when a write over a deleted document its writer is not served ends that
-    document's derived_from edges and then stores nothing, and leaves them ended: a
-    restore of that document would come back with no sources, though nothing was written
-    over it. The edges come back live under their own identity, as private work, and a
-    restore observes them; a write whose commit may have landed (its answer lost) leaves
-    them ended, as one whose row is in does."""
-    from server.core.pg import PostgresUnavailableError
-    from server.knowledge.store import documents as documents_repo
-    from tests.unit.document_store_fake import DocumentWrites
-
-    _anchoring_reads(monkeypatch)
-    docs = DocumentWrites(monkeypatch, postgres=postgres)
+def _deleted_hidden(docs: Any, store: _Store) -> DocumentRow:
+    """Another label's document deleted at `HIDDEN`, its derived_from edge to `A` left
+    live and inert for a restore, `A` at revision 4 since."""
     who = {"namespace": HIDDEN[0], "label_set_id": 7, "user_id": "hid"}
     hidden = _doc(HIDDEN[1], superseded_at=AT, **who)
     docs.documents[HIDDEN[1]] = hidden
     store.edges = [_edge("h1", A, HIDDEN, user_id="hid")]
     store.heads = {(NS, A): TargetHead(4, "h4", "-", False)}
-    failure = (
-        PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
-        if landed
-        else RuntimeError("the insert was cut off")
+    return hidden
+
+
+def _mine(uri: str = HIDDEN[1]) -> KnowledgeUpsertInput:
+    return KnowledgeUpsertInput(
+        org=ORG, namespace=HIDDEN[0], source_uri=uri, title="Mine", content="# Mine\n"
     )
 
+
+_UNSERVED = label_scope.LabelScope(targets=(NS,), shadows={})
+
+
+def _store_failure(how: str) -> BaseException:
+    """What the document row's insert raises, by how it failed."""
+    from server.core.pg import PostgresUnavailableError
+    from server.core.pg_lease import PublicationPending
+    from server.knowledge.store.documents import OlderNotRetired
+    from server.knowledge.store.pg_documents import HeadMoved
+
+    return {
+        "not-sent": RuntimeError("the insert was refused before it was sent"),
+        "refused-postgres": PostgresUnavailableError("the commit was refused"),
+        "sent": RuntimeError("the insert's answer was lost"),
+        "commit-unanswered": PostgresUnavailableError(
+            "the commit's answer was lost", outcome_unknown=True
+        ),
+        "head-moved": HeadMoved(HIDDEN[1]),
+        "publication-pending": PublicationPending(),
+        "older-not-retired": OlderNotRetired(RuntimeError("the retirement was cut off")),
+    }[how]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize(
+    ("how", "postgres", "back"),
+    [
+        ("not-sent", False, True),
+        ("refused-postgres", True, True),
+        ("sent", False, False),
+        ("commit-unanswered", True, False),
+        ("head-moved", True, False),
+        ("publication-pending", True, False),
+        ("older-not-retired", False, False),
+    ],
+)
+async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_document_left(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, how: str, postgres: bool, back: bool
+) -> None:
+    """Fails when a write over a deleted document its writer is not served ends that
+    document's derived_from edges and then stores nothing, and leaves them ended: a
+    restore of that document would come back with no sources, though nothing was written
+    over it. They come back live under their own identity, a version above the end's, as
+    private work, and a restore observes them. Fails too when they come back after a
+    store that may have landed or did: an insert sent under the ClickHouse authority and
+    answered by a failure, a commit whose answer was lost, a row in that is still to
+    publish or whose older chunks were not retired; or after a moved head, whose version
+    holds the address: the new document would take them."""
+    from server.knowledge.store import documents as documents_repo
+    from tests.unit.ch_fake import write_attempt
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _anchoring_reads(monkeypatch)
+    docs = DocumentWrites(monkeypatch, postgres=postgres)
+    hidden = _deleted_hidden(docs, store)
+    failure = _store_failure(how)
+
     async def fails(row: Any, **_: Any) -> None:
+        if how == "sent":
+            with write_attempt():
+                raise failure
         raise failure
 
     monkeypatch.setattr(documents_repo, "insert_one", fails)
@@ -1549,23 +1599,110 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
         landed_rows(table, rows)
 
     monkeypatch.setattr(store, "_landed", recorded)
-    body = KnowledgeUpsertInput(
-        org=ORG, namespace=HIDDEN[0], source_uri=HIDDEN[1], title="Mine", content="# Mine\n"
-    )
     with pytest.raises(type(failure)):
-        await writes.handle_knowledge_upsert(
-            body, scope=label_scope.LabelScope(targets=(NS,), shadows={})
-        )
+        await writes.handle_knowledge_upsert(_mine(), scope=_UNSERVED)
     assert docs.documents[HIDDEN[1]] == hidden
-    back = [(e["edge_id"], e["user_id"]) for e in store.edges if e["tombstoned_at"] is None]
+    live = [(e["edge_id"], e["user_id"]) for e in store.edges if e["tombstoned_at"] is None]
     restored = hidden.model_copy(update={"version": hidden.version + 1, "superseded_at": None})
     restore = LinkItem(HIDDEN, hidden, restored, None, "human:hid", "cli", inert_edges="revive")
     wave = LinkWave(ORG, AT)
     await link_effects.plan_links(wave, [restore], store.marks, links_open=False)
     observed = [(r["edge_id"], r["state"], r["target_revision_now"]) for r in wave.to_plan().links]
-    expected = ([], []) if landed else ([("h1", "hid")], [("h1", "revised", 4)])
-    assert (back, observed) == expected
-    assert private == [True] * (1 if landed else 2)  # the end, then the take-back
+    expected = ([("h1", "hid")], [("h1", "revised", 4)]) if back else ([], [])
+    assert (live, observed) == expected
+    assert private == [True] * (2 if back else 1)  # the end, then the take-back
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("refusing", ["_replaced_now", "held_write"])
+async def test_a_write_refused_after_it_removes_a_hidden_document_ends_none_of_its_sources(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, refusing: str
+) -> None:
+    """Fails when a write over another label's live document ends that document's
+    derived_from edges as soon as it removes it, before the reads that can still refuse
+    the write (the document it replaces, the held values): a refusal then stores nothing,
+    and a restore of that document would come back with no sources. They end only just
+    before the store."""
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _anchoring_reads(monkeypatch)
+    docs = DocumentWrites(monkeypatch)
+    docs.documents[HIDDEN[1]] = _doc(HIDDEN[1], namespace=HIDDEN[0], label_set_id=7)
+    store.edges = [_edge("h1", A, HIDDEN)]
+
+    async def deferred(org: str, doc: DocumentRow) -> None:
+        gone = {"version": doc.version + 1, "superseded_at": AT}
+        docs.documents[doc.source_uri] = doc.model_copy(update=gone)
+
+    async def refused(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the read was cut off")
+
+    monkeypatch.setattr(writes, "_remove_unserved", deferred)
+    monkeypatch.setattr(writes.screening if refusing == "held_write" else writes, refusing, refused)
+    with pytest.raises(RuntimeError, match="cut off"):
+        await writes.handle_knowledge_upsert(_mine(), scope=_UNSERVED)
+    assert docs.documents[HIDDEN[1]].superseded_at is not None and docs.chunks == []
+    assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == ["h1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+async def test_a_write_cancelled_again_and_again_holds_its_claim_until_the_sources_are_back(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write over a deleted document its writer is not served, cancelled
+    while it stores and cancelled again at each await after (an anyio cancel scope),
+    stops waiting for the take-back of that document's derived_from edges: the source
+    claim would be released while the take-back insert runs, and a retry that takes the
+    claim and stores its row would then find the edges made live under it. The write
+    unwinds only once the edges are back, the claim held to the end."""
+    import anyio
+
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _anchoring_reads(monkeypatch)
+    docs = DocumentWrites(monkeypatch)
+    _deleted_hidden(docs, store)
+    storing, taking_back, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    held_after: list[frozenset[str]] = []  # the claims held once the take-back is in
+
+    async def chunks_in(rows: Any, **_: Any) -> int:
+        storing.set()
+        await asyncio.Event().wait()  # cancelled here: the row is never sent
+        return 0
+
+    links_in = document_links.insert
+
+    async def take_back_waits(rows: Any, **kw: Any) -> None:
+        if not all(r["tombstoned_at"] is None for r in rows):  # the end's
+            return await links_in(rows, **kw)
+        taking_back.set()
+        await release.wait()
+        await links_in(rows, **kw)
+        held_after.append(frozenset(store.leases.held))
+        return None
+
+    monkeypatch.setattr(writes.chunk_writes, "insert_chunks", chunks_in)
+    monkeypatch.setattr(document_links, "insert", take_back_waits)
+    scopes: list[anyio.CancelScope] = []
+
+    async def write() -> None:
+        with anyio.CancelScope() as scope:
+            scopes.append(scope)
+            await writes.handle_knowledge_upsert(_mine(), scope=_UNSERVED)
+
+    task = asyncio.create_task(write())
+    await asyncio.wait_for(storing.wait(), 5)
+    scopes[0].cancel()
+    await asyncio.wait_for(taking_back.wait(), 5)
+    for _ in range(50):  # the scope cancels the write again at each of its awaits
+        await asyncio.sleep(0)
+    unwound = task.done()
+    release.set()
+    await asyncio.wait_for(task, 5)
+    assert (unwound, [bool(h) for h in held_after]) == (False, [True])
+    assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == ["h1"]
 
 
 @pytest.mark.asyncio

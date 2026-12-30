@@ -36,6 +36,7 @@ from server.core.background import bounded_gather
 from server.core.ch import op_named
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
+from server.core.shielded import finish_cleanup
 from server.knowledge.api.models_anchors import (
     AnchorWarningOut,
     DecisionWarningOut,
@@ -550,7 +551,8 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
         with private_work(logs_after=True), op_named():
             await anchoring.write_plans([plan], links=edges)
     except BaseException:  # re-raised: the write stores nothing, so the edges come back
-        # Shielded: a cancelled request's take-back still runs.
-        await asyncio.shield(ended.take_back())
+        if ended.edges:
+            # Under the claim to its end, however often the request is cancelled.
+            await finish_cleanup(ended.take_back(), name="knowledge.end_left_behind")
         raise
     return ended

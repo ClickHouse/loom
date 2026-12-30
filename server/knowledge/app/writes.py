@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from server.auth.machines import is_machine_subject
 from server.core import audit_label, governance_journal, ifc, label_scope, naming, org_quota, pg
 from server.core.background import bounded_gather
-from server.core.ch import op_named, own_write_reads
+from server.core.ch import WriteAttempts, op_named, own_write_reads, write_attempts
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
@@ -49,6 +49,7 @@ from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
 from server.core.principals import PROCESS_PREFIX
+from server.core.shielded import finish_cleanup
 from server.core.token_counter import TokenCounter
 from server.core.vectors import codes_state
 from server.embedding import EmbedderInputTooLarge, get_embedder, length_refusal
@@ -300,6 +301,22 @@ def published_anyway(e: BaseException) -> bool:
     from server.knowledge.store.documents import OlderNotRetired
 
     return isinstance(e, PublicationPending | OlderNotRetired) or pg.may_have_committed(e)
+
+
+@dataclass
+class _RowSent:
+    """The client's attempts at sending a text write's document row (`ch.write_attempts`),
+    None until its insert starts."""
+
+    attempts: WriteAttempts | None = None
+
+    def none_landed(self, e: BaseException) -> bool:
+        """Whether the row is known not to have landed once its store raised `e`: neither
+        committed nor in (`published_anyway`), and no attempt of its insert that may have
+        written. Under the ClickHouse authority an insert sent and answered by a failure
+        may have landed; under the Postgres authority the commit is no ClickHouse attempt,
+        and what may have committed `published_anyway` already says."""
+        return not published_anyway(e) and (self.attempts is None or self.attempts.none_may_land())
 
 
 async def _drop_own_chunks(
@@ -1935,13 +1952,13 @@ async def commit_text(
     is removed under the claim, unannounced (`_remove_unserved`: one a hold keeps stays),
     and the row lands above what the address then holds, its revision numbered past it.
     Right before the store, what the deleted document then at the address left there ends
-    (`document_effects.end_left_behind`); a store that did not land, and whose head did not
-    move, takes its derived_from edges back (`EndedLineage.take_back`), as a failed end
-    does, so a restore of that document observes them again. Once the row is in, that
-    document's held rows of the values the new text drops go (`_after_stored`), and the
-    write anchors as over no parse record (`WriteContext.unserved_record`). The removal,
-    the end and that retirement run as private work, so the write's counted work is that
-    of a write at an address that holds nothing."""
+    (`document_effects.end_left_behind`); a store known not to have landed, and whose head
+    did not move, takes its derived_from edges back (`EndedLineage.take_back`), as a
+    failed end does, so a restore of that document observes them again. Once the row is
+    in, that document's held rows of the values the new text drops go (`_after_stored`),
+    and the write anchors as over no parse record (`WriteContext.unserved_record`). The
+    removal, the end and that retirement run as private work: none of their statements
+    counts in the request."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -2034,6 +2051,7 @@ async def commit_text(
         if seen is None and head is not None and not _live_id(head)
         else document_effects.NOTHING_ENDED
     )
+    row = _RowSent()
     try:
         await _store_text(
             p,
@@ -2044,6 +2062,7 @@ async def commit_text(
             commit_guard,
             built_from=_live_id(replaced or seen),
             held=held,
+            row=row,
         )
     except HeadMoved:  # `_store_text` dropped its chunks; another version holds the address
         if body.expected_revision is None:
@@ -2054,10 +2073,10 @@ async def commit_text(
         await discussion_writes.record_turn_map(doc_row, turn_map)
         await _after_stored(p, head, seen)
         raise
-    except BaseException as e:  # re-raised: a row that did not land gives the edges back
-        if not published_anyway(e):
-            # Shielded: a cancelled request's take-back still runs.
-            await asyncio.shield(ended.take_back())
+    except BaseException as e:  # re-raised: a row known not to have landed gives them back
+        if ended.edges and row.none_landed(e):
+            # Under the claim to its end, however often the request is cancelled.
+            await finish_cleanup(ended.take_back(), name="knowledge.write.ended_lineage")
         raise
     metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
     await discussion_writes.record_turn_map(doc_row, turn_map)
@@ -2165,6 +2184,7 @@ async def _store_text(
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None,
     *,
     built_from: str,
+    row: _RowSent,
     held: screening.HeldWrite = screening.NO_HELD,
 ) -> None:
     """The new version's chunks and `held` rows first, then its document row over `head`,
@@ -2172,7 +2192,7 @@ async def _store_text(
     the current version searchable, not its chunks retired with no new version. The
     chunks of a row that did not land go before the error answers, and its held rows are
     taken back (`HeldWrite.undo`). `built_from`: the `doc_id` of the live document the row
-    carries columns from, '' for none."""
+    carries columns from, '' for none. `row` takes the attempts of the row's insert."""
     body = p.body
     try:
         async with commit_guard() if commit_guard is not None else nullcontext():
@@ -2181,7 +2201,8 @@ async def _store_text(
                 await chunk_writes.insert_chunks(chunk_rows, lists=_lists([doc_row]))
             # Before the document row: a person's list of held values joins on its revision.
             await held.insert()
-            with traced("ch.insert.documents", table="loom.documents"):
+            with traced("ch.insert.documents", table="loom.documents"), write_attempts() as sent:
+                row.attempts = sent
                 await documents_repo.insert_one(
                     doc_row,
                     admission=admission,
