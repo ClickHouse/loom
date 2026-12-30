@@ -896,42 +896,9 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
         )
         _refuse_kind_row_in_shadow(restore_row)
         await pin_guard.refuse_beside_pin(restore_row, ch=ch)
-        # Its search document mirrors the delete's logic, for every memory type.
-        mirror = functools.partial(
-            _restore_embedding_mirror,
-            ch,
-            input,
-            existing,
-            row.memory_type,
-            version=new_version,
-            status=status,
+        await _write_undeleted(
+            input, restore_row, existing, row.memory_type, version=new_version, status=status, ch=ch
         )
-
-        # Announced once the row is live, before anything else can fail: a retry finds
-        # the key live and restores (and announces) nothing.
-        async def _announce() -> None:
-            if await webhooks.announce([("memory.restored", restore_row)]):
-                note_budget_shape("webhook")
-
-        from server.memory.app.high_fence import fence_high, fenced_once_committed
-
-        # The key is high again: a plain write still embedding lands below the fence.
-        fence = [(identity_key(existing), new_version)] if existing.sensitivity == "high" else []
-        async with fenced_once_committed(lambda: fence, op="memory.restore", ch=ch) as answer:
-            try:
-                await _insert_restore(
-                    input,
-                    restore_row,
-                    existing,
-                    ch=ch,
-                    what="the restore",
-                    mirror=mirror,
-                    landed=_announce,
-                    on_commit=answer.mark_committed,
-                )
-            finally:
-                if fence and not pg.enabled() and answer.committed:
-                    await fence_high(fence, ch=ch)
         await _supersede_other_name(input, existing, new_version, status)
 
     # A fact the row states may have closed while it was deleted.
@@ -951,3 +918,53 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
         memory_id=memory_id,
         version=new_version,
     )
+
+
+async def _write_undeleted(
+    input: MemoryRestoreInput,
+    restore_row: dict[str, Any],
+    existing: MemoryRow,
+    memory_type: str,
+    *,
+    version: int,
+    status: str,
+    ch: Any,
+) -> None:
+    """Insert the undelete's row `restore_row` at `version` with its search document and its
+    `memory.restored` announcement, under the key's high fence when `existing` is high."""
+    # Its search document mirrors the delete's logic, for every memory type.
+    mirror = functools.partial(
+        _restore_embedding_mirror,
+        ch,
+        input,
+        existing,
+        memory_type,
+        version=version,
+        status=status,
+    )
+
+    # Announced once the row is live, before anything else can fail: a retry finds
+    # the key live and restores (and announces) nothing.
+    async def _announce() -> None:
+        if await webhooks.announce([("memory.restored", restore_row)]):
+            note_budget_shape("webhook")
+
+    from server.memory.app.high_fence import fence_high, fenced_once_committed
+
+    # The key is high again: a plain write still embedding lands below the fence.
+    fence = [(identity_key(existing), version)] if existing.sensitivity == "high" else []
+    async with fenced_once_committed(lambda: fence, op="memory.restore", ch=ch) as answer:
+        try:
+            await _insert_restore(
+                input,
+                restore_row,
+                existing,
+                ch=ch,
+                what="the restore",
+                mirror=mirror,
+                landed=_announce,
+                on_commit=answer.mark_committed,
+            )
+        finally:
+            if fence and not pg.enabled() and answer.committed:
+                await fence_high(fence, ch=ch)
