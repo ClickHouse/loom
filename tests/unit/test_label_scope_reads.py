@@ -1277,12 +1277,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _REDACTION,
     ),
-    "server.memory.store.pg_memory:heads_with_parked": (
-        "the label columns of a past-time read's shadow heads under the Postgres authority, "
-        "with their parked revisions' label sets and head fields, which tell another person's "
+    "server.memory.store.pg_memory:heads_with_undelivered": (
+        "the label set of a past-time read's shadow heads under the Postgres authority, with "
+        "the label columns of the revisions their history lacks, which tell another person's "
         "kept head from any other (`past_time._authority_kept`): none is served, the history's "
-        "head taken in its place is judged under the label condition, and a parked revision "
-        "under a kept set the request does not read is left out"
+        "head taken in its place is judged under the label condition, and a revision the "
+        "history lacks is judged by `label_scope.admits` before it stands as the head"
     ),
     "server.memory.store.decision_moves:key_history": (
         "a narrowing's read of every memory version of an extractor's decision key, whatever "

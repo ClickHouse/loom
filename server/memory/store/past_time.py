@@ -34,19 +34,19 @@ the term keeps, read under the whole condition (`_heads_taken`), and read histor
 for such row keys. A row key whose history holds no version at or above its stored head
 gives no head, so the head check drops the key (`app.past_time.head_verdict`), as for a
 version not yet in the history that may be a delete. Under the Postgres authority the
-newest parked revision the term keeps, which the history lacks, is the head where it is
-newer than the history's; on ClickHouse a write cut off below a kept head the history
-holds is not seen. `heads_behind` reads the stored heads: a head taken from the history
-is one of its rows. The term is sent whenever the request reads a set of the shadow, with
-an empty list when the shadow holds no kept set it does not read, so whether the shadow
-holds one changes no statement or the columns it reads, only the values it binds and,
-past one form field of sets, how many parameters bind them. Every other hidden version
-stays, and still hides the key where it decides and labels it `high`. The other
-statements read rows under the whole label condition, which leaves such a version out, or
-read the names alone for a fact no kept version changes: `version_rows`, `rows_today` and
-the change details read under the condition; `key_of_id` names a key, which a kept
-version shares with the shared one; `namespaces_of_id` names no shadow; the shared copies
-carry no label.
+newest revision the term keeps that the history lacks, owed or parked, is the head where
+it is newer than the history's, and leaves no head where the request may not read it; on
+ClickHouse a write cut off below a kept head the history holds is not seen.
+`heads_behind` reads the stored heads: a head taken from the history is one of its rows.
+The term is sent whenever the request reads a set of the shadow, with an empty list when
+the shadow holds no kept set it does not read, so whether the shadow holds one changes no
+statement or the columns it reads, only the values it binds and, past one form field of
+sets, how many parameters bind them. Every other hidden version stays, and still hides
+the key where it decides and labels it `high`. The other statements read rows under the
+whole label condition, which leaves such a version out, or read the names alone for a
+fact no kept version changes: `version_rows`, `rows_today` and the change details read
+under the condition; `key_of_id` names a key, which a kept version shares with the shared
+one; `namespaces_of_id` names no shadow; the shared copies carry no label.
 
 A key's versions under the namespace and under a shadow the request reads are two lines,
 one row of the key under each name, and a delete ends only its own line. At a bound, of
@@ -908,30 +908,39 @@ async def _bounds(
     return bounds, taken
 
 
+class _Undelivered(NamedTuple):
+    """The newest revision of a kept row key that the history lacks and the request does
+    not leave out: its version, and it as a head with its status, None when the request may
+    not read it."""
+
+    version: int
+    head: _StatusedHead | None
+
+
 class _AuthorityKept(NamedTuple):
     """`_authority_kept`'s answer: each key whose head in the shadow is another person's
     kept version, with that head's version, and of those whose history lacks a revision the
-    request does not leave out, the newest such revision, as a head with its status."""
+    request does not leave out, the newest such revision."""
 
     heads: list[tuple[KeyId, int]]
-    parked: dict[KeyId, _StatusedHead]
+    undelivered: dict[KeyId, _Undelivered]
 
 
-def _parked_head(revision: Mapping[str, Any]) -> _StatusedHead:
-    """A parked revision (`pg_memory.heads_with_parked`) as a head with its status, its
-    times a stored row's text (`pg_memory.DATETIME_COLS`: ISO, naive UTC)."""
+def _undelivered_head(revision: Mapping[str, Any], shadow: str, label: LabelScope) -> _Undelivered:
+    """A revision the history lacks (`pg_memory.heads_with_undelivered`), its times a stored
+    row's text (`pg_memory.DATETIME_COLS`: ISO, naive UTC), judged under `label` as a head
+    of `shadow` is (`label_scope.admits`)."""
+    version = int(revision["version"])
+    if not label_scope.admits({**revision, "namespace": shadow}, label):
+        return _Undelivered(version, None)
 
     def at(field: str) -> datetime | None:
         text = revision[field]
         return None if text is None else datetime.fromisoformat(text)
 
-    head = Head(
-        int(revision["version"]),
-        at("tombstoned_at"),
-        at("expires_at"),
-        datetime.fromisoformat(revision["created_at"]),
-    )
-    return head, str(revision["status"])
+    created_at = datetime.fromisoformat(revision["created_at"])
+    head = Head(version, at("tombstoned_at"), at("expires_at"), created_at)
+    return _Undelivered(version, (head, str(revision["status"])))
 
 
 async def _authority_kept(
@@ -947,30 +956,31 @@ async def _authority_kept(
     stays one the request may not read, and its key has no head there, which fails
     closed.
 
-    The same statement reads each revision of those row keys whose memory row is parked
-    (`pg_memory.heads_with_parked`), which the history lacks. Of those the request does not
-    leave out, the newest is `parked`: where it is above the history's head, it is the row
-    key's head, as it is in a namespace that never held the kept version, so a parked
-    delete drops the key and a parked write answers that the history is behind
-    (`app.past_time.head_verdict`). A parked revision under a kept set the request does not
-    read is one that namespace lacks too, and changes nothing."""
+    The same statement reads each revision of those row keys whose memory row the history
+    lacks, owed or parked (`pg_memory.heads_with_undelivered`). Of those the request does
+    not leave out, the newest is `undelivered`: where it is above the history's head, it is
+    the row key's head, as it is in a namespace that never held the kept version, so an
+    undelivered delete drops the key and an undelivered write answers that the history is
+    behind (`app.past_time.head_verdict`), and one the request may not read leaves the row
+    key no head, as a head it may not read does there. One under a kept set the request
+    does not read is one that namespace lacks too, and changes nothing."""
     if not label_scope.reads_shadows(label, [namespace]):
         return None
     unread = label_scope.kept_unread(label, namespace)
     shadow = naming.shadow_of(namespace)
-    found = await pg_memory.heads_with_parked([(org, shadow, *key) for key in ids])
     heads: list[tuple[KeyId, int]] = []
-    parked: dict[KeyId, _StatusedHead] = {}
-    for head in found.values():
+    undelivered: dict[KeyId, _Undelivered] = {}
+    for head in await pg_memory.heads_with_undelivered(org, shadow, ids):
         if int(head["label_set_id"] or 0) not in unread or not row_in_read_scope(
             scope, str(head["user_id"]), str(head["session_id"])
         ):
             continue
         heads.append((_key_id(head), int(head["version"])))
-        lacking = [r for r in head["parked"] or () if int(r["label_set_id"] or 0) not in unread]
+        lacking = [r for r in head["undelivered"] if int(r["label_set_id"] or 0) not in unread]
         if lacking:
-            parked[_key_id(head)] = _parked_head(max(lacking, key=lambda r: int(r["version"])))
-    return _AuthorityKept(sorted(heads), parked)
+            newest = max(lacking, key=lambda r: int(r["version"]))
+            undelivered[_key_id(head)] = _undelivered_head(newest, shadow, label)
+    return _AuthorityKept(sorted(heads), undelivered)
 
 
 async def _authority_heads(
@@ -1010,8 +1020,9 @@ async def _authority_bounds_and_heads(
     (`_authority_kept`) and the bounds statement first, then the authority's heads, as the
     bounds were read before the heads; of the authority's head of a key and the head the
     history gives it, the one a read by key serves. The history's head of a kept row key
-    gives way to a newer revision of it that the history lacks (`_AuthorityKept.parked`),
-    as one name's newer head does."""
+    gives way to a newer revision of it that the history lacks
+    (`_AuthorityKept.undelivered`), as one name's newer head does, and a kept row key whose
+    history gives no head has none, whatever revision it lacks."""
     label = await label_scope.scope(org, [namespace])
     found = await _authority_kept(org, namespace, ids, scope, label)
     kept = None if found is None else found.heads
@@ -1020,16 +1031,20 @@ async def _authority_bounds_and_heads(
         key: (Head(int(row.version), row.tombstoned_at, row.expires_at, row.created_at), row.status)
         for key, row in (await _authority_heads(org, namespace, ids, scope, label)).items()
     }
-    parked = {} if found is None else found.parked
+    undelivered = {} if found is None else found.undelivered
 
     def kept_line(key: KeyId) -> _StatusedHead | None:
-        line = [h for h in (taken.get(key), parked.get(key)) if h is not None]
-        return max(line, key=lambda h: h[0].version) if line else None
+        line, newer = taken.get(key), undelivered.get(key)
+        if line is None or newer is None or newer.version < line[0].version:
+            return line
+        return newer.head
 
-    return bounds, {
-        key: _served_first([h for h in (authority.get(key), kept_line(key)) if h is not None])
-        for key in {*authority, *taken, *parked}
-    }
+    heads: dict[KeyId, Head] = {}
+    for key in {*authority, *taken}:
+        line = [h for h in (authority.get(key), kept_line(key)) if h is not None]
+        if line:
+            heads[key] = _served_first(line)
+    return bounds, heads
 
 
 async def bounds_and_heads(
@@ -1051,11 +1066,11 @@ async def bounds_and_heads(
     For a request that reads a set of the shadow, a row key whose head is another person's
     kept version takes its head from the history (`_heads_taken`). On ClickHouse the heads
     leg does that in the same statement. Under the Postgres authority one more statement
-    reads the shadow's heads of the keys first (`_authority_kept`), with their parked
-    revisions; the bounds statement then takes the history's head of each kept
-    one (`_authority_heads_taken`), or the newest revision of the row key the history lacks,
-    parked, where it is newer, and of that head and the authority's head of the key the
-    read serves one (`_served_first`)."""
+    reads the shadow's heads of the keys first (`_authority_kept`), with the revisions the
+    history lacks; the bounds statement then takes the history's head of each kept one
+    (`_authority_heads_taken`), or the newest revision of the row key the history lacks,
+    owed or parked, where it is newer, and of that head and the authority's head of the
+    key the read serves one (`_served_first`)."""
     ch = ch or _default_client()
     if pg.enabled():
         if not ids:

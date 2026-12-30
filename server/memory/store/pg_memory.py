@@ -3331,9 +3331,12 @@ async def head_versions_at_keys(
     keys' versions to be caught up. The namespace is read by `label`'s names alone
     (`label_scope.pg_key`), so a head `label` hides is read too, for the caller to judge
     (`upstream_reads.pg_head_versions`). `held` says whether ClickHouse's history holds the
-    head's revision: its delivery owes no memory row, but one parked with nothing to send
-    (`PAYLOAD_CLEARED`), which the history holds; one probe of the deliveries' primary key a
-    head."""
+    head's revision: no unsettled delivery of it owes the memory row, but one parked with
+    nothing to send (`PAYLOAD_CLEARED`), which the history holds; one probe of the
+    deliveries' primary key a head. For a request that reads a set of the shadow, a head of
+    the shadow carries in `undelivered` the revisions of its row key the history lacks
+    (`_undelivered`), which tell whether another person's kept head stands over one; any
+    other head carries none."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(namespace):
         return []
@@ -3343,10 +3346,16 @@ async def head_versions_at_keys(
         "AND d.namespace = c.namespace AND d.seq = c.seq AND NOT d.settled "
         f"AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}') AS held"
     )
+    cte, undelivered, joined = "", "'[]'::jsonb", ""
+    if label_scope.reads_shadows(label, [namespace], table="loom.memory"):
+        args.append(shadow_of(namespace))
+        cte, undelivered = _undelivered("$1", "$3"), "coalesce(u.revisions, '[]'::jsonb)"
+        joined = f"{_UNDELIVERED_JOIN} AND c.namespace = $3"
     rows = await pg.fetch(
-        "SELECT namespace, agent, user_id, session_id, memory_key, "
-        f"memory_id::text AS memory_id, version, {_LABEL_FIELDS}, {held} "
-        "FROM loom.memory_current c WHERE org = $1 AND memory_key = ANY($2::text[]) "
+        f"{cte}SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        f"c.memory_id::text AS memory_id, c.version, {_LABEL_FIELDS}, {held}, "
+        f"{undelivered} AS undelivered FROM loom.memory_current c{joined} "
+        "WHERE c.org = $1 AND c.memory_key = ANY($2::text[]) "
         f"AND {label_scope.pg_key(label, label_scope.binder(args))}{pg_scope_and(scope, args)}",
         *args,
     )
@@ -3636,37 +3645,64 @@ async def label_heads_by_identity_keys(
     return {identity_key(r): dict(r) for r in rows}
 
 
-async def heads_with_parked(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
-    """`label_heads_by_identity_keys` with deleted heads, each with `parked`: each revision
-    of its row key whose memory row is parked, so ClickHouse's history lacks it, but one
-    parked with nothing to send (`PAYLOAD_CLEARED`), which the history holds. A revision is
-    its label set and a head's fields (`version`, `status`, and `created_at`,
-    `tombstoned_at` and `expires_at` as the stored row's text). The parked deliveries of
-    each head's namespace are read through memory_deliveries_parked and their revisions
-    from the journal by primary key."""
-    keys = [k for k in keys if not pg.unstorable(k)]
-    if not keys:
-        return {}
+def _undelivered(org: str, namespace: str) -> str:
+    """`WITH undelivered`, on the parameters `org` and `namespace` (each its `$n`): each
+    identity of `namespace` (`u_agent`, `u_user`, `u_session`, `u_key`) with a revision whose
+    memory row ClickHouse's history lacks, in `revisions`: an unsettled delivery owes it,
+    owed (memory_deliveries_owed) or parked (memory_deliveries_parked), but one parked with
+    nothing to send (`PAYLOAD_CLEARED`), which the history holds. Each revision is its label
+    columns and a head's fields (`version`, `status`, and `created_at`, `tombstoned_at` and
+    `expires_at` as the stored row's text), read from the journal by primary key. The
+    deliveries are read once a statement, whatever the number of heads it joins them to."""
+    leg = (
+        "SELECT d.org, d.namespace, d.seq, d.committed_at FROM loom.memory_deliveries d "
+        f"WHERE d.org = {org} AND d.namespace = {namespace} AND /*state*/ "
+        f"AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}'"
+    )
+    owed, parked = (leg.replace("/*state*/", s) for s in (_OWED_DELIVERY, _PARKED_DELIVERY))
     row = "j.payload->'row'"
-    parked = (
-        "(SELECT coalesce(jsonb_agg(jsonb_build_object("
-        f"'label_set_id', coalesce(({row}->>'label_set_id')::numeric, 0), "
-        f"'version', j.version, 'status', coalesce({row}->>'status', 'active'), "
-        f"'created_at', {row}->>'created_at', 'tombstoned_at', {row}->>'tombstoned_at', "
-        f"'expires_at', {row}->>'expires_at')), '[]'::jsonb) "
-        f"FROM loom.memory_deliveries d JOIN loom.memory_journal j ON {_POINTED} "
-        f"WHERE d.org = c.org AND d.namespace = c.namespace AND {_PARKED_DELIVERY} "
-        f"AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}' "
-        "AND (j.agent, j.user_id, j.session_id, j.memory_key) "
-        "= (c.agent, c.user_id, c.session_id, c.memory_key)) AS parked"
-    )
+    return f"""WITH undelivered AS MATERIALIZED (
+    SELECT j.agent AS u_agent, j.user_id AS u_user, j.session_id AS u_session,
+        j.memory_key AS u_key, jsonb_agg(jsonb_build_object(
+            'label_set_id', coalesce(({row}->>'label_set_id')::numeric, 0),
+            'input_namespaces', {row}->'input_namespaces',
+            'reach_removed', {row}->'reach_removed',
+            'version', j.version, 'status', coalesce({row}->>'status', 'active'),
+            'created_at', {row}->>'created_at', 'tombstoned_at', {row}->>'tombstoned_at',
+            'expires_at', {row}->>'expires_at')) AS revisions
+    FROM (({owed}) UNION ALL ({parked})) d
+    JOIN loom.memory_journal j ON {_POINTED}
+    GROUP BY j.agent, j.user_id, j.session_id, j.memory_key
+)
+"""
+
+
+# The undelivered revisions of head `c`'s identity, on `_undelivered`'s rows `u`.
+_UNDELIVERED_JOIN = (
+    " LEFT JOIN undelivered u ON (u.u_agent, u.u_user, u.u_session, u.u_key) "
+    "= (c.agent, c.user_id, c.session_id, c.memory_key)"
+)
+
+
+async def heads_with_undelivered(
+    org: str, namespace: str, ids: Sequence[tuple[str, str, str, str]]
+) -> list[dict[str, Any]]:
+    """The heads of `namespace` at the identities `ids` (agent, user, session, key), deleted
+    ones included, each with its version, its label set and `undelivered`: the revisions of
+    its row key whose memory row ClickHouse's history lacks (`_undelivered`)."""
+    keys = [k for k in ((org, namespace, *i) for i in ids) if not pg.unstorable(k)]
+    if not keys:
+        return []
     rows = await pg.fetch(
-        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
-        f"c.version, {_LABEL_FIELDS}, row->>'actor' AS actor, "
-        f"row->>'tombstoned_at' AS tombstoned_at, {_EXPIRED} AS expired, {parked}{_EXACT_KEYS}",
+        _undelivered("$7", "$8")
+        + "SELECT c.agent, c.user_id, c.session_id, c.memory_key, c.version, "
+        "(c.row->>'label_set_id')::numeric AS label_set_id, "
+        "coalesce(u.revisions, '[]'::jsonb) AS undelivered" + _EXACT_KEYS + _UNDELIVERED_JOIN,
         *_key_arrays(keys),
+        org,
+        namespace,
     )
-    return {identity_key(r): dict(r) for r in rows}
+    return [dict(r) for r in rows]
 
 
 async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str]:

@@ -328,16 +328,18 @@ async def _revision(
     )
 
 
-async def test_a_kept_shadow_head_carries_its_parked_revisions(heads: Any) -> None:
-    """`pg_memory.heads_with_parked` reads, beside each shadow head, every revision of its
-    row key whose memory row is parked, and `past_time._authority_kept` takes the newest the
-    reader does not leave out as the head the history lacks, deleted as it was stored. A
-    revision parked with nothing to send, which the history holds, one still owed, which a
-    read waits for, and one under the kept set the reader does not read are not taken.
-    `head_versions_at_keys` says a head whose own delivery still owes its memory row is not
-    held. Fails when either statement does not run on Postgres, reads a revision the
+async def test_a_kept_shadow_head_carries_the_revisions_its_history_lacks(heads: Any) -> None:
+    """`pg_memory.heads_with_undelivered` reads, beside each shadow head, every revision of
+    its row key whose memory row an unsettled delivery owes, owed or parked, and
+    `past_time._authority_kept` takes the newest the reader does not leave out as the head
+    the history lacks, deleted as it was stored. A revision parked with nothing to send,
+    which the history holds, and one under the kept set the reader does not read are not
+    taken; an owed one is, since a past-time read waits only for its target namespace's
+    deliveries. `head_versions_at_keys` reads the same revisions beside a shadow head, and
+    says a head whose own delivery still owes its memory row is not held. Fails when either
+    statement does not run on Postgres, reads parked revisions alone, reads a revision the
     history holds, or reads a revision's fields wrong."""
-    org = unique_org("past-time-parked-pg")
+    org = unique_org("past-time-undelivered-pg")
     await _write(
         heads,
         org,
@@ -346,28 +348,34 @@ async def test_a_kept_shadow_head_carries_its_parked_revisions(heads: Any) -> No
             {"key": "other", "namespace": SHADOW, "version": 9, "label_set": READ_SET},
         ],
     )
-    await _revision(heads, org, 10, 8, READ_SET)
+    await _revision(heads, org, 10, 8, READ_SET, parked=False)
     await _revision(heads, org, 11, 7, UNREAD_SET)
     await _revision(heads, org, 12, 6, READ_SET, last_error=pg_memory.PAYLOAD_CLEARED)
-    await _revision(heads, org, 13, 5, READ_SET, parked=False)
+    await _revision(heads, org, 13, 5, READ_SET)
     kept, other = ("a", "-", "-", "kept"), ("a", "-", "-", "other")
 
-    found = await pg_memory.heads_with_parked([(org, SHADOW, *kept), (org, SHADOW, *other)])
-    parked = sorted(found[(org, SHADOW, *kept)]["parked"], key=lambda r: r["version"])
-    assert [(r["version"], r["label_set_id"], r["tombstoned_at"] is not None) for r in parked] == [
-        (7, UNREAD_SET, True),
-        (8, READ_SET, True),
-    ]
-    assert found[(org, SHADOW, *other)]["parked"] == []
+    def lacking(row: dict[str, Any]) -> list[tuple[int, int, bool]]:
+        found = sorted(row["undelivered"], key=lambda r: r["version"])
+        return [(r["version"], r["label_set_id"], r["tombstoned_at"] is not None) for r in found]
+
+    expected = [(5, READ_SET, True), (7, UNREAD_SET, True), (8, READ_SET, True)]
+    found = {
+        r["memory_key"]: r
+        for r in await pg_memory.heads_with_undelivered(org, SHADOW, [kept, other])
+    }
+    assert lacking(found["kept"]) == expected and found["other"]["undelivered"] == []
+    assert {"input_namespaces", "reach_removed"} <= found["kept"]["undelivered"][0].keys()
 
     label = LabelScope(
         targets=(NS,), shadows={SHADOW: (READ_SET,)}, kept={SHADOW: frozenset({UNREAD_SET})}
     )
     answer = await past_time._authority_kept(org, NS, [kept, other], WHOLE_NAMESPACE, label)
     assert answer is not None and answer.heads == [(kept, 9)]
-    head, status = answer.parked[kept]
+    assert list(answer.undelivered) == [kept]
+    newest = answer.undelivered[kept]
+    assert newest.version == 8 and newest.head is not None
+    head, status = newest.head
     assert (head.version, head.tombstoned_at, status) == (8, _DELETED, "active")
-    assert list(answer.parked) == [kept]
 
     # The head of `other` (seq 2) still owes its memory row; that of `kept` (seq 1) owes none.
     await heads.execute(
@@ -377,7 +385,11 @@ async def test_a_kept_shadow_head_carries_its_parked_revisions(heads: Any) -> No
         SHADOW,
         pg_memory.MEMORY_ROW,
     )
-    rows = await pg_memory.head_versions_at_keys(
-        org, NS, ["kept", "other"], scope=WHOLE_NAMESPACE, label=label
-    )
-    assert {r["memory_key"]: r["held"] for r in rows} == {"kept": True, "other": False}
+    rows = {
+        r["memory_key"]: r
+        for r in await pg_memory.head_versions_at_keys(
+            org, NS, ["kept", "other"], scope=WHOLE_NAMESPACE, label=label
+        )
+    }
+    assert {k: r["held"] for k, r in rows.items()} == {"kept": True, "other": False}
+    assert lacking(rows["kept"]) == expected and rows["other"]["undelivered"] == []

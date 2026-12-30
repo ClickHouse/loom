@@ -1153,19 +1153,22 @@ The other labelled tables follow the same placement:
   request leaves out, inside the statement that reads the heads. Under the Postgres
   authority, where the stored heads are in Postgres, one statement reads the shadow's
   heads of the asked keys, whatever sets they hold, with each revision of theirs whose
-  memory row is parked, for a request that reads a set of the shadow, and the bounds
-  statement takes the history's head of each kept one. Of the parked revisions of a kept
-  row key that the request does not leave out, which the history lacks, the newest is the
+  memory row an unsettled delivery still owes, owed or parked, for a request that reads a
+  set of the shadow, and the bounds statement takes the history's head of each kept one.
+  A past-time read waits only for its target namespace's deliveries, so a shadow revision
+  can still be owed when the kept version over it has landed. Of the revisions of a kept
+  row key that the history lacks and the request does not leave out, the newest is the
   row key's head where it is newer than the history's head, as it is where the kept
-  version was never written: a parked delete drops the key, and a parked write answers
-  that the history is behind. A row key whose history holds no version at or above its
-  stored head, a version not yet delivered there that may be a delete, gives no head, and
-  a kept head whose set the loader did not reach stays a hidden head: each way the key is
-  dropped. On
-  ClickHouse a write cut off between its row and its history row below a kept head the
-  history holds is not detected: the history's newest version the request does not leave
-  out stands in for it, so a delete lost there serves the version below it, where a
-  namespace that never held the kept version drops the key. `heads_behind` reads the
+  version was never written: a delete drops the key, a write answers that the history is
+  behind, and one the request may not read (`label_scope.admits`) leaves the row key no
+  head. A row key whose history holds no version at or above its stored head, a version
+  not yet delivered there that may be a delete, gives no head, whatever revision below it
+  the history lacks, and a kept head whose set the loader did not reach stays a hidden
+  head: each way the key is dropped. On ClickHouse a write cut off between its row and its
+  history row below a kept head the history holds is not detected: the history's newest
+  version the request does not leave out stands in for it, so a delete lost there serves
+  the version below it, where a namespace that never held the kept version drops the
+  key. `heads_behind` reads the
   stored heads: a head taken from the history is one of its rows. A kept version beside
   the shared one under another row key leaves the shared one's head as it is. The kept
   version's holder reads the newer of it and the shared version. A key's versions under
@@ -1229,8 +1232,10 @@ The other labelled tables follow the same placement:
   label fields (`upstream_reads.pg_head_versions`): an identity whose head is hidden reads
   as cut with no version, never as lagging, even while the history holds only an older,
   readable version. A head under a kept set of the shadow the request does not read is no
-  head there once the history holds its revision, which the same statement reads from
-  its delivery; until then it hides the identity as any hidden head does. A statement
+  head there once the history holds its revision and every revision of its row key that
+  the history lacks is under such a set too, which the same statement reads from their
+  deliveries; until then it hides the identity as any hidden head does, since a revision
+  below it the history lacks may be the newest version the request reads. A statement
   that only names keys or versions, or reads a fact of a key's whole history (its newest
   version, whether any version is `high`), reads the names alone, and the text of a
   version is read again under the whole condition. The upstream
@@ -4125,8 +4130,9 @@ function under `server/` that calls `pair_of` without either.
   take a keyed read of every hit's versions on each search. At a past time, a reader who
   does not read the kept set reads the key's other versions alone: the kept version is
   left out of its versions, its bounds, the keys a list or a search names and the changes
-  `memory.changes` lists. A kept version that is the newest version of its row key is
-  still that row key's hidden head, which drops the key for such a reader
+  `memory.changes` lists. A kept version that is the newest version of its row key is not
+  that reader's head: the row key's head is taken from its history instead, so the reader
+  is served as where the kept version was never written
   ([reading labelled rows](#reading-labelled-rows)). Its holder is served there as at
   present: a delete of either version, or a version of either stored unserved, leaves the
   other.

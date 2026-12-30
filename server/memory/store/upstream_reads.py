@@ -34,8 +34,9 @@ where it would need the versions below. Under the Postgres authority the heads r
 the ladder are judged the same way, so an identity whose head is hidden reads as cut even
 before the history holds that head. Another person's kept version is the exception: the
 ladder of one list an identity leaves it out (`label_scope.unkept_and`), and a Postgres
-head that is one, once the history holds it, is no head, so the identity's shared versions
-stand as where it was never written.
+head that is one, once the history holds it and every revision of its row key the request
+does not leave out, is no head, so the identity's shared versions stand as where it was
+never written.
 """
 
 from __future__ import annotations
@@ -425,9 +426,11 @@ async def pg_head_versions(
     A head in the shadow under a kept set the request does not read
     (`label_scope.kept_unread`) is another person's kept version, which `ladder_versions`
     leaves out of the identity's list: it is no head here either, so the identity's shared
-    versions stand as where it was never written, once the history holds it (`held`).
-    Until then it hides the identity as any hidden head does. A revision below it that the
-    history lacks is not seen, as the ladder of a head the history holds sees none."""
+    versions stand as where it was never written, once the history holds it (`held`) and
+    every revision of its row key that the history lacks (`undelivered`) is under such a
+    set too. Until then it hides the identity as any hidden head does: a revision the
+    history lacks below it may be the newest version the request reads, which a namespace
+    that never held the kept version would hold as its head and report as lagging."""
     if not pg.enabled():
         return {}, set()
     if label is None:
@@ -445,7 +448,12 @@ async def pg_head_versions(
         )
         if label_scope.admits(r, label):
             heads[key_id] = (str(r["memory_id"]), int(r["version"]))
-        elif not (r["namespace"] == shadow and int(r["label_set_id"] or 0) in unread and r["held"]):
+        elif not (
+            r["namespace"] == shadow
+            and int(r["label_set_id"] or 0) in unread
+            and r["held"]
+            and all(int(u["label_set_id"] or 0) in unread for u in r["undelivered"])
+        ):
             hidden.add(key_id)
     return heads, hidden
 
