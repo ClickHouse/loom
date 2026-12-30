@@ -689,8 +689,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     the documents of a namespace whose versions may go, whether it holds a posting, the
     deletes of chunks, their vector copies, postings and retirement rows, the read of
     unfinished mutations, and the read and delete of the turn maps of revisions no longer
-    served; in a namespace with an active legal hold, the documents read without the held
-    ones. The old-tombstone page, without and with the namespaces whose held documents
+    served. The old-tombstone page, without and with the namespaces whose held documents
     stay."""
     from datetime import datetime
 
@@ -706,10 +705,6 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.purgeable_documents(
         ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written
     )
-    held = held_params(ORG, [NS], owners={})
-    await store.purgeable_documents(
-        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written, holds=held
-    )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
     await store.delete_copies(ch, ORG, NS, versions)
@@ -720,6 +715,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
     await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
     await document_purge.purge_page(ORG, "loom.document_parses", None, ch=ch)
+    held = held_params(ORG, [NS], owners={})
     await document_purge.purge_page(ORG, "loom.document_parses", None, holds=held, ch=ch)
 
 

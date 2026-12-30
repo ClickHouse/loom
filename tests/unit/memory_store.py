@@ -572,6 +572,21 @@ def stub_status_before(monkeypatch: pytest.MonkeyPatch, status: str = "") -> lis
     return asked
 
 
+def stub_key_heads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Replaces the read of a key's live heads under both of its names that a restore
+    makes to supersede the other name's (`live_heads_of_key`): each (namespace, key) it
+    asks about is recorded, and the key holds no live version under either name, so the
+    restore tombstones nothing."""
+    asked: list[tuple[str, str]] = []
+
+    async def heads(identity: mr.Identity, memory_key: str, **_: Any) -> list[mr.MemoryRow]:
+        asked.append((identity.namespace, memory_key))
+        return []
+
+    monkeypatch.setattr(mr, "live_heads_of_key", heads)
+    return asked
+
+
 def seed_summary_sources(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
     """Give model-policy fixtures real, complete extractive digests and source heads."""
     heads = {}

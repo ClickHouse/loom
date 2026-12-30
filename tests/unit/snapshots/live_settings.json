@@ -177,6 +177,8 @@
  "content_restore_queue_page_rows",
  "content_retrain_growth",
  "content_search_glossary",
+ "content_shard_chunks",
+ "content_shard_target_bytes",
  "content_shared_read_budgets",
  "content_source_feed_changes_per_turn",
  "content_source_pb_bytes",
