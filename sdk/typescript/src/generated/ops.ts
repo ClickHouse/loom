@@ -17628,7 +17628,7 @@ export interface KnowledgeSourceUpdateOutput {
   optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other… */
   recording_links?: boolean;
-  /** The source's card as stored after the call, with this call's lint advice; null when the call set no card field. A call that sets the card answers the items… */
+  /** The source's card as stored after the call, with this call's lint advice to a namespace admin; null when the call set no card field. A call that sets the card… */
   card?: SourceCardSummary | null;
   /** The source's contract after the call; null when the call set no contract field. */
   contract?: ContractView | null;
@@ -17640,7 +17640,7 @@ export interface KnowledgeSourceUpdateOutput {
   reads_as_preview?: ReadsAsLabel[] | null;
   /** A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. It covers the source and the mapping, never the counts. */
   preview_sha256?: string;
-  /** Of a mail source whose mail fields the call set: each mailbox with its verdict; left out otherwise. */
+  /** Of a mail source whose mail fields the call set, to a namespace admin: each mailbox with its verdict; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
   /** What the call stored that it did not ask for: an acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names a… */
   applied?: Applied[];

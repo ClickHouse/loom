@@ -28360,6 +28360,60 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs no step. `tests/unit/test_kind_records.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1106. **A re-point moves every author's row of the edge it moves off the old key** (no
+      migration, no wire field, no stored form; `upstream_settle._carried`, `_holds`,
+      `_removed`, `_outranked_notes`). When a `memory.link` re-point finds no live row
+      left at the old key and every replacement rested on, N writes each author's live row
+      of the old edge, under that author with its fields and declaration, at every key
+      that replaced the upstream but the dependent's own, unless the author holds a
+      position there (`_holds`), dated one second before the edge's newest live row there
+      or, when later, one second after its author's older removal there. N then tombstones
+      every author's row at the old key, each tombstone dated one second after the row it
+      removes. N-1 tombstones them too, dated at the call, but writes at most the edge's
+      newest row, at the successor the call names, so a re-point N-1 serves leaves the
+      other authors' rows live nowhere, as before; such an author links the edge to the
+      replacement again to hold it. A tombstone N-1's re-point dated at the call is newer
+      than every row its author wrote before that call, so a later re-point back to that
+      key on N reads it as that author's removal there, as before: it moves no row the
+      author wrote before that call back to that key and removes such a row at the key it
+      leaves, as N-1 would. A row the author writes after that call, such as its link to
+      the replacement, is not older than that tombstone and moves back. Each build reads
+      the rows the other writes as any author's rows of the edge. The edge's newest live
+      row at each replacement, whose write time, author and declaration the notes read, is
+      the same on both unless a moved row N writes there, dated past its author's older
+      removal, outranks it, by a later date or by the author tie-break in the same second:
+      N's moved row is then the edge's, the notes there are judged on its date, author and
+      declaration, and N's `notes_settled` lists those it clears, where N-1, moving no
+      such row, leaves them as they were. The rest of the answer does not change with the
+      build that served the re-point. A rollback needs no step.
+      `tests/unit/test_upstream_notes.py` and
+      `tests/integration/test_memory_link_settle.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1107. **A typed record of a writer's own kind at a world time is served for each writer,
+      and the record history starts at the oldest version the caller may read** (no
+      migration, no setting, no wire field; `record_query._WRITER_DECIDERS`,
+      `record_history_start`). `memory.record.query` with `as_of` serves the record that
+      applied for each logical key. For a requirement, hypothesis or experiment, whose
+      records are each writer's own, N chooses the record that applied in each writer's
+      records of the key, applies the label condition to it, and serves one record for
+      each writer, as the query with no time field does. N-1 chooses one record across
+      every writer and applies the condition to it. So N and N-1 differ where more than
+      one writer's record applies at the time asked: N-1 serves the record first written
+      last and N serves each writer's, and where that record is one the caller may not
+      read, one its writer's memory row hides after the read, or one its writer deleted,
+      N-1 serves nothing for the key. Decision records and every other schema are chosen
+      as before. N reads where the record history starts, which an empty answer at a past
+      time reports as `before_retained_history` and `LOOM_PAST_TIME_RETAINED_FROM=true`
+      reports as `retained_from`, over the versions the caller's label condition admits,
+      after `FINAL` when it reads a label column, less the versions of each active record
+      whose writer's memory row carries a removal the caller does not hold, which the read
+      drops after it; N-1 reads it over every version of the namespace itself. So while
+      both builds serve, one request can get records, a gap or a start time from N that
+      N-1 does not give. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 1106. **An answer files each item's read receipt by the name the item is stored under**
       (no migration, no setting, no wire field; no stored row changes shape;
       `read_receipts._shares`). An answer that read no mirror and ran and noted nothing

@@ -202,8 +202,8 @@ async def test_the_stale_page_leaves_out_a_document_a_live_replaces_edge_names(
         )
         await _mark(ch, n, uri)
     # A document of another namespace replaces a.md; its edge naming b.md has ended. The
-    # replacer is a live document: an edge counts only for a declaring document the caller
-    # reads.
+    # replacer is a live plain document with no removal entry: an edge counts only when no
+    # label hides its declaring document from the caller.
     await ch.execute(
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
         " content_sha256) VALUES ('acme', 'drafts', 'doc://new.md', 'text', 1, 'h0')"
