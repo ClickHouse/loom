@@ -394,6 +394,11 @@ def test_a_request_with_no_token_is_stamped_by_the_scope_its_body_asks(
     )
 
 
+def _figures(row: Any) -> dict[str, str]:
+    """The store figures of a ledger row's `args`."""
+    return {k: v for k, v in row.args.items() if k.startswith(("out_ch_", "out_pg_"))}
+
+
 @pytest.mark.parametrize("bearer", ["pinned", "whole-namespace"])
 def test_the_ledger_row_of_a_narrowed_request_keeps_its_store_figures(
     served: tuple[Callable[..., Any], list[Any]], bearer: str
@@ -403,26 +408,21 @@ def test_the_ledger_row_of_a_narrowed_request_keeps_its_store_figures(
     send, rows = served
     assert send(bearer).status_code == 200
     (row,) = [r for r in rows if r.operation == "test.timing_scoped"]
-    kept = {k: v for k, v in row.args.items() if k.startswith(("out_ch_", "out_pg_"))}
-    assert kept == _STORE_FIGURES
+    assert _figures(row) == _STORE_FIGURES
 
 
 def _held(hold: Callable[[], None]) -> Callable[[Any], Any]:
-    """A handler that runs `_two_stores`' statements and waits for a pooled connection,
-    then holds the store parts back."""
+    """A handler that runs `_two_stores`' statements, waits for a pooled connection and
+    has a statement refused OVERLOADED, then holds the store parts back."""
 
     async def handler(inp: Any) -> _Out:
         out = await _two_stores(inp)
         request_work.note_pg_wait(_PG_MS)
+        request_work.note_ch_refused()
         hold()
         return out
 
     return handler
-
-
-def _figures(row: Any) -> dict[str, str]:
-    """The store figures of a ledger row's `args`."""
-    return {k: v for k, v in row.args.items() if k.startswith(("out_ch_", "out_pg_"))}
 
 
 @pytest.mark.parametrize(
@@ -435,11 +435,11 @@ def test_the_ledger_row_of_a_request_that_holds_its_store_parts_back_has_none(
 ) -> None:
     """A request that asked for rows its caller may not be admitted to, or answered an id
     as missing, writes its row with none of the figures its header leaves out, nor its
-    wait for a pooled connection, which adds the time of every checkout, over either
-    transport: a namespace's admin reads the row (`erasure.export`) and may not be
-    admitted to the rows those bytes count. A request that holds nothing back keeps every
-    figure, beside a held one in the same MCP batch too. A row built from the bag whatever
-    it held back fails the first."""
+    wait for a pooled connection or its refused statements, which grow with the
+    statements, over either transport: a namespace's admin reads the row
+    (`erasure.export`) and may not be admitted to the rows those bytes count. A request
+    that holds nothing back keeps every figure, beside a held one in the same MCP batch
+    too. A row built from the bag whatever it held back fails the first."""
     rows: list[Any] = []
     held = probe("test.timing_held", _Plain, _Out, _held(hold), writes=False)
     plain = probe("test.timing_plain", _Plain, _Out, _two_stores, writes=False)

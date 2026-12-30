@@ -1423,12 +1423,12 @@ def request_work_columns(work: Any) -> dict[str, str]:
     bag's partition. A bag that holds its store parts back
     (`request_work.withhold_store_parts`) yields none of its statements' figures, as its
     `Server-Timing` carries none: no `out_ch_statements`, `out_ch_read_rows`,
-    `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_pg_statements`, `out_pg_elapsed_ms` or
-    `out_pg_wait_ms`, which adds the time of every checkout and so grows with the
-    statements. A namespace's admin reads the row (`erasure.export`), and the bytes read
-    count rows the caller may not be admitted to. `out_ch_refused` and the share's longest
-    wait and peak stay. Pure; anything odd yields nothing; a bag that recorded nothing
-    yields nothing."""
+    `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`,
+    `out_pg_elapsed_ms` or `out_pg_wait_ms`. The refusals and the wait grow with the
+    statements: each statement refused adds to the first, each checkout to the second. A
+    namespace's admin reads the row (`erasure.export`), and the bytes read count rows the
+    caller may not be admitted to. The share's longest wait and peak stay. Pure; anything
+    odd yields nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -1442,7 +1442,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
             elapsed = float(getattr(work, "ch_elapsed_ms", 0.0) or 0.0)
             out[RESULT_PREFIX + "ch_elapsed_ms"] = f"{elapsed:.1f}"
         refused = int(getattr(work, "ch_refused", 0) or 0)
-        if refused > 0:
+        if refused > 0 and not held:
             out[RESULT_PREFIX + "ch_refused"] = str(refused)
         share_wait = float(getattr(work, "ch_share_wait_ms", 0.0) or 0.0)
         if share_wait > 0:
