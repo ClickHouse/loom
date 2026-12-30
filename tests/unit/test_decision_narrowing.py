@@ -1930,10 +1930,10 @@ async def _narrow(held: dict[str, Any], *, spent: bool = False) -> dn.Narrowed:
 
 
 async def test_each_decision_is_reported_by_what_its_split_did(
-    narrowing: dict[str, Any], caplog: pytest.LogCaptureFixture
+    narrowing: dict[str, Any],
 ) -> None:
-    """Each decision is named by what its split did, a failure and one that waits on a
-    mirror row no record states (`unrecorded`) logged by key too."""
+    """Each decision is named by what its split did, one that waits on a mirror row no
+    record states as `unrecorded`."""
     moving = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper="a")
     keys = [
         "decision:kept",
@@ -1950,8 +1950,7 @@ async def test_each_decision_is_reported_by_what_its_split_did(
         "decision:broken": RuntimeError("the store refused"),
         "decision:unrecorded": ("none", dn.UNRECORDED),
     }
-    with caplog.at_level(logging.WARNING, logger=dn.log.name):
-        out = await _narrow(narrowing)
+    out = await _narrow(narrowing)
     assert narrowing["made"] == [MIRROR]
     assert narrowing["leases"] == [f"decision_narrowing:acme:{COLLECTION}:drive"]
     assert (out.retired, out.split, out.moved) == (
@@ -1966,11 +1965,6 @@ async def test_each_decision_is_reported_by_what_its_split_did(
         "decision:broken": "failed",
         "decision:unrecorded": "unrecorded",
     }
-    logged = [r.getMessage() for r in caplog.records if r.name == dn.log.name]
-    assert [m for m in logged if "decision:unrecorded" in m] == [
-        f"decision {COLLECTION}/decision:unrecorded not split: its copy's key serves a row"
-        " no record states"
-    ]
     unreviewed = {"decision:gone": "m-gone", "decision:held": "m-held", "decision:since": "m-s"}
     assert narrowing["unreviewed"] == [(unreviewed, False)]
 
@@ -3141,6 +3135,26 @@ async def test_a_keeper_waits_on_a_row_no_record_states_at_its_parts_key_unless_
         return
     assert earlier is not None and earlier.key == under
     assert await dn._fork(CHANGE, read, part, HELD, earlier) == (dn.UNRECORDED, "")
+    assert (mirror.records, mirror.heads[under].memory_id) == ({}, "m-row")
+
+
+async def test_a_keeper_waits_on_a_row_no_record_states_before_an_edit_is_judged(
+    calls: _Calls, mirror: _Mirror
+) -> None:
+    """Nothing stays, the keeping part's key serves a row no record there states, mined by
+    no one, and the decision's head holds a writer's own edit. Fails when the decision is
+    left `edited`, a reason that waits for a person, while the row's record is what it
+    waits for. The decision is left `unrecorded` before any edit is read, and nothing is
+    copied or moved."""
+    read, part = _forked("r1", "r2")
+    under = under_origin(KEY, f"drive/a#{SOURCE_ID}")
+    mirror.held = dict(HELD)
+    mirror.heads[under] = SimpleNamespace(
+        memory_id="m-row", value="served:row", source_resource_id=""
+    )
+    calls.head_edit = True
+    assert await dn._narrow_one(CHANGE, read) == ("none", dn.UNRECORDED)
+    assert (calls.steps, calls.edit_reads) == ([], 0)
     assert (mirror.records, mirror.heads[under].memory_id) == ({}, "m-row")
 
 

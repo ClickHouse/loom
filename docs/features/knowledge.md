@@ -1847,7 +1847,10 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   those its passes leave (`narrowed_for_a_person` in the `counts` of
   `GET /v1/admin/workers.status`, which `loom workers status` and the
   dashboard's Health page show), and counts apart those left waiting on a row of the
-  mirror whose record has not landed (`narrowed_unrecorded`). The Review queue lists a decision whose
+  mirror whose record has not landed (`narrowed_unrecorded`). Such a decision clears
+  once the mirror's next mining or a pending record send lands, except behind a copy
+  whose record write failed: that one waits until a mining of the mirror records a
+  decision at its key or the source is switched back to be read by the whole collection. The Review queue lists a decision whose
   kept version was stated again as `returned` until a person confirms it, naming who had
   confirmed that version
   ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).

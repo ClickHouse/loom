@@ -360,12 +360,6 @@ async def _narrow(
             out.left[k] = "failed"
             continue
         done, left = outcome
-        if left == UNRECORDED:
-            log.warning(
-                "decision %s/%s not split: its copy's key serves a row no record states",
-                collection,
-                k,
-            )
         if left:
             out.left[k] = left
         elif done == "moved":
@@ -420,11 +414,13 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
     the collection's side. What was done, and '' or why the decision was left (`busy`,
     `refused`, `changed`, `purging`, `edited`, `unrecorded`, or a move's reason). The part
     that would keep the decision's id when nothing stays is copied like the others when an
-    earlier run left a copy of it already (`_copied_before`), which is then reused, never made
-    twice. What an earlier run's move of the decision left in the mirror at a key no move
-    of this run goes on at is removed first (`_moves_left`), whatever the run does next,
-    so a decision left `edited` keeps none of it there. A split that would lose a writer's
-    own edit (`_edit_lost`) copies nothing."""
+    earlier run left a copy of it already (`_copied_before`), which is then reused, never
+    made twice, and the decision is left `unrecorded` before any edit is judged while
+    that copy's key serves a row no record states and holds no whole copy
+    (`_unrecorded`). What an earlier run's move of the decision left in the mirror at a
+    key no move of this run goes on at is removed first (`_moves_left`), whatever the run
+    does next, so a decision left `edited` keeps none of it there. A split that would
+    lose a writer's own edit (`_edit_lost`) copies nothing."""
     plan = read.plan
     seen = await decision_review.reviewed_state(
         change.org, change.collection, str(read.head.memory_id)
@@ -446,6 +442,12 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
             keeper = None
     if left := await _moves_left(change, read, keeper):
         return "none", left
+    # The keeping part's copy waits on a row no record states before any edit is judged:
+    # the decision is left for that row's record, not for a person.
+    for origin, target in earlier.items():
+        part = _part(plan, origin)
+        if _unrecorded(target) and not _whole(part, _wanted(part, held) or (), target):
+            return "none", UNRECORDED
     try:
         lost = keeper is None and await _edit_lost(change, read, leaving, q, whole=not stays)
     except OverloadedError:
@@ -755,12 +757,14 @@ def _recordless(change: _Change, read: _Read, part: Part, target: _Target) -> bo
 
 
 def _unrecorded(target: _Target) -> bool:
-    """Whether `target` serves a row whose text no record at its key states, judged as
-    `_edits` judges a head (`row_content_sha256` against `statement_hashes`), a row whose
-    hash cannot be read included. A mining writes its row before its record, and so does a
-    copy, and under Postgres a record whose send failed lands later, with the publish
-    loop: until that record lands, nothing tells whose the row is, or which version the
-    key's records lack."""
+    """Whether `target` serves a row whose text no record at its key states: the row's
+    `row_content_sha256` against the `statement_hashes` of the records ClickHouse holds at
+    the key (`_records`, active and superseded), a row whose hash cannot be read included.
+    It reads ClickHouse's records alone, never the Postgres authority's or a pending
+    send's, so a copy whose record send is pending waits until it lands. A mining writes
+    its row before its record, and so does a copy, and under Postgres a record whose send
+    failed lands later, with the publish loop: until that record lands, nothing tells
+    whose the row is, or which version the key's records lack."""
     if target.head is None:
         return False
     stated = {h for c in target.copies for h in statement_hashes(c.record_json, SCHEMA_NAME)}
@@ -1466,8 +1470,8 @@ def _latest(by_id: Mapping[str, VersionRead], ids: Collection[str]) -> str | Non
 __all__ = [
     "CAUSE",
     "FINAL_REASONS",
-    "UNRECORDED",
     "LEASE_TTL_S",
+    "UNRECORDED",
     "Affected",
     "Narrowed",
     "narrow",

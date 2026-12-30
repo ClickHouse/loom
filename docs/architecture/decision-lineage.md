@@ -2260,20 +2260,26 @@ reader still reads, so it is split by version rather than moved whole.
   dropped the source's edges, after it purged versions whose copies stay or stripped
   versions whose copies keep their words, is finished by the next run. A split begun at
   the other key form, before or after the mark changed, goes on from its copy there (rule
-  1101). A copy is judged by the records its key holds alone, and nothing is written at a
-  key, in either form, while it serves a row whose text no record there states (judged
-  as a writer's own edit is, `row_content_sha256` against `statement_hashes`): a mining
-  and a copy each write a row before its record, and under Postgres a record whose send
-  to ClickHouse failed lands later, with the publish loop, so until that record lands
-  nothing tells a mined decision from a copy, or which of a copy's versions the key
-  lacks. The decision is left `unrecorded`, with no review record copied onto the row's
-  id and no version copied twice, unless the row names a document of the mirror (below),
-  when the part goes beside it at once. A decision nothing stays of waits so too, rather
-  than moving whole beside such a row at its keeping part's key, which may be a copy an
-  earlier run made of that part (below). No column of the row can name the narrowing that
-  wrote it without a reader seeing it, so a copy whose record write failed after its row,
-  which no send lands later, leaves its decision `unrecorded` at every run: the retirement
-  worker counts those (below) and the run logs each by key.
+  1101). A copy is judged by the records its key holds alone, and nothing is written at
+  a key, in either form, while it serves a row whose text no record there states (the
+  row's `row_content_sha256` against the `statement_hashes` of the records ClickHouse
+  holds at the key): a mining and a copy each write a row before its record, and under
+  Postgres a record whose send to ClickHouse failed lands later, with the publish loop,
+  so until that record lands nothing tells a mined decision from a copy, or which of a
+  copy's versions the key lacks. The decision is left `unrecorded`, with no review
+  record copied onto the row's id and no version copied twice, unless the row names a
+  document of the mirror (below), when the part goes beside it at once. A decision
+  nothing stays of waits so too, before any writer's own edit is read, rather than
+  moving whole beside such a row at its keeping part's key, which may be a copy an
+  earlier run made of that part (below). The retirement worker counts the decisions so
+  left (below). Two causes clear on their own: a mining cut off before its record is
+  mined again at the next pass (up to `failures.GIVE_UP_PASSES` tries), and its record,
+  which takes no precondition, states the row; a pending send lands with the publish
+  loop. No column of the row can name the narrowing that wrote it without a reader
+  seeing it, so a copy whose record write failed after its row, at any version, which no
+  send lands later, leaves its decision `unrecorded` at every run, readable to the whole
+  collection, until a mining of the mirror records a decision at that key or the source
+  is switched back to be read by the whole collection, which clears the owed split.
   The mining of the item's copy derives the same key when the copy's list names no
   origin, so a split run after the copies
   retired (an owed one, below) can find there, in either form, the decision the mirror
@@ -2481,8 +2487,8 @@ reader still reads, so it is split by version rather than moved whole.
   row (the `counts` of the `knowledge_source_retire` entry of
   `GET /v1/admin/workers.status`): `narrowed_for_a_person`, the decisions left for a
   person, `narrowed_unasked`, the documents left unasked to be mined again, and
-  `narrowed_unrecorded`, the decisions left `unrecorded` (above), which a run also logs
-  by key. Each run
+  `narrowed_unrecorded`, the decisions left `unrecorded` (above), of which a count that
+  stays above zero across passes clears only by the steps named there. Each run
   queues under the same change id (the switch's source id and when its retirement entry
   was queued), so a version queued once is not queued twice.
 - **Rollout.** Nothing is split before every live server reads a scoped key (migration

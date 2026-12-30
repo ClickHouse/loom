@@ -406,6 +406,7 @@ describe("WorkersPanel", () => {
     };
     const counts = { expired_silent: 0, expired_waiting: 0, silent_over_day: 0 };
     const narrowed = "Last pass, narrowed sources:";
+    const waiting = "waiting for a record at their copy's key in the mirror";
     for (const [left, shown] of [
       [{ narrowed_for_a_person: 0, narrowed_unasked: 0, narrowed_unrecorded: 0 }, null],
       [
@@ -433,6 +434,8 @@ describe("WorkersPanel", () => {
       expect(row).toHaveTextContent("Last pass: 0 expired (worker stopped)");
       if (shown) expect(row).toHaveTextContent(`${narrowed} ${shown}`);
       else expect(row).not.toHaveTextContent(narrowed);
+      // No decision waits on a record: the row says nothing of one.
+      if (!shown?.includes(waiting)) expect(row).not.toHaveTextContent(waiting);
       // The panel repeats neither count.
       fireEvent.click(within(row).getByRole("button", { name: "Details" }));
       expect(row).not.toHaveTextContent("narrowed_");

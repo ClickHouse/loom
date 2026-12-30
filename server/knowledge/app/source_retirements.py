@@ -13,7 +13,7 @@ the copy age scan runs the split again once the entry is gone, until it leaves n
 left for a person included: each pass, or once a SPLIT_HELD_SECONDS while its last run
 left only decisions held for a person, which each pass counts from that run's note
 meanwhile (`SPLIT_HELD`). What the runs leave is counted on the pass
-(`narrowed_for_a_person`, `narrowed_unasked`).
+(`narrowed_for_a_person`, `narrowed_unasked`, `narrowed_unrecorded`).
 
 An imported copy is a cache of an upstream the namespace reads through one connection.
 `knowledge_source_worker_copy_max_age_seconds` after that connection was last verified
