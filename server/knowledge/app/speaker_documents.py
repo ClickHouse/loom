@@ -1252,8 +1252,8 @@ async def purge_deleted(
     since kept. Records go `purged` and each address done gets a purged audit row; an
     address restored before its record joins `left` after a tombstone again, and
     `SpeakerHeadsUnpublished` is raised when the funnel refuses that tombstone over a
-    head ClickHouse does not hold at its version, `SpeakerDocumentsWrittenSince` when
-    it refuses it for an address written after `tombstone_again` read it."""
+    head ClickHouse does not hold at its version, `SpeakerDocumentsWrittenSince` when it
+    refuses it for an address written after `tombstone_again` read it."""
     if not docs:
         return PurgeResult(done=[], left=[], statements=0)
     records = await document_removals.removed_records_of(org, ns, sorted(docs))

@@ -14,6 +14,7 @@ import pytest
 
 import server.erasure.app.saga as saga
 from server.core import ch_params
+from server.core.errors import PreconditionFailedError
 from server.core.listed_names import quoted_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import hold_waits, speaker_added, speaker_derived, speaker_saga
@@ -315,21 +316,21 @@ async def test_a_refused_removal_raises_the_error_of_a_count_read_that_fails(
 
 # Fails when `_funnel` catches a refusal of the list delete that is no `HeadMoved`: the
 # call raises that error as it is, and no count read is made for it.
+@pytest.mark.parametrize(
+    "error", [RuntimeError, PreconditionFailedError], ids=["a plain error", "another 409"]
+)
 async def test_a_removal_refused_with_an_error_of_another_class_raises_that_error(
-    world: _World, reads: _Reads, monkeypatch: pytest.MonkeyPatch
+    world: _World, reads: _Reads, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
 ) -> None:
-    class Other(RuntimeError):
-        pass
-
     world.heads = {ONE: _head(DOC_A), TWO: _head(DOC_B)}
     reads.kept = None
-    error = Other()
-    _list_delete_refuses(monkeypatch, error)
-    with pytest.raises(Other) as refused:
+    cause = error("made up")
+    _list_delete_refuses(monkeypatch, cause)
+    with pytest.raises(error) as refused:
         await speaker_documents.erase_derived(
             ORG, NS, {ONE: 3, TWO: 3}, erasure_id=E1, held=NO_HOLDS
         )
-    assert refused.value is error
+    assert refused.value is cause
     assert reads.asked == []
 
 
@@ -414,7 +415,7 @@ _REFUSALS = [
 _REFUSAL_IDS = ["a head ClickHouse does not hold", "a document written since"]
 
 
-# Each arm is the call into the funnel that its step makes, run under the step's name as
+# Each arm is a call into the funnel that its step makes, run under the step's name as
 # the one step of a saga: no arm runs the step's own function.
 # Fails when the reason a step stores for a refused removal is not its name and the kind
 # of the refusal, when the step is recorded completed, when the failed run does not count
