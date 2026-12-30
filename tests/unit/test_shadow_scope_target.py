@@ -176,13 +176,11 @@ async def test_a_capped_shadows_head_is_judged_by_its_entries(
 
 @pytest.mark.parametrize("reader", list(_READERS))
 async def test_outside_a_request_every_shadow_head_answers_as_missing(
-    monkeypatch: pytest.MonkeyPatch, reader: str
+    monkeypatch: pytest.MonkeyPatch, asked: list[tuple[str, ...] | None], reader: str
 ) -> None:
     """Fails when a reader of a shadow's heads serves one outside a request (a worker, auth
     off, a process with no loader): the scope there is the plain filter of the target,
     which reads no label set of its shadow, so no head of it is kept, whatever set it
     carries. A worker that reads a shadow's heads does not call these readers."""
     monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(documents_repo, "_default_client", _CH)
     assert await _READERS[reader]() == set()
