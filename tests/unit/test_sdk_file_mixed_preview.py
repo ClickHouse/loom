@@ -320,6 +320,10 @@ def test_a_module_value_cannot_borrow_an_unrelated_return() -> None:
         "def price(surcharge, discount):\n    return 0\n",
         "def price(\n    surcharge,\n    discount,\n):\n    return 0\n",
         "def price(discount):\n    return item.surcharge\n",
+        "def price(item):\n    return (lambda surcharge, discount: 0)(0, 0)\n",
+        "def price(item):\n    return (lambda\n        surcharge, discount: 0)(0, 0)\n",
+        "def price(item):\n    return (lambda discount: item.surcharge)(0)\n",
+        "def price(item): return (lambda\n    surcharge, discount: 0)(0, 0)\n",
     ],
 )
 def test_a_signature_alone_cannot_justify_an_action(source: str) -> None:
@@ -371,6 +375,21 @@ def test_independent_actions_need_more_than_a_condition_or_report(query: str) ->
         "func rate(surcharge, discount int) int {\n    return 0",
         "func rate(discount int) int {\n    return item.Surcharge",
         "func rate(\n    surcharge,\n    discount int,\n) int {\n    return 0",
+        "func rate(item struct {\n    Surcharge, Discount int\n}) int {\n    return 0",
+        (
+            "func rate(item int) struct {\n    Surcharge, Discount int\n} {\n"
+            "    if item < 0 { panic(0) }\n    panic(1)"
+        ),
+        (
+            "func rate(item int) int {\n"
+            "    waived := func(surcharge, discount int) int { return 0 }\n"
+            "    return waived(1, 2)"
+        ),
+        (
+            "func rate(item int) int {\n"
+            "    waived := func(\n        surcharge, discount int,\n    ) int { return 0 }\n"
+            "    return waived(1, 2)"
+        ),
     ],
 )
 def test_go_parameters_cannot_substitute_for_the_operation(signature: str) -> None:
@@ -385,3 +404,18 @@ def test_a_go_declaration_does_not_hide_matches_in_the_body() -> None:
     index = _case(files, query=_QUERY, linked=False).sources
     result = _choice().candidate_lines(_QUERY, sources=index, texts=files, expected_commit=_HEAD)
     assert result[0] == (_PATH, (3, 4, 6))
+
+
+def test_a_go_method_with_a_complete_signature_can_supply_evidence() -> None:
+    files = _FILES | {_PATH: _FILES[_PATH].replace("func rate", "func (s *Store) rate")}
+    index = _case(files, query=_QUERY, linked=False).sources
+    result = _choice().candidate_lines(_QUERY, sources=index, texts=files, expected_commit=_HEAD)
+    assert result[0] == (_PATH, (3, 4, 6))
+
+
+def test_a_lambda_in_another_function_does_not_hide_the_operation() -> None:
+    source = (
+        "def ignore():\n    return lambda a, b: 0\n"
+        "def price(item):\n    if item.function and item.surcharge:\n        return item.discount\n"
+    )
+    assert _python_lines(source)[0] == ("fees.py", (4, 5))

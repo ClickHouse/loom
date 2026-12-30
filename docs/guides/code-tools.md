@@ -437,9 +437,10 @@ among the first two matches in code and ahead of both visible hits.
 The test name and code near a branch or return must share words from both
 questions. If a question asks which of two alternatives takes priority,
 both must match. The words must fit on the displayed lines of indexed
-functions or methods. Python excludes signatures and imports. In other
-languages, the opening brace must appear at the end of the declaration's
-first line. The comparison keeps both original implementation hits and
+functions or methods. Python excludes signatures and imports. For Go
+and scripts, the first line must contain the complete signature and open
+the function body. A possible nested function or lambda rules out that
+routine. The comparison keeps both original implementation hits and
 leaves the choice open.
 
 The result contains up to three `(path, line_numbers)` pairs. A path can

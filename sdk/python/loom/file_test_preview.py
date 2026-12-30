@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any
@@ -14,7 +15,14 @@ from loom.file_candidate_lines import _lines, _test_matches, _vector_head, _veri
 from loom.file_intent import _REFERENCE
 from loom.file_linked_preview import Assessment
 from loom.file_passages import Match
-from loom.file_selection import _file_match, _function_names, _locations
+from loom.file_selection import (
+    _GO_FUNCTION,
+    _GO_METHOD,
+    _TS_FUNCTION,
+    _file_match,
+    _function_names,
+    _locations,
+)
 from loom.file_sources import _claimed, _digest
 from loom.pointers import _TEST_PATH
 
@@ -80,9 +88,28 @@ def _support(
     return match, frozenset(left | right)
 
 
+def _opening(doc: terms.Document, line: str) -> bool:
+    # A brace can introduce an anonymous parameter or result type.
+    if doc.path.endswith(".py"):
+        return bool(doc.header)
+    signature = line.strip()
+    if doc.path.endswith(".go"):
+        return bool(_GO_FUNCTION.fullmatch(signature) or _GO_METHOD.fullmatch(signature))
+    return bool(_TS_FUNCTION.fullmatch(signature))
+
+
+_NESTED = {".go": re.compile(r"\bfunc\b"), ".py": re.compile(r"\blambda\b")}
+_SCRIPT_NESTED = re.compile(r"\bfunction\b|=>")
+
+
 def _bodies(request: Assessment, doc: terms.Document, lines: list[str]) -> tuple[range, ...]:
-    # The Python index marks signatures. For braced functions require a
-    # complete opening line so that parameter names cannot supply evidence.
+    # A closure can span several lines. Drop only the enclosing routine
+    # when its parameters could supply the words of an action.
+    nested = _NESTED.get(PurePosixPath(doc.path).suffix, _SCRIPT_NESTED)
+    markers = [n for n, line in enumerate(lines, 1) if nested.search(line)]
+    # A Python lambda can start on the declaration line. The other
+    # languages put the enclosing function keyword on that line.
+    first_marker = bisect_left if doc.path.endswith(".py") else bisect_right
     catalog = request.sources.catalog
     return tuple(
         range(row.start + 1, row.end + 1)
@@ -92,7 +119,8 @@ def _bodies(request: Assessment, doc: terms.Document, lines: list[str]) -> tuple
         and row.kind in ("function", "method")
         and row not in catalog._contracts
         and 1 <= row.start < row.end <= len(lines)
-        and (doc.header or lines[row.start - 1].rstrip().endswith("{"))
+        and _opening(doc, lines[row.start - 1])
+        and first_marker(markers, row.start) == bisect_right(markers, row.end)
     )
 
 
