@@ -1437,9 +1437,9 @@ def note_webhook_shape() -> None:
 def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
     """The governance removal of `row`'s key on `path`, filed under the identity of `row`
     (a stored row, or the identity a key was looked up under) and its target, the name the
-    caller asked for whichever name the key's versions are stored under; a Postgres-held
-    head writes its record in the tombstone's commit, and on ClickHouse it goes before the
-    block."""
+    caller asked for whichever name the key's versions are stored under. The tombstone
+    writes its record once admitted (`_write_tombstone_row`): in its commit under Postgres,
+    inside the write fence on ClickHouse."""
     return governance_journal.removal(
         path,
         org=row.org,
@@ -1449,7 +1449,7 @@ def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
         agent=row.agent,
         user_id=row.user_id,
         session_id=row.session_id,
-        at_store_write=pg.enabled(),
+        at_store_write=True,
     )
 
 
@@ -1629,7 +1629,12 @@ async def _tombstone_key(
     version = version_over(existing)
     try:
         async with _removal("memory.delete", existing, {"ids": _ids([existing, *others])}):
-            await _write_tombstone_row(existing, version=version, refuse_value=True)
+            try:
+                await _write_tombstone_row(existing, version=version, refuse_value=True)
+            except AdmissionContendedError:
+                # Refused over a head that moved since its read, before anything was written.
+                governance_journal.removed_nothing()
+                raise
             # A kept version deleted beside a live version of its key leaves the key's own
             # state, its run ledger, its record and the summaries built from it, to that one.
             key_live = kept and await _key_still_live(existing)
@@ -1998,13 +2003,16 @@ async def _delete_version_locked(
     assert_own_row(existing, op="memory.delete_version")
     await protection_gate.refuse_early([existing], "delete")  # as handle_memory_delete does
     version = version_over(existing)
-    # The check this delete owes after its tombstone, recorded first: when the check
+    # The check this delete owes after its tombstone, recorded with it: when the check
     # cannot run now, a retry or the delete_version_check worker runs it, so a write it
-    # would have found is never left under the tombstone. A record whose insert failed
-    # leaves nothing to run, but one that timed out can still commit: it answers the
-    # same 503, and a retry or the worker finishes that delete. Under Postgres the
-    # tombstone's commit inserts the check's job instead, so both land or neither does.
-    # The check holds the caller's choice, which a tombstone its recovery writes reads.
+    # would have found is never left under the tombstone. On ClickHouse its row goes
+    # inside the tombstone's write fence, after the removal's record and before the
+    # tombstone, so a refused tombstone owes none and a retry or the worker always runs
+    # it under a record (`_write_tombstone_row`). A row whose insert failed leaves nothing
+    # to run, but one that timed out can still commit: it answers the same 503, and a
+    # retry or the worker finishes that delete. Under Postgres the tombstone's commit
+    # inserts the check's job, so both land or neither does. The check holds the
+    # caller's choice, which a tombstone its recovery writes reads.
     check = {
         "org": existing.org,
         "namespace": existing.namespace,
@@ -2017,7 +2025,6 @@ async def _delete_version_locked(
         "checked_state_sha256": checked_state_sha256(existing),
         "refuse_value": not input.withdraw_version,
     }
-    owed = check if pg.enabled() else None
     body: dict[str, Any] = {"ids": [existing.memory_id], "version": int(input.version)}
     if input.withdraw_version:
         body["withdrawn"] = True  # the record says the removal refused no text
@@ -2025,8 +2032,6 @@ async def _delete_version_locked(
     # writes commits the record, and what the check retires goes as quorum writes.
     async with _removal("memory.delete_version", existing, body):
         try:
-            if owed is None:
-                await memory_repo.record_delete_check(check, done=False)
             # `exact`: a withdrawal takes no forget fence, so the head compare under the
             # key fence is asked for by name, not left to follow from the refusal.
             await _write_tombstone_row(
@@ -2035,14 +2040,15 @@ async def _delete_version_locked(
                 trace=_own_trace(check),
                 refuse_value=check["refuse_value"],
                 exact=True,
-                owed=owed,
+                owed=check,
             )
         except AdmissionContendedError:
             # The tombstone was refused before it was sent: reconcile the newer head rather
-            # than treat it as an uncertain insert. Under Postgres the refused commit took
-            # the check's job with it, so a tombstone written now owes one.
+            # than treat it as an uncertain insert. The refusal came before the record and
+            # the check (under Postgres the refused commit took both with it), so a
+            # tombstone written now writes them.
             try:
-                answer = await rerun_delete_check(check, owes_job=owed is not None)
+                answer = await rerun_delete_check(check, owes_check=True)
             except Exception as e:  # a recorded check must remain owed on an uncertain result
                 raise _check_deferred(e) from e
             if answer is None or not answer.tombstoned:
@@ -2153,7 +2159,7 @@ async def rerun_delete_check(
     check: dict[str, Any],
     *,
     deadline: float | None = None,
-    owes_job: bool = False,
+    owes_check: bool = False,
 ) -> MemoryDeleteVersionOutput | None:
     """Run an owed check (the caller holds the key lock) and answer as its delete would
     have, or close it and answer None when the removed version was erased since. When the
@@ -2164,9 +2170,10 @@ async def rerun_delete_check(
     lands aimed at the same version and counts as this same delete (`_key_moved_on`). A
     tombstone the other choice wrote over that version, a withdrawal's for a delete or a
     delete's for a withdrawal, is never this check's (`_own_trace`, `_after_checked`).
-    `deadline` bounds the waits for ClickHouse (`_history_in_clickhouse`). `owes_job`,
-    under Postgres only: no job of the check exists, so a tombstone written here commits
-    one; a retry and the worker run a check whose job exists."""
+    `deadline` bounds the waits for ClickHouse (`_history_in_clickhouse`). `owes_check`:
+    neither the check's job nor its row exists (its delete's tombstone was refused), so a
+    tombstone written here writes it, after the removal's record; a retry and the worker
+    run a check that exists."""
     import server.memory.store as memory_repo
 
     checked, tombstone = int(check["checked"]), int(check["tombstone"])
@@ -2199,7 +2206,7 @@ async def rerun_delete_check(
             return None
         if committed is None:
             recovered = await _recover_missing_tombstone(
-                removed, check, tombstone, owes_job=owes_job
+                removed, check, tombstone, owes_check=owes_check
             )
             if isinstance(recovered, MemoryDeleteVersionOutput):
                 return recovered
@@ -2250,11 +2257,11 @@ async def _history_in_clickhouse(
 
 
 async def _recover_missing_tombstone(
-    removed: Any, check: dict[str, Any], tombstone: int, *, owes_job: bool = False
+    removed: Any, check: dict[str, Any], tombstone: int, *, owes_check: bool = False
 ) -> int | MemoryDeleteVersionOutput:
     """Retry known pre-send races; an uncertain send leaves the check owed. The tombstone
     written here refuses the removed text or not as the check's choice says (`refuses`: a
-    check without one refuses). `owes_job`: it commits the check's job
+    check without one refuses). `owes_check`: it writes the check's job or row
     (`rerun_delete_check`)."""
     for _ in range(4):
         same_delete, others = await _after_checked(
@@ -2288,7 +2295,7 @@ async def _recover_missing_tombstone(
                 trace=_own_trace(check),
                 refuse_value=refuses(check),
                 exact=True,
-                owed=check if owes_job else None,
+                owed=check if owes_check else None,
             )
             return replacement
         except AdmissionContendedError:
@@ -2589,13 +2596,25 @@ async def _write_tombstone_row(
     owed: dict[str, Any] | None = None,
 ) -> None:
     """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace;
-    `moved_to` names the row memory.move wrote in its place (`duplicate_of`). `owed`, given
-    under Postgres only: the memory.delete_version check whose job the tombstone's commit
-    inserts (`pg_delete_checks.job`). A kept row's open publication requests close as gone
-    once its tombstone is in (`publish_requests.close_on_removal`)."""
+    `moved_to` names the row memory.move wrote in its place (`duplicate_of`). Inside a
+    removal its store records (`governance_journal.removal` with `at_store_write`), the
+    removal's governance record goes once the tombstone is admitted: under Postgres in its
+    commit (`commit_pending`), on ClickHouse inside the write fence once the head compare
+    and the refusal checks passed, right before the first write (`record_pending`). So a
+    tombstone refused over a head that moved leaves no record. `owed`: the
+    memory.delete_version check the tombstone owes, which goes right after that record, so
+    no check is owed without its record: under Postgres its job, which the tombstone's
+    commit inserts (`pg_delete_checks.job`), on ClickHouse its `done = 0` row. A kept
+    row's open publication requests close as gone once its tombstone is in
+    (`publish_requests.close_on_removal`)."""
     import server.memory.store as memory_repo
     from server.memory.app import publish_requests
     from server.observability.otel import traced
+
+    async def admitted() -> None:
+        await governance_journal.record_pending()
+        if owed is not None:
+            await memory_repo.record_delete_check(owed, done=False)
 
     now = datetime.now(UTC)
     # build_memory_version_row carries every live column forward (avoiding
@@ -2617,7 +2636,8 @@ async def _write_tombstone_row(
             ch=get_client(),
             exact=exact or refuse_value,
             refuse_values=refuse_value,
-            caused=[] if owed is None else [pg_delete_checks.job(owed)],
+            caused=[pg_delete_checks.job(owed)] if owed is not None and pg.enabled() else [],
+            before_write=None if pg.enabled() else admitted,
         )
     await publish_requests.close_on_removal(existing)
 

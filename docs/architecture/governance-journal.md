@@ -36,26 +36,34 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    removal and its record commit together. Under the ClickHouse authority the document
    removals (`knowledge.delete`, `knowledge.bulk_delete` and the source side of
    `knowledge.move`) have the document store write the record once its legal hold check
-   passed, right before its first write (`documents.insert_many`), so the record still
-   comes before anything is removed. The memory removals write theirs before the block
-   there, so it stays when the write fence refuses their tombstone over a head that moved
-   since its read. A block that writes before the head's commit or the store's write, or
-   makes none, writes the record on its own first (`record_pending`): a `knowledge.delete`
-   of a source with no live document, and a `knowledge.bulk_delete` that retires chunks of
-   already-deleted or orphaned sources before its tombstones, or names no live document.
-   When the block ends with no such write, or raises, the record is written on the way
-   out: a commit may have landed although its caller saw an error, and replaying a
-   restrictive record only restricts. A block that knows it removed nothing drops the
-   record instead (`removed_nothing`): a `knowledge.delete`, a `knowledge.bulk_delete` or
-   the source side of a `knowledge.move` whose tombstone the document store refused before
-   writing anything, because a legal hold was placed since the call's check or the holds
-   could not be read, or under the Postgres authority because the head moved or an erasure
-   removed the document; under the Postgres authority, a `memory.demote` that found no
-   live head and a `memory.delete_version` whose tombstone was refused and whose
-   reconciliation of the key, inside the same removal, found it moved on or erased. A
-   tombstone that reconciliation writes commits the record. Postgres keeps a row per
-   record id, so a record written twice is stored once. A failed write on the way out
-   never hides the block's own error.
+   passed, right before its first write (`documents.insert_many`), and the memory removals
+   (`memory.delete`, the versions it removes that its caller is not served, a version that
+   reads for nobody, and `memory.delete_version`) have the write fence write it once the
+   tombstone's head compare and refusal checks passed, right before the tombstone
+   (`handlers._write_tombstone_row`), so the record still comes before anything is
+   removed. The check a `memory.delete_version` owes goes right after the record, in the
+   head's transaction or inside the fence, so no check is owed without its record
+   ([lifecycle](memory-architecture.md#lifecycle)). A block that writes before the head's
+   commit or the store's write, or makes none, writes the record on its own first
+   (`record_pending`): a `knowledge.delete` of a source with no live document, and a
+   `knowledge.bulk_delete` that retires chunks of already-deleted or orphaned sources
+   before its tombstones, or names no live document. When the block ends with no such
+   write, or raises, the record is written on the way out: a commit may have landed
+   although its caller saw an error, and replaying a restrictive record only restricts. A
+   block that knows it removed nothing drops the record instead (`removed_nothing`): a
+   `knowledge.delete`, a `knowledge.bulk_delete` or the source side of a `knowledge.move`
+   whose tombstone the document store refused before writing anything, because a legal
+   hold was placed since the call's check or the holds could not be read, or under the
+   Postgres authority because the head moved or an erasure removed the document; a
+   `memory.delete` whose tombstone was refused over a head that moved since its read, and
+   one of versions its caller is not served or of a version that reads for nobody whose
+   every tombstone was refused so; a `memory.delete_version` whose tombstone was refused
+   and whose reconciliation of the key, inside the same removal, found it moved on or
+   erased; and under the Postgres authority a `memory.demote` that found no live head. The
+   tombstone a reconciliation writes carries the record, and the check after it. A record
+   written before the refusal stays: a `knowledge.bulk_delete` that retired chunks first
+   keeps it. Postgres keeps a row per record id, so a record written twice is stored once.
+   A failed write on the way out never hides the block's own error.
 
 A handler that reads before it writes enters its removal once the read found something to
 remove and its preconditions held, so a refused removal writes no record:
@@ -201,7 +209,7 @@ check a `memory.delete_version` owes after its tombstone runs inside
 `journalled_by("memory.delete_version")` when a retry or the `delete_version_check` worker
 runs it, outside the delete's own removal: the tombstone it writes again, the copy it
 writes back above the tombstone, what it retires and its done row are then quorum writes
-on the path of the record the delete's first call wrote.
+on the path of the record the delete's first call wrote before the check.
 `tests/unit/test_governance_removal_paths.py` finds
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names

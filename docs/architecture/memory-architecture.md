@@ -3038,14 +3038,18 @@ under a delete's marker, which may be another run's retire; a run never withdraw
 served only once every live replica reads the choice
 ([rolling-upgrade rule 716](rolling-upgrades.md#the-rules)).
 
-Before its tombstone the delete records the check it owes in `loom.delete_version_checks`,
-and marks it done once the check has run; if its insert fails, the call answers the same
-503 as below: nothing is deleted unless the insert committed anyway, and then a retry or
-the worker finishes the delete. If the tombstone's insert or the read after it fails, the
-delete answers 503 and retires nothing. The transport audits only a call that succeeds, so
-a 503 writes the op's audit row itself, outcome `deferred`, after the key lock is released
-on a best-effort basis; the worker that finishes the delete writes none, and
-a retry is its own call with its own row.
+Inside the tombstone's write fence, once the head compare and the refusal checks passed,
+the delete writes its governance record and then the check it owes in
+`loom.delete_version_checks`, before the tombstone, and marks the check done once it has
+run. A tombstone the fence refuses leaves neither, and a check is never owed without the
+record a retry or the worker finishes it under ([governance
+journal](governance-journal.md#the-write-rule)). If the check's insert fails, the call
+answers the same 503 as below: nothing is deleted unless the insert committed anyway, and
+then a retry or the worker finishes the delete. If the tombstone's insert or the read
+after it fails, the delete answers 503 and retires nothing. The transport audits only a
+call that succeeds, so a 503 writes the op's audit row itself, outcome `deferred`, after
+the key lock is released on a best-effort basis; the worker that finishes the delete
+writes none, and a retry is its own call with its own row.
 
 Under the Postgres authority the check is a job of kind `delete_version_check` in
 `loom.jobs`, which the tombstone's commit inserts in place of the record: the two commit
