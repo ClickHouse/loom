@@ -176,18 +176,52 @@ def test_none_orders_the_unmatched_rows_without_use():
         assert hit.rank_score == pytest.approx(0.05 * 0.4 + use)
 
 
-async def _failing(*_: Any, **__: Any) -> dict[HoldKey, Hold]:
-    raise RuntimeError("Code: 159. DB::Exception: Timeout exceeded")
+def _ranked(key: str, rank: float, sql_boost: float, base: int) -> dict[str, Any]:
+    """A fact row as the fact leg's SQL scored it, with its write-time count."""
+    return {
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": key,
+        "rank_score": rank,
+        "reinforcement_sql": sql_boost,
+        "reinforcement_base": base,
+        "last_reinforced_base": naive_utc_now(),
+        "created_at": "",
+    }
 
 
 def test_an_unread_hold_leaves_every_row_its_write_time_base(monkeypatch, degraded):
     """The holds decide which folded row a row takes, so they are read with the fold as one
-    read: one that fails fails the fold, and the rows keep the SQL's write-time base while
-    the leg is served."""
-    monkeypatch.setattr(search, "fetch_holds", _failing)
-    hits = asyncio.run(vector_search(_q(search_mode="hybrid"), ch=StubCH([_row()])))
-    assert [h.memory_key for h in hits] == ["k1"]
-    assert UNREAD in degraded
+    read: one that fails fails the fold, and every row keeps the score the SQL gave it from
+    its write-time count, whatever the fold holds. Fails when the rows are re-scored
+    without their holds: the pool-relative term then replaces each row's SQL boost."""
+    from server.memory.app import reinforcement
+
+    async def folded(_ch: Any, **_: Any) -> dict[Any, reinforcement.Folded]:
+        now = naive_utc_now()
+        return {
+            ("a", "-", "k1"): reinforcement.Folded(50, now, "00000000-0000-0000-0000-000000000001"),
+            ("a", "-", "k2"): reinforcement.Folded(3, now, "00000000-0000-0000-0000-000000000002"),
+        }
+
+    asked: list[str] = []
+
+    async def failing(org: str, *_: Any, **__: Any) -> dict[HoldKey, Hold]:
+        asked.append(org)
+        raise RuntimeError("Code: 159. DB::Exception: Timeout exceeded")
+
+    monkeypatch.setattr(reinforcement, "fetch_reinforcement", folded)
+    monkeypatch.setattr(search, "fetch_holds", failing)
+    rows = [_ranked("k1", 0.9, 0.08, 9), _ranked("k2", 0.7, 0.01, 2)]
+    scored = [(r["rank_score"], r["reinforcement_sql"]) for r in rows]
+    q = _q(search_mode="hybrid")
+    rescored = asyncio.run(search._fold_reinforcement_into_rows(StubCH(), q, rows))
+    # The holds read was sent and failed: the rows keep their scores for that reason.
+    assert asked == ["o"]
+    assert [(r["rank_score"], r["reinforcement_sql"]) for r in rows] == scored
+    assert rescored == 0 and UNREAD in degraded
 
 
 def test_eligibility_gates_priors_on_provenance(monkeypatch):

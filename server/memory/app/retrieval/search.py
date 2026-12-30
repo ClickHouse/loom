@@ -53,7 +53,7 @@ from server.memory.domain.search_types import (
     row_identity,
     row_namespace,
 )
-from server.memory.store.reads import Hold, HoldKey, fetch_holds, hold_key
+from server.memory.store.reads import fetch_holds, hold_key
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -88,14 +88,6 @@ def _split_gathered(
     return chunk_hits, lexical_pool, record_hits
 
 
-async def _read_holds(
-    ch: _CHClient, q: SearchQuery, rows: Sequence[dict[str, Any]]
-) -> dict[HoldKey, Hold]:
-    """The rows' holds, each with the memory the row holds, under the request's label
-    scope (`reads.fetch_holds`)."""
-    return await fetch_holds(q.org, label_of(q), map(hold_key, rows), ch=ch)
-
-
 async def _fold_reinforcement_into_rows(
     ch: _CHClient,
     q: SearchQuery,
@@ -111,10 +103,11 @@ async def _fold_reinforcement_into_rows(
 
     keys = [str(r.get("memory_key") or "") for r in rows]
     try:
+        label = label_of(q)  # before either read is made: a refusal leaves none unawaited
         with stops_when_cut():
             folded, holds = await gather_pair_or_cancel(
                 fetch_reinforcement(ch, org=q.org, namespace=q.namespace, memory_keys=keys),
-                _read_holds(ch, q, rows),
+                fetch_holds(q.org, label, map(hold_key, rows), ch=ch),
             )
     except Exception as e:  # noqa: BLE001 — the fold is a boost, never the leg
         degradations.partial("memory.search", "reinforcement_unread", e)
