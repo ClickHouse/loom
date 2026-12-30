@@ -70,7 +70,8 @@ _ROW_LABELS = {"records": label_scope.HEAD_COLUMNS, "fields": label_scope.DEPEND
 
 
 class Head(NamedTuple):
-    """A head as a redaction or the decision purge reads it."""
+    """A head as a redaction or the decision purge reads it, with the removal entries of
+    its writer's memory row at the key, by which a read judges it (`scoped_heads`)."""
 
     schema_name: str
     memory_key: str
@@ -78,6 +79,7 @@ class Head(NamedTuple):
     memory_id: str | None
     version: int
     record_json: str
+    reach_removed: tuple[str, ...] = ()
 
 
 def _encoded(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -277,8 +279,9 @@ async def writer_heads(
     writer: tuple[str, str, str],
 ) -> list[Head]:
     """The heads of `keys` under `schemas` (None: any schema) that `writer` (agent,
-    user_id, session_id) wrote. A value Postgres cannot store finds none, as no row holds
-    it."""
+    user_id, session_id) wrote, each with the removal entries of its writer's memory row
+    at the key (`_WRITER_LABEL`). A value Postgres cannot store finds none, as no row
+    holds it."""
     keys = _storable_only(keys)
     if schemas is not None:
         schemas = _storable_only(schemas)
@@ -286,14 +289,15 @@ async def writer_heads(
         return []
     args: list[Any] = [org, namespace, keys, *writer]
     rows = await pg.fetch(
-        "SELECT schema_name, memory_key, record_id::text AS record_id, "
-        "memory_id::text AS memory_id, version, record_json FROM loom.records "
-        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[]) "
-        "AND identity_agent = $4 AND user_id = $5 AND session_id = $6"
-        + _schema_arm("schema_name", schemas, args),
+        "SELECT r.schema_name, r.memory_key, r.record_id::text AS record_id, "
+        "r.memory_id::text AS memory_id, r.version, r.record_json, w.reach_removed "
+        f"FROM loom.records r {_WRITER_LABEL} "
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.memory_key = ANY($3::text[]) "
+        "AND r.identity_agent = $4 AND r.user_id = $5 AND r.session_id = $6"
+        + _schema_arm("r.schema_name", schemas, args),
         *args,
     )
-    return [Head(**r) for r in rows]
+    return [Head(**{**r, "reach_removed": tuple(map(str, r["reach_removed"] or ()))}) for r in rows]
 
 
 async def pending_records(

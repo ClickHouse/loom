@@ -139,22 +139,25 @@ _BULK_FETCH_WHOLE_SQL = (
 )
 
 
-async def hold_figures_under(org: str, label: LabelScope, own_actor: str = "") -> None:
-    """Hold the request's store figures back (`request_work.withhold_store_parts`) for a
-    read at keys or ids of `org` under `label` that can leave a row at its keys out: one
-    whose condition reads a label column (`LabelScope.reads_labels`). Such a read prunes by
-    the names alone and applies the condition after the merge, so the rows and bytes it
-    reads grow with a row at the key its caller is not served, a version of another label
-    set in the shadow; `Server-Timing` and the ledger row would tell that version from no
-    version. Decided by the scope, before the read and whatever it finds. A read over a
-    derived shadow's own name, whose scope keeps every row there whatever its caller reads,
-    and a write's own-writer read (`own_actor`), which reads every shadow, take rows a
-    shadow holds only in an org that may hold a labelled row, so they hold them back there
-    alone (`request_work.withhold_store_parts_in`). A read under the plain filter of a
-    target reads no shadow and leaves no row out, and keeps them."""
+async def hold_figures_under(org: str, label: LabelScope) -> None:
+    """Hold the request's store figures back for a read at keys or ids of `org` under
+    `label`, decided by the scope and the org before the read, whatever it finds. A read
+    whose condition reads a label column (`LabelScope.reads_labels`) prunes by the names
+    alone and applies the condition after the merge, so the rows and bytes it reads grow
+    with a row at the key its caller is not served, a version of another label set in the
+    shadow; `Server-Timing` and the ledger row would tell that version from no version: it
+    holds them back (`request_work.withhold_store_parts`). Any other read, under the plain
+    filter of its targets, over a derived shadow's own name, which keeps every row there,
+    or with a write's own-writer clause, which reads every shadow, holds them back where the
+    org may hold a labelled row (`request_work.withhold_store_parts_in`). The plain filter
+    names no shadow, but a table sorts a namespace's derived shadow right after it, so once
+    its parts merge, the granule that holds the target's last rows holds the shadow's first
+    rows, and a read at a key there reads them too, their values' bytes included, whatever
+    key it asks: no condition prunes inside a granule. An org that holds no labelled row
+    holds no shadow row, and its reads keep their figures."""
     if label.reads_labels:
         request_work.withhold_store_parts()
-    elif own_actor or any(is_shadow(t) for t in label.targets or ()):
+    else:
         await request_work.withhold_store_parts_in(org)
 
 
@@ -714,6 +717,7 @@ async def live_heads(
     ch: _CHClient | None = None,
     own_actor: str = "",
     label: LabelScope | None = None,
+    seen: set[str] | None = None,
 ) -> list[IdHead]:
     """The head of each key of `org` whose newest row carries one of `ids`, deleted,
     rejected and redacted heads included: a namespace that holds an id under two keys
@@ -738,9 +742,10 @@ async def live_heads(
     takes every namespace's heads of the ids, a shadow's and those of a namespace the
     caller cannot reach too, and builds the label scope of each namespace found holding
     one, so its caller runs it apart from the request and passes the request's org-wide
-    scope, built before, as `label` (`id_namespace._apart_read`). A read of `namespaces` under a
-    scope that can leave a head out holds the request's store figures back
-    (`hold_figures_under`)."""
+    scope, built before, as `label` (`id_namespace._apart_read`), and `seen`, to which it
+    adds the target of each live head the org-wide statement read, judged or not, so the
+    caller can tell a head left out from no head. A read of `namespaces` under a scope that
+    can leave a head out holds the request's store figures back (`hold_figures_under`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
     wanted: set[str] = set()
@@ -754,11 +759,12 @@ async def live_heads(
     if label is None:
         label = await label_scope.scope(org, namespaces)
     if label.targets is not None:
-        await hold_figures_under(org, label, own_actor)
+        await hold_figures_under(org, label)
     if pg.enabled():
         heads = await pg_memory.live_heads(org, sorted(wanted), label, own_actor=own_actor)
         if label.targets is not None:
             return heads
+        _note_seen(seen, heads)
         return await _org_wide(org, heads, label, strong=strong, ch=ch, own_actor=own_actor)
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
@@ -784,10 +790,17 @@ async def live_heads(
         for r in rows
     ]
     if label.targets is None:
+        _note_seen(seen, heads)
         return await _org_wide(org, heads, label, strong=strong, ch=ch, own_actor=own_actor)
     return [
         h for h in heads if label_scope.admits(h, label, own_actor=own_actor, table="loom.memory")
     ]
+
+
+def _note_seen(seen: set[str] | None, heads: Sequence[IdHead]) -> None:
+    """Add to `seen` the target of each live head of `heads` (`live_heads`)."""
+    if seen is not None:
+        seen.update(target_of(h.namespace) for h in heads if h.tombstoned_at is None)
 
 
 async def _org_wide(
@@ -840,6 +853,7 @@ async def namespaces_of_id(
     ch: _CHClient | None = None,
     own_actor: str = "",
     label: LabelScope | None = None,
+    seen: set[str] | None = None,
 ) -> list[str]:
     """The namespaces of `org` whose head of `memory_id` is live (a namespace restored
     from another's snapshot keeps its memory ids), a head in a derived shadow counted as
@@ -848,16 +862,22 @@ async def namespaces_of_id(
     consistency, as a point read's is: the id may have been handed out moments ago.
     `strong`: read with sequential consistency at once, for a write that acts on the
     answer. `own_actor`: a write's writer, whose own derived shadow heads count too.
-    `label`: the request's org-wide scope, as an org-wide `live_heads` takes it."""
+    `label` and `seen`: as an org-wide `live_heads` takes them."""
     if pg.enabled():
-        heads = await live_heads(org, [memory_id], strong=strong, own_actor=own_actor, label=label)
+        heads = await live_heads(
+            org, [memory_id], strong=strong, own_actor=own_actor, label=label, seen=seen
+        )
         return _live_namespaces(heads)
     live = _live_namespaces(
-        await live_heads(org, [memory_id], strong=strong, ch=ch, own_actor=own_actor, label=label)
+        await live_heads(
+            org, [memory_id], strong=strong, ch=ch, own_actor=own_actor, label=label, seen=seen
+        )
     )
     if not live and not strong and _reads_a_miss_again():
         live = _live_namespaces(
-            await live_heads(org, [memory_id], strong=True, ch=ch, own_actor=own_actor, label=label)
+            await live_heads(
+                org, [memory_id], strong=True, ch=ch, own_actor=own_actor, label=label, seen=seen
+            )
         )
     return live
 
@@ -940,7 +960,7 @@ async def _row_by_id(
     """`get_by_id`'s read, under either authority, without the usage totals."""
     target = target_of(namespace) if at_key is not None else namespace
     label = await label_scope.scope(org, [target])
-    await hold_figures_under(org, label, own_actor)
+    await hold_figures_under(org, label)
     if pg.enabled():
         head = await pg_memory.head_by_id(
             memory_id,
@@ -2038,9 +2058,8 @@ async def rows_at_keys(
     row and answers its caller passes the caller's scope as `served` too: each row then
     says in `served` whether that scope admits it, beside the name it is stored under and
     its label columns, for the audit row of a call that a row it was not served decided.
-    A `label` that can leave a row at a key out holds the request's store figures back
-    (`hold_figures_under`); a write that passes the plain scope of the names it decides on
-    holds them itself (`request_work.withhold_store_parts_in`)."""
+    The read holds the request's store figures back by `label` (`hold_figures_under`): a
+    plain one where the org may hold a labelled row. No key, no statement and no hold."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []

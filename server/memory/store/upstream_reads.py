@@ -321,9 +321,9 @@ async def _ladder(
     each end cuts its own list, named by its name; else it cuts the identity under both
     names, named under '', unless it is a hidden head, which answers as missing
     (`ladder_versions`). Only `by_name` reads each row's oldest admitted version beside
-    it. The versions are read by the names alone and judged after, so a `label` that can
-    leave one out holds the request's store figures back (`reads.hold_figures_under`); a
-    write that passes the plain filter of the names it decides on holds them itself."""
+    it. The versions are read by the names alone and judged after, so the read holds the
+    request's store figures back by `label` (`reads.hold_figures_under`), a plain one
+    where the org may hold a labelled row."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
         return NamedLadder(out, set(), {})

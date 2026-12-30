@@ -3,22 +3,25 @@ keys, ids or a block's identity that prune by the names alone and judge the rows
 over memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`, `actors_by_key` and the
 others below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`)
 and at a past time (`past_time.scope_filled`, `holders_at`, `key_of_id`), the upstream
-rule's ladder (`upstream_reads._ladder`, `pg_head_versions`), decision rows and records
-(`records._in_scope`, `active_decision_records`), working memory
-(`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's pair
-(`source_claims.document_pair`). The rows and bytes such a read takes grow with a row at
-the key its caller is not served, so a request whose label scope can leave one out holds
-its store figures back (`reads.hold_figures_under`), and a read or a write that takes the
-rows whatever its caller reads holds them back in an org that may hold a labelled row
-(`request_work.withhold_store_parts_in`).
+rule's ladder (`upstream_reads._ladder`, `pg_head_versions`), decision rows, records and
+run records (`records._in_scope`, `active_decision_records`, `_run_records`), working
+memory (`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's
+pair (`source_claims.document_pair`). The rows and bytes such a read takes grow with a row
+at the key its caller is not served, so a request whose label scope can leave one out
+holds its store figures back (`reads.hold_figures_under`). Under the plain filter too,
+and for a read or a write that takes the rows whatever its caller reads, the request holds
+them back in an org that may hold a labelled row (`request_work.withhold_store_parts_in`):
+once the parts merge, the granule that holds the target's last rows holds the shadow's
+first rows, which a read at any key there reads too.
 
 A defect these fail on: any of these reads whose request keeps its `ch` or `pg` figures
 under a scope that reads a label set of the shadow or leaves rows of the namespace out by
-their removals, or, for a read or write whatever its caller reads, in an org that may
-hold a labelled row; one that holds them back under the plain filter in an org that holds
-none; a `working_memory.get` whose `Server-Timing` tells a hidden block from no block; and
-a `memory.history` whose `Server-Timing` tells a key whose every version is hidden from a
-key never written.
+their removals, or, under the plain filter and for a read or write whatever its caller
+reads, in an org that may hold a labelled row; one that holds them back under the plain
+filter in an org that holds none; a `working_memory.get` whose `Server-Timing` tells a
+hidden block from no block; a `memory.history` whose `Server-Timing` tells a key whose
+every version is hidden from a key never written; and a `decision.pr_block` whose
+`Server-Timing` tells runs whose every decision is hidden from runs that recorded none.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from __future__ import annotations
 import dataclasses
 import tempfile
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,7 +49,6 @@ from server.memory.app import (
     decision,
     move,
     pr_block,
-    user_corrections_ops,
     working_memory,
 )
 from server.memory.domain.copy_rules import CopyRuleConditions
@@ -203,6 +205,9 @@ WHATEVER: dict[str, Read] = {
     "key_heads_across_sessions": lambda ch: reads.key_heads_across_sessions(
         ORG, NS, "a", "-", ["k"], scope=WHOLE_NAMESPACE, ch=ch
     ),
+    "rows_at_keys, a write's plain filter": lambda ch: reads.rows_at_keys(
+        ORG, NS, ["k"], label=label_scope.every_row(NS), ch=ch
+    ),
     "rows_at_keys, both names": lambda ch: reads.rows_at_keys(
         ORG, NS, ["k"], label=label_scope.every_row(NS, SHADOW), ch=ch
     ),
@@ -294,14 +299,20 @@ async def test_a_read_at_keys_under_a_scope_that_leaves_rows_out_holds_its_figur
 
 @pytest.mark.usefixtures("clickhouse")
 @pytest.mark.parametrize("name", sorted(SERVED))
-async def test_a_read_at_keys_under_the_plain_filter_keeps_its_figures(
-    name: str, scope_of: Callable[[LabelScope], None], org_labels: Callable[[bool], list[str]]
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_read_at_keys_under_the_plain_filter_holds_them_where_labels_may_be(
+    name: str,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """The scope decides, in an org that may hold labelled rows too: the plain filter of
-    the target reads no shadow and leaves no row of it out."""
+    """The plain filter of the target names no shadow, but once the parts merge the
+    granule that holds the target's last rows holds the shadow's first rows: the org
+    decides. In an org with no label set and no removal entry the shadow holds no row."""
     scope_of(PLAIN)
-    org_labels(True)
-    assert not await _withheld(SERVED[name])
+    asked = org_labels(possible)
+    assert await _withheld(SERVED[name]) is possible
+    assert set(asked) == {ORG}
 
 
 class _Stop(Exception):
@@ -340,14 +351,6 @@ def _copy_rule(monkeypatch: pytest.MonkeyPatch) -> Read:
     )
 
 
-def _team_row(monkeypatch: pytest.MonkeyPatch) -> Read:
-    """A user correction's team row, up to its read of every row at the group's key."""
-    monkeypatch.setattr(reads, "rows_at_keys", _stop)
-    offer = SimpleNamespace(offer_id="group", instruction="text", sessions=[], n=1)
-    asked = SimpleNamespace(org=ORG, namespace=NS)
-    return lambda ch: user_corrections_ops._write_team(asked, offer, "repo", "owner")
-
-
 def _chain(monkeypatch: pytest.MonkeyPatch) -> Read:
     """A move's chain check, whose ladder of every version at the source's key, under both
     names, is the reader's own: the shadow's name decides by the org."""
@@ -357,34 +360,35 @@ def _chain(monkeypatch: pytest.MonkeyPatch) -> Read:
 
 
 # Each write that reads every row at a key, whatever its caller reads, through a reader
-# that takes the label it is given: up to that read, which a stub stands in for where the
-# write holds the figures itself, or through it.
-WRITES: dict[str, Callable[[pytest.MonkeyPatch], Read]] = {
-    "copy rule": _copy_rule,
-    "user correction team row": _team_row,
-    "move chain check": _chain,
+# that takes the label it is given, and how it ends: the copy rule holds the figures back
+# itself, so a stub stands in for its read and stops it there (`_Stop`); the move's ladder
+# holds them by its own label, so it runs through the real reader.
+WRITES: dict[str, tuple[Callable[[pytest.MonkeyPatch], Read], bool]] = {
+    "copy rule": (_copy_rule, True),
+    "move chain check": (_chain, False),
 }
 
 
 @pytest.mark.usefixtures("clickhouse")
 @pytest.mark.parametrize("name", sorted(WRITES))
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
-async def test_a_write_that_reads_every_row_at_a_key_holds_its_figures_back_itself(
+async def test_a_write_that_reads_every_row_at_a_key_holds_its_figures_back_where_labels_may_be(
     name: str,
     possible: bool,
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The reader decides by the label alone: a plain one of the target leaves no row out
-    of the request's view, so the write holds the figures back itself, before the read,
-    and one that names the shadow holds them where the shadow can hold a row. Either way
-    only where the org may hold a row its caller is not served."""
+    """Every row at the key decides, one the caller is not served too: the write's read
+    holds the figures back where the org may hold such a row, the copy rule's before an
+    empty list of keys too."""
     scope_of(PLAIN)
     asked = org_labels(possible)
-    read = WRITES[name](monkeypatch)
+    make, stubbed = WRITES[name]
+    read = make(monkeypatch)
     work = request_work.RequestWork()
-    with request_work.bind(work), suppress(_Stop):
+    stops: AbstractContextManager[Any] = pytest.raises(_Stop) if stubbed else nullcontext()
+    with request_work.bind(work), stops:
         await read(RecordingCH(strict=False))
     assert work.store_parts_withheld is possible
     assert set(asked) == {ORG}
@@ -444,18 +448,19 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
 
 
 @pytest.mark.parametrize(
-    "scope",
-    [READS_A_SET, LEAVES_REMOVED_OUT, PLAIN],
-    ids=["reads a set", "leaves removed rows out", "plain"],
+    ("scope", "possible"),
+    [(READS_A_SET, False), (LEAVES_REMOVED_OUT, False), (PLAIN, True), (PLAIN, False)],
+    ids=["reads a set", "leaves removed rows out", "plain, org may hold labels", "plain"],
 )
 async def test_the_postgres_authority_holds_served_reads_back_by_the_scope(
     scope: LabelScope,
+    possible: bool,
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The Postgres branch of each read under the request's scope holds them back as its
-    ClickHouse branch does: by the scope, in an org that may hold labelled rows too."""
+    ClickHouse branch does: by the scope, and under the plain filter by the org."""
 
     async def no_heads(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
@@ -471,7 +476,7 @@ async def test_the_postgres_authority_holds_served_reads_back_by_the_scope(
     monkeypatch.setattr(pg_working_memory, "blocks", _nothing)
     monkeypatch.setattr(pg_records, "kind_heads", _nothing)
     scope_of(scope)
-    org_labels(True)
+    org_labels(possible)
     reads_at_keys = {
         **{
             name: SERVED[name]
@@ -486,7 +491,7 @@ async def test_the_postgres_authority_holds_served_reads_back_by_the_scope(
         **PG_SERVED,
     }
     for name, read in reads_at_keys.items():
-        assert await _withheld(read) is (scope is not PLAIN), name
+        assert await _withheld(read) is (scope is not PLAIN or possible), name
 
 
 class _VersionsCH:
@@ -731,4 +736,42 @@ async def test_a_hidden_row_at_the_key_grows_the_rows_the_read_reads(
                 call.sql, call.params, path=Path(path), setup=[*map(ddl, tables), *rows]
             )
         assert answer, case
+    assert read_rows["beside a hidden row"] > read_rows["alone"], read_rows
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("name", ["kind_heads", "rows_at_keys"])
+async def test_a_plain_read_reads_a_shadow_row_merged_beside_the_target(
+    name: str,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Why a read under the plain filter holds its figures back in an org that may hold a
+    labelled row: once every row is in one merged part, the shadow's first row shares a
+    granule with the target's last, and a read at the target's key reads it too, though
+    the row sits at another key and the filter names no shadow. The answer is the same."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    scope_of(PLAIN)
+    org_labels(True)
+    ch = RecordingCH(strict=False)
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        await SERVED[name](ch)
+    assert work.store_parts_withheld
+    (call,) = ch.calls
+    served = _memory("memory", NS, 0, "shared", 1)
+    hidden = _memory("memory", SHADOW, 2, HIDDEN, 2, key="zz")
+    answers, read_rows = {}, {}
+    for case, rows in {"alone": [served], "beside a hidden row": [served, hidden]}.items():
+        with tempfile.TemporaryDirectory() as path:
+            answer, read_rows[case] = rows_read(
+                call.sql,
+                call.params,
+                path=Path(path),
+                setup=[ddl("memory"), *rows, "OPTIMIZE TABLE loom.memory FINAL"],
+            )
+        # each world inserts at its own clock time
+        answers[case] = [{k: v for k, v in r.items() if k != "created_at"} for r in answer]
+    assert answers["alone"] and answers["alone"] == answers["beside a hidden row"]
     assert read_rows["beside a hidden row"] > read_rows["alone"], read_rows

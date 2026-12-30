@@ -1251,8 +1251,8 @@ def note_repeat_unknown() -> None:
     can tell: it was sent with an idempotency key on an op that replays, whose store has
     not answered yet (`gates.key_sent`, until `note_key_read`), or it was refused as a
     repeat of a call whose answer is not known: an idempotency key whose first request
-    still runs or was sent with other arguments, an assistant turn key whose answer runs
-    or completed. Nothing outside a request."""
+    still runs, was sent with other arguments or was answered for another audience, an
+    assistant turn key whose answer runs or completed. Nothing outside a request."""
     bag = _current.get()
     if bag is not None:
         bag.repeat_unknown = True
