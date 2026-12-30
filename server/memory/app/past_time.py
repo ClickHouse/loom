@@ -199,8 +199,8 @@ class KeyAnswer:
     high: bool = False
     # The text matches a deletion and is not served.
     refused: bool = False
-    # A delete under the name the served version lies under is above it: the version is
-    # retained history of its line, probed as such (`KeyBounds.retains`).
+    # A delete under the name the served version lies under is at or above it: the
+    # version is retained history of its line, probed as such (`KeyBounds.retains`).
     retained: bool = False
     # The head check or the fence hid the key: it answers as one that never existed.
     dropped: bool = False
@@ -311,9 +311,9 @@ def head_verdict(
 def _since(row: MemoryRow, bounds: KeyBounds) -> Since:
     """`deleted` when a delete that ended the key lies above the version
     (`KeyBounds.key_delete`: not one stamped while the key's version under the other name
-    was served, which ended its own line alone); `current` when none does
-    and the version a read with no time field serves has its content and status (a
-    touch, a verification or an entity re-emit is not a change); `changed` otherwise."""
+    was served, which ended its own line alone); `current` when none does and the version
+    a read with no time field serves has its content and status (a touch, a verification
+    or an entity re-emit is not a change); `changed` otherwise."""
     if bounds.key_delete is not None and bounds.key_delete > row.version:
         return "deleted"
     same = bounds.newest_sha256 == str(row.content_sha256) and bounds.newest_status == row.status
@@ -528,9 +528,9 @@ _ProbeGroup = tuple[str, bool]
 
 def _probe_groups[K](answers: dict[K, KeyAnswer]) -> dict[_ProbeGroup, list[K]]:
     """The keys whose text would be served, by the refusal scope each is probed in. A
-    version below a delete under its own name is probed with the erasure-only scope, as
-    retained history of a deleted key is (`KeyAnswer.retained`): a point deletion refuses
-    its own value from being written again, which must not hide the history that
+    version at or below a delete under its own name is probed with the erasure-only scope,
+    as retained history of a deleted key is (`KeyAnswer.retained`): a point deletion
+    refuses its own value from being written again, which must not hide the history that
     deletion kept, a person's delete of their kept version with the key served under the
     other name too."""
     groups: dict[_ProbeGroup, list[K]] = {}
@@ -2264,9 +2264,6 @@ class SharedServed:
     row: dict[str, Any]
     # The text matches a deletion and is not served.
     refused: bool = False
-    # A delete under the name the served version lies under is above it: the version is
-    # retained history of its line, probed as such (`KeyBounds.retains`).
-    retained: bool = False
 
 
 async def _shared_refused(
