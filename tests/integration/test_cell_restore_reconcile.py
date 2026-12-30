@@ -243,7 +243,11 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
         await ch.execute("TRUNCATE TABLE loom.erasure_requests")
         assert await ledger.completed_since(point) == []
     repaired = await cell_restore.Restore(
-        argparse.Namespace(cell="first", wait=30), placement.ROUTER, cell_restore.Budget(30)
+        argparse.Namespace(
+            cell="first", wait=30, postgres_point=None, clickhouse_point=None, accept_loss=[]
+        ),
+        placement.ROUTER,
+        cell_restore.Budget(30),
     ).run(ch)
     assert repaired["inserted_tenancy"] == 1 and repaired["snapshot_orgs"] == 1
     result = await reconciliation.reconcile(

@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+ORG = "export-test-org"  # the seeded token's org (tests/conftest.py)
+
 
 # ch_client fixture comes from tests/conftest.py (env-aware so Cloud runs work)
 
@@ -35,11 +37,9 @@ async def admin_agent(control_plane_url: str, mint_test_token):
 
     ns = f"exp-{uuid.uuid4().hex[:6]}"
     # A subject export spans every namespace of the org, so it needs org admin.
-    tok = mint_test_token(
-        org="export-test-org", namespaces=["*"], roles=["org_admin", "admin", "writer"]
-    )
+    tok = mint_test_token(org=ORG, namespaces=["*"], roles=["org_admin", "admin", "writer"])
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="platform-admin",
         base_url=control_plane_url,
@@ -63,7 +63,7 @@ async def test_export_user_id_returns_user_memory_only(admin_agent) -> None:
     bob = f"bob-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -118,7 +118,7 @@ async def test_export_user_id_excludes_tombstoned_when_requested(admin_agent) ->
     user = f"erin-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -149,7 +149,7 @@ async def test_export_user_id_includes_agent_events(admin_agent, ch_client) -> N
     user = f"frank-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -279,7 +279,7 @@ async def test_export_namespace_returns_chunks_and_memory(admin_agent) -> None:
 
     ns = admin_agent.namespace
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -311,7 +311,7 @@ async def test_export_namespace_isolated_from_other_namespaces(admin_agent) -> N
     other_ns = f"other-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=target_ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -319,7 +319,7 @@ async def test_export_namespace_isolated_from_other_namespaces(admin_agent) -> N
         await w.memory.set("in_target", 1, memory_type="semantic")
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=other_ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,
@@ -344,7 +344,7 @@ async def test_export_namespace_list_returns_each_named_namespace(admin_agent) -
     left_out = f"list-c-{uuid.uuid4().hex[:6]}"
     for ns in (*names, left_out):
         async with Agent(
-            org="export-test-org",
+            org=ORG,
             namespace=ns,
             agent="writer",
             base_url=admin_agent.transport._base_url,
@@ -399,7 +399,7 @@ async def test_export_section_limit_marks_truncated(admin_agent) -> None:
     user = f"chatty-{uuid.uuid4().hex[:6]}"
 
     async with Agent(
-        org="export-test-org",
+        org=ORG,
         namespace=ns,
         agent="writer",
         base_url=admin_agent.transport._base_url,

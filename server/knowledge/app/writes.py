@@ -905,7 +905,7 @@ async def _prior_counts(
     if not isinstance(p, PreparedText) or p.text is None:
         return "", 0
     duplicate_of_uri = await _duplicate_of(input) if duplicate_hints else ""
-    if p.prior is not None and _seen(p.prior, scope) is None:
+    if p.prior is not None and await _seen(p.prior, scope) is None:
         return duplicate_of_uri, 0
     superseded = await knowledge_repo.count_active_for_doc(
         input.org, input.namespace, input.source_uri
@@ -1182,15 +1182,16 @@ def _plan(
     )
 
 
-def _seen(head: DocumentRow | None, scope: LabelScope | None) -> DocumentRow | None:
+async def _seen(head: DocumentRow | None, scope: LabelScope | None) -> DocumentRow | None:
     """`head`, a document at a write's address under the name the write lands in, as the
-    write decides over it: None for one, live or deleted, that `scope`, the request's label
-    scope of the target, does not admit (another label's document in a shared derived
-    shadow), so the write settles, is judged, inherits and answers as over no document;
-    `head` itself without a scope."""
-    if head is None or scope is None or label_scope.admits(head, scope):
+    write decides over it: None for one, live or deleted, that the request is not served
+    under `scope`, its label scope of the target, as the address's pair serves it
+    (`write_labels.served_by`): another label's document in a shared derived shadow, or a
+    person's kept version the request is not served. The write then settles, is judged,
+    inherits and answers as over no document. `head` itself without a scope."""
+    if head is None or scope is None:
         return head
-    return None
+    return (await write_labels.served_by(head.org, {0: [head]}, scope))[0]
 
 
 def _class_of(stamp: dict[str, str], body: KnowledgeAddInput | _KnowledgeBulkEntry) -> str:
@@ -1266,7 +1267,7 @@ def settle_text(
 
 
 async def _settled_after_head_moved(
-    org: str, namespace: str, source_uri: str, *, scope: LabelScope | None = None
+    org: str, namespace: str, source_uri: str, *, scope: LabelScope | None
 ) -> write_outcome.Settled:
     """The conflict of a guarded write a Postgres commit refused (`HeadMoved`). A head
     moves under a claim holder through a writer that takes no claim, an older build's
@@ -1276,7 +1277,7 @@ async def _settled_after_head_moved(
     # not served: a write's prior row; the write serves no text
     with own_write_reads():
         head = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
-    live = write_outcome.live_of(_seen(head, scope))
+    live = write_outcome.live_of(await _seen(head, scope))
     return write_outcome.Settled("conflict", live, live.current())
 
 
@@ -1601,7 +1602,7 @@ async def prepare_text(
         read = await documents_repo.get_one(
             body.org, body.namespace, body.source_uri, include_superseded=True
         )
-    prior = _seen(read, scope)
+    prior = await _seen(read, scope)
     review_route = review_route or route
     dropped = screened is not None and screened.drop_original
     fresh = _fresh_original(body, None if dropped else stored_original)
@@ -1870,6 +1871,47 @@ async def _replaced_now(org: str, ns: str, moved_from: DocumentRow | None) -> Do
     return now if now is not None and now.actor == moved_from.actor else None
 
 
+async def _seen_under_claim(
+    body: KnowledgeAddInput, head: DocumentRow | None, scope: LabelScope | None
+) -> DocumentRow | None:
+    """`_seen` of `head`, the row at the address a write of `body` read under its claim,
+    in the order the steps run. The address is split once under `scope`
+    (`write_labels.pair_versions`, which reads by its id a label set the loader did not
+    read, once). A live `head` stored since the write read the address that its read
+    would have refused (`labels.over_other_side`) then refuses the write HeadMoved (409),
+    before any hold check, as `_labelled` refuses before `prepare_text`'s: a person's kept
+    version the request is not served, any version but the caller's own kept one under a
+    kept write, and the caller's own kept version under a write that is not kept while
+    the request is served a newer version under the other name (`_claim_rows`). No write
+    removes or rewrites such a version in passing; the retry's read of the address
+    refuses the write (422 `row_key_held` or `kept_beside_shared`). Last, a hold placed
+    since on a source tag the write drops refuses it (`_holds_kept`, 423)."""
+    if head is None or scope is None:
+        await _holds_kept(body, head, head)
+        return head
+    kept = label_scope.holds_kept(getattr(body, "_label_columns", {}).get("input_namespaces", ()))
+    pair = await write_labels.pair_versions(body.org, await _claim_rows(body, head, kept), scope)
+    if write_labels.over_other_side(pair, head, kept=kept):
+        raise HeadMoved(head.source_uri)
+    seen = head if pair.admitted((head,)) else None
+    await _holds_kept(body, head, seen)
+    return seen
+
+
+async def _claim_rows(body: KnowledgeAddInput, head: DocumentRow, kept: bool) -> list[DocumentRow]:
+    """`head` and, for a write of `body` that is not `kept` over a live kept version
+    (`label_rules.holds_kept`), the live document under the other name of the address:
+    the write revises the caller's own kept version only when the request is served
+    that one, not a newer version there (`labels.over_other_side`)."""
+    if kept or not _live_id(head) or not label_rules.holds_kept(head):
+        return [head]
+    target, shadow = naming.key_names(body.namespace)
+    other = target if body.namespace == shadow else shadow
+    # not served: the version a write's kept head is compared against
+    found = await documents_repo.get_one(body.org, other, body.source_uri, own_write=True)
+    return [head] if found is None else [head, found]
+
+
 async def _head_after_removing_unserved(
     org: str, ns: str, uri: str, head: DocumentRow
 ) -> DocumentRow | None:
@@ -1925,18 +1967,23 @@ async def commit_text(
     that is not live (`_replaced_now`): the row takes the sticky columns that document
     holds now (`_moved_settings`) and names it as the document it is built from, and
     takes none when it is no longer a live document of the same writer. A live head
-    keeps its own, and nothing is read. A head the request's label scope does not admit
-    (`p.scope`) is decided over as none (`_seen`); once the write is decided, a live one
-    is removed under the claim, unannounced (`_remove_unserved`: one a hold keeps stays),
-    and the row lands above what the address then holds, its revision numbered past it."""
+    keeps its own, and nothing is read. A head the request is not served under its label
+    scope (`p.scope`) is decided over as none (`_seen_under_claim`); once the write is
+    decided, a live one is removed under the claim, unannounced (`_remove_unserved`: one a
+    hold keeps stays), and the row lands above what the address then holds, its revision
+    numbered past it. A head stored since the address was read that the write's read
+    would have refused (`labels.over_other_side`) is never removed or rewritten in
+    passing: a person's kept version the request is not served, a shared version under a
+    kept write, the caller's own kept version beside a newer version it is served. The
+    write is HeadMoved (409), and its retry's read of the address refuses it (422
+    `row_key_held` or `kept_beside_shared`, `labels.refuse_over_other_side`)."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
     # `head` is the address's row, which the version goes above; `seen` the one the
-    # write decides over (`_seen`).
+    # write decides over (`_seen_under_claim`).
     head = heads.rows[uri]
-    seen = _seen(head, p.scope)
-    await _holds_kept(body, head, seen)  # a hold placed since
+    seen = await _seen_under_claim(body, head, p.scope)
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
@@ -2193,11 +2240,17 @@ async def _rebuild(
     moved settles again (`conflict`). An unguarded write over a head that now holds other
     text is HeadMoved (409, retried): its text was never embedded, so there is nothing to
     store. `kind`: the writer's author kind, as the write settled first (`settle_text`).
-    A head the request's label `scope` does not admit is read as none (`_seen`)."""
+    The head is read as `commit_text` reads it (`_seen_under_claim`), before any of that:
+    one the request's label `scope` does not admit is read as none, one stored since the
+    write read the address that its read would have refused is HeadMoved, and a head that
+    moved to a version carrying a held `source:` tag the write does not send refuses it
+    423 (`_holds_kept`), guarded or not, where it would settle as a `conflict` or 409.
+    No list applies to such a head."""
     # not served: a write's prior row; the write serves no text
     org, ns, uri = body.org, body.namespace, body.source_uri
     with own_write_reads():
-        head = _seen(await documents_repo.get_one(org, ns, uri, include_superseded=True), scope)
+        row = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    head = await _seen_under_claim(body, row, scope)
     fresh = _fresh_original(body)
     verdict = await _verdict(review_route, body, stamp, head, None, links, fresh)
     settled = settle_text(body, head, stamp, fresh, kind=kind)
@@ -2996,22 +3049,25 @@ async def handle_knowledge_delete(
     A live source's schema card is deleted by its cards writer alone (`LIVE_CARD_LOCKED`).
 
     The address is one document across the namespace and its derived shadow
-    (`source_claims.document_pair`): the delete acts on the one the caller is served, judged
-    by the namespace's rules wherever it is stored, then removes the other name's
-    (`_remove_unserved`) unless it kept the served one (a `conflict`). Another document the
-    caller is served there is judged first, as the delete of it (`_judge_removed`), so a
-    protected one refuses the call, and one left once the served one is deleted fails it,
-    since reads would serve it next: a hold placed since the check (423), holds that cannot
-    be read (503), a head that moved, or one ClickHouse does not hold (409). With none
-    served it removes the ones it is not served, a hold on one of those keeping it, and then
-    runs as for a missing document: the namespace's orphan chunks at the address go, unless
-    a hidden document there holds them. A failure removing a document the caller is not
-    served is logged and leaves it (`_remove_hidden`), so no answer tells it from none. The
-    namespace's legal holds cover the address under both names. They are checked before the
-    claim on the address and the namespace's own head, read through the request's label
-    scope, so a head the caller is not served reads as none and no refusal says more of it
-    than of none; a served document under the shadow, deleted or removed with the one
-    deleted, is checked again under the claim on its own source tags.
+    (`source_claims.document_pair`): the delete acts on the one the caller is served,
+    judged by the namespace's rules wherever it is stored, then removes the other name's
+    (`_remove_unserved`) unless it kept the served one (a `conflict`). Another document
+    the caller is served there is judged first, as the delete of it (`_judge_removed`),
+    so a protected one refuses the call, and one left once the served one is deleted
+    fails it, since reads would serve it next: a hold placed since the check (423),
+    holds that cannot be read (503), a head that moved, or one ClickHouse does not hold
+    (409). With none served it removes the ones it is not served, a hold on one of those
+    keeping it, and then runs as for a missing document: the namespace's orphan chunks
+    at the address go, unless a hidden document there holds them. A failure removing a
+    document the caller is not served is logged and leaves it (`_remove_hidden`), so no
+    answer tells it from none. A head the caller is not served that a writer taking no
+    claim stored since the address was read is left, and the delete runs as for a
+    deleted one: it answers as none and removes the other name's document. The
+    namespace's legal holds cover the address under both names. They are checked before
+    the claim on the address and the namespace's own head, read through the request's
+    label scope, so a head the caller is not served reads as none and no refusal says
+    more of it than of none; a served document under the shadow, deleted or removed with
+    the one deleted, is checked again under the claim on its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
@@ -3025,8 +3081,9 @@ async def handle_knowledge_delete(
                 await _remove_hidden(org, pair.unserved())
                 if any(doc.namespace == input.namespace for doc in pair.hidden):
                     # The address's chunks there are the hidden document's, not orphans.
-                    return _delete_answer(None, deleted=False, chunks=0)
-                return await _delete(input, review_route, input.namespace)
+                    return _nothing_served()
+                out = await _delete(input, review_route, input.namespace, scope=scope)
+                return out or _nothing_served()
             # A delete served a kept document removes that one alone, and none removes one.
             others = pair.others(served.namespace, kept=pair.serves_kept)
             removed = pair.admitted(others)
@@ -3039,7 +3096,10 @@ async def handle_knowledge_delete(
                     org, input.namespace, [uri], verb="delete", prior_names=names, scope=scope
                 )
             await _judge_removed(org, removed, review_route)
-            out = await _delete(input, review_route, served.namespace)
+            # A head the caller is not served that took the served one's place is left, and
+            # the delete runs as for a deleted head.
+            out = await _delete(input, review_route, served.namespace, scope=scope)
+            out = out or _nothing_served()
             if out.outcome != "conflict":
                 # The delete has landed: a failure over a document the caller is not served
                 # stays out of the answer, one over a served document fails the call.
@@ -3107,7 +3167,8 @@ async def _remove_document(org: str, doc: DocumentRow, now: datetime) -> None:
     address = KnowledgeDeleteInput(org=org, namespace=target, source_uri=doc.source_uri)
     try:
         async with _removal("knowledge.delete", org, doc.namespace, [doc.source_uri]):
-            await _delete_found(address, doc.namespace, doc, active, now)
+            # A live document deleted unguarded: neither path that names a head runs.
+            await _delete_found(address, doc.namespace, doc, active, now, scope=None)
     except PublicationPending:
         pass  # committed: the lanes publish it
 
@@ -3155,6 +3216,16 @@ def _delete_answer(
     )
 
 
+def _nothing_served() -> KnowledgeDeleteOutput:
+    """`knowledge.delete`'s answer where the caller is served no document to delete, as
+    for a deleted document with no chunks: a hidden document under the name the delete
+    addresses holds the address's chunks, which are no orphans; or the head `_delete`
+    read is one the caller is not served (`_delete` answers None), stored since the
+    address was read under both names, whether the caller was served a document there or
+    none."""
+    return _delete_answer(None, deleted=False, chunks=0)
+
+
 def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteOutput:
     """`knowledge.delete`'s answer when the live revision, `current`, is not the one it
     named: the document is kept."""
@@ -3170,10 +3241,13 @@ def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteO
 
 
 async def _delete(
-    input: KnowledgeDeleteInput, review_route: str, namespace: str
-) -> KnowledgeDeleteOutput:
+    input: KnowledgeDeleteInput, review_route: str, namespace: str, *, scope: LabelScope
+) -> KnowledgeDeleteOutput | None:
     """The delete of `input`'s address as the document is stored under `namespace`, the
-    input's own or its derived shadow, judged by the rules of that namespace's target."""
+    input's own or its derived shadow, judged by the rules of that namespace's target.
+    None, with nothing judged or deleted, when the live head read here is one the request
+    is not served under `scope`, its label scope of the target (`_seen`): a writer that
+    takes no claim stored it since the address was read under both names."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri
@@ -3184,6 +3258,8 @@ async def _delete(
     # needs its tombstone, or it lingers in the Documents list.
     doc = await documents_repo.get_one(org, namespace, uri, include_superseded=True, own_write=True)
     live = write_outcome.live_of(doc)
+    if live.exists and await _seen(doc, scope) is None:
+        return None
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
         return _delete_conflict(current)
     if not live.exists and await unpublished_head(org, namespace, {uri: doc.version if doc else 0}):
@@ -3206,7 +3282,7 @@ async def _delete(
     # Recorded once the source holds something to delete and the delete is allowed: a
     # conflict, a missing source or a refusal writes no record.
     async with _removal("knowledge.delete", org, namespace, [uri]):
-        return await _delete_found(input, namespace, doc, active, now)
+        return await _delete_found(input, namespace, doc, active, now, scope=scope)
 
 
 async def _delete_found(
@@ -3215,9 +3291,14 @@ async def _delete_found(
     doc: DocumentRow | None,
     active: int,
     now: datetime,
+    *,
+    scope: LabelScope | None,
 ) -> KnowledgeDeleteOutput:
     """`_delete` of a source with a document row or `active` chunks under `namespace`,
-    once judged, inside its removal."""
+    once judged, inside its removal. `scope`: the request's label scope of the target,
+    through which the answer names the head read when the tombstone's commit is refused or
+    the address was written again meanwhile (`_seen`); None for a document no request is
+    served (`_remove_document`), whose removal reaches neither."""
     # not served: a write's prior row; the write serves no text
     org, uri = input.org, input.source_uri
     if doc is None or doc.superseded_at is not None:
@@ -3261,7 +3342,8 @@ async def _delete_found(
             if input.expected_revision is None:
                 # The commit refused over a head above the row this delete read: say which.
                 raise await head_refusal(org, namespace, uri) from refused
-            moved = await _settled_after_head_moved(org, namespace, uri)
+            # A head the caller's labels hide is named as none, as a deleted one is.
+            moved = await _settled_after_head_moved(org, namespace, uri, scope=scope)
             return _delete_conflict(moved.live.current())
         effects = await document_effects.after_delete(
             WriteContext.deleted(doc, route="knowledge.delete", actor=writer_actor())
@@ -3273,8 +3355,9 @@ async def _delete_found(
         # Counted by what went: a newer write's chunks, still to commit, stay.
         left = await _retire_leftovers(org, namespace, uri)
         if left is None:  # written again meanwhile: nothing of it is deleted
+            # A head the caller's labels hide answers as none.
             again = await documents_repo.get_one(org, namespace, uri, own_write=True)
-            return _delete_answer(again, deleted=False, chunks=0)
+            return _delete_answer(await _seen(again, scope), deleted=False, chunks=0)
         active = left
     # Unserved once the document is gone; deleted without waiting.
     await datasets_repo.forget_published(org, namespace, {uri: doc.version})
@@ -3380,9 +3463,12 @@ def _edits(
 
 async def _title_admission(edited: dict[str, Any], row: DocumentRow) -> DocumentAdmission:
     """A changed title is new text under the address, which a required regression suite
-    holds; a description or tag edit keeps the head's hash and passes."""
+    of its target holds; a description or tag edit keeps the head's hash and passes."""
     return await document_gate.require(
-        row.org, row.namespace, row.source_uri, _content_sha256(f"{edited['title']}\n{row.content}")
+        row.org,
+        naming.target_of(row.namespace),
+        row.source_uri,
+        _content_sha256(f"{edited['title']}\n{row.content}"),
     )
 
 
@@ -3623,10 +3709,15 @@ async def _edit_under_claim(
     `existing`, masked again only when the live row names another source. `admission`:
     the suites' answer for the edit of `existing`, read again when the document moved
     since. `links`: the resolved `replaces`, applied to the live row when nothing else
-    changed."""
+    changed. The edit's row is stored under the name `existing` is, the namespace or its
+    derived shadow, judged by the namespace's rules. The head read there is one the
+    request's label scope admits (`_seen`): one another writer stored since under a label
+    the caller does not read answers as a missing document, and a conflict names no such
+    head."""
     org, ns, uri = input.org, input.namespace, input.source_uri
-    heads = await source_claims.heads_under_claim(org, ns, {uri: existing})
-    live = heads.rows[uri]
+    scope = await label_scope.scope(org, [ns])
+    heads = await source_claims.heads_under_claim(org, existing.namespace, {uri: existing})
+    live = await _seen(heads.rows[uri], scope)
     if live is None or live.superseded_at is not None:
         raise _not_found(input)
     _refuse_ingested_reindex(input, live)
@@ -3687,7 +3778,7 @@ async def _edit_under_claim(
     except HeadMoved:  # neither the row nor the confirm is written
         if input.expected_revision is None:
             raise
-        settled = await _settled_after_head_moved(org, ns, uri)
+        settled = await _settled_after_head_moved(org, live.namespace, uri, scope=scope)
         return _Edit(live, edited, changed, live.version, settled=settled)
     await marks_confirm.apply(confirmed)  # before the effects, which read the marks it closes
     # The change is stored: its audit rows come before any effect can fail.
@@ -3731,7 +3822,7 @@ async def _audit_shown(
     await audit.emit(
         "knowledge.hidden_visible",
         org=live.org,
-        namespace=live.namespace,
+        namespace=naming.target_of(live.namespace),
         actor=writer_actor(),
         subject={
             **audit_label.subject_field(live),
@@ -3757,11 +3848,12 @@ async def _relinked(
 async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> KnowledgeUpsertOutput:
     """Re-run upsert with unchanged content but the edited title and description, so each
     chunk's context (embedded and lexically scored) is current: over the version the edit
-    left, so a write of the source since refuses it. Outside the edit's claim: the upsert
-    takes its own."""
+    left, so a write of the source since refuses it, under the name the document is stored
+    under, the namespace or its derived shadow. Outside the edit's claim: the upsert takes
+    its own."""
     upsert_in = KnowledgeUpsertInput(
         org=input.org,
-        namespace=input.namespace,
+        namespace=edit.live.namespace,
         source_uri=input.source_uri,
         content=edit.live.content,
         title=edit.edited["title"],
@@ -3771,10 +3863,14 @@ async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> Knowledg
     )
     # The same text: `knowledge.upsert` keeps its author and the time of its text
     # (`_plan`), and screens it as the stored text it is (`rewrite`), under its source's
-    # policy and allow patterns.
+    # policy and allow patterns. The edit answers no duplicate hint, so none is read.
     try:
         return await handle_knowledge_upsert(
-            upsert_in, read_version=edit.version, review_route="internal:reindex", rewrite=True
+            upsert_in,
+            read_version=edit.version,
+            review_route="internal:reindex",
+            rewrite=True,
+            duplicate_hints=False,
         )
     except HeadMoved:
         if not edit.changed:  # this call wrote nothing
@@ -3885,13 +3981,20 @@ async def _update_metadata(input: KnowledgeUpdateMetadataInput) -> KnowledgeUpda
     require_live_card_writer(input.source_uri, writer_actor())
     if input.hidden_visible is not None:
         await hidden_visible.require_person_on_fleet()
-    existing = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
+    # The document the caller is served under the namespace or its derived shadow
+    # (`source_claims.document_pair`), noted for the call's audit rows, an unchanged
+    # answer's too; one it is not served answers as a missing one.
+    pair = await source_claims.document_pair(input.org, input.namespace, input.source_uri)
+    existing = pair.served
     if existing is None:
         raise _not_found(input)
-    # The call's audit rows name a document it may read only to its label's readers, an
-    # unchanged answer's too; the read leaves none out, so one it may not read is noted for
-    # none.
-    await audit_label.note_admitted(input.org, input.namespace, existing)
+    replaces = input.replaces
+    if existing.namespace != input.namespace:
+        # Stored apart from the target, it replaces none of the target's documents and
+        # holds no `replaces` link: an empty list, as a labelled write's, changes nothing.
+        if replaces:
+            raise ValidationError(_REPLACES_APART)
+        replaces = None
     _refuse_ingested_reindex(input, existing)
     masked_heads = await _masked_heads(input, existing)
     edited, changed = _edits(input, existing, masked_heads)
@@ -3903,7 +4006,7 @@ async def _update_metadata(input: KnowledgeUpdateMetadataInput) -> KnowledgeUpda
         input.namespace,
         input.source_uri,
         derived_from=None,
-        replaces=input.replaces,
+        replaces=replaces,
         tags=edited["tags"],
     )
     # Held before the claim, the datasets' carry and the row.
@@ -4920,7 +5023,9 @@ async def _commit_bulk_rows(
                 _drop_own_chunks(org, ns, own, moved, b.now, b.embedder.model_name)
             )
             await asyncio.shield(held.undo({moved.source_uri}))
-            settled = await _settled_after_head_moved(org, ns, moved.source_uri)
+            # A head the caller's labels hide is named as none, as a deleted one is.
+            scope = await label_scope.scope(org, [naming.target_of(ns)])
+            settled = await _settled_after_head_moved(org, ns, moved.source_uri, scope=scope)
             b.outcomes[moved.source_uri] = _entry_settled(moved.source_uri, settled)
 
 

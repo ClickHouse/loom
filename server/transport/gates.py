@@ -155,6 +155,7 @@ from server.core.naming import (
     present,
 )
 from server.identity.app.namespace_membership import kept_from
+from server.memory.api.models_common import HoldsPrivateNotes
 from server.observability.metrics import record_auth_refusal
 
 if TYPE_CHECKING:
@@ -956,7 +957,12 @@ def _with_per_item_entry(result: Any) -> Any:
     held = getattr(result, "applied", None)
     if not isinstance(result, BaseModel) or not isinstance(held, list):
         return result
-    return result.model_copy(update={"applied": [*held, entry]})
+    out = result.model_copy(update={"applied": [*held, entry]})
+    if isinstance(out, HoldsPrivateNotes) and out._team_part is not None:
+        # The part the ledger row counts carries the entry the answer carries.
+        team = out._team_part
+        out._team_part = team.model_copy(update={"applied": [*team.applied, entry]})
+    return out
 
 
 def echoed(op: Operation, result: Any) -> Any:
