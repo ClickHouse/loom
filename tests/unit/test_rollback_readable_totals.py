@@ -1186,27 +1186,31 @@ async def test_the_labels_of_named_keys_are_read_only_on_an_apply_that_leaves_so
     """`a/x` is the caller's, created since, and `c/z` comes into its reads from a version
     of a third set it reads. Fails when the labels of named keys that come into the
     caller's reads are read on a dry run, on a call that names no key, or on one whose
-    bound leaves no such key past it, or when an applied call with names and a bound of
-    one, which leaves `c/z` past it, does not read them."""
-    keys = ["a/x", "c/z"]
+    bound leaves no such key past it."""
     world = _World(monkeypatch, _READS_MINE_AND_OTHER)
     world.changed(_SHADOW, "a/x", _MINE, born=True)
     world.changed(_SHADOW, "c/z", _OTHER, now=_THEIRS)
     over: dict[str, Any] = {
-        "dry-run": {"dry_run": True, "memory_keys": keys, "max_keys": 1},
+        "dry-run": {"dry_run": True, "memory_keys": ["a/x", "c/z"], "max_keys": 1},
         "no-names": {"dry_run": False, "max_keys": 1},
-        "none-past-the-bound": {"dry_run": False, "memory_keys": keys},
+        "none-past-the-bound": {"dry_run": False, "memory_keys": ["a/x", "c/z"]},
     }[case]
     out = await _rollback(**over)
     assert (out.reinstate, out.remove) == (1, 1)
     assert [what for what, _, _ in world.reads if what == "labels"] == []
-    bounded = _World(monkeypatch, _READS_MINE_AND_OTHER)
-    bounded.changed(_SHADOW, "a/x", _MINE, born=True)
-    bounded.changed(_SHADOW, "c/z", _OTHER, now=_THEIRS)
-    await _rollback(dry_run=False, memory_keys=keys, max_keys=1)
-    assert [(what, ns) for what, ns, _ in bounded.reads if what == "labels"] == [
-        ("labels", _SHADOW)
-    ]
+
+
+async def test_the_labels_of_named_keys_are_read_once_on_an_apply_that_leaves_some_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The world of the case above, applied with both keys named and a bound of one, which
+    leaves `c/z` past it. Fails when the labels of the named keys that come into the
+    caller's reads are not read, or are read more than once."""
+    world = _World(monkeypatch, _READS_MINE_AND_OTHER)
+    world.changed(_SHADOW, "a/x", _MINE, born=True)
+    world.changed(_SHADOW, "c/z", _OTHER, now=_THEIRS)
+    await _rollback(dry_run=False, memory_keys=["a/x", "c/z"], max_keys=1)
+    assert [(what, ns) for what, ns, _ in world.reads if what == "labels"] == [("labels", _SHADOW)]
 
 
 async def test_the_callers_apply_logs_nothing_of_its_own(
@@ -1421,12 +1425,10 @@ class _Calls:
         monkeypatch.setattr(memory_rollback, "_PAGE", 1)
         self.release, self.started = _hold_first_pass(monkeypatch)
 
-    async def send(self, as_of: datetime, at: datetime) -> None:
+    async def send(self, as_of: datetime, at: datetime, **over: Any) -> None:
         """A rollback to `as_of` made at `at`, answered, its pass spawned."""
         self.clock.append(at)
-        await handler.handle_namespace_rollback(
-            NamespaceRollbackInput(org="o", namespace=_NS, as_of=as_of, dry_run=False)
-        )
+        await handler.handle_namespace_rollback(_input(as_of=as_of, dry_run=False, **over))
         for _ in range(20):
             await asyncio.sleep(0)
 
@@ -1477,6 +1479,120 @@ async def test_a_rollback_sent_again_while_an_earlier_pass_runs_is_left_one_page
     # Each page one key: the earlier pass's one page, and the resend's two.
     written = [keys for ns, keys, counted in calls.world.applied if ns == _SHADOW and not counted]
     assert written == [["h/1"], ["h/2"], ["h/3"]]
+
+
+async def test_an_earlier_pass_a_later_pass_stops_audits_it_as_not_completed_and_logs_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A rollback to `t1`, its pass held in its first page, then one to `t2`. Fails when
+    the earlier pass, which the later one stops after its first page, audits what it
+    wrote as completed or does not count the key it wrote, or does not log its stop
+    exactly once."""
+    calls = _Calls(monkeypatch)
+    with caplog.at_level(logging.INFO, logger=memory_rollback.__name__):
+        await calls.send(calls.t1, calls.made)
+        await calls.send(calls.t2, calls.made + timedelta(seconds=2))
+        calls.world.clock = calls.made + timedelta(seconds=3)
+        calls.release.set()
+        await _pass_done()
+    written = [a for a in calls.world.audited if a.get("apart")]
+    assert sorted((a["reinstate"], a["completed"]) for a in written) == [(1, False), (2, True)]
+    stopped = "stopped: the pass of a later rollback of the whole namespace was spawned"
+    assert caplog.text.count(stopped) == 1
+
+
+async def test_a_later_rollback_of_named_keys_stops_no_earlier_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rollback of the whole namespace to `t1`, its pass held in its first page, then
+    one to `t2` that names `h/1`. Fails when the later call's pass, which writes `h/1`
+    alone, stops the earlier pass or refuses it, so `h/2` and `h/3`, which the earlier
+    call counted, are never written; or when the later pass writes over `h/1`, which the
+    earlier pass wrote after the later call was made; or when the later rollback sent
+    again once the passes ended does not return `h/1` to `t2`."""
+    calls = _Calls(monkeypatch)
+    await calls.send(calls.t1, calls.made)
+    await calls.send(calls.t2, calls.made + timedelta(seconds=2), memory_keys=["h/1"])
+    calls.world.clock = calls.made + timedelta(seconds=3)
+    calls.release.set()
+    await _pass_done()
+    assert calls.stand() == ["h/1 t1", "h/2 t1", "h/3 t1"]
+    await calls.send(calls.t2, calls.made + timedelta(seconds=10), memory_keys=["h/1"])
+    await _pass_done()
+    assert calls.stand() == ["h/1 t2", "h/2 t1", "h/3 t1"]
+
+
+async def test_a_take_whose_wait_ends_on_an_earlier_live_mark_takes_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three passes spawned within a second, of calls made at `early`, `middle` and
+    `late`: the late pass's take waits on a live mark, which the early pass takes over
+    meanwhile, so its wait ends on the early call's live mark. Fails when the late pass
+    goes on without the mark, so the middle pass, spawned next, takes the early call's
+    mark over and writes, or when the late pass, once the mark is free, does not take
+    it."""
+    early, middle, late = 100, 200, 300
+    mark = {"holder": f"{early} early"}
+    takes: list[str] = []
+
+    async def _take(name: str, *, holder: str, may_take_over: Any, **_k: Any) -> object:
+        takes.append(holder)
+        if len(takes) == 1:
+            # The wait ends while the early call's mark is still live.
+            raise leases.LeaseBusy(name, mark["holder"])
+        if not await may_take_over(mark["holder"]):
+            raise leases.LeaseBusy(name, mark["holder"])
+        mark["holder"] = holder
+        return object()
+
+    monkeypatch.setattr(leases, "take", _take)
+    assert await memory_rollback._newest("o", _NS, late) is True
+    assert mark["holder"].split(" ")[0] == str(late)
+    assert await memory_rollback._newest("o", _NS, middle) is False
+    assert [t.split(" ")[0] for t in takes] == [str(late), str(late), str(middle)]
+
+
+async def test_a_mark_read_the_store_does_not_answer_is_asked_again_and_one_refused_ends_the_pass(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The read of the mark before the first page fails twice, then answers; and in a
+    second world it is refused for its arguments. Fails when the pass ends on a read the
+    store did not answer, so the key kept for another person stays unwritten, or asks
+    again without logging each failure; or when it asks a refused read again, which fails
+    alike and would hold the namespace's pass lease for as long as it asks."""
+    world = _world(monkeypatch, hidden=True)
+    monkeypatch.setattr(memory_rollback, "_RETRY_S", (0.0, 0.0))
+    reads: list[str] = []
+    down = [RuntimeError("connection reset"), RuntimeError("connection reset")]
+
+    async def _down_twice(name: str, **_k: object) -> leases.HolderRow | None:
+        reads.append(name)
+        if down:
+            raise down.pop()
+        return None
+
+    monkeypatch.setattr(leases, "holder_row", _down_twice)
+    with caplog.at_level(logging.WARNING, logger=memory_rollback.__name__):
+        await _rollback(dry_run=False)
+    assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} then"
+    assert (len(reads), caplog.text.count("asked again in")) == (3, 2)
+
+    refused = _world(monkeypatch, hidden=True)
+    reads.clear()
+
+    async def _refused(name: str, **_k: object) -> leases.HolderRow | None:
+        reads.append(name)
+        raise ValidationError("a lease name holds a NUL character")
+
+    monkeypatch.setattr(leases, "holder_row", _refused)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=memory_rollback.__name__):
+        await handler.handle_namespace_rollback(_input(dry_run=False))
+        # Asked again, a refused read would hold the pass, and its lease, for good.
+        await asyncio.wait_for(_pass_done(), timeout=5)
+    assert refused.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} now"
+    assert (len(reads), caplog.text.count("asked again in")) == (1, 0)
+    assert "left keys of o/n~derived as they were" in caplog.text
 
 
 async def test_a_pass_the_lease_store_does_not_answer_asks_again(

@@ -281,6 +281,7 @@ async def handle_namespace_rollback(
                 for a in plan.seen
                 if a.action == "remove"
             ),
+            whole=not input.memory_keys,
             ch=ch,
         )
 

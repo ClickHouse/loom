@@ -37,7 +37,7 @@ from server.core.ch import op_named
 from server.core.datetimes import naive_utc_now
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.past_time import record_bound_ns
 from server.memory.app import graph_write_marks, suite_holds, webhooks
 from server.memory.domain import rollback as svc
@@ -894,10 +894,10 @@ _LEASE_PREFIX: Final = "namespace-rollback-pass:"
 # not a setting: renewed every sixth of it while the pass runs, so a replica that dies
 # frees the namespace this long after
 _LEASE_TTL_S = 60.0
-# The mark of the newest call whose pass of a namespace was spawned (`_newest`): a lease
-# row no pass renews, taken as a pass is spawned and read before each page it writes
-# (`_overtaken`), whose holder starts with the instant of that call's heads
-# (`record_bound_ns`).
+# The mark of the newest call that named no key whose pass of a namespace was spawned
+# (`_newest`): a lease row no pass renews, taken as such a pass is spawned, read as any
+# other pass is spawned and before each page any pass writes (`_overtaken`), whose holder
+# starts with the instant of that call's heads (`record_bound_ns`).
 _MARK_PREFIX: Final = "namespace-rollback-newest:"
 # not a setting: the mark expires at once and stays readable until the keeper sweep
 # deletes it an hour later; a pass waits this long for one taken just before to expire
@@ -927,27 +927,31 @@ def roll_back_apart(
     applied_at: datetime,
     actor: str,
     told_out: frozenset[svc.Key],
+    whole: bool,
     ch: Any,
 ) -> None:
-    """Once the call answered, roll back the keys of `namespace`'s derived shadow with a row
-    the caller's label scope leaves out, each by the shadow's own history, the keys of
-    which it reads one row among them, as their heads stood when the call was made (`now`).
-    A key whose head the caller reads and whose version then it does not goes out of its
-    reads, as a key created since does, and is written only when the call counted it
-    (`told_out`, the keys of `RollbackPlan.seen` it removes): one past its bound is left, as
-    a key created since is. The pass reads a range of `_PAGE` heads' keys at a time in key
-    order, each range's rows once, to the last key. One pass of a namespace runs at a time
-    on every replica. A pass takes the namespace's mark as it is spawned and writes
-    nothing when a later call's pass was spawned first (`_one_pass`); a running pass reads
-    the mark before each page and stops when a later call's pass took it (`_overtaken`).
-    A pass leaves every head written since its call, an earlier call's pass's write too,
-    so what an earlier call's pass wrote between a later call's instant and the spawn of
+    """Once the call answered, roll back the keys of `namespace`'s derived shadow with a
+    row the caller's label scope leaves out, each by the shadow's own history, the keys
+    of which it reads one row among them, as their heads stood when the call was made
+    (`now`). A key whose head the caller reads and whose version then it does not goes
+    out of its reads, as a key created since does, and is written only when the call
+    counted it (`told_out`, the keys of `RollbackPlan.seen` it removes): one past its
+    bound is left, as a key created since is. The pass reads a range of `_PAGE` heads'
+    keys at a time in key order, each range's rows once, to the last key. One pass of a
+    namespace runs at a time on every replica. The pass of a call that named no key,
+    `whole`, takes the namespace's mark as it is spawned; any pass writes nothing when
+    the pass of a later such call was spawned first (`_one_pass`), and a running pass
+    reads the mark before each page and stops when one took it (`_overtaken`). A pass
+    leaves every head written since its call, an earlier call's pass's write too, so
+    what an earlier call's pass wrote between a later call's instant and the spawn of
     that call's pass, and in the page it was writing then, stays at the earlier instant
-    until the later rollback is sent again once the earlier pass ended. A task of the
-    request's own (`TaskSet.spawn`) that runs as private work, so neither the answer, its
-    time, its counted statements nor the request's trace depend on what it finds. A
-    shutdown waits for it a while, then stops it (`drain_passes`); the next rollback of
-    the namespace to the same instant writes what it left (`_roll_back_apart`)."""
+    until the later rollback is sent again once the earlier pass ended; so do the keys a
+    later call named that an earlier pass still running writes, since such a call stops
+    no pass. A task of the request's own (`TaskSet.spawn`) that runs as private work, so
+    neither the answer, its time, its counted statements nor the request's trace depend
+    on what it finds. A shutdown waits for it a while, then stops it (`drain_passes`);
+    the next rollback of the namespace to the same instant writes what it left
+    (`_roll_back_apart`)."""
     task = _PASSES.spawn(
         _roll_back_apart(
             org,
@@ -960,6 +964,7 @@ def roll_back_apart(
             applied_at=applied_at,
             actor=actor,
             told_out=told_out,
+            whole=whole,
             ch=ch,
         ),
         name=APART_TASK,
@@ -1005,6 +1010,7 @@ async def _roll_back_apart(
     applied_at: datetime,
     actor: str,
     told_out: frozenset[svc.Key],
+    whole: bool,
     ch: Any,
 ) -> None:
     """`roll_back_apart`'s pass. A key a required suite holds, a blacklist pattern refuses
@@ -1030,11 +1036,11 @@ async def _roll_back_apart(
     # completed.
     completed = False
     try:
-        async with _one_pass(org, namespace, bound) as newest:
+        async with _one_pass(org, namespace, bound, whole=whole) as newest:
             if not newest:
                 log.info(
                     "namespace.rollback of %s/%s to %s wrote nothing: the pass of a later "
-                    "rollback of the namespace was spawned first",
+                    "rollback of the whole namespace was spawned first",
                     org,
                     namespace,
                     as_of.isoformat(),
@@ -1050,7 +1056,7 @@ async def _roll_back_apart(
                         failed = True
                         log.info(
                             "namespace.rollback of %s/%s to %s stopped: the pass of a later "
-                            "rollback of the namespace was spawned",
+                            "rollback of the whole namespace was spawned",
                             org,
                             namespace,
                             as_of.isoformat(),
@@ -1117,15 +1123,20 @@ async def _roll_back_apart(
 
 
 @contextlib.asynccontextmanager
-async def _one_pass(org: str, namespace: str, bound: int) -> AsyncIterator[bool]:
-    """Take the namespace's mark for the call made at `bound` as the pass is spawned, before
-    it waits for anything (`_newest`), and yield False, holding nothing, when a later call's
-    pass took it first. Else hold the namespace's pass lease for the block
+async def _one_pass(org: str, namespace: str, bound: int, *, whole: bool) -> AsyncIterator[bool]:
+    """As the pass is spawned, before it waits for anything, take the namespace's mark for
+    the call made at `bound` when the call is `whole` (`_newest`), else read it
+    (`_overtaken`), and yield False, holding nothing, when the pass of a later whole call
+    took it first. Else hold the namespace's pass lease for the block
     (`leases.cluster_lease`), renewed, so no two passes of one namespace run at once on any
     replica, and yield True: a pass waits for the one running, however long it runs, and a
     shutdown stops a waiting pass as a running one (`drain_passes`). A lease store that
     does not answer is asked again (`_asked_again`)."""
-    if not await _asked_again(org, namespace, lambda: _newest(org, namespace, bound)):
+    if whole:
+        newest = await _asked_again(org, namespace, lambda: _newest(org, namespace, bound))
+    else:
+        newest = not await _asked_again(org, namespace, lambda: _overtaken(org, namespace, bound))
+    if not newest:
         yield False
         return
     name = _LEASE_PREFIX + json.dumps([org, namespace])
@@ -1163,38 +1174,47 @@ async def _asked_again[T](org: str, namespace: str, ask: Callable[[], Awaitable[
 
 
 async def _newest(org: str, namespace: str, bound: int) -> bool:
-    """Whether no pass of a call made after `bound` was spawned on the namespace before this
-    one, read from the namespace's mark (`_MARK_PREFIX`), which this pass then takes. The
-    take replaces only the row it read, and only when that row names no later call
-    (`may_take_over`), so of two passes spawned at once the later call's holds the mark.
-    A mark the keeper sweep deleted, an hour after it was taken, reads as none."""
+    """Whether no pass of a whole call made after `bound` was spawned on the namespace
+    before this one, read from the namespace's mark (`_MARK_PREFIX`), which this pass then
+    takes. The take replaces only the row it read, and only when that row names no later
+    call (`may_take_over`); one whose wait ends on a live mark of an earlier call, or on
+    none, takes again, since such a mark expires within `_MARK_TTL_S`. So of passes
+    spawned at once the latest call's holds the mark. A mark the keeper sweep deleted, an
+    hour after it was taken, reads as none."""
     name = _mark_name(org, namespace)
 
     async def earlier(holder: str) -> bool:
         return _marked_bound(holder) <= bound
 
-    try:
-        await leases.take(
-            name,
-            ttl_s=_MARK_TTL_S,
-            wait_s=_MARK_WAIT_S,
-            holder=f"{bound} {leases.default_holder()}",
-            may_take_over=earlier,
-            raise_busy=True,
-        )
-    except leases.LeaseBusy as e:
-        return e.holder is None or _marked_bound(e.holder) <= bound
-    return True
+    while True:
+        try:
+            await leases.take(
+                name,
+                ttl_s=_MARK_TTL_S,
+                wait_s=_MARK_WAIT_S,
+                holder=f"{bound} {leases.default_holder()}",
+                may_take_over=earlier,
+                raise_busy=True,
+            )
+        except leases.LeaseBusy as e:
+            if e.holder is not None and _marked_bound(e.holder) > bound:
+                return False
+            continue
+        return True
 
 
 async def _overtaken(org: str, namespace: str, bound: int) -> bool:
-    """Whether the pass of a call made after `bound` took the namespace's mark since this
-    pass took it, read before each page: the pass then stops, and the later call's pass
-    writes the keys from that page on. A store that does not answer raises LeaseUnavailable,
-    which the pass asks again (`_asked_again`); a mark the keeper sweep deleted reads as
-    none."""
+    """Whether the pass of a whole call made after `bound` took the namespace's mark, read
+    as a pass that is not whole is spawned and before each page: the pass then stops, and
+    the later call, which names no key, and its pass write the keys from that page on,
+    those past its bound once it is sent again, as its `truncated` says. A store that does
+    not answer raises LeaseUnavailable, which the pass asks again (`_asked_again`); a read
+    refused for its arguments goes up as it is, as `leases.take`'s does, since asking
+    again fails alike. A mark the keeper sweep deleted reads as none."""
     try:
         row = await leases.holder_row(_mark_name(org, namespace))
+    except (ValidationError, pg.PostgresRefusedError):
+        raise
     except Exception as e:  # a mark the store does not answer is asked again, as a take is
         raise leases.LeaseUnavailable(
             "the lease store did not answer", operation="namespace.rollback mark"

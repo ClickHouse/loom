@@ -28817,14 +28817,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the answer, without the bound of `max_keys`, a range of 5,000 heads at a time to the
       last key, as their heads stood when the call was made, and one such task of a
       namespace at a time under a lease named for the org and the namespace. A task whose
-      call is older than that of a task already spawned writes nothing, and a running task
-      stops at its next page once a later call's task is spawned, which each reads from a
-      mark of its own, taken as a task is spawned, a lease row the keeper sweep deletes an
-      hour after it was taken, and a task leaves every head written since its call. It
-      writes a key that goes out of the caller's reads only when the call counted it, and
-      leaves one that a required suite holds, a blacklist pattern or a deletion refuses, or
-      the protection keeps. The task audits what it wrote, the keys its checks left (`left`)
-      and those whose heads turned protected since its read (`skipped_protected`) on a
+      call is older than that of a task of a call without `memory_keys` already spawned
+      writes nothing, and a running task stops at its next page once the task of such a
+      later call is spawned, which each reads from a mark of its own, taken as the task of a
+      call without `memory_keys` is spawned, a lease row the keeper sweep deletes an hour
+      after it was taken, and a task leaves every head written since its call. It writes a
+      key that goes out of the caller's reads only when the call counted it, and leaves one
+      that a required suite holds, a blacklist pattern or a deletion refuses, or the
+      protection keeps. The task audits what it wrote, the keys its checks left (`left`) and
+      those whose heads turned protected since its read (`skipped_protected`) on a
       `namespace.rollback` row of its own (`apart: true`) that carries the label of every
       row it wrote, left or kept and every head under them, so only a reader who reads all
       of them is served it. An applied rollback on N leaves the `ch` and `pg` parts out of
@@ -28836,14 +28837,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback sent again goes on past the keys an earlier one returned, where N-1 plans
       them again. N-1 counts every key of the shadow, refuses the whole rollback 409
       `CHECKS_REQUIRED` or 422 for one of them, and writes them in the caller's batches. N-1
-      takes no lease, so its rollback can write keys of a namespace while N's task writes
-      them: each build writes a key over the head it read, by the same version then. While
-      both builds serve, the same rollback can answer other counts and refusals by the
-      replica that served it. Both builds write each key by the shadow's own history, so the
-      rows written are alike, and N-1 reads what N wrote, its audit rows too. No operator
-      step is needed and a rollback needs none.
-      `tests/unit/test_rollback_readable_totals.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      takes no lease, spawns no task and takes no mark, so its rollback can write keys of a
+      namespace while N's task writes them, and neither stops an earlier N task nor is
+      ordered against one: the N task goes on by its own instant, leaves the keys N-1 wrote
+      since its call, and sets back to its earlier instant those N-1 left because they
+      already stood as of the later one, until the N-1 rollback is sent again once the task
+      has ended. Each build writes a key over the head it read. While both builds serve, the
+      same rollback can answer other counts and refusals by the replica that served it. Both
+      builds write each key by the shadow's own history, so the rows written are alike, and
+      N-1 reads what N wrote, its audit rows too. No operator step is needed and a rollback
+      needs none. `tests/unit/test_rollback_readable_totals.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
