@@ -1545,6 +1545,49 @@ or a derived rule warns of its node budget, it reads past its bounded reads in o
 each node at the last link its read kept, for a link that is no form of a kept link
 (`holds_more`), and notes the rows of the links that read found.
 
+How many pages a read sends, and the rows and bytes each statement reads, follow the rows
+the checks drop, whether or not the scope binds a mirror: a link toward an item the reader
+may not read takes a place in a page, so the read sends one more. The read of the items a
+read starts from (`seed_refs`) reads a hidden item's head, and the reader's reach of its
+namespace, before the check refuses it, as the read that places a search's hits
+(`_placed`) does for the document a hit's namespace stores at its address. And the alias
+read of the keys of an item no check admitted, the issue a closure or a bisect reads the
+links at, reads the aliases of whatever item is stored at its address. So inside an HTTP
+request each `node_links` call, the head reads and checks of `seed_refs` and `_placed`,
+and those alias reads run as private work (`item_links_read.uncounted`, through
+`ch.uncounted_in_request`). Their statements count in no `ch` or `pg` part of
+`Server-Timing` and in none of the ledger row's statement figures, and they carry no
+request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves them
+out. These reads read and fill copies of the request's memos and of those bound to its
+principal (`request_work.memos_apart`, `context.request_memos_apart`), so no later read of
+the request skips a statement for a fact they learned, such as the label scope of a
+namespace that a dropped row's decision end made them build. The links reads of a request
+share one set of those copies, since none of them counts: a label scope one builds serves
+the next. Their label scopes start empty, and their gate checks and item loads start from
+copies of what the request judged (`GateChecks.seeded`, `ItemMemo.seeded`), to which each
+links read adds what the request judged since the last (`GateChecks.take_answered`,
+`ItemMemo.take_newer`), never the other way: a scope they build again for a dropped row's
+decision end loads and checks no item set the request's own scopes judged before them or
+between them, so no check that fails only then marks the request, notes it degraded or
+leaves its per-item entry with no count, and no set is charged twice to the bound of item
+rows. A scope whose plan binds a mirror marks the request as one that read a mirror when
+it is prepared (`source_access.prepare`), before any of its reads runs, so no row its
+checks drop changes the mark. The rest of the request stays counted: a `code.search` whose
+history route reads the links that close an issue counts its ledger and index reads, and a
+read of the aliases of an item the reader was served counts as its caller's work. A check
+inside that could not verify still marks the answer the server's, whether the read answers
+or raises (`fail_closed.noting_unverified_private`), the records it logs are logged once
+it ends, the metrics it records are dropped, and no span of it is recorded. Inside private
+work, and in a worker's pass that binds a work bag, their statements count as the work
+around them does, and they share that work's request memos; the memos bound to the
+principal stay apart.
+
+The end read has no bound of pages or time: a bound that the dropped rows could reach would
+make the answer depend on them. So the pages one request sends, and with them its time and
+its statements in `system.query_log`, grow with the rows its checks drop at a popular
+address, and neither the ledger row nor `cost.summary` charges the request for them. Only
+a search's link expansion runs within the op's budget.
+
 ### Resolution and visibility
 
 The other end of each row resolves at read, so an item stored after the link that names
