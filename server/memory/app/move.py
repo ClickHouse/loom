@@ -253,31 +253,40 @@ async def _destination_label(
     (`write.rewritten_label`), so the row reaches no reader of the source's label that
     what the mover read excludes. Refused as memory.set refuses that label, and where the
     row would be kept for one person or filed under another user than the source, which
-    the move retires for it (`_renamed_user`). A kind row's record is kept only beside a
-    row of its namespace, so an override of one stored there is refused as a decision's
-    text is, 422 `derived_from_mirror` when per-item reads attribute it, and as a typed
-    record's label is, 422 `label_too_wide` (cause `record`), when its label would store
-    it in the derived shadow."""
+    the move retires for it (`MemorySetInput._renamed_user`). A kind row's record is kept
+    only beside a row of its namespace, so an override of one stored there is refused as
+    the decision and record ops refuse text drawn from restricted documents, 422
+    `derived_from_mirror`, and as a typed record's label is, 422 `label_too_wide` (cause
+    `record`), when its label would store it in the derived shadow. A dry run counts
+    neither refusal."""
     if not _overrides_content(input):
         label = await _carried_label(source)
         return label, label is not None
-    set_input._renamed_user = source.user_id
     kind = set_input.memory_type in KIND_TYPES and not naming.is_shadow(source.namespace)
     if kind:
         # Under memory.set, as the value's label is computed (`write.rewritten_label`).
-        ctx = labels.WriteContext.current(set_input.org, set_input.namespace, write_mod.MEMORY_SET)
-        await labels.refuse_drawn_from_items(ctx)
+        ctx = labels.WriteContext.current(
+            set_input.org, set_input.namespace, write_mod.MEMORY_SET, dry_run=set_input.dry_run
+        )
+        await labels.refuse_drawn_from_items(ctx, labels.KIND_FROM_ITEMS_TEXT)
     label = await write_mod.rewritten_label(set_input, source)
     if kind and label.stored_apart:
         raise labels.not_carried(labels.KIND_LABEL_TEXT, label.names, cause="record")
     return label, False
 
 
-async def _labelled(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow) -> None:
-    """The destination's write labelled (`_destination_label`), and held to its row's width
-    as a rename (`MemorySetInput._renamed_label`)."""
-    set_input._label, set_input._label_carried = await _destination_label(input, set_input, source)
+def _renamed(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow) -> None:
+    """The row the destination renames, for the move and its dry run alike: the row is
+    held to its width as a rename (`MemorySetInput._renamed_label`), and an override of
+    its content to its readers (`MemorySetInput._renamed_user`,
+    `labels.refuse_renamed_readers`)."""
     set_input._renamed_label = label_rules.row_label(source)
+    set_input._renamed_user = source.user_id if _overrides_content(input) else None
+
+
+async def _labelled(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow) -> None:
+    """The destination's write labelled (`_destination_label`)."""
+    set_input._label, set_input._label_carried = await _destination_label(input, set_input, source)
 
 
 async def _refuse_as_moved(
@@ -676,6 +685,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     # The new key is written first: refused at the old one's retirement, both would be live.
     await protection_gate.refuse_early([source], "move")
     set_input = _destination_input(input, source)
+    _renamed(input, set_input, source)
     if input.dry_run:
         await _refuse_as_moved(input, set_input, source)
         return MemoryMoveOutput(

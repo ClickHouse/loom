@@ -650,7 +650,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     (`labels.stored_label`) and settles it again over them (`labels.with_revised_items`),
     refused `label_too_wide` where that widens it past the limit
     (`labels.held_to_width`), and, for memory.move's new text, refused where it would not
-    land under its row's user with its row's person and kept entries
+    land under its row's user with its row's kept entries
     (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
     that name, whatever the label scope admits, a deleted one too, is what the row's
     version and commit are held to. One a blacklist sweep deleted has the pattern check that
@@ -815,9 +815,10 @@ REVISION_FROM_ITEMS_TEXT: Final = (
 # A revision leaves who its row is served to as it was (`revised_label`).
 REVISION_OUTCOME_TEXT: Final = (
     "This revision was refused: what it draws on would change who its memory is served "
-    "to, keeping for one person or one writer a memory others read, or the reverse. A "
-    "revision leaves its memory's readers as they are. Nothing was stored; save it with "
-    "memory.set, which stores such text beside the version every other reader reads."
+    "to, keeping for one person or one writer a memory others read, sharing one kept for "
+    "one person, or filing it under another user. A revision leaves its memory's readers "
+    "as they are. Nothing was stored; save it with memory.set, which stores such text "
+    "beside the version every other reader reads."
 )
 
 
@@ -826,13 +827,12 @@ def _revision_context(org: str, row: Any) -> labels.WriteContext:
     target under its user that asks for the outcome the row holds, kept when its label
     holds a kept entry and labelled otherwise, so the per-item reads that attribute it
     settle it as the row is settled, or `revised_label` refuses it."""
-    kept = label_scope.holds_kept(label_rules.row_label(row)[0])
     return labels.WriteContext.current(
         org,
         naming.target_of(str(row.namespace)),
         MEMORY_SET,
         user_id=str(row.user_id),
-        requested="kept" if kept else "labelled",
+        requested="kept" if label_rules.holds_kept(row) else "labelled",
     )
 
 
@@ -876,11 +876,12 @@ async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
     `labels.with_revised_items`), refused 422 `label_too_wide` where the join widens past
     the limit and past the row's label. A revision is written under its row's name and
     user, so a label the row cannot carry there is refused with nothing written: one only
-    the derived shadow carries over a row of the target (`_refuse_apart`), and one whose
-    person entries, kept ones among them, differ from the row's, which would change who
-    the row is served to (422, as a move that would change its row's outcome is refused,
-    `labels.refuse_renamed_readers`): a revision never makes the version every reader
-    reads one person's or one writer's, nor the reverse. Nothing is stored here: the
+    the derived shadow carries over a row of the target (`_refuse_apart`), and one that
+    would not be read by the row's readers (`labels.same_readers`, as a move's is,
+    `labels.refuse_renamed_readers`): other kept entries, which would keep for one person
+    or one writer the version every reader reads, or the reverse, or a person entry that
+    files it under another user than the row's (`_filed_user`), 422. A person entry over
+    that person's own row leaves its readers as they are. Nothing is stored here: the
     revision stores the label's set and removal entries right before its row
     (`labels.record_write`)."""
     replaced = label_rules.row_label(row)
@@ -892,9 +893,21 @@ async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
     stored = await labels.with_revised_items(org, label_rules.union(replaced, label), row, ctx=ctx)
     labels.held_to_width(stored, replaced)
     _refuse_apart(row, stored)
-    if labels.person_entries(stored.entries) != labels.person_entries(replaced[0]):
+    user = str(row.user_id)
+    if not labels.same_readers(stored, await _filed_user(ctx, stored, user), replaced, user):
         raise ValidationError(REVISION_OUTCOME_TEXT)
     return stored
+
+
+async def _filed_user(ctx: labels.WriteContext, label: LabelSet, user: str) -> str:
+    """The user memory.set would file a row of `label` written under `user` under: the
+    person a person entry names (`labels.person_user`, which refuses 422
+    `person_entry_user` for a row of another named user), `user` itself when it is that
+    person or the label holds no person entry."""
+    if not label.person:
+        return user
+    handle = await labels.person_user(ctx, label, user)
+    return user if handle.lower() == user.lower() else handle
 
 
 def _compared(input: MemorySetInput, pair: Pair[Any]) -> Pair[Any]:

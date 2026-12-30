@@ -27937,7 +27937,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_temporal_diff.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1095. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
+1095. **A write that cites a document stored under a label takes that label** (no
+      migration, no setting, no wire field; `document_reads.readable_heads`). A write's
+      label reads each `knowledge:` document its `derived_from` cites. N reads it under
+      the cited namespace and the namespace's derived shadow, which holds the documents
+      stored under a label, and takes the newest head the writer's label scope admits. N-1
+      reads the namespace's own documents and its mirrors' copies alone. So a write that
+      cites such a document carries its label and is stored in the target's derived shadow
+      on N, while on N-1 it carries none of it and is stored in the target, read by every
+      reader of the target, until N-1 stops serving. A writer whose scope does not admit
+      the document is labelled alike on both builds, as for a missing document. N reads a
+      cited memory or document under a scope that checks the items of the label sets the
+      cited heads carry alone, and reads by id a cited set the shadow's loaded sets lack,
+      one stored since they were cached or past a capped shadow's read. N-1 reads a cited
+      memory under the request's own scope, whose bounds on every set of the shadow may
+      leave out a set a read of the writer's own rows served, and which leaves out a set
+      its loaded copy lacks: such a memory labels the write on N and adds nothing on N-1.
+      N refuses a write that cites a memory or a document 503 `derivation_pending` when
+      that scope may leave out a cited row (its label sets, a grant one names, an item's
+      check or load, the removals or the gate check that holds a lapsed removal unread) or
+      when a cited memory's head was stored again as the write read it or the cited
+      memories hold more than 20,000 heads in one shadow, and 503
+      `label_state_unavailable` when the cited sets whose entries the writer holds that
+      carry items pass a bound of one read (1,000 sets in one shadow or 20,000 item rows),
+      where N-1 labels the write without the item the scope leaves out. A cited set the
+      writer lacks refuses nothing on either build. Both builds store and read labelled
+      rows, so a rollback leaves N's rows readable as stored and needs no step. No pass
+      labels again a row written before the rollout or by N-1.
+      `tests/unit/test_readable_heads_mirrors.py`, `tests/unit/test_label_for_write.py`,
+      `tests/unit/test_namespace_labels_items.py` and `tests/unit/test_request_scope.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1096. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
       migration, setting or wire field; the label a destination row stores, the move's
       audit receipt, its refusals and the counters they reach differ by build). On N the
       destination of a move that sends a `value` is labelled as `memory.set` labels a
@@ -27949,21 +27980,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       as `memory.set` refuses that label (422 `label_too_wide`, `person_entry_user` or
       `per_item_label_over_limit`, 503 `derivation_pending` or `rollout_incomplete`), with
       nothing stored and the refusal counted in the write outcomes. A move whose row
-      would be kept for one person or filed under another user than the source's, which
-      the move retires, is refused 422 (`labels.refuse_renamed_readers`), and so is a
+      would hold other kept entries than the source's, which the move retires, or land
+      under another user, is refused 422 (`labels.refuse_renamed_readers`), and so is a
       kind row's value whose label would store it in the shadow (422
       `derived_from_mirror`, or `label_too_wide` with cause `record`). Its receipt names
       the mover's writer rule, kind and declaration, the outcome is counted in
-      `loom.write.derived_from_mirror`, and an implicit declaration in
-      `loom.write.label_declared_empty` under `memory.move`. N-1 stores no label of the
-      mover's reads: beside N, a move with a `value` that N-1 serves stores the mover's
-      text readable to every reader of the source's label, as before the upgrade. Either
-      build reads the rows the other stores as the labelled rows they are, so a rollback
-      needs no step and a row N stored keeps its label on N-1; no operator step is
-      needed. `tests/unit/test_labelled_row_rewrites.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      `loom.write.derived_from_mirror`, and the stored label's counters name
+      `memory.move`: an implicit declaration in `loom.write.label_declared_empty`, and a
+      bot's label that left out what only its token run read in
+      `loom.write.token_run_excluded`. A move without a `value` refused 503
+      `derivation_pending` for its row's items is counted in the write outcomes too. N-1
+      stores no label of the mover's reads: beside N, a move with a `value` that N-1
+      serves stores the mover's text readable to every reader of the source's label, as
+      before the upgrade. Either build reads the rows the other stores as the labelled
+      rows they are, so a rollback needs no step and a row N stored keeps its label on
+      N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py` checks
+      N's side; the mixed-version gate does not check this rule.
 
-1096. **A revision that sends content stores the writer's label joined with its row's**
+1097. **A revision that sends content stores the writer's label joined with its row's**
       (no migration, setting or wire field; the label a revised row stores, the audit
       receipt and the refusals of `memory.update`, `memory.update_by_id`, `memory.amend`
       and `memory.move` differ by build). On N a revision that sends content, and an
@@ -27972,17 +28006,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `labels: []` when they recorded none, joined with the row's and settled for the
       outcome the row holds (`write.revised_label`). It is refused, with nothing stored,
       where the row cannot carry that label under its own name (422 `label_too_wide` with
-      `cause` `revision` or `record`, or `derived_from_mirror`), where it would change who
-      the row is served to (422), and as `memory.set` refuses a label (503
-      `derivation_pending`). A move that overrides `tags` or `entities` without a `value`
-      takes the mover's label and refusals as one with a `value` does (rule 1095), and a
-      move's dry run answers the label refusal its move would give. N-1 stores no label of the writer's reads for
-      these: beside N, a revision or such a move that N-1 serves stores the writer's text
-      under the row's label, and N-1's dry run previews a move N refuses, as before the
-      upgrade. Either build reads the rows the other stores as the labelled rows they are,
-      so a rollback needs no step and a row N stored keeps its label on N-1; no operator
-      step is needed. `tests/unit/test_labelled_row_rewrites.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      `cause` `revision` or `record`, or `derived_from_mirror`), where it would change
+      the row's kept entries or the user a person entry files it under (422, or
+      `person_entry_user` over another user's row), and as `memory.set` refuses a label
+      (503 `derivation_pending`). A move that overrides `tags` or `entities` without a
+      `value` takes the mover's label and refusals as one with a `value` does (rule
+      1096), and a move's dry run answers the label refusal its move would give. N-1
+      stores no label of the writer's reads for these: beside N, a revision or such a
+      move that N-1 serves stores the writer's text under the row's label, and N-1's dry
+      run previews a move N refuses, as before the upgrade. Either build reads the rows
+      the other stores as the labelled rows they are, so a rollback needs no step and a
+      row N stored keeps its label on N-1; no operator step is needed.
+      `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

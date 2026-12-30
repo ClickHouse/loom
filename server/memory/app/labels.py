@@ -76,7 +76,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast,
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
-from server.auth.namespace_labels import LabelStateUnavailable
+from server.auth.namespace_labels import LabelSetsPastBound, LabelStateUnavailable
 from server.core import (
     audit_label,
     grant_cache,
@@ -88,6 +88,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     RUN_INCOMPLETE_NEXT_STEP,
@@ -295,10 +296,20 @@ CARRIED_OUTCOME_TEXT: Final = (
     "Nothing was stored; move it to another key."
 )
 RENAMED_READERS_TEXT: Final = (
-    "This move was refused: what this request read keeps its value for one person or files "
-    "it under another user, while the row it renames is read by others, who would lose it "
-    "at both keys. Nothing was stored; save the value with memory.set, or move the row "
+    "This move was refused: with its value, the moved row would be read by other readers "
+    "than the row it renames, which the move retires: kept for one person or withheld for "
+    "its writer where that row is not, shared where that row is kept, or filed under "
+    "another user. Nothing was stored; save the value with memory.set, or move the row "
     "without a value."
+)
+# A kind row's value drawn from per-item reads (`refuse_drawn_from_items`), as the
+# decision and record ops refuse such text: its record is kept beside it in its namespace.
+KIND_FROM_ITEMS_TEXT: Final = (
+    "This value draws on restricted documents this writer read, each served through its "
+    "own access list, and a decision, requirement, hypothesis or experiment is served to "
+    "every reader of its namespace; nothing was stored. Save it with memory.set, which "
+    "serves it only to readers those documents admit, or move it from a run that read none "
+    "once this writer's reads of them have left labels_token_run_window_s."
 )
 # A kind row's value move whose label would store it in the derived shadow
 # (`not_carried`): its record is kept only beside a row of its namespace.
@@ -654,6 +665,8 @@ async def _read_label(
         raise ValidationError(DECLARES_DERIVATION_TEXT, reason="declares_derivation_required")
     try:
         ev, facts, found = await _evidence(ctx, p, declared, items=per_item)
+    except LabelSetsPastBound:
+        raise  # the same write meets it again: no derivation is pending
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     if found.cited and not per_item:
@@ -1763,7 +1776,7 @@ async def _carried_over(
     items = {*label.items, *revising.items}
     resolved = await _resolve(ctx, items, carried.person, requested, revising)
     settled = await _settled_label(ctx, label, resolved, counted=False)
-    if _kept_entries(settled) != _kept_entries(carried):
+    if _kept_entries(settled.entries) != _kept_entries(carried.entries):
         raise ValidationError(CARRIED_OUTCOME_TEXT)
     return settled
 
@@ -1773,26 +1786,33 @@ def refuse_renamed_readers(
 ) -> None:
     """Refuse memory.move's new text, stored with `label` under `user_id`, where it is not
     read as the row it renames, labelled `renamed` under `renamed_user`: stored under
-    another user (a person's entry files it under that person), or with other person or
-    kept entries (kept for its person or withheld for its writer). memory.set stores such
-    a row beside the version every other reader reads, never in place of it, while the
-    move retires the renamed row for it, so every other reader would lose the fact at
-    both keys. 422 (`RENAMED_READERS_TEXT`), as a move without a value is refused another
-    outcome than its row's (`_carried_over`); nothing is stored."""
-    entries = label.entries if label is not None else ()
-    if user_id != renamed_user or person_entries(entries) != person_entries(renamed[0]):
+    another user (a person's entry files it under that person), or with other kept entries
+    (kept for its person or withheld for its writer, or shared where that row is kept).
+    memory.set stores a kept row beside the version every other reader reads, never in
+    place of it, and a row of another user is another identity's, while the move retires
+    the renamed row for it, so every other reader would lose the fact at both keys. A
+    person entry alone changes neither: a row under that person's user that gains one,
+    as a bot reading for them labels it, is stored in place of the row as memory.set over
+    its key stores it. 422 (`RENAMED_READERS_TEXT`), as a move without a value is refused
+    another outcome than its row's (`_carried_over`); nothing is stored."""
+    if not same_readers(label, user_id, renamed, renamed_user):
         raise ValidationError(RENAMED_READERS_TEXT)
 
 
-def person_entries(entries: Iterable[str]) -> frozenset[str]:
-    """The person entries of `entries`, kept ones among them: who alone a row of them is
-    served to. A rewrite that changes them changes its row's readers."""
-    return frozenset(e for e in entries if is_person_entry(e))
+def same_readers(
+    label: LabelSet | None, user_id: str, renamed: RowLabel, renamed_user: str
+) -> bool:
+    """Whether a row stored with `label` under `user_id`, in place of the row labelled
+    `renamed` under `renamed_user` (a move's, a revision's), is read by that row's readers:
+    the same user and the same kept entries. A person entry alone changes neither under
+    that person's user (`refuse_renamed_readers`)."""
+    entries = label.entries if label is not None else ()
+    return user_id == renamed_user and _kept_entries(entries) == _kept_entries(renamed[0])
 
 
-def _kept_entries(label: LabelSet) -> frozenset[str]:
-    """The kept entries of `label`: its person's or its writer identity's."""
-    return frozenset(e for e in label.entries if label_scope.is_kept_entry(e))
+def _kept_entries(entries: Iterable[str]) -> frozenset[str]:
+    """The kept entries of `entries`: a person's or a writer identity's."""
+    return frozenset(e for e in entries if label_scope.is_kept_entry(e))
 
 
 def is_kept(label: LabelSet | None) -> bool:
@@ -2287,24 +2307,70 @@ async def _cited_items(org: str, rows: Sequence[Mapping[str, Any]]) -> tuple[Ite
     return tuple(sorted(found))
 
 
+async def _cited_rows(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
+    """The key, version and label columns of the live heads at `keys` in `namespace`'s
+    derived shadow, under any identity the request's scope reads and under any label
+    (`memory_repo.label_rows_by_keys`), read as private work: a hidden head there must add
+    to no count the writer is served. No rows for a reserved namespace, which has no
+    shadow. Raises what the read raises, past its bound of rows too."""
+    if naming.is_reserved_name(namespace):
+        return []
+    import server.memory.store as memory_repo
+
+    with private_work():
+        return await memory_repo.label_rows_by_keys(
+            org, naming.shadow_of(namespace), keys, scope=request_scope()
+        )
+
+
+def _heads(rows: Iterable[Mapping[str, Any]]) -> set[tuple[Any, ...]]:
+    """`rows` by key, version and label columns, as two reads of them compare."""
+    return {
+        (
+            r["memory_key"],
+            r["version"],
+            r["label_set_id"],
+            tuple(r["input_namespaces"]),
+            tuple(r["reach_removed"]),
+        )
+        for r in rows
+    }
+
+
 async def _items(
     org: str, kind: str, namespace: str, keys: list[str]
 ) -> Sequence[Mapping[str, Any]]:
     """The items at `keys` of one namespace as the writer reads them, by their namespace
-    and label columns; none when it may not read the namespace. Raises
-    `LabelStateUnavailable` when its reach on the namespace could not be verified or the
-    items could not be read: an item it may have read is never left out of the label."""
+    and label columns; none when it may not read the namespace. A memory is read under
+    the scope that checks the items of the label sets its heads carry in the namespace's
+    derived shadow alone, those its loaded copy lacks read by id
+    (`namespace_labels.citing`), as a document is (`document_reads.readable_heads`): the
+    key, version and label columns of the heads there are read each time, as private
+    work, and once more after the heads, so a head stored between the two reads refuses
+    the write rather than read as missing under a scope that did not check its set.
+    Raises `LabelStateUnavailable` when its reach on the namespace could not be verified,
+    when that scope could not be read whole, when the items could not be read, or when a
+    cited head changed so, and `LabelSetsPastBound` when cited sets whose entries the
+    writer holds are past a bound of that scope: an item it may have read is never left
+    out of the label."""
     if not await _reaches(org, namespace):
         return ()
     try:
         if kind == "memory":
             import server.memory.store as memory_repo
 
+            cited = await _cited_rows(org, namespace, keys)
             # The keys under any agent, user and session the request's own scope reads.
             identity = memory_repo.Identity(
                 org=org, namespace=namespace, agent="*", user_id="*", session_id="*"
             )
-            return await memory_repo.label_heads_by_keys(identity, keys, scope=request_scope())
+            async with namespace_labels.citing(org, namespace, cited):
+                heads = await memory_repo.label_heads_by_keys(identity, keys, scope=request_scope())
+            # A head stored there since may carry a set the scope did not check, or another
+            # head's set under removals of its own.
+            if not _heads(await _cited_rows(org, namespace, keys)) <= _heads(cited):
+                raise LabelStateUnavailable("A memory the write cites changed as it was read.")
+            return heads
         from server.knowledge.app import document_reads
 
         return await document_reads.readable_heads(org, namespace, keys)
