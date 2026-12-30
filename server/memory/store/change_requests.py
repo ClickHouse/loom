@@ -261,15 +261,20 @@ async def texts(
 
 
 async def purge_keys(
-    org: str, namespace: str, keys: Collection[KeyInNamespace], *, ch: _CHClient | None = None
+    org: str,
+    namespaces: tuple[str, ...],
+    keys: Collection[KeyInNamespace],
+    *,
+    ch: _CHClient | None = None,
 ) -> None:
-    """Delete every request and decision on the memories at `keys`, waited for on every
-    replica: a request may quote the text that was removed. By key and not by id: a key
-    written again after a delete takes a new id."""
+    """Delete every request and decision on the memories at `keys` under each of
+    `namespaces`, waited for on every replica: a request may quote the text that was
+    removed. By key and not by id: a key written again after a delete takes a new id."""
     await (ch or _default_client()).execute(
-        f"DELETE FROM loom.memory_change_requests WHERE {_NS}"
+        "DELETE FROM loom.memory_change_requests"
+        " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
         " AND (agent, user_id, session_id, memory_key)"
         " IN {keys:Array(Tuple(String, String, String, String))}"
         " SETTINGS lightweight_deletes_sync = 2",
-        params={"org": org, "ns": namespace, "keys": sorted(keys)},
+        params={"org": org, "nss": sorted(namespaces), "keys": sorted(keys)},
     )

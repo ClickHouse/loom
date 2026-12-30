@@ -97,13 +97,13 @@ class Waiting:
 
 @dataclass(frozen=True)
 class WaitingNamespace:
-    """A namespace with `waits` waiting rows on a shard, and the key (hold, erasure, doc_key)
+    """A namespace with `count` waiting rows on a shard, and the key (hold, erasure, doc_key)
     of one of them, `drawn` at random."""
 
     org_id: int
     ns_id: int
     org: str
-    waits: int
+    count: int
     drawn: tuple[int, UUID, bytes]
 
 
@@ -216,8 +216,9 @@ async def waiting(
     org_id: int,
     ns_id: int,
     limit: int,
-    after: tuple[int, UUID, bytes] = WAIT_START,
-    upto: tuple[int, UUID, bytes] = WAIT_END,
+    *,
+    after: tuple[int, UUID, bytes],
+    upto: tuple[int, UUID, bytes],
 ) -> list[Waiting]:
     """Up to `limit` waiting rows of the namespace on the shard behind `c`, in key order
     past `after` and up to `upto` (hold, erasure, doc_key)."""

@@ -177,10 +177,16 @@ function flatClaim(whoami: WhoAmI): NamespaceRole | null {
  *  the row carries no classification, so the dashboard cannot tell, and `heldRole` reads
  *  the reach. */
 export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry, mine: readonly MyNamespaceEntry[]): HeldRole | null {
+  if ((mine as MineRows).denied?.has(row.namespace)) return "none";
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;
   const own = rolePerRow(whoami);
   const claim = own ? null : flatClaim(whoami);
+  if ((mine as MineRows).grantOnly?.has(row.namespace)) {
+    // A restricted namespace requires both the token role and a direct grant.
+    if (!claim || row.added || row.role === "jwt") return "none";
+    return claim === "viewer" || row.role === "admin" ? claim : row.role;
+  }
   // The claim's role where a `*` claim covers the row's namespace.
   const star = starOnly(whoami, row.namespace) && !isCollectionName(row.namespace) ? claim : null;
   if (row.added) return star;
@@ -246,13 +252,18 @@ export function tokenRolesUnread(whoami: WhoAmI, mine: readonly MyNamespaceEntry
  *  what else the row answers (`rowRole`); null where none of them says. */
 export function heldRole(whoami: WhoAmI, mine: readonly MyNamespaceEntry[] | null, namespace: string): HeldRole | null {
   const row = mine?.find((m) => m.namespace === namespace);
+  if (!row && (mine as MineRows | null)?.denied?.has(namespace)) return "none";
   const held = mine && row ? rowRole(whoami, row, mine) : null;
-  if (held && (held === "none" || row?.token_role)) return held;
+  if (held && (held === "none" || row?.token_role || (mine as MineRows).grantOnly?.has(namespace))) return held;
   return adminOn(whoami, namespace) ? "admin" : held;
 }
 
+// An unverified replacement sign-in has no roles to offer. Its empty map
+// must be distinct from a signed token with its own per-namespace roles.
+export const checkingRoles: Record<string, string> = Object.freeze({});
+
 export function isNamespaceAdmin(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null, namespace: string): boolean {
-  if (!whoami) return false;
+  if (!whoami || whoami.ns_roles === checkingRoles) return false;
   const held = heldRole(whoami, mine, namespace);
   return held ? held === "admin" : mine === null || tokenRolesUnread(whoami, mine);
 }

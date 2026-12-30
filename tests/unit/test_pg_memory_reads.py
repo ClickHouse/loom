@@ -460,6 +460,30 @@ async def test_heads_by_ids_reads_every_id_in_one_statement(
 
 
 @pytest.mark.asyncio
+async def test_head_keys_by_ids_fold_every_key_an_id_has_a_head_at(fake: _PG) -> None:
+    """Every key of each id, tombstoned and expired heads included, as a delete by
+    (namespace, id) takes them: no pick of one head per id, which would hide a second key
+    of the same id."""
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    assert await pg_memory.head_keys_by_ids(NUL, "n", [a]) == {}
+    assert await pg_memory.head_keys_by_ids("o", NUL, [a]) == {}
+    assert await pg_memory.head_keys_by_ids("o", "n", []) == {}
+    assert fake.calls == []
+    fake.rows = [
+        {"memory_id": uuid.UUID(a), "memory_key": "k1"},
+        {"memory_id": uuid.UUID(a), "memory_key": "k2"},
+        {"memory_id": uuid.UUID(b), "memory_key": "k1"},
+    ]
+    assert await pg_memory.head_keys_by_ids("o", "n", [a, b]) == {a: {"k1", "k2"}, b: {"k1"}}
+    sql, args = fake.only()
+    assert args == ("o", [uuid.UUID(a), uuid.UUID(b)], "n")
+    assert sql == (
+        "SELECT memory_id, memory_key FROM loom.memory_current "
+        "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3"
+    )
+
+
+@pytest.mark.asyncio
 async def test_keys_by_ids_filter_every_namespace_before_the_pick(fake: _PG) -> None:
     a = str(uuid.uuid4())
     fake.rows = [{"namespace": "m", "memory_id": uuid.UUID(a), "memory_key": "k"}]

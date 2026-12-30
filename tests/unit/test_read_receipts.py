@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX
-from server.core import background, instances, request_work
+from server.core import background, instances, request_work, usage_counters
 from server.core.diagnostics import private_work
 from server.core.hashing import sha256_value
 from server.core.read_envelope import ReplyBudget, bind_budget
@@ -2460,12 +2460,15 @@ def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
 
 
 class _Selected:
-    """Answers the columns a statement selects of each stored row, as ClickHouse does."""
+    """Answers the columns a statement selects of each stored row, as ClickHouse does. The
+    stored rows have no usage credits."""
 
     def __init__(self, *stored: dict[str, Any]) -> None:
         self.stored = stored
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if sql == usage_counters.TOTALS_BY_NAME:
+            return []
         outer = sql.split(") AS picked", 1)[-1]  # past the recent layer's pick, if any
         selected = set(re.findall(r"\w+", outer.split("FROM")[0]))
         return [
@@ -2485,6 +2488,7 @@ def test_a_stack_records_the_stored_revision_of_the_rows_it_selects(
     from server.memory.app.served_reads import stack_keys
 
     stored = {"memory_key": "k", "value": "v", "version": 6, "content_sha256": SHA}
+    stored["namespace"] = "n"
     stored["memory_id"] = "00000000-0000-0000-0000-00000000000a"
     stored["redacted_at"] = _REDACTED_AT if redacted else None
 
