@@ -234,13 +234,16 @@ an inference whose callers have all been gone for one search bound
 (`LOOM_MEMORY_SEARCH_EMBED_BOUND_S`) when its turn comes does not run (`_on_query_lane`
 in `server/embedding/local.py`).
 
-`loom code backfill --embed` is the one caller that does not batch. Each of its
-processes embeds one text per inference, each inference on one thread, as many side by
-side as its share of the CPUs, and every file in flight feeds them
+A full `loom code backfill --embed` writes the structural index first. The command
+reports that lexical search can serve it, then fills the embeddings in its own process.
+That fill, and `loom code backfill --phase embed`, embed one text per inference for a
+local model, each inference on one thread, as many side by side as the process's share
+of the CPUs
 ([code index operations](../operations/code-index-operations.md#first-index)). A model
 with a token budget declines those streams and keeps one inference at a time, on the
-process's share of the CPUs, and a backfill that names no worker count starts no worker
-for it. A server process keeps one session with up to one thread per CPU in its share.
+process's share of the CPUs. A repair that embeds such a model inline and names no
+worker count starts no worker for it. A server process keeps one session with up to
+one thread per CPU in its share.
 On arm64 macOS, `local:bge-small` (also `local`) uses at most four threads per session.
 Larger thread pools can slow down both short queries and document batches.
 

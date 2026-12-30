@@ -141,9 +141,11 @@ def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""
     from server.auth import account_lifecycle
+    from server.identity.app.person_remove import revoke_grants
     from server.knowledge.app.connected_accounts import stop_subjects
 
     monkeypatch.setattr(account_lifecycle, "_stopper", stop_subjects)
+    monkeypatch.setattr(account_lifecycle, "_grant_revoker", revoke_grants)
 
 
 @pytest.fixture(autouse=True)
@@ -3695,11 +3697,13 @@ def memory_insert_keeper(monkeypatch):
     Business-domain ClickHouse fakes need no Keeper SQL implementation. Tests of
     contention and failure can change this store or replace the fence explicitly.
     """
+    from server.erasure.app import import_guard
     from server.memory.app import working_memory
     from server.memory.store import refusals, write_fence
     from tests.unit.claims_fake import FakeLockTable
 
     keeper = FakeLockTable()
+    monkeypatch.setattr(import_guard, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(write_fence, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(refusals, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(refusals, "_admission_wait_s", lambda: 0.0)

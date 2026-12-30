@@ -248,6 +248,39 @@ async def test_two_writers_sending_the_same_version_cannot_both_pass(table: _Rec
     assert refused[0].extra["current_version"] == str(stored["version"])
 
 
+@pytest.mark.parametrize("pg_store", [False, True])
+@pytest.mark.parametrize("version", [None, "absent"])
+async def test_a_direct_decision_record_write_shares_the_review_lease(
+    table: _Records, monkeypatch: pytest.MonkeyPatch, pg_store: bool, version: str | None
+) -> None:
+    """A raw record write can change an owner without writing a memory row."""
+    from server.memory.store.key_write_lock import record_lock_name
+    from tests.unit.claims_fake import held_leases
+
+    item = _input(schema_name="decision", if_record_version=version)
+    name = record_lock_name(item.org, item.namespace, "decision", "k")
+    if pg_store:
+        name = "conflict_review/" + name
+    taken = held_leases(monkeypatch)
+    seen: list[str] = []
+
+    class AtCommit(Exception):
+        pass
+
+    async def commit(*args: Any, **kwargs: Any) -> None:
+        seen.extend(lock.name for lock in taken if not lock.released)
+        raise AtCommit
+
+    monkeypatch.setattr(pg, "enabled", lambda: pg_store)
+    monkeypatch.setattr(
+        records, "_write_in_postgres" if pg_store else "_write_in_clickhouse", commit
+    )
+    with pytest.raises(AtCommit):
+        await records.write_record(item)
+    assert seen == [name]
+    assert all(lock.released for lock in taken)
+
+
 async def test_unconditional_writes_each_land_over_the_last(table: _Records) -> None:
     for name in ("Ada", "Grace"):
         await records.write_record(_input(fields={"name": {"value": name}}))

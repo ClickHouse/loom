@@ -141,10 +141,18 @@ def test_retention_of_their_own_is_read_from_the_source_s_authority() -> None:
     ia._refuse_custom_retention(Rows([]), "loom", ["acme"], None)
 
 
+class _SourceClient(FakeClient):
+    def query(self, sql: str, **kwargs: Any) -> Any:
+        from types import SimpleNamespace
+
+        assert "erasure_requests FINAL" in sql
+        return SimpleNamespace(result_rows=[])
+
+
 def _checked(side: Any = None, held: tuple[str, ...] = ("acme",)) -> Any:
     endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
     return ia._Checked(
-        (FakeClient(), endpoint),
+        (_SourceClient(), endpoint),
         (FakeClient(), endpoint),
         side,
         "d",
@@ -475,8 +483,11 @@ def test_an_org_a_released_source_took_on_comes_once_it_holds_none_of_those_it_g
     monkeypatch.setattr(ia, "_preflight", lambda *args, **kwargs: {})
     keys: list[str] = []
 
-    def landing(checked: Any, orgs: list[str], absorb_id: str, *args: Any, source_org: str) -> None:
+    def landing(
+        checked: Any, orgs: list[str], absorb_id: str, *args: Any, source_org: str, erasures: Any
+    ) -> None:
         assert not source_org
+        assert not erasures
         keys.append(absorb_id)
         raise _Planned
 
@@ -2462,6 +2473,8 @@ def test_rename_refuses_org_salted_records_before_landing(table: str) -> None:
     class Source:
         def query(self, sql: str, parameters: dict[str, Any], settings: dict[str, Any]) -> Any:
             assert settings["select_sequential_consistency"] == 1
+            if "erasure_requests" in sql:
+                assert ia.LIVE_SESSION_ROWS in sql
             if "learnings_queue" in sql:
                 assert {"query_history", "assistant_turn"} <= set(parameters["draft_kinds"])
             assert parameters["org"] == "acme"

@@ -1671,7 +1671,7 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   the decision's whole key (`after_key`). Before then a narrowing, as an earlier build's,
   moves a decision whole under its own key and copies a part at a key with a second
   suffix, so a mirror may hold decisions at keys of the whole namespace and such copies
-  (rolling-upgrade rule 1101), but for a move and a split begun once every live server
+  (rolling-upgrade rule 1111), but for a move and a split begun once every live server
   wrote those forms, which go on at the keys they began at if that stops holding. A new
   decision of the whole namespace, from the extractor
   or from `decision.record`, takes the key it derives with no read of a mirror's
@@ -1809,15 +1809,18 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   Loom omits them whenever the filters allow `memory.sensitive_read`, even on an empty
   page. This keeps the counts from disclosing a read the page cannot show. A lookup
   such as `memory.get_by_id` also omits them when it clears the row's namespace on a miss
-  (`request_work.drop_row_namespace`). So a refused or orphaned decision leaves the answer
-  exactly as a key nobody holds leaves it. A request cut to an
-  audience, a request of no per-item scope and a failed read admit none, and a list or
-  timeline reads none of the mirror for the first two (`decision_mirror.read_leg` prepares
-  the plan before it reads), so their answer is the same whatever the mirror holds. A
-  failed read of the plan, or of its check, fails a list that folds (503), whose pages
-  would skip what it did not read; a timeline then serves the collection's events alone
-  and names `item_decisions_dropped` in `degraded`, and a list that only counts serves its
-  page with no count in `applied`.
+  (`request_work.drop_row_namespace`). The request's ledger row leaves out the same
+  figures (`event_args.request_work_columns`): no statement count, rows, bytes, time or
+  refusal of its ClickHouse or Postgres statements and no wait for a pooled connection,
+  since an admin of the namespace reads the row through `erasure.export`. So a refused or
+  orphaned decision leaves the answer exactly as a key nobody holds leaves it. A request
+  cut to an audience, a request of no per-item scope and a failed read admit none, and a
+  list or timeline reads none of the mirror for the first two (`decision_mirror.read_leg`
+  prepares the plan before it reads), so their answer is the same whatever the mirror
+  holds. A failed read of the plan, or of its check, fails a list that folds (503), whose
+  pages would skip what it did not read; a timeline then serves the collection's events
+  alone and names `item_decisions_dropped` in `degraded`, and a list that only counts
+  serves its page with no count in `applied`.
 - **Words of the item alone.** A decision is served with the words of the item it governs
   from, the one document its check admitted the caller to, as a search hit is
   (`decision_mirror.said_in_item`): `memory.get` and `memory.get_by_id` serve its outcome
@@ -2097,7 +2100,7 @@ what an earlier one left.
   as one whose history holds a version the authority has not published yet does before its
   first version is written. The records go last so that a move stopped partway holds none
   at the target: an older build takes records that state a part's versions at their times
-  for its own copy of that part (rolling-upgrade rule 1101). Each keyed copy is an
+  for its own copy of that part (rolling-upgrade rule 1111). Each keyed copy is an
   `INSERT ... SELECT` that reads its rows in an inner query and is counted first: one that
   writes fewer rows than the count stops the move (`failed`) before the edges. Then
   the lineage link set is sent under the decision's owner in the namespace, with the
@@ -2270,7 +2273,7 @@ reader still reads, so it is split by version rather than moved whole.
   dropped the source's edges, after it purged versions whose copies stay or stripped
   versions whose copies keep their words, is finished by the next run. A split begun at
   the other key form, before or after the mark changed, goes on from its copy there (rule
-  1101), one that holds records: a row there with none is a mining of the item's copy
+  1111), one that holds records: a row there with none is a mining of the item's copy
   whose record has not landed, no copy of the part. The mining of the item's copy derives
   the same key when the copy's list names no origin, so a split run after the copies
   retired (an owed one, below) can find there, in either form, the decision the mirror

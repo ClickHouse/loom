@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import OverloadedError
+from server.core.naming import target_sql
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import document_reads, document_rules
 from server.knowledge.store import documents
@@ -57,7 +58,8 @@ async def test_the_filter_keeps_each_namespaces_own_prefixes(rules: list[list[st
     request = await document_reads.resolve_list(_input(protected=True))
     assert rules == [["ops", "team"]]
     term = request.protected_term(params)
-    assert term.startswith("(protected_by != '' OR arrayExists(p -> namespace = p.1")
+    # a prefix of a namespace covers its derived shadow too, whose writes its rules judge
+    assert term.startswith(f"(protected_by != '' OR arrayExists(p -> {target_sql()} = p.1")
     assert params == {"protected_prefixes": [("team", "rfc/")]}
     # a mirrored copy is kept by the same prefixes, under its own namespace's
     assert request.under_prefix("team", "rfc/001.md")
