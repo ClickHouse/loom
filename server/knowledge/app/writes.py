@@ -1928,7 +1928,9 @@ async def commit_text(
     keeps its own, and nothing is read. A head the request's label scope does not admit
     (`p.scope`) is decided over as none (`_seen`); once the write is decided, a live one
     is removed under the claim, unannounced (`_remove_unserved`: one a hold keeps stays),
-    and the row lands above what the address then holds, its revision numbered past it."""
+    what the deleted document then at the address left there ends
+    (`document_effects.end_left_behind`), and the row lands above what the address then
+    holds, its revision numbered past it."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -1973,6 +1975,9 @@ async def commit_text(
         head = await _head_after_removing_unserved(org, ns, uri, head)
         over = documents_repo.version_of(head)
         plan = replace(plan, revision=next_revision(head))
+    if seen is None and head is not None and not _live_id(head):
+        # Decided over as none: the row takes none of the edges or marks that document left.
+        await document_effects.end_left_behind(head, actor=writer_actor())
     replaced = None if _live_id(seen) else await _replaced_now(org, ns, moved_from)
     if turn_map is None:  # the same text at the next revision keeps the head's turns
         turn_map = (

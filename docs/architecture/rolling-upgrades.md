@@ -27968,6 +27968,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_labels_items.py` and `tests/unit/test_request_scope.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1096. **A write over a document its writer is not served takes none of that document's
+      edges or marks** (no migration, no setting, no wire field;
+      `document_effects.end_left_behind`). A labelled `knowledge.upsert`, or a
+      `knowledge.bulk_add` entry written alone, over a document at its address that the
+      writer's label scope does not admit writes over it as none. Before the row is
+      stored, N ends what the deleted document then at the address left there, the one
+      the write removed or one deleted before: its `derived_from` edges, which a delete
+      leaves live and inert for a restore, and what a delete whose effects did not land
+      or are still to publish leaves (its live anchors and parse record, its open marks,
+      its `replaces` and `rests_on` edges). N-1 stores the row over that state, so the
+      new document keeps the hidden document's `derived_from` edges: its readers are
+      served those sources, a change of one opens a source mark on it, and the write's
+      answer can name that document's open marks. A document N-1 wrote so keeps those
+      edges after the rollout: no pass ends them, and a later write by a writer served
+      that document keeps them as its own. Both builds write and read the same edge and
+      mark rows, so a rollback needs no step. `tests/unit/test_link_effects.py` and
+      `tests/unit/test_label_one_document.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
