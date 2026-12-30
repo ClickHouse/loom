@@ -20,7 +20,6 @@ from server.code.app.index import dependents, gitrepo, ingest, pass_commit, reco
 from server.code.app.index.gitrepo import BlobTooLarge, show_file
 from server.code.app.index.ingest_stats import SKIPPED, FileIngestStats
 from server.code.app.index.pass_budget import CodeIngestResult
-from server.code.app.index.round_reads import RoundReads
 from server.code.domain.git_blob import blob_sha
 from server.code.store.index import build_row
 from server.settings import settings
@@ -257,15 +256,17 @@ def test_a_commit_records_an_oversize_file_without_reading_it(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("lost", ["", "code_test_facets", "code_contract_facets"])
-@pytest.mark.asyncio
-async def test_a_commit_round_writes_an_oversize_files_tombstones_before_its_error_row(
-    lost: str,
+def test_a_commit_round_writes_an_oversize_files_tombstones_before_its_error_row(
+    monkeypatch: pytest.MonkeyPatch, lost: str
 ) -> None:
-    """A commit round does not prefetch an oversize blob, so each read `tombstone_file`
-    makes of its path first writes the rows the round holds for it: its test facet and
-    contract tombstones are written before the error row is buffered, and a failed write
-    of them fails the record before that row exists. Another file of the round wrote its
-    file row first, so in one write with them the error row would go ahead."""
+    """The commit pass prefetches a round's sources, and an oversize blob is not one of
+    them, so each read `tombstone_file` makes of its path first writes the rows the round
+    holds for it: its test facet and contract tombstones are written before the error row
+    is buffered, and a failed write of them fails the commit before that row exists. a.py,
+    earlier in the round, wrote its file row first, so in one write with them the error row
+    would go ahead, and a failed write of them would leave them live under it."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 25)
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)
     store = kit.MemoryStore()
     path = "src/big.py"
     held = {
@@ -280,31 +281,56 @@ async def test_a_commit_round_writes_an_oversize_files_tombstones_before_its_err
     }
     for table, columns in held.items():
         row = build_row(table, org=kit.ORG, namespace=kit.NS, path=path, **columns)
-        await store.insert_rows(table, [row])
+        asyncio.run(store.insert_rows(table, [row]))
 
-    async def record(reads: RoundReads) -> None:
-        await reads.insert_rows(
-            "code_files", [build_row("code_files", org=kit.ORG, namespace=kit.NS, path="a.py")]
+    async def show(git_dir: str, sha: str, p: str, max_bytes: int = 0) -> bytes:
+        if p == path:
+            raise _oversize(path)
+        return b"x = 1\n"
+
+    async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
+        row = build_row("code_files", org=org, namespace=ns, path=path)
+        await reads.insert_rows("code_files", [row])
+        return FileIngestStats(path=path)
+
+    async def nothing(*a: Any, **k: Any) -> None:
+        return None
+
+    async def newer_paths(*a: Any, **k: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(pass_commit, "_prefetch_round_models", nothing)
+    monkeypatch.setattr(pass_commit, "newer_paths", newer_paths)
+
+    def commit() -> None:
+        asyncio.run(
+            pass_commit._ingest_commit_files(
+                store,
+                kit.ORG,
+                kit.NS,
+                "repo.git",
+                "c" * 40,
+                [SimpleNamespace(path=p, status="M") for p in ("a.py", path)],
+                embedder=SimpleNamespace(model_name="m"),
+                llm=None,
+                describe=False,
+                embed_reuse_from="",
+                denylist=None,
+                result=CodeIngestResult(),
+                gitrepo=SimpleNamespace(show_file=show, is_ancestor=None),
+                ingest_file=ingest_file,
+                tombstone_file=ingest.tombstone_file,
+            )
         )
-        await ingest.record_oversize(
-            reads,  # type: ignore[arg-type]
-            kit.ORG,
-            kit.NS,
-            path=path,
-            too_large=_oversize(path),
-            commit_sha="c" * 40,
-            embedding_model="m",
-        )
-        await reads.flush()
 
     if lost:
         store.fail_inserts_into = lost
         with pytest.raises(ConnectionError):
-            await record(RoundReads(store, kit.ORG, kit.NS))
+            commit()
         (file,) = store.live("code_files", kit.ORG, kit.NS, path=path)
         assert file["index_error"] == "" and store.live(lost, kit.ORG, kit.NS, path=path)
-    written = len(store.inserts)  # the commit runs again
-    await record(RoundReads(store, kit.ORG, kit.NS))
+    written = len(store.inserts)  # the next pass ingests the commit again
+    commit()
     for table in held:
         if table != "code_files":
             assert store.live(table, kit.ORG, kit.NS, path=path) == [], table
@@ -312,6 +338,8 @@ async def test_a_commit_round_writes_an_oversize_files_tombstones_before_its_err
     assert file["index_error"].startswith(SKIPPED)
     tables = [t for t, rows in store.inserts[written:] if any(r["path"] == path for r in rows)]
     assert tables[-1] == "code_files" and tables.count("code_files") == 1
+    first = next(i for i, (t, _) in enumerate(store.inserts[written:]) if t == "code_files")
+    assert [r["path"] for r in store.inserts[written + first][1]] == ["a.py"]
 
 
 def test_a_dependents_batch_skips_an_oversize_file(tmp_path, monkeypatch) -> None:
