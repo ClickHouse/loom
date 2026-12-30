@@ -1,13 +1,14 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
-"""The evidence pack's access sections against a live server: for an org
-admin and a platform admin, the `credentials` and `bots` files hold the allowlisted
-projection of the same listings the same token reads, every file keeps the allowlisted
-fields alone, the `grants` file lists the collection the org admin holds a viewer grant
-on, and the manifest names the caller's reach in its role's fixed sentence; the access
-files of two adjacent one-hour windows are the same bytes; and, on the server in this
-process, the governance file holds a source's tier check, its override's reason for the
-namespace's admin alone. Needs a server that enforces auth, as `test_compliance_export.py`
-does."""
+"""The evidence pack's access sections against a live server: for an org admin, with or
+without the platform role, the `credentials` file holds the allowlisted projection of the
+listing the same token reads, and the `bots` file that of the org admin's bot listing,
+each bot's roles cut to the org admin's view, where the listing answers the platform role
+every registered role; every file keeps the allowlisted fields alone, the `grants` file
+lists the collection the org admin holds a viewer grant on, and the manifest names the
+caller's reach in the org admin's fixed sentence; the access files of two adjacent one-hour
+windows are the same bytes; and, on the server in this process, the governance file holds
+a source's tier check, its override's reason for the namespace's admin alone. Needs a
+server that enforces auth, as `test_compliance_export.py` does."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from typing import Any
 import pytest
 
 from server.insights.app.compliance_sections import ALLOWLIST, project
-from server.insights.domain.compliance import MANIFEST_SENTENCES, Window
+from server.insights.domain.compliance import SCOPE_STATEMENT, Window
 from tests.integration.test_compliance_export import (  # noqa: F401 — fixtures named in signatures
     SHAPE_ORG,
     _export,
@@ -51,9 +52,8 @@ def test_each_access_file_holds_the_allowlisted_rows_of_the_callers_own_reads(
     token = org_shape[who]
     body = {"org": SHAPE_ORG, "sections": ACCESS, **_window(1)}
     manifest, files = _export(control_plane_url, token, body, tmp_path)
-    role = "org_admin" if who == "org_admin" else "platform_admin"
-    assert (manifest["scope"], manifest["role"]) == ("caller_reach", role)
-    assert manifest["scope_statement"] == MANIFEST_SENTENCES[role]
+    assert (manifest["scope"], manifest["role"]) == ("caller_reach", "org_admin")
+    assert manifest["scope_statement"] == SCOPE_STATEMENT
     for section in ACCESS:
         for row in _rows(files[f"{section}.jsonl"]):
             assert set(row) <= ALLOWLIST[section], (section, row)
@@ -65,7 +65,9 @@ def test_each_access_file_holds_the_allowlisted_rows_of_the_callers_own_reads(
         "credentials",
     )
     assert _rows(files["credentials.jsonl"]) == [project("credentials", c) for c in credentials]
-    bots = _listing(control_plane_url, token, "/v1/admin/bots.list", {"org": SHAPE_ORG}, "bots")
+    # The pack is an org admin's, so each bot reads as the org admin's listing shows it.
+    listed = "/v1/admin/bots.list", {"org": SHAPE_ORG}, "bots"
+    bots = _listing(control_plane_url, org_shape["org_admin"], *listed)
     consents = _listing(
         control_plane_url,
         token,
@@ -75,6 +77,14 @@ def test_each_access_file_holds_the_allowlisted_rows_of_the_callers_own_reads(
     )
     expected = [project("bots", b) for b in bots] + [project("bots", d) for d in consents]
     assert _rows(files["bots.jsonl"]) == expected
+    # Its role on the restricted namespace, which neither admin holds a grant on, is left
+    # out of the pack; the token's own listing shows it to the platform role alone.
+    vault = f"{org_shape['vault']}=viewer"
+    [packed] = [b for b in _rows(files["bots.jsonl"]) if b.get("name") == org_shape["bot"]]
+    assert packed["namespace_roles"] == [f"{org_shape['team']}=viewer"]
+    own_bots = _listing(control_plane_url, token, *listed)
+    [own] = [b for b in own_bots if b["name"] == org_shape["bot"]]
+    assert (vault in own["namespace_roles"]) is (who == "platform")
     grants = _rows(files["grants.jsonl"])
     namespaces = [g["namespace"] for g in grants]
     assert namespaces == sorted(namespaces)
@@ -86,8 +96,8 @@ def test_the_access_files_are_the_same_for_adjacent_windows(
     control_plane_url: str, org_shape: dict[str, str], tmp_path: Path
 ) -> None:
     """The access files hold what the listings answer at the export, whatever the window:
-    a platform admin's packs of two adjacent one-hour windows differ in their manifests'
-    windows alone."""
+    an org admin's packs of two adjacent one-hour windows, one who is also a platform
+    admin, differ in their manifests' windows alone."""
     edge = (datetime.now(UTC) - timedelta(minutes=5)).replace(minute=0, second=0, microsecond=0)
     packs = []
     for i, since in enumerate((edge - timedelta(hours=1), edge)):
