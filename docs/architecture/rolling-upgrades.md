@@ -29178,21 +29178,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1123. **`namespace.rollback` sets a key of the derived shadow back to its version then only
       over the head its plan read** (no migration, no setting, no wire field; no stored row
-      changes shape). On N a key of the shadow whose head was written since the plan read
-      it, whatever that head's label, is left as it is and counted under
-      `skipped_already_gone`, and no required suite, blacklist pattern or deletion check
-      before the first write judges the key by that head, in the call and in the task that
-      writes the keys whose head the caller does not read alike. N-1's call writes the
-      version then over whichever head it finds as it writes and counts the key under
-      `reinstate`, and N-1's checks judge the key by that head, so a suite can hold the
-      rollback, and a blacklist pattern or a deletion refuse it, for a key whose new head
-      the caller does not read, and N-1's task can count such a key under `left`. While both
-      builds serve, a rollback raced by such a write can answer other counts and refusals
+      changes shape). On N the call leaves as it is a key of the shadow whose head was
+      written since the plan read it, whatever that head's label, counts it under
+      `skipped_already_gone` and names it in neither `sample` nor `held`; in the call and in
+      the task that writes the keys whose head the caller does not read alike, no required
+      suite, blacklist pattern or deletion check before the first write judges the key by
+      that head. N's suite hold reads the shadow as private work, so a dry run's
+      `Server-Timing` and ledger figures leave those reads out. A head of the shadow written
+      between N's read of a batch and its write refuses the batch with 503
+      `ADMISSION_CONTENDED` on ClickHouse, as under the Postgres authority, where N-1 writes
+      over it on ClickHouse. N-1's call writes the version then over whichever head it finds
+      as it writes and counts the key under `reinstate`, names the key by that head's
+      label, and N-1's checks judge the key by that head, so a suite can hold the rollback,
+      and a blacklist pattern or a deletion refuse it, for a key whose new head the caller
+      does not read, and N-1's task can count such a key under `left`. While both builds
+      serve, a rollback raced by such a write can answer other counts, names and refusals
       by the replica that served it and write other rows: N-1 writes the version then over
       the newer head, which N leaves. The rows of either build are rows of the other's
-      shape. No operator step is needed and a rollback needs none.
-      `tests/unit/test_rollback_readable_totals.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      shape. No operator step is needed and a rollback needs none; a rollback refused with
+      that 503 is sent again. `tests/unit/test_rollback_readable_totals.py` checks N's side;
+      the mixed-version gate does not check this rule.
 
 ## What checks them
 

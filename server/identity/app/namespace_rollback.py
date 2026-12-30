@@ -97,7 +97,8 @@ async def _named(
 ) -> set[tuple[str, ...]]:
     """Those of `keys` (`namespace_rollback.identity`), moves of `plans`, an answer may
     name: each of the namespace, and each of its derived shadow whose rows the caller's
-    label scope admits as the caller sees the move (`namespace_rollback.readable`)."""
+    label scope admits as the caller sees the move, over the head the plan read
+    (`namespace_rollback.readable`)."""
     (namespace, _), (shadow, plan) = plans
     wanted = set(keys)
     moves = plan.reinstate + plan.remove + plan.seen
@@ -226,7 +227,8 @@ async def handle_namespace_rollback(
     # Each name's moves in key order, so a key that comes into the caller's reads sits
     # where a key it reads would. The plan holds the shadow's keys the caller sees
     # change; the sample and `held` still leave out, and count, one whose rows it stopped
-    # reading after the plan read them.
+    # reading after the plan read them, and one whose head was written since, whatever its
+    # label.
     sample = [
         (memory_rollback.identity(input.org, name, a), a)
         for name, plan in plans

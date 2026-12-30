@@ -15,11 +15,12 @@ those whose rows it reads whole (`bounded`); the reads that judge the others run
 work (`_unseen`). The call writes every key whose head the caller reads: a key whose
 version then it does not read is tombstoned under its head's label, as a key created since
 is, and a key whose head was written since the plan is left as one gone already, whatever
-label that head carries: it is neither checked, reinstated nor removed
-(`_reinstated_in_plan_order`, `_remove`). The keys whose head the caller does not read
-are written after the answer, apart and as private work too, page by page to the last, and
-nothing the call answers, counts or audits for its caller depends on what is checked or
-found there (`roll_back_apart`)."""
+label that head carries: it is neither named, checked, reinstated nor removed
+(`readable`, `_reinstated_in_plan_order`, `_remove`), and a head written between the
+apply's read and its write refuses the batch (`_write`). The keys whose head the caller
+does not read are written after the answer, apart and as private work too, page by page to
+the last, and nothing the call answers, counts or audits for its caller depends on what is
+checked or found there (`roll_back_apart`)."""
 
 from __future__ import annotations
 
@@ -210,8 +211,10 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
     nothing reads no suite; a namespace with no required suite costs the one cover read.
     Only the historical rows and heads of the covered keys are read, a slice at a time,
     and a key of the derived shadow whose head was written since the plan is not judged:
-    the apply leaves it (`_reinstated_in_plan_order`). Suites that cannot be read raise
-    503: a plan that cannot say what is held is not answered."""
+    the apply leaves it (`_reinstated_in_plan_order`). The reads of the shadow run as
+    private work (`_unseen`): a head written since may be one the caller does not read.
+    Suites that cannot be read raise 503: a plan that cannot say what is held is not
+    answered."""
     if not plan.reinstate:
         return []
     try:
@@ -226,15 +229,16 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
     # The apply stamps its own time; the stamp is no part of the content the suites judge.
     stamp = naive_utc_now()
     held: list[Held] = []
-    for start in range(0, len(covered), _INSERT_BATCH):
-        reinstated, _ = await _reinstated_in_plan_order(
-            org, namespace, covered[start : start + _INSERT_BATCH], ch=ch
-        )
-        held += await suite_holds.held_now(
-            [_reinstate_row(h, head, stamp) for h, head in reinstated],
-            {store.identity_key(head): head for _, head in reinstated},
-            ch=ch,
-        )
+    with _unseen() if naming.is_shadow(namespace) else contextlib.nullcontext():
+        for start in range(0, len(covered), _INSERT_BATCH):
+            reinstated, _ = await _reinstated_in_plan_order(
+                org, namespace, covered[start : start + _INSERT_BATCH], ch=ch
+            )
+            held += await suite_holds.held_now(
+                [_reinstate_row(h, head, stamp) for h, head in reinstated],
+                {store.identity_key(head): head for _, head in reinstated},
+                ch=ch,
+            )
     return held
 
 
@@ -245,9 +249,11 @@ async def readable(
     whose rows the caller's label scope admits: a removed key's head, and a reinstated
     key's head and the version it goes back to, the version alone for a key that comes
     back into its reads (`RollbackPlan.seen`, no version it replaces). A key erased since
-    the plan is not one of them. The reads run as private work (`_unseen`): they read the
-    head of a key that comes into the caller's reads, a row it does not read, so what a dry
-    run counts does not depend on that row."""
+    the plan is not one of them, nor one reinstated or removed whose head is not the one the
+    plan read (`_planned`): a head written since may carry a label the caller does not read,
+    so such a key is counted and never named, whatever that label. The reads run as private
+    work (`_unseen`): they read the head of a key that comes into the caller's reads, a row
+    it does not read, so what a dry run counts does not depend on that row."""
     if not actions:
         return []
     scope = await label_scope.scope(org, [naming.target_of(shadow)])
@@ -264,11 +270,15 @@ async def readable(
             heads = await store.memory_rows_by_identity_keys(
                 removed, ch=ch, sequential=True, include_tombstoned=True
             )
+    unmoved = _planned(org, shadow, actions)
     for h, head in pairs:
         key = store.identity_key(h)
-        if _admitted(scope, h) if key in returning else _admitted(scope, h, head):
+        if key in returning:
+            if _admitted(scope, h):
+                read.add(key)
+        elif head is not None and unmoved(head) and _admitted(scope, h, head):
             read.add(key)
-    read |= {k for k, head in heads.items() if _admitted(scope, head)}
+    read |= {k for k, head in heads.items() if _admitted(scope, head) and unmoved(head)}
     return [a for a in actions if identity(org, shadow, a) in read]
 
 
@@ -486,13 +496,14 @@ async def apply_rollback(
     heads read just before it (`_write`), with a stub embedding row per touched key for the
     worker to drain. A row that is not embedded ('high', or a non-searchable type) gets no
     stub: its excerpt would carry the value into search. Counts in `applied` what landed,
-    batch by batch: a key erased since the plan is not reinstated, one deleted since is not
-    removed again but is reinstated, unless the deletion refuses the text, one of the shadow
-    whose head was written since is neither reinstated nor removed
+    batch by batch: a key erased since the plan is not reinstated, one of the namespace
+    deleted since is not removed again but is reinstated, unless the deletion refuses the
+    text, one of the shadow whose head was written since is neither reinstated nor removed
     (`_reinstated_in_plan_order`, `_remove`), and one protected since stays
-    (`protection_gate.rejudged`). `checked` is what `refuse_before_writes` answered for a
-    check of this plan beside the others of one rollback, so a refusal comes before any of
-    them writes.
+    (`protection_gate.rejudged`). A head of the shadow written between a batch's read and
+    its write refuses the batch with 503 `ADMISSION_CONTENDED` (`_write`). `checked` is
+    what `refuse_before_writes` answered for a check of this plan beside the others of one
+    rollback, so a refusal comes before any of them writes.
 
     `apart`: the keys the caller is not told of (`roll_back_apart`). A row written over a
     head a blacklist sweep deleted that a pattern matches is left out without a hit or a
@@ -606,6 +617,7 @@ async def apply_rollback(
             ch=ch,
             landed=_landed(applied, batch, applied.add_reinstated),
             policy=checked.policy,
+            exact=naming.is_shadow(namespace),
         )
         # Counted once the batch landed: a commit refused runs it again from its read.
         applied.reinstate_protected += len(kept)
@@ -636,8 +648,8 @@ def _planned(
     org: str, namespace: str, part: Sequence[svc.RollbackAction]
 ) -> Callable[[store.MemoryRow], bool]:
     """Whether a head read for `part` is the one the plan read (`version_from`), of the
-    derived shadow, whose heads may carry a label the caller does not read; every head of
-    the namespace, which carries none."""
+    derived shadow, whose heads may carry a label set the caller does not read; every head
+    of the namespace, whose rows carry no label set, and whose plan reads every row."""
     if not naming.is_shadow(namespace):
         return lambda _head: True
     read = {identity(org, namespace, a): a.version_from for a in part}
@@ -699,7 +711,12 @@ async def _remove(
         embedded = is_embedded(head.memory_type, head.sensitivity)
         tombstone = stub(head, version=new_version, tombstoned_at=applied_at) if embedded else None
         batch.append(_Planned(row, head, "memory.tombstoned", tombstone))
-    await _write(batch, ch=ch, landed=_landed(applied, batch, applied.add_removed))
+    await _write(
+        batch,
+        ch=ch,
+        landed=_landed(applied, batch, applied.add_removed),
+        exact=naming.is_shadow(namespace),
+    )
     applied.remove_protected += len(kept)
     applied.noted(*kept)
 
@@ -764,11 +781,15 @@ async def _write(
     ch: Any,
     landed: Callable[[int], None],
     policy: Mapping[tuple[str, str], int] | None = None,
+    exact: bool = False,
 ) -> None:
     """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
     retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
     retires the vectors and sends the live keys' stubs, and `fenced_once_committed`
-    fences the batch's 'high' rows."""
+    fences the batch's 'high' rows. Under Postgres a head moved since its read refuses
+    the commit with 503 `ADMISSION_CONTENDED`; on ClickHouse so does one with `exact`, a
+    batch of the derived shadow, whose head written since may carry a label the caller
+    does not read (`store.insert_versions_over_heads`)."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]
@@ -815,6 +836,7 @@ async def _write(
             sources=[p.source for p in batch if p.source is not None],
             policy=policy,
             on_commit=answer.mark_committed,
+            exact=exact,
             # A hypothesis row brought back holds its old version's status tags.
             reinstates=True,
         )

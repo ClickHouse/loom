@@ -2440,10 +2440,15 @@ and counted under `skipped_already_gone`, for this key, a key created since and 
 call sets back to its version then alike (`namespace_rollback._remove`,
 `namespace_rollback._reinstated_in_plan_order`): the call writes over no head the caller
 does not read, notes no label of one, and no required suite, blacklist pattern or deletion
-check before its first write judges a key by such a head. The version then of a key that
-goes out of the caller's reads is not written back over its head. The key's head would
-then be one the caller does not read, and a hidden head drops its key from the caller's
-history, its reads at a past time and the change feed
+check before its first write judges a key by such a head. Nor do `sample` and `held` name
+such a key, whatever its label (`namespace_rollback.readable`). A head written between the
+apply's read of a batch and its write refuses the batch with 503 `ADMISSION_CONTENDED`, on
+ClickHouse as under the Postgres authority (`namespace_rollback._write`); under the
+Postgres authority a delete then, under a live version the batch sets back, makes the batch
+read its heads again and leave that key instead. The version then of a key that goes out
+of the caller's reads is not written back over its head. The key's
+head would then be one the caller does not read, and a hidden head drops its key from the
+caller's history, its reads at a past time and the change feed
 ([reading labelled rows](#reading-labelled-rows)), where a key created since lists its
 delete; that version's `memory.revision` row, labelled as the version is, would be one the
 caller is not served where it is served the delete of a key created since. One head
@@ -2467,9 +2472,11 @@ scope admits, each judged by its own label (`store.earliest_readable_version`). 
 that judge the shadow's rows pass over rows the caller does not read, so they run as private
 work under the op's name, the reads that judge which keys the sample may name among them,
 which read the head of a key that comes into the caller's reads
-(`namespace_rollback.readable`): no statement, `Server-Timing` part or span of the request
-depends on those rows. An applied rollback leaves its statements' count and bytes out of
-`Server-Timing` and its ledger row's statement figures out too
+(`namespace_rollback.readable`), and the suite hold's reads of the shadow, which read a
+head written since the plan (`namespace_rollback.held_by_suite`): no statement,
+`Server-Timing` part or span of the request depends on those rows. An applied rollback
+leaves its statements' count and bytes out of `Server-Timing` and its ledger row's
+statement figures out too
 (`request_work.withhold_store_parts`): the apply reads each key's head again by identity
 as it writes, whatever label a head written since the plan carries. The call notes, for
 its audit and ledger rows, the version then of each key that comes into the caller's

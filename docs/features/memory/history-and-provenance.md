@@ -1364,9 +1364,13 @@ version it was written over, and the rollback's audit row names who rolled back
   role cannot run the rollback, and no other op writes that version back.
 - In the shadow, the call writes a key only over the live row it read: it deletes a key
   created after `as_of`, or one that goes out of the caller's reads, and sets a key back to
-  its version at `as_of`, only over that row. A live row written since, whatever its label,
-  is left and counts under `skipped_already_gone`, and no required suite, blacklist pattern
-  or deletion check before the first write judges the key by it.
+  its version at `as_of`. A live row written since, whatever its label, is left and counts
+  under `skipped_already_gone`, `sample` and `held` do not name the key, and no required
+  suite, blacklist pattern or deletion check before the first write judges the key by it.
+  A live row written while the call writes refuses the rest of the call with 503
+  `ADMISSION_CONTENDED`, on ClickHouse as under the Postgres authority, and the batches
+  already written stay; under the Postgres authority a delete then, under a live version
+  the call sets back, leaves that key instead.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does
   not read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.
