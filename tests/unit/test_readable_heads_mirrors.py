@@ -269,11 +269,12 @@ async def test_the_scope_checks_the_items_of_the_sets_the_shadows_heads_carry_al
     world["by_id"] = {7: SETS[0]}
     await document_reads.readable_heads(ORG, NS, [OWN, ONE])
     assert world["head_reads"] == [(NS, sorted([OWN, ONE])), (SHADOW, sorted([OWN, ONE]))]
-    assert set(world["checked"]) == {frozenset({(SHADOW, 7)})}
+    # The first build, which the cited heads' removals are judged by, checks no set.
+    assert set(world["checked"]) == {frozenset(), frozenset({(SHADOW, 7)})}
     assert world["by_id_asked"] == [[7]]
     world["sets"], world["checked"] = SETS, []
     await document_reads.readable_heads(ORG, NS, [OWN, ONE])
-    assert set(world["checked"]) == {frozenset({(SHADOW, 7)})}
+    assert set(world["checked"]) == {frozenset(), frozenset({(SHADOW, 7)})}
     assert world["by_id_asked"] == [[7]]
 
 

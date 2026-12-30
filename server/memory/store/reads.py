@@ -2274,7 +2274,11 @@ _CITED_ROWS_SQL = """
           AND tombstoned_at IS NULL
           AND label_set_id != 0
           /*scope*/
+        LIMIT {lim:UInt32}
     """
+# The cited heads' rows one write's label reads in one shadow. More raise: a row left out
+# could be a head whose label the write must carry.
+_CITED_ROWS_MAX = 20_000  # not a setting: a scale bound
 
 
 async def label_rows_by_keys(
@@ -2292,17 +2296,27 @@ async def label_rows_by_keys(
     reads them (`namespace_labels.citing`), and by key and version whether a head was
     stored since. Located with sequential consistency in a decision statement, as
     `label_heads_by_keys` locates the heads; under the Postgres authority from the
-    authority's heads."""
+    authority's heads. Raises `RuntimeError` past `_CITED_ROWS_MAX` rows, which the write
+    refuses as unread."""
     if not memory_keys:
         return []
     with query_step_tag("cited_label_rows"), decision_reads():
         if pg.enabled():
-            return await pg_memory.cited_label_rows(org, shadow, memory_keys, scope=scope)
-        params: dict[str, Any] = {"org": org, "shadow": shadow, "keys": memory_keys}
+            return await pg_memory.cited_label_rows(
+                org, shadow, memory_keys, scope=scope, cap=_CITED_ROWS_MAX
+            )
+        params: dict[str, Any] = {
+            "org": org,
+            "shadow": shadow,
+            "keys": memory_keys,
+            "lim": _CITED_ROWS_MAX + 1,
+        }
         sql = _CITED_ROWS_SQL.replace("/*scope*/", scope_and(scope, params))
         if read_your_writes_enabled():
             sql = _sequential(sql)
         rows = await (ch or _default_client()).query_all(sql, params=params)
+    if len(rows) > _CITED_ROWS_MAX:
+        raise RuntimeError(f"the cited keys hold more than {_CITED_ROWS_MAX} heads in a shadow")
     return [
         {
             "namespace": str(r["namespace"]),

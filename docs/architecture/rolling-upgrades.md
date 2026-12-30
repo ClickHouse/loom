@@ -27871,7 +27871,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N refuses a write that cites a memory or a document 503 `derivation_pending` when
       that scope may leave out a cited row (its label sets, a grant one names, an item's
       check or load, the removals or the gate check that holds a lapsed removal unread) or
-      when a cited memory's head was stored again as the write read it, and 503
+      when a cited memory's head was stored again as the write read it or the cited
+      memories hold more than 20,000 heads in one shadow, and 503
       `label_state_unavailable` when the cited sets whose entries the writer holds that
       carry items pass a bound of one read (1,000 sets in one shadow or 20,000 item rows),
       where N-1 labels the write without the item the scope leaves out. A cited set the

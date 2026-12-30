@@ -3487,24 +3487,28 @@ async def heads_for_identity(
 
 
 async def cited_label_rows(
-    org: str, shadow: str, memory_keys: Sequence[str], *, scope: Any
+    org: str, shadow: str, memory_keys: Sequence[str], *, scope: Any, cap: int
 ) -> list[dict[str, Any]]:
     """The distinct key, version and label columns of the live heads of `memory_keys` in
     the derived shadow `shadow`, under any identity `scope` reads and under any label
-    (`reads.label_rows_by_keys`)."""
+    (`reads.label_rows_by_keys`). Raises `RuntimeError` past `cap` rows."""
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not memory_keys or pg.unstorable(org) or pg.unstorable(shadow):
         return []  # Postgres holds no such text, so no such key
     args: list[Any] = [org, shadow, memory_keys]
+    where = pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
+    args.append(cap + 1)
     rows = await pg.fetch(
         "SELECT DISTINCT namespace, memory_key, version, "
         "(row->>'label_set_id')::numeric AS label_set_id, "
         "row->'input_namespaces' AS input_namespaces, row->'reach_removed' AS reach_removed "
         "FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
         "AND memory_key = ANY($3::text[]) AND (row->>'label_set_id')::numeric <> 0"
-        f"{pg_scope_and(scope, args)}{_live_sql(include_tombstoned=False, include_expired=True)}",
+        f"{where} LIMIT ${len(args)}",
         *args,
     )
+    if len(rows) > cap:
+        raise RuntimeError(f"the cited keys hold more than {cap} heads in a shadow")
     return [
         {
             "namespace": str(r["namespace"]),

@@ -933,9 +933,10 @@ async def test_a_cited_memory_the_writers_own_scope_leaves_out_past_a_bound_is_r
     world.memory[(shadow, "k")] = {**_row(shadow, ("hr#0",)), "label_set_id": 7}
 
     async def scope(org: str, names: Any) -> LabelScope:
+        # A build that checks no set, the citation's first, checks no item and meets no bound.
         cited = per_item_scope.current().checked_sets
-        if cited is not None and (shadow, 7) in cited:
-            return LabelScope(targets=("r1",), shadows={shadow: (7,)})
+        if cited is not None and cited <= {(shadow, 7)}:
+            return LabelScope(targets=("r1",), shadows={shadow: (7,)} if cited else {})
         return LabelScope(targets=("r1",), items_past_bound=True)
 
     async def heads(identity: Any, keys: list[str], **_: Any) -> list[Any]:
@@ -1059,6 +1060,23 @@ async def test_a_cited_memory_stored_again_as_it_is_read_refuses_the_write(
         await _label(refs=("memory:r1/k",))
     assert type(e.value.__cause__) is LabelStateUnavailable
     assert e.value.extra["reason"] == "derivation_pending"
+
+
+async def test_cited_memories_past_the_bound_of_heads_refuse_the_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write whose cited keys hold more heads in the shadow than one read
+    takes is stored with the label of those read: a head left out could carry a label the
+    write must take. Refused 503 `derivation_pending` before the heads are read."""
+
+    async def past(org: str, shadow: str, keys: list[str], **_: Any) -> Any:
+        raise RuntimeError("the cited keys hold more than 20000 heads in a shadow")
+
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", past)
+    with pytest.raises(DerivationPendingError) as e:
+        await _label(refs=("memory:r1/k",))
+    assert type(e.value.__cause__) is LabelStateUnavailable
+    assert world.item_reads == []
 
 
 async def test_a_cited_memory_whose_label_the_writer_lacks_adds_what_a_missing_one_does(

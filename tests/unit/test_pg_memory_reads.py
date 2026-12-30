@@ -1169,9 +1169,25 @@ async def test_a_cited_keys_label_columns_are_read_from_the_authoritys_live_head
         }
     ]
     sql, args = fake.only()
-    assert args == ("o", "n~derived", ["k"]) and "FROM loom.memory_current" in sql
+    assert args == ("o", "n~derived", ["k"], 20_001) and "FROM loom.memory_current" in sql
     assert sql.startswith("SELECT DISTINCT namespace, memory_key, version, ")
+    assert sql.endswith(" LIMIT $4")
     assert "tombstoned_at' IS NULL" in sql and "<> 0" in sql
+
+
+@pytest.mark.asyncio
+async def test_a_cited_keys_heads_past_the_bound_raise_from_the_authority(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the authority's read of the cited keys' heads answers its first rows as
+    all of them: it reads one row past its bound and raises."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(reads, "_CITED_ROWS_MAX", 1)
+    row = {"namespace": "n~derived", "memory_key": "k", "label_set_id": Decimal(7)}
+    fake.rows = [{**row, "version": v, "input_namespaces": [], "reach_removed": []} for v in (2, 3)]
+    with pytest.raises(RuntimeError, match="more than 1 heads"):
+        await reads.label_rows_by_keys("o", "n~derived", ["k"], scope=WHOLE_NAMESPACE)
+    assert fake.only()[1][-1] == 2
 
 
 @pytest.mark.asyncio

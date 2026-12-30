@@ -2203,7 +2203,8 @@ async def _cited_rows(org: str, namespace: str, keys: list[str]) -> list[dict[st
     """The key, version and label columns of the live heads at `keys` in `namespace`'s
     derived shadow, under any identity the request's scope reads and under any label
     (`memory_repo.label_rows_by_keys`), read as private work: a hidden head there must add
-    to no count the writer is served. None for a reserved namespace, which has no shadow."""
+    to no count the writer is served. No rows for a reserved namespace, which has no
+    shadow. Raises what the read raises, past its bound of rows too."""
     if naming.is_reserved_name(namespace):
         return []
     import server.memory.store as memory_repo
