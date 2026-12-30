@@ -325,19 +325,22 @@ with a 422 as its read starts, on ClickHouse's count of the rows the statement w
 read: the statement stops at its first block and the scope is not read. The message
 says to narrow it with a prefix, an agent, a user or a session.
 
-The statement that names the keys leaves out a key the caller's labels hide at the time
-asked: with `known_as_of` alone one whose newest version then is hidden, and with
-`as_of` one whose every version then is hidden. Such a key costs a page no statement, as
-in a namespace that never held it. The statement also leaves out the keys of a user
-whose erasure is unfinished. It matches the user id as the erasure spells it: a key of
-that user under another spelling of the id, and a key with a version a consolidation
-wrote, are named and then dropped after their versions are read. A key whose row an
-erasure removed or stamped deleted is known only by its head, which is read after the
-keys are named. When the keys named first leave a page short, the list names the keys
-that follow, 4,096 at a time, and reads their heads in runs of four times the last run.
-It reads the versions of the keys the page still needs, and of four times the keys the
-last read left unlisted, up to the keys the page may still judge. A request that cannot
-find its page in time fails as any request does.
+The statement that names the keys names one only when the caller's labels let it read a
+version that may decide at the time asked. With `known_as_of` alone that is the key's
+newest version then. With `as_of` it is that version too when it starts by the world
+time and no version is a bounded correction; otherwise any version above the key's last
+delete counts. A key it leaves out costs a page no statement and no gap, as in a
+namespace that never held it, though the statement's rows and bytes read still include
+its versions. The statement also leaves out the keys of a user whose erasure is
+unfinished. It matches the user id as the erasure spells it: a key of that user under
+another spelling of the id, and a key with a version a consolidation wrote, are named
+and then dropped after their versions are read. A key whose row an erasure removed or
+stamped deleted is known only by its head, which is read after the keys are named. When
+the keys named first leave a page short, the list names the keys that follow, 4,096 at a
+time, and reads their heads in runs of four times the last run. It reads the versions of
+the keys the page still needs, and of four times the keys the last read left unlisted,
+up to the keys the page may still judge. A request that cannot find its page in time
+fails as any request does.
 
 A key whose row is stored while the history holds no version of it, as a write cut off
 between the two leaves it, is named by no page: the keys are named from the history. One

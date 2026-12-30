@@ -28596,19 +28596,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stores nothing, so a rollback needs no step.
       `tests/unit/test_memory_history_start_readable.py` checks N's side; the
       mixed-version gate does not check this rule.
-1113. **A list of memory at a past time names no key the caller's labels hide at the time
-      asked** (no migration, no setting, no wire field; `past_time.scope_reduction`). N's
-      statement that names the keys of `memory.list` with `known_as_of` or `as_of` tests
-      the caller's label condition on each version and leaves out a key whose head at the
-      record time, or about a world time whose every version counted then, is one the
-      caller may not read. N-1 names such a key by the namespace's names alone, reads its
-      bounds and head, and drops it after. So for a caller who may not read every key N
-      sends fewer statements and counts fewer in `Server-Timing`, and the entries are the
-      same on both builds. About a world time N-1 also counts a hidden key that no version
-      decides among the keys a page judges without listing, so a page that ends at that
-      bound can end at another key on N-1 than on N. A cursor holds a key position either
-      build continues after, so the pages of one list served by both builds skip no key
-      and list none twice. The change stores nothing, so a rollback needs no step.
+1113. **A list of memory at a past time names no key whose deciding version the caller's
+      labels hide, in the common shapes** (no migration, no setting, no wire field;
+      `past_time.scope_reduction`, `ScopeQuery.world`). N's statement that names the keys
+      of `memory.list` with `known_as_of` or `as_of` tests the caller's label condition on
+      each version, and names a key only when the condition admits a version of it that
+      may decide at the record time: the head then with `known_as_of` alone, and with
+      `as_of` the head too when it starts by the world time and no counted version is a
+      bounded correction, else any live version above the last delete. N-1 names such a
+      key by the namespace's names alone, reads its bounds and head, and judges it. The
+      entries are the same on both builds. For a caller who may not read every key N sends
+      fewer statements, with other parameters, and counts fewer in `Server-Timing`. The
+      page's coverage can differ too, with either time field: on N-1 a key hidden at the
+      record time whose head today the caller reads adds a `pending` gap when the history
+      lacks that head, or a `retention_window` gap when the window has passed it, since
+      the head check answers before the label check, and with `as_of` an all-hidden key of
+      256 or more versions adds a `cut` gap. Such a key also counts on N-1 toward the keys
+      a page judges without listing, so `complete`, the gap counts and where a page that
+      reaches that bound ends can differ between builds. A cursor holds a key position
+      either build continues after, so the pages of one list served by both builds skip no
+      key and list none twice. The change stores nothing, so a rollback needs no step.
       `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the mixed-version
       gate does not check this rule.
 

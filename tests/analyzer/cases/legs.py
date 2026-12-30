@@ -834,7 +834,9 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         conflicted_only=True,
     )
     listed = (
-        past_time.ScopeQuery(ORG, NS, "bot", "u1", "s1", prefix="user_")
+        past_time.ScopeQuery(
+            ORG, NS, "bot", "u1", "s1", prefix="user_", world=datetime(2023, 11, 1, tzinfo=UTC)
+        )
         if c["narrowed"]
         else past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=head)
     )

@@ -20,13 +20,12 @@ each version (`oldest_version`, `before_retained_history`).
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, holding the head the history had at the record
-bound. It tests the whole condition on each version and names no key whose version that
-may decide at the bound the request may not read, so such a key costs a page no
-statement. It reads without `FINAL` (measured at an eighth more time with it over
-2,500,000 version rows and half again over 50,000:
-`tests/integration/test_past_time_list_scale.py`), so it flags a key whose head version
-holds rows that differ and leaves that key to the statements above, which do read with
-`FINAL`.
+bound. It tests the whole condition on each version and names only a key with a version
+that may decide at the bound and that the request may read. It reads without `FINAL`
+(measured at an eighth more time with it over 2,500,000 version rows and half again over
+50,000: `tests/integration/test_past_time_list_scale.py`), so it flags a key whose head
+version holds rows that differ and leaves that key to the statements above, which do
+read with `FINAL`.
 """
 
 from __future__ import annotations
@@ -39,6 +38,7 @@ from typing import Any
 from server.core import label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
+from server.core.datetimes import as_aware_utc
 from server.core.label_scope import LabelScope
 from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -50,7 +50,7 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
-from server.memory.domain.delete_marks import TRACE_BODY_SQL
+from server.memory.domain.delete_marks import AMEND_TRACE, TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.memory_types import DEFINITION
@@ -602,9 +602,12 @@ class ScopeQuery:
     user_id: str
     session_id: str
     prefix: str | None = None
-    # None for a list about a world time: every key whose head at the bound is not a
-    # delete is a candidate, and the rule judges each over its versions.
+    # None for a list about a world time: a key whose head at the bound is not a delete,
+    # with a version the request may read that may decide then (`scope_reduction`), is a
+    # candidate, and the rule judges each over its versions.
     head: HeadFilters | None = None
+    # The world time a list is about; None about the record alone.
+    world: datetime | None = None
 
 
 # The rule's test of a version at the record bound (`domain.past_time._counts`): stamped
@@ -693,13 +696,30 @@ def _head_of(column: str, order: str) -> str:
     return f"argMaxIf({column}, (version, {order}), {_COUNTED})"
 
 
-# Whether the label condition admits a version of the key that may decide at the record
-# bound (`scope_reduction`): about the record alone a row of the newest counted version,
-# its head then, preferring an admitted row where rows share that version; about a world
-# time any counted version. The condition is tested on each row, as on every row of an
-# append-only table.
+# Whether the label condition admits a row of the key's newest counted version, its head
+# at the record bound. The condition is tested on each row read without `FINAL`: a
+# version's row changes in place only by a redaction, which keeps its label columns, and
+# where rows share the head version an admitted one counts, so a key the read may list is
+# never left out.
 _ADMITTED_HEAD = f"tupleElement(maxIf((version, /*label*/), {_COUNTED}), 2)"
-_ADMITTED_ANY = f"maxIf(/*label*/, {_COUNTED})"
+# Whether the label condition admits a counted version that is not a delete and is not
+# below the newest counted delete: `decide` serves only a version above the last delete.
+# maxIf answers 0 where no row matched, and a version is never 0. A live row that shares
+# the delete's version counts, as either may be read first.
+_ADMITTED_LIVE = (
+    f"maxIf(version, {_COUNTED} AND tombstoned_at IS NULL AND /*label*/)"
+    f" >= greatest(maxIf(version, {_COUNTED} AND tombstoned_at IS NOT NULL), 1)"
+)
+# About a world time, whether the head at the record bound decides as it does about the
+# record alone: no counted version is a bounded correction, which moves a start or holds
+# only for its span, and every row of the head version starts by the world time, to the
+# second. The start tested is the one `domain.past_time.world_start` takes, or a later
+# stand-in where that one falls back past it, so a head dated by the world time decides.
+_HEAD_DECIDES = (
+    f"countIf({_COUNTED} AND startsWith(source_trace, {{amend:String}})) = 0"
+    " AND tupleElement(maxIf((version, coalesce(valid_at, temporal_anchor, created_at)),"
+    f" {_COUNTED}), 2) <= toDateTime({{w_s:UInt32}}, 'UTC')"
+)
 
 
 def _reduction_params(
@@ -761,13 +781,14 @@ def scope_reduction(
     is returned whatever its head passes: the caller judges it over the versions it
     reads with `FINAL`.
 
-    A key `label` leaves out at the bound is not returned, so it takes no place among
-    the keys a page names and checks, and the page sends the statements of a scope
-    without it: about the record alone the version that decides is the head then, so a
-    key is returned when a row of that version is one `label` admits, and about a world
-    time any version counted then may decide, so a key is returned when one of those is
-    (`_ADMITTED_HEAD`, `_ADMITTED_ANY`). The caller still judges each key it names over
-    its versions, read by the names alone with their label columns."""
+    A key is returned only when `label` admits a version of it that may decide at the
+    bound (`_ADMITTED_HEAD`, `_HEAD_DECIDES`, `_ADMITTED_LIVE`), so a key whose deciding
+    version is hidden takes no place among the keys a page names and checks in the
+    common shapes. About the record alone the version that decides is the head then.
+    About a world time it is too, unless a counted version is a bounded correction or a
+    row of the head version starts after the world time, and then any live version above
+    the last delete may decide. The caller still judges each key it names over its
+    versions, read by the names alone with their label columns."""
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = int(limit)
     where = _key_filters(query, scope, params)
@@ -801,6 +822,17 @@ def scope_reduction(
         if head.tag_filter is not None:
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
+    # Whether `label` admits a version of the key that may decide at the bound: about
+    # the record alone the head then; about a world time the head where it decides, and
+    # otherwise any live version above the last delete.
+    if head is not None:
+        admitted = _ADMITTED_HEAD
+    elif query.world is None:
+        admitted = _ADMITTED_LIVE
+    else:
+        params["amend"] = AMEND_TRACE
+        params["w_s"] = int(as_aware_utc(query.world).timestamp())
+        admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
     state = _state(tested.values())
     columns = ",\n               ".join(
         f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
@@ -811,7 +843,7 @@ def scope_reduction(
                {columns},
                {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
                countIf({_COUNTED}) AS counted_rows,
-               {_ADMITTED_HEAD if head is not None else _ADMITTED_ANY} AS admitted
+               {admitted} AS admitted
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/{where}
           AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
