@@ -1,6 +1,6 @@
 """An org's deletion on the content writers' batch logs, on the real table: the count and the
-delete reach the rows of the org's id in the content directory and leave another org's. The
-directory is Postgres's, so its two ids are given here. Skips without LOOM_CH_HOST."""
+delete reach the rows of the content id the org's deletion kept and leave another org's. The
+record is Postgres's, so its two ids are given here. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -16,17 +16,11 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 
-async def test_an_org_deletion_deletes_and_counts_its_own_batch_logs_alone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_an_org_deletion_deletes_and_counts_its_own_batch_logs_alone() -> None:
     gone, kept = unique_org("batch-logs-gone"), unique_org("batch-logs-kept")
     first = uuid.uuid4().int >> 66  # ids no other run holds
     ids = {gone: first, kept: first + 1}
 
-    async def content_org_ids(orgs: list[str]) -> dict[int, str]:
-        return {ids[o]: o for o in orgs}
-
-    monkeypatch.setattr(org_scope, "content_org_ids", content_org_ids)
     ch = get_client()
     await ch.connect()
     # Now, or the table's TTL drops the rows.
@@ -49,8 +43,8 @@ async def test_an_org_deletion_deletes_and_counts_its_own_batch_logs_alone(
     await ch.insert(table, rows)
     try:
         assert await org_scope.count_batch_logs(names) == {gone: 2, kept: 1}
-        await org_scope.delete_orgs(table, "MergeTree", [gone], wait_s=60)
+        await org_scope.delete_batch_logs({ids[gone]: gone}, wait_s=60)
         assert await org_scope.count_batch_logs(names) == {kept: 1}
         assert await org_scope.delete_running(table) is None
     finally:
-        await org_scope.delete_orgs(table, "MergeTree", [gone, kept], wait_s=60)
+        await org_scope.delete_batch_logs(names, wait_s=60)

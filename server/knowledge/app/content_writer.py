@@ -549,17 +549,24 @@ async def shut_down() -> None:
 
 
 async def take_for_operation(
-    org: str, namespace: str, bucket: int, *, entry: content_directory.Entry | None = None
+    org: str,
+    namespace: str,
+    bucket: int,
+    *,
+    entry: content_directory.Entry | None = None,
+    waited: bool = False,
 ) -> leases.RowLease:
     """The lease of bucket `bucket` for an operation that needs the namespace's writers
     stopped (a move, a restore, a bucket-count change, a namespace erasure): handed over by
     each live holder the row names, asked once each, or taken once the row expired or was
     released. Either way the operation then waits what is left of the wait the row's take
-    owes (`hand_over`, `take_wait_s`). Cancelled inside that wait, it stops renewing the
-    lease and lets the row go as a failed take does (`_let_go`). WriterStarting when it got
-    neither within twice the TTL plus the send bound. The operation hands it back with
-    `hand_back`. `entry` is the namespace's row as the operation read it, which a restore
-    that already set it `restoring` passes; without it the row is read for a write."""
+    owes (`hand_over`, `take_wait_s`), unless it has `waited` out every writer of the
+    namespace already, as an org deletion past its stop wait has. Cancelled inside that
+    wait, it stops renewing the lease and lets the row go as a failed take does
+    (`_let_go`). WriterStarting when it got neither within twice the TTL plus the send
+    bound. The operation hands it back with `hand_back`. `entry` is the namespace's row as
+    the operation read it, which a restore that already set it `restoring` passes; without
+    it the row is read for a write."""
     w = _writers
     if entry is None:
         entry = await content_directory.read_for_write(org, namespace)
@@ -583,6 +590,8 @@ async def take_for_operation(
                 lease.token, wait_s = handed
                 lease.renewal_landed(time.monotonic())
         if wait_s is not None:
+            if waited:
+                wait_s = 0.0
             key = (org, namespace, bucket)
             w.operations[key] = lease
             _start_renewer()
@@ -615,15 +624,16 @@ async def operation_leases(
     buckets: Iterable[int],
     *,
     entry: content_directory.Entry | None = None,
+    waited: bool = False,
 ) -> AsyncIterator[list[leases.RowLease]]:
     """The leases of `buckets` of `namespace`, in their order, all taken at once for an
-    operation (`take_for_operation`, which takes `entry`), so it waits for its slowest take
-    alone, and handed back when the block ends. Every take ends before any failure is
-    raised, so each lease taken is handed back."""
+    operation (`take_for_operation`, which takes `entry` and `waited`), so it waits for its
+    slowest take alone, and handed back when the block ends. Every take ends before any
+    failure is raised, so each lease taken is handed back."""
     taken: list[int] = []
 
     async def take_one(bucket: int) -> leases.RowLease:
-        lease = await take_for_operation(org, namespace, bucket, entry=entry)
+        lease = await take_for_operation(org, namespace, bucket, entry=entry, waited=waited)
         taken.append(bucket)
         return lease
 

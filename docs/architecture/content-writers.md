@@ -93,15 +93,17 @@ past.
   change of bucket count, a namespace erasure, the compaction pass's deletion of an
   unreferenced access group) asks each holder over the listener to hand its lease over
   (`take_for_operation`): the holder stops as at a release and writes the successor's
-  holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer
-  carries what is left of its take's wait, which the operation waits before its first
-  insert: none once the holder's bucket started. The operation reads the row each second and
-  asks each holder the row names once, so a write's take that won the row after the
-  operation read it is asked too. A request that arrives while the holder's take of the row
-  runs, after the take committed the row and before it made the bucket, waits for the take,
-  at most half the TTL, then hands over the bucket the take made. A write that waited for
-  the same take writes no batch: the take's end wakes the request first, so the write finds
-  the bucket let go and answers `writer_starting`. A request that arrives once the bucket is
+  holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer carries what
+  is left of its take's wait, which the operation waits before its first insert: none once
+  the holder's bucket started. An org deletion's content key step skips that wait and a
+  take's, both of which the org's stop wait has outlasted ([deleting an
+  org](content-shards.md#deleting-an-org)). The operation reads the row each second and asks
+  each holder the row names once, so a write's take that won the row after the operation
+  read it is asked too. A request that arrives while the holder's take of the row runs,
+  after the take committed the row and before it made the bucket, waits for the take, at
+  most half the TTL, then hands over the bucket the take made. A write that waited for the
+  same take writes no batch: the take's end wakes the request first, so the write finds the
+  bucket let go and answers `writer_starting`. A request that arrives once the bucket is
   made can find a write's epoch started; it closes it as a release does, and the write's
   batch answers `writer_starting`. A holder that does not answer within the TTL, or whose
   stop fails and answers an error, is waited out, and the operation takes the lease once the
