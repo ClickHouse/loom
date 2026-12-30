@@ -16,6 +16,8 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
+from server.core import request_work
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_marks, link_targets, links_read, marks_read
 from server.knowledge.app.links_read import PageLinks, ServedLinks
@@ -30,12 +32,16 @@ from server.knowledge.store import document_links, document_marks, documents
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import OpenRead
 from server.knowledge.store.documents import PageDocument
+from server.observability.event_args import request_work_columns
+from server.transport.http import server_timing_header
 
 ORG, NS, SECRET = "acme", "docs", "secret-hr"
 PAGE = (NS, "kb/summary.md")
 OPEN_SRC, HIDDEN_SRC = (NS, "kb/refunds.md"), (SECRET, "salaries/2026.md")
 HIDDEN = (SECRET, "salaries/2026.md", "Salary bands 2026")  # what no answer may hold
 AT = datetime(2026, 12, 1, 9, 0)
+# The check of which pages the caller may know of, before the reader fixture stands in.
+_READABLE_ROWS = link_targets.readable_rows
 
 
 def _edge(
@@ -84,6 +90,7 @@ def reader(monkeypatch: pytest.MonkeyPatch) -> None:
         return [_title_row(a, titles.get(a, f"Title of {a[1]}")) for a in addresses]
 
     monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     monkeypatch.setattr(hit_marks, "repo_display_names", lambda _org: {})
 
@@ -294,6 +301,48 @@ async def test_derived_into_reads_past_the_dependants_it_does_not_list(
     deleted = set(pages[:140])
     listed, more = (await links_read.derived_into(ORG, [OPEN_SRC]))[OPEN_SRC]
     assert [(d.namespace, d.source_uri) for d in listed] == pages[140:] and more is False
+
+
+def _statement() -> None:
+    """One statement of the request (`request_work.note_ch_summary`)."""
+    request_work.note_ch_summary({"read_rows": 1, "read_bytes": 4096, "elapsed_ns": 10**6})
+
+
+async def test_a_namespace_whose_every_dependant_is_withheld_counts_no_statement(
+    naming: _Naming, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check of the pages built from a document counts in the request: a
+    page of `ops` that a read of `ops` leaves out was built from OPEN_SRC, and the gate's
+    check of `ops` and the read of its withheld copies would count in the request's
+    `Server-Timing` and ledger row, which a world without that page leaves alone."""
+    withheld = ("ops", "kb/withheld.md")
+
+    async def claims(auth: object, role: object, org: str, namespace: str, **_: object) -> bool:
+        _statement()  # the gate's reads
+        return False
+
+    async def served(org: str, namespace: str, uris: Any, **_: object) -> list[str]:
+        _statement()
+        return [u for u in uris if (namespace, u) != withheld]
+
+    monkeypatch.setattr(link_targets, "readable_rows", _READABLE_ROWS)
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    monkeypatch.setattr(link_targets.copy_freshness, "served", served)
+
+    async def figures() -> tuple[Any, str, dict[str, str]]:
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            into = await links_read.derived_into(ORG, [OPEN_SRC])
+            header = server_timing_header(9, 8, narrowed=False)
+        return into, header, request_work_columns(bag)
+
+    naming.edges = _dependants(OPEN_SRC, 1)
+    without = await figures()
+    naming.edges.append(_edge("withheld", OPEN_SRC, withheld))
+    got = await figures()
+
+    assert [d.namespace for d in got[0][OPEN_SRC][0]] == [NS]
+    assert got == without
 
 
 async def test_a_drafts_review_refuses_a_source_its_publish_could_not_record(

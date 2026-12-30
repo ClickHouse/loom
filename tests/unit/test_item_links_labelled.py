@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, reach
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.core import label_scope, naming, request_work
@@ -42,7 +43,7 @@ X = "docs/x.md"  # labelled under OPEN
 H = "docs/h.md"  # labelled under HIDDEN
 P = "docs/p.md"
 # The reader's check of a link's ends, before a world stands in for it.
-_READABLE = link_targets.readable
+_READABLE_ROWS = link_targets.readable_rows
 
 
 @pytest.fixture
@@ -160,19 +161,40 @@ async def test_the_document_link_reads_reach_no_shadow_address() -> None:
 
 
 OPS = "ops"
-# What one read by an operator leaves: its graph, the `namespace.platform_access` pairs,
-# the checks the stored answer of an idempotent call records, and the namespaces whose
-# withheld copies were read.
-Reads = tuple[dict[str, Any], list[Any], dict[Any, Any], list[str]]
+VAULT = "vault"  # a namespace a label scope that a check takes holds
+
+
+@dataclass(frozen=True)
+class Reads:
+    """What one read by an operator leaves: its graph, the `namespace.platform_access`
+    pairs, the checks the stored answer of an idempotent call records, the namespaces
+    whose withheld copies were read and those the request's audience cut."""
+
+    graph: dict[str, Any]
+    audit: list[Any]
+    checks: dict[Any, Any]
+    withheld_reads: list[str]
+    cut: list[str]
+
+    def notes(self) -> tuple[list[Any], dict[Any, Any], list[str]]:
+        return self.audit, self.checks, self.cut
 
 
 def _operator_reads(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    cut: frozenset[str] = frozenset(),
+    unverified: frozenset[str] = frozenset(),
+    taken: frozenset[str] = frozenset(),
 ) -> Callable[[], Awaitable[Reads]]:
     """`knowledge.get` of SEED with `links` by an operator whom platform grants admit on
-    `pub` and `ops`, the namespaces the reader reads, and what it leaves. The reach check
-    is the gate's own (`check_authorized`), its decision faked; `world.withheld` holds the
-    documents a read of their namespace leaves out."""
+    `pub` and `ops`, the namespaces the reader reads, under a group audience, and what it
+    leaves. The reach check is the gate's own (`check_authorized`), its decision faked:
+    the audience cuts each of `cut` as the gate's audience step does, the check of each of
+    `unverified` could not read a grant, and that of each of `taken` takes a label scope
+    whose build a platform grant admitted on VAULT. `world.withheld` holds the documents a
+    read of their namespace leaves out."""
     world.reach.add(OPS)
     world.shadows[naming.shadow_of(OPS)] = (OPEN,)
     operator = AuthInfo(
@@ -182,30 +204,44 @@ def _operator_reads(
         roles=(Role.PLATFORM_ADMIN,),
         is_service_account=True,
     )
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="eng", sent="group:eng"))
     withheld_reads: list[str] = []
 
     async def claims(auth: Any, role: Role, org: str, namespace: str, **_: Any) -> bool:
         # A platform grant admits the operator on each namespace the reader reads.
         if namespace not in world.reach:
             raise PermissionError("no grant")
+        if namespace in unverified:
+            request_work.note_unreadable()
+            raise PermissionError("no grant read")
+        if namespace in taken:
+            request_work.note_platform_access(org, VAULT)
+        if namespace in cut:
+            reach.note_withheld(namespace)
+            raise reach.AudienceWithheld("cut")
         return True
 
     async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
         withheld_reads.append(namespace)
         return [u for u in uris if (namespace, u) not in world.withheld]
 
-    monkeypatch.setattr(link_targets, "readable", _READABLE)
+    monkeypatch.setattr(link_targets, "readable_rows", _READABLE_ROWS)
     monkeypatch.setattr(authz, "_check_authorized_claims", claims)
     monkeypatch.setattr(link_targets.copy_freshness, "served", served)
 
     async def read() -> Reads:
         withheld_reads.clear()
-        with acting_as(operator), request_work.http_owner({}):
+        with acting_as(operator), request_work.http_owner({}), reach.bound(audience):
             request_work.begin()
             with request_work.handler_checks_noted():
                 graph = await world.get(SEED)
-            audit = request_work.take_platform_access()
-            return graph, audit, request_work.handler_checks(), sorted(withheld_reads)
+            return Reads(
+                graph,
+                request_work.take_platform_access(),
+                request_work.handler_checks(),
+                sorted(withheld_reads),
+                sorted(reach.withheld_namespaces()),
+            )
 
     return read
 
@@ -234,9 +270,23 @@ async def test_a_row_the_label_scope_drops_asks_no_reach_of_its_namespace(
 
     got = await read()
 
-    assert edges(got[0]) == [(Q, SEED)]
-    assert got[1:] == ([(ORG, "pub")], _checked("pub"), ["pub"])
+    assert edges(got.graph) == [(Q, SEED)]
+    assert (got.audit, got.checks, got.withheld_reads) == (
+        [(ORG, "pub")],
+        _checked("pub"),
+        ["pub"],
+    )
     assert got == without
+
+
+def _asserted(world: LinkWorld, doc: str, *, withheld: bool = False) -> str:
+    """`doc` stored in `ops`, asserting a link to SEED, left out of reads of `ops` when
+    `withheld`."""
+    world.doc(doc, ns=OPS)
+    world.link(doc, doc, SEED, ns=OPS)
+    if withheld:
+        world.withheld.add((OPS, doc))
+    return doc
 
 
 async def test_a_withheld_row_leaves_no_audit_pair_or_recorded_check_of_its_namespace(
@@ -252,20 +302,94 @@ async def test_a_withheld_row_leaves_no_audit_pair_or_recorded_check_of_its_name
     read = _operator_reads(world, monkeypatch)
     world.link(Q, Q, SEED)
     without = await read()
-    hidden = "docs/ops-withheld.md"
-    world.doc(hidden, ns=OPS)
-    world.withheld.add((OPS, hidden))
-    world.link(hidden, hidden, SEED, ns=OPS)
+    hidden = _asserted(world, "docs/ops-withheld.md", withheld=True)
 
     got = await read()
 
-    assert edges(got[0]) == [(Q, SEED)]
-    assert got[:3] == without[:3]
-    assert got[1:3] == ([(ORG, "pub")], _checked("pub"))
+    assert edges(got.graph) == [(Q, SEED)]
+    assert (got.graph, *got.notes()) == (without.graph, *without.notes())
+    assert got.notes() == ([(ORG, "pub")], _checked("pub"), [])
     world.withheld.clear()
     served = await read()
-    assert edges(served[0]) == sorted([(Q, SEED), (hidden, SEED)])
-    assert served[1:3] == ([(ORG, OPS), (ORG, "pub")], _checked(OPS, "pub"))
+    assert edges(served.graph) == sorted([(Q, SEED), (hidden, SEED)])
+    assert served.notes() == ([(ORG, OPS), (ORG, "pub")], _checked(OPS, "pub"), [])
+
+
+async def test_a_namespace_with_a_row_kept_keeps_its_notes_beside_a_withheld_row(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace that holds a row the read keeps and one withheld leaves the notes of
+    a world with the kept row alone: the withheld row neither adds nor drops one."""
+    read = _operator_reads(world, monkeypatch)
+    world.link(Q, Q, SEED)
+    kept = _asserted(world, "docs/ops-kept.md")
+    alone = await read()
+    _asserted(world, "docs/ops-withheld.md", withheld=True)
+
+    got = await read()
+
+    assert edges(got.graph) == sorted([(Q, SEED), (kept, SEED)])
+    assert (got.graph, *got.notes()) == (alone.graph, *alone.notes())
+    assert got.notes() == ([(ORG, OPS), (ORG, "pub")], _checked(OPS, "pub"), [])
+
+
+async def test_the_pairs_a_label_scope_the_check_took_noted_follow_a_row_kept(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check of `ops` takes a label scope whose build a platform grant admitted on
+    VAULT: the read notes that pair with `ops`'s own while a row of `ops` is kept, and
+    neither once its every row is withheld."""
+    read = _operator_reads(world, monkeypatch, taken=frozenset({OPS}))
+    world.link(Q, Q, SEED)
+    _asserted(world, "docs/ops-kept.md")
+
+    served = await read()
+    world.withheld.add((OPS, "docs/ops-kept.md"))
+    withheld = await read()
+
+    assert served.audit == [(ORG, OPS), (ORG, "pub"), (ORG, VAULT)]
+    assert withheld.audit == [(ORG, "pub")]
+
+
+async def test_an_unverified_check_of_a_namespace_whose_rows_are_withheld_notes_nothing(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check of `ops` that could not read a grant refuses its row, here one withheld,
+    and leaves what a world without that row leaves: no pair, no recorded check, no cut."""
+    read = _operator_reads(world, monkeypatch, unverified=frozenset({OPS}))
+    world.link(Q, Q, SEED)
+    without = await read()
+    _asserted(world, "docs/ops-withheld.md", withheld=True)
+
+    got = await read()
+
+    assert edges(got.graph) == [(Q, SEED)]
+    assert (got.graph, *got.notes()) == (without.graph, *without.notes())
+    assert got.notes() == ([(ORG, "pub")], _checked("pub"), [])
+
+
+async def test_a_withheld_row_in_a_namespace_the_audience_cuts_marks_no_cut(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace the request's audience cuts is noted as cut for a row no
+    read serves: the audience cuts `ops`, which the operator reads, and a document of
+    `ops` that a read of `ops` leaves out asserts a link to SEED. The gate's check of
+    `ops` notes the cut, which marks the reply's coverage, while a world without that
+    document marks none. The same document, served to the operator, is cut as before."""
+    read = _operator_reads(world, monkeypatch, cut=frozenset({OPS}))
+    world.link(Q, Q, SEED)
+    without = await read()
+    hidden = _asserted(world, "docs/ops-withheld.md", withheld=True)
+
+    got = await read()
+
+    assert edges(got.graph) == [(Q, SEED)]
+    assert (got.graph, *got.notes()) == (without.graph, *without.notes())
+    assert got.cut == []
+    world.withheld.discard((OPS, hidden))
+    served = await read()
+    assert edges(served.graph) == [(Q, SEED)]
+    assert served.notes() == ([(ORG, "pub")], _checked("pub"), [OPS])
 
 
 # --- the run's record of the rows a links answer serves ------------------------------------

@@ -515,9 +515,15 @@ async def derived_into(
 
 async def _dependants(org: str, edges: Sequence[LinkRow]) -> list[tuple[Key, DerivedIntoOut]]:
     """The live page each edge belongs to, when the reader reads it, with the source the
-    edge names."""
+    edge names. The pages' checks and withheld-copies reads count in no part of the
+    request (`item_links_read.uncounted`): a page the reader may not read runs them."""
+    # Imported here: the item links read reaches this module through its imports.
+    from server.knowledge.app import item_links_read
+
     pages = {(e["namespace"], e["source_uri"]) for e in edges}
-    readable = await link_targets.readable(org, pages) if pages else set()
+    readable = (
+        await item_links_read.uncounted(link_targets.readable_rows(org, pages)) if pages else set()
+    )
     live = await titles(org, sorted(readable)) if readable else {}
     return [
         (

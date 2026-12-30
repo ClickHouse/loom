@@ -28861,35 +28861,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_closing.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1121. **A links read asks no reach for a row its label scope drops, notes its gate
-      checks only for a namespace with a row kept, and an issue's keys take the aliases of
-      the item at its address only where the caller may read it** (no migration, no
-      setting, no wire field; no stored row changes shape; `item_links_read.visible`,
-      `link_targets.readable`, `item_links_read.address_keys`). N's check of the rows a
-      links read found asks the gate for the caller's reach only of the rows its label
-      scope admits; N-1 asks it of every ordinary row, so a row the label scope drops (a
-      derived shadow's row of a set the caller lacks, a row with a removal entry it does
-      not hold) runs the gate on its namespace there. N holds back what each check notes
-      until the withheld copies are read, and notes it only for a namespace with a row
-      kept; N-1 notes every check that admits. So for an operator a platform grant admits
-      on a namespace, a dropped row there, or one withheld from reads, leaves a
+1121. **A links read asks no reach for a row its label scope drops and keeps a check's
+      notes only for a row it keeps, and an issue's keys take the aliases of the item at
+      its address only where the caller may read it** (no migration, no setting, no wire
+      field; no stored row changes shape; `item_links_read.visible`,
+      `link_targets.readable_rows`, `reach.withheld_held`,
+      `item_links_read.address_keys`). N's check of the rows a links read found asks the
+      gate for the caller's reach only of the rows its label scope admits; N-1 asks it of
+      every ordinary row, so a row the label scope drops (a derived shadow's row of a set
+      the caller lacks, a row with a removal entry it does not hold) runs the gate on its
+      namespace there. N holds back what each check of those rows notes until the withheld
+      copies are read, which it also reads in a namespace the request's audience cut, and
+      notes it only for a namespace with a row that read keeps; N-1 notes every check. So
+      a dropped row, or one withheld from reads, leaves on N-1 alone a
       `namespace.platform_access` audit row and a check the stored answer of an idempotent
-      call records on N-1 and not on N, and a dropped row also reads the namespace's
-      withheld copies on N-1 alone. The same holding applies to every read that asks
-      `link_targets.readable`, the document link reads included. The keys of an issue a
-      closure or a bisect reads the links at take, on N, the aliases of the item stored at
-      its address only when the caller may read that item live, and on N-1 those of
-      whatever item is stored there; so a readable `fixes` or `caused_by` link toward the
-      alias of an item the caller may not read, a deleted one included, adds a change to
-      the closure or names a cause on N-1 and not on N. N reads that item's aliases as
-      the request's own work, and only for an item the caller may read. Every read of
-      links takes the first two: `knowledge.get` with `links`, a search's link expansion
-      and link filters, the decision chain, a tracker's edges and item graph over Loom's
-      store, the mention reads of entity suggestions and address decisions, a source
-      profile's and an extractor audit's link reads, `code.bisect_candidates` and the
-      closing reads. While both serve, a request's answer, audit rows, recorded checks and
-      figures follow the build that served it. A rollback needs no step.
-      `tests/unit/test_item_links_labelled.py`, `tests/unit/test_bisect_causes.py` and
+      call records, for an operator a platform grant admits on its namespace, and the
+      audience's cut of that namespace, which marks the reply's coverage; a dropped row
+      also reads the namespace's withheld copies on N-1 alone. N checks the pages
+      `knowledge.inspect` lists as built from a document and the documents resting on a
+      decision the same way, and counts those checks and withheld-copies reads in no part
+      of the request; N-1 counts them. A read that checks addresses a caller or a stored
+      link names, such as `knowledge.inspect`'s text check or a confirm, notes every check
+      that admits on both. The keys of an issue a closure or a bisect reads the links at
+      take, on N, the aliases of the item stored at its address only when the caller may
+      read that item live, and on N-1 those of whatever item is stored there; so a
+      readable `fixes` or `caused_by` link toward the alias of an item the caller may not
+      read, a deleted one included, adds a change to the closure or names a cause on N-1
+      and not on N. N reads that item's aliases as the request's own work, and only for an
+      item the caller may read. Every read of links takes the first two: `knowledge.get`
+      with `links`, a search's link expansion and link filters, the decision chain, a
+      tracker's edges and item graph over Loom's store, the mention reads of entity
+      suggestions and address decisions, a source profile's and an extractor audit's link
+      reads, `code.bisect_candidates` and the closing reads. While both serve, a request's
+      answer, audit rows, recorded checks, coverage and figures follow the build that
+      served it. A rollback needs no step. `tests/unit/test_item_links_labelled.py`,
+      `tests/unit/test_links_read.py`, `tests/unit/test_resting_documents.py`,
+      `tests/unit/test_check_texts.py`, `tests/unit/test_bisect_causes.py` and
       `tests/unit/test_code_closing.py` check N's side; the mixed-version gate does not
       check this rule.
 

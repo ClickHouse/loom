@@ -1561,27 +1561,27 @@ checks of `seed_refs`, `_placed` and `address_keys` run as private work
 in no `ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement
 figures, and they carry no request id in `log_comment` (`ch.op_named`), so
 `cost.summary`'s compute CPU leaves them out. These reads read and fill copies of the
-request's memos and of those bound to its
-principal (`request_work.memos_apart`, `context.request_memos_apart`), so no later read of
-the request skips a statement for a fact they learned, such as the label scope of a
-namespace that a dropped row's decision end made them build. The links reads of a request
-share one set of those copies, since none of them counts: a label scope one builds serves
-the next. Their label scopes start empty, and their gate checks and item loads start from
-copies of what the request had judged (`GateChecks.seeded`, `ItemMemo.seeded`): a scope
-they build again for a dropped row's decision end loads and checks no item set the
-request's own scopes judged, so no check that fails only then marks the request, notes it
-degraded or leaves its per-item entry with no count, and no set is charged twice to the
-bound of item rows. A scope whose plan binds a mirror marks the request as one that read a
-mirror when it is prepared (`source_access.prepare`), before any of its reads runs, so no
-row its checks drop changes the mark. The rest of the request stays counted: a
-`code.search` whose history route reads the links that close an issue counts its ledger
-and index reads, and a read of the aliases of an item the reader was served counts as its
-caller's work. A check inside that could not verify still marks the answer the server's,
-whether the read answers or raises (`fail_closed.noting_unverified_private`), the records
-it logs are logged once it ends, the metrics it records are dropped, and no span of it is
-recorded. Inside private work, and in a worker's pass that binds a work bag, their
-statements count as the work around them does, and they share that work's request memos;
-the memos bound to the principal stay apart.
+request's memos and of those bound to its principal (`request_work.memos_apart`,
+`context.request_memos_apart`), so no later read of the request skips a statement for a
+fact they learned, such as the label scope of a namespace that a dropped row's decision
+end made them build. The links reads of a request share one set of those copies, since
+none of them counts: a label scope one builds serves the next. Their label scopes start
+empty, and their gate checks and item loads start from copies of what the request had
+judged (`GateChecks.seeded`, `ItemMemo.seeded`): a scope they build again for a dropped
+row's decision end loads and checks no item set the request's own scopes judged, so no
+check that fails only then marks the request, notes it degraded or leaves its per-item
+entry with no count, and no set is charged twice to the bound of item rows. A scope whose
+plan binds a mirror marks the request as one that read a mirror when it is prepared
+(`source_access.prepare`), before any of its reads runs, so no row its checks drop changes
+the mark. The rest of the request stays counted: a `code.search` whose history route reads
+the links that close an issue counts its ledger and index reads, and a read of the aliases
+of an item the reader was served counts as its caller's work. A check inside that could
+not verify still marks the answer the server's, whether the read answers or raises
+(`fail_closed.noting_unverified_private`), the records it logs are logged once it ends,
+the metrics it records are dropped, and no span of it is recorded. Inside private work,
+and in a worker's pass that binds a work bag, their statements count as the work around
+them does, and they share that work's request memos; the memos bound to the principal stay
+apart.
 
 The end read has no bound of pages or time: a bound that the dropped rows could reach would
 make the answer depend on them. So the pages one request sends, and with them its time and
@@ -1639,22 +1639,29 @@ namespaces are bound whole.
 
 A head is readable when its label scope admits the row (`label_scope.admits`), the caller
 reaches its namespace and the address is not a copy withheld from reads
-(`link_targets.readable`). The reach is asked only for the rows the label scope admits: a
-row it drops runs no gate check and no read of its namespace's withheld copies. Each
-namespace's check keeps nothing for the call until those copies are read: only a
-namespace with a row kept gets the check the stored answer of an idempotent call records
-and a platform grant's `namespace.platform_access` audit row. So a row that is dropped or
-withheld leaves neither. A labelled document's row is reached
-through its target, since the gate refuses every caller a derived shadow, and the label
-scope alone judges its label set: a link that ends at a document of a set the reader
-lacks resolves to nothing for that reader, as one that names nothing, and a link such a
-document asserts is dropped with its owner. A row of a capped shadow, or of a shadow past
-`SHADOW_IDS_BOUND_MAX` label sets, is judged by the entries its `input_namespaces`
-hold, which every head read selects (`_HEAD_COLUMNS`). A mirrored copy needs its access
-list to admit the caller now (`ReadPlan.check`), which admits nothing when the plan
-could not be read, and a deleted copy is never read. A mirrored copy the caller did not
-name is readable, as the other end of a link or as the item that asserts a link or an
-alias, only where search and listing also show it to the caller (`ReadPlan.discoverable`,
+(`link_targets.readable_rows`). The reach is asked only for the rows the label scope
+admits: a row it drops runs no gate check and no read of its namespace's withheld copies.
+Each namespace's check keeps what it notes until those copies are read, which happens in
+each namespace the check admitted and in each the request's audience cut. Only a
+namespace with a row that read keeps gets the notes back: the check the stored answer of
+an idempotent call records, a platform grant's `namespace.platform_access` audit row and
+the audience's cut, which marks the reply's coverage. So a row that is dropped or
+withheld leaves none of them. A check that could not be verified reads no withheld copy
+and gets nothing back, but where the gate marks the answer the server's for it, the mark
+stays: a check that cannot decide fails closed. A read that checks addresses a caller
+names, rather than rows it found, takes `link_targets.readable`, where every check notes
+what it admits, so an address that holds nothing and one that holds a withheld document
+leave the same notes. A labelled document's row is reached through its target, since the
+gate refuses every caller a derived shadow, and the label scope alone judges its label
+set: a link that ends at a document of a set the reader lacks resolves to nothing for that
+reader, as one that names nothing, and a link such a document asserts is dropped with its
+owner. A row of a capped shadow, or of a shadow past `SHADOW_IDS_BOUND_MAX` label sets, is
+judged by the entries its `input_namespaces` hold, which every head read selects
+(`_HEAD_COLUMNS`). A mirrored copy needs its access list to admit the caller now
+(`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
+copy is never read. A mirrored copy the caller did not name is readable, as the other end
+of a link or as the item that asserts a link or an alias, only where search and listing
+also show it to the caller (`ReadPlan.discoverable`,
 [who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
 is found by its address, by the read check alone. A row is kept only when its owner is
 live and readable and its other end resolved, and only then is it joined into a link and

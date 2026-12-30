@@ -884,21 +884,22 @@ async def visible(
 ) -> dict[Address, Admitted | None]:
     """The head rows the reader may read, by `(namespace, source_uri)`: a live owner, a
     live end, or a deleted end in an ordinary namespace it reads. An ordinary row needs
-    its label scope's admission and the caller's reach (`link_targets.readable`), and
-    maps to None: a derived shadow's row is reached through its target, the namespace a
-    grant names and a reply shows (the gate refuses every caller a shadow), and the label
-    scope alone judges the row itself. The reach is asked only for the rows the label
-    scope admits, so a row it drops runs no gate check and no read of its namespace's
-    withheld copies. `link_targets.readable` keeps what a check notes, a platform
-    grant's `namespace.platform_access` audit row and a check the stored answer of an
-    idempotent call records, only for a namespace with a row kept, so a withheld row
-    leaves neither. A mirrored copy needs the plan's check of its access list, which
-    admits nothing when the plan could not be read, and maps to its admission, the proof
-    an answer that serves the copy retains. A copy the caller did not name is kept only
-    where search and listing show it to the reader (`ReadPlan.discoverable`); with
-    `named`, the rows are items the caller names by address, and a copy among them needs
-    the read check alone, as a read by address does. The plan confirms the copies kept
-    and asks no source about another. A deleted copy is never read."""
+    its label scope's admission and the caller's reach (`link_targets.readable_rows`),
+    and maps to None: a derived shadow's row is reached through its target, the namespace
+    a grant names and a reply shows (the gate refuses every caller a shadow), and the
+    label scope alone judges the row itself. The reach is asked only for the rows the
+    label scope admits, so a row it drops runs no gate check and no read of its
+    namespace's withheld copies. `link_targets.readable_rows` keeps what a check notes, a
+    platform grant's `namespace.platform_access` audit row, a check the stored answer of
+    an idempotent call records and the audience's cut, only for a namespace with a row
+    the withheld-copies read keeps, so a withheld row leaves none of them. A mirrored
+    copy needs the plan's check of its access list, which admits nothing when the plan
+    could not be read, and maps to its admission, the proof an answer that serves the
+    copy retains. A copy the caller did not name is kept only where search and listing
+    show it to the reader (`ReadPlan.discoverable`); with `named`, the rows are items the
+    caller names by address, and a copy among them needs the read check alone, as a read
+    by address does. The plan confirms the copies kept and asks no source about another.
+    A deleted copy is never read."""
     rows = [r for r in owners if _live(r)] + [
         r for r in ends if _live(r) or r["namespace"] not in scope.mirrors
     ]
@@ -910,7 +911,7 @@ async def visible(
     copies = [_address(r) for r in rows if r["namespace"] in scope.mirrors]
     out: dict[Address, Admitted | None] = {}
     if ordinary:
-        reach = await link_targets.readable(org, {_reached(r) for r in ordinary})
+        reach = await link_targets.readable_rows(org, {_reached(r) for r in ordinary})
         out |= {_address(r): None for r in ordinary if _reached(r) in reach}
     for part in batched(copies, _CHECK_BATCH):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]

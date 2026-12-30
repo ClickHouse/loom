@@ -764,13 +764,37 @@ async def _person_reach(org: str, handle: str) -> set[str]:
     return found
 
 
+# The namespaces a `withheld_held` block noted as cut, kept from the bound request; None
+# outside one.
+_WITHHELD_HELD: ContextVar[dict[str, WithheldReason] | None] = ContextVar(
+    "loom_reach_withheld_held", default=None
+)
+
+
 def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:
     """Note a namespace the caller reads and the audience cut: `audience` when the audience
     does not read it, `labelled_namespace` when it does not read a namespace of its default
-    label."""
+    label. Inside `withheld_held`, kept in that block's dict instead; nothing outside a
+    bound request."""
     held = _BOUND.get()
-    if held is not None:
-        held.withheld[namespace] = reason
+    if held is None:
+        return
+    kept = _WITHHELD_HELD.get()
+    (held.withheld if kept is None else kept)[namespace] = reason
+
+
+@contextmanager
+def withheld_held() -> Iterator[dict[str, WithheldReason]]:
+    """Keep the cuts noted inside (`note_withheld`) in the dict it yields rather than for
+    the bound request, in this task and the tasks it starts: for a check whose cut is
+    noted only where a row a read found stands behind it (`link_targets.readable_rows`).
+    Everything else the block notes stays the request's."""
+    kept: dict[str, WithheldReason] = {}
+    token = _WITHHELD_HELD.set(kept)
+    try:
+        yield kept
+    finally:
+        _WITHHELD_HELD.reset(token)
 
 
 def note_unlisted() -> None:
@@ -894,5 +918,6 @@ __all__ = [
     "state",
     "token_bound",
     "withheld_counts",
+    "withheld_held",
     "withheld_namespaces",
 ]
