@@ -28234,7 +28234,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_request_ch_cost.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1098. **`memory.dedup_collapse` restamps each duplicate's search documents under the name
+1102. **`memory.dedup_collapse` restamps each duplicate's search documents under the name
       that stores it** (no migration, no setting; no wire field added or removed; no
       stored row changes shape; the values of `pairs`, `canonical_live`, `orphans`,
       `mirror_stale`, `restamped` and `sample` differ by build). A labelled duplicate is
