@@ -12,7 +12,7 @@ import pytest
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.app import document_removals as app
-from server.knowledge.app.removal_audit import DEFERRED, REMOVED, address_sha256
+from server.knowledge.app.removal_audit import DEFERRED, REMOVED, address_hmac, address_sha256
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.removals import NoHolds
 from server.knowledge.store import document_removals as store
@@ -83,7 +83,7 @@ def _state(w: _World, uri: str) -> tuple[str, list[int]]:
 
 
 def _audited(w: _World, event: str) -> set[str]:
-    return {s["address_sha256"] for e, _, subjects in w.audits if e == event for s in subjects}
+    return {s["address_hmac"] for e, _, subjects in w.audits if e == event for s in subjects}
 
 
 @pytest.mark.parametrize(
@@ -104,8 +104,8 @@ async def test_a_hold_placed_since_defers_its_documents_and_the_rest_go(
     # The record left deferred holds no version of the head; the removed one holds its.
     assert [r["removed_version"] for u in (U1, U2) for r in world.records(u)] == [0, 6]
     assert deletes.calls == [[U1, U2], [U2]]
-    assert _audited(world, DEFERRED) == {address_sha256(U1)}
-    assert _audited(world, REMOVED) == {address_sha256(U2)}
+    assert _audited(world, DEFERRED) == {address_hmac(ORG, NS, U1)}
+    assert _audited(world, REMOVED) == {address_hmac(ORG, NS, U2)}
 
 
 async def test_unread_holds_defer_the_whole_page(

@@ -1555,7 +1555,7 @@ describe("Audit previews and passes", () => {
       row(
         "worker:knowledge-source-retention",
         JSON.stringify({
-          address_sha256: "h",
+          address_hmac: "h",
           item_time: "2026-11-04T15:00:00",
           item_type: "meeting_transcript",
           cause,
@@ -1596,7 +1596,7 @@ describe("Audit previews and passes", () => {
       ...row(
         "worker:knowledge-source-sync",
         JSON.stringify({
-          address_sha256: `h-${namespace}`,
+          address_hmac: `h-${namespace}`,
           item_time: "2026-11-04T15:00:00",
           item_type: "meeting_transcript",
           cause: "store_deleted",
