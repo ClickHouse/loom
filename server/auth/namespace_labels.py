@@ -1994,17 +1994,20 @@ WHERE org = {org:String} AND namespace IN {shadows:Array(String)}
 async def _holding_own_rows(
     org: str, kept: Mapping[str, Sequence[ShadowSet]]
 ) -> Mapping[str, Sequence[ShadowSet]]:
-    """The sets of `kept` that hold a memory row the request's writer wrote, which is the
-    only table its own per-item rows are read from (`label_scope.OWN_ACTOR_COLUMNS`,
-    `OWN_ACTOR_KEYS`): no other set serves such a request a row, so the items of no other
-    are loaded and checked (`_per_item_sets`), and its scope reads no other. Read over
-    every version of the shadows' rows, so a set a row has since left counts too, with the
-    ids in parts that each fit a form field (`ch_params.chunks`). Nothing (an empty map)
-    with no writer bound, whose own rows no read finds. Under the Postgres authority, whose
-    newest rows ClickHouse may not hold yet, and when a statement fails, every set of
-    `kept`: the check still decides. A set the request already asked of for the writer is
-    answered from its memo (`ItemMemo.own_sets`), read and filled under the memo's lock, so
-    its scopes of other targets that share a shadow, built at once or not, ask once."""
+    """The sets of `kept` that hold a memory row the request's writer wrote: its own
+    per-item rows are its memory rows, their history and their search documents
+    (`label_scope.OWN_ACTOR_COLUMNS`, `OWN_ACTOR_KEYS`), so no other set serves such a
+    request a row, the items of no other are loaded and checked (`_per_item_sets`), and its
+    scope reads no other. Read from `loom.memory` without `FINAL`, so a set a row has since
+    left counts while the table still holds the older version; a set that only versions a
+    merge has since replaced held is not loaded, and the history's versions under it are
+    not served to their writer. The ids go in parts that each fit a form field
+    (`ch_params.chunks`). Nothing (an empty map) with no writer bound, whose own rows no
+    read finds. Under the Postgres authority, whose newest rows ClickHouse may not hold
+    yet, and when a statement fails, every set of `kept`: the check still decides. A set
+    the request already asked of for the writer is answered from its memo
+    (`ItemMemo.own_sets`), read and filled under the memo's lock, so its scopes of other
+    targets that share a shadow, built at once or not, ask once."""
     actor = per_item_scope.current().own_actor
     if not actor:
         return {}

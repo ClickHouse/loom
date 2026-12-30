@@ -589,7 +589,13 @@ async def live_rows_for_key(
     params: dict[str, Any] = {"org": input.org, "key": input.memory_key}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=input.org, targets=[input.namespace]),
+        await label_scope.where(
+            params,
+            org=input.org,
+            targets=[input.namespace],
+            table="loom.memory",
+            requested=False,
+        ),
         "memory_key = {key:String}",
         "tombstoned_at IS NULL",
         "status IN ('active', 'duplicate', 'conflicted')",

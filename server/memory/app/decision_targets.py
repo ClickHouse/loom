@@ -170,7 +170,7 @@ async def _read(
     for i in upstream.lagging_ids(read.versions, read.heads):
         lagging.setdefault(i[3], set()).add(i)
     heads: dict[str, list[tuple[KeyId, int]]] = {}
-    for i, (_memory_id, version) in read.heads.items():
+    for (_name, i), (_memory_id, version) in read.heads.items():
         heads.setdefault(i[3], []).append((i, version))
     current = _current(active)
     rows = {k: upstream.key_rows(read, k, now=at) for k in wanted}
