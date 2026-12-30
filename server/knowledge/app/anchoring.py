@@ -505,7 +505,9 @@ class WaveReads:
     marks, read before the plans start with one statement per namespace and one per org,
     and each repository scope's anchor targets and each namespace's rules, read once for
     all the plans that name them. The marks are read whatever the record holds: a page
-    built from sources holds its source mark without any anchor."""
+    built from sources holds its source mark without any anchor. A record no parse
+    carries on from (`document_parses.left_behind`) is read as none, as one set aside is
+    (`set_aside`)."""
 
     def __init__(
         self,
@@ -515,8 +517,13 @@ class WaveReads:
         links_open: bool = False,
     ) -> None:
         self._records = records  # (org, namespace, source_uri) -> its record
-        # (org, namespace, source_uri) -> the version of the record set aside, 0 for none
-        self._floors: dict[tuple[str, str, str], int] = {}
+        # (org, namespace, source_uri) -> the version of the record set aside, 0 for none:
+        # one no parse carries on from (`document_parses.left_behind`), and `set_aside`'s
+        self._floors: dict[tuple[str, str, str], int] = {
+            key: rec["version"]
+            for key, rec in records.items()
+            if not document_parses.carried_on(rec)
+        }
         self._marks = marks  # (org, namespace, source_uri) -> its open marks
         # the decision links gate, read once for the wave: its parses and link plan agree
         self.links_open = links_open
@@ -569,8 +576,8 @@ class WaveReads:
 
     def set_aside(self, documents: Iterable[tuple[str, str, str]]) -> None:
         """Read the record of each of `documents`, an (org, namespace, source_uri), as
-        none from here on: a write decided over no document at an address whose record is
-        a document's its writer is not served (`WriteContext.unserved_record`). Its plan
+        none from here on: a write decided over no document above a live one its writer is
+        not served, whose removal was refused (`WriteContext.unserved_record`). Its plan
         then reads no anchor row and carries no section key because of that record, and
         its link plan reads no edge for it (`older_record`); the record it writes still
         goes past the one set aside (`floor`). It was read by the statement a write at an
@@ -580,7 +587,8 @@ class WaveReads:
             self._floors[key] = rec["version"] if rec is not None else 0
 
     def floor(self, org: str, namespace: str, source_uri: str) -> int:
-        """The version of the record set aside at the address (`set_aside`), else 0."""
+        """The version of the record set aside at the address, or of the one no parse
+        carries on from there, else 0."""
         return self._floors.get((org, namespace, source_uri), 0)
 
     def open_marks(self, org: str, namespace: str, source_uri: str) -> list[Mark]:
@@ -1857,8 +1865,8 @@ def record_of(
     frontmatter not read keeps the previous record's pairs and `decisions` warnings,
     which no parse resolved again. A re-parse of the live record's title and text (its
     `content_sha256`) keeps the revision it was first parsed at; after a delete the text
-    is parsed anew. Its version goes past `rec`'s and `floor`, a record set aside
-    (`WaveReads.set_aside`)."""
+    is parsed anew. Its version goes past `rec`'s and `floor`, that of a record the
+    plan read as none (`WaveReads.floor`)."""
     fm = parsed.frontmatter
     pairs = _decision_addresses(fm, rec, row.namespace, links_open=links_open)
     same_text = document_parses.is_current(

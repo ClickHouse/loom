@@ -2624,10 +2624,9 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     read refuses the call (503 `label_state_unavailable`), with nothing written: a head is
     neither removed in passing nor taken for a kept one, and so does a call that names no
     org. A shadow read whole takes no statement. The reads run as private work, logged
-    under their own query tag (`labels.sets_by_id`, `ch.op_named`): a head of an unknown
-    set is one the request reads only if it is its person's kept one, so its counted
-    statements show no row it cannot read. Every pair reader calls it before
-    `rules.pair_of`."""
+    under their own query tag (`labels.sets_by_id`, `ch.op_named`): a head of a set the
+    loaded copy lacks may be one the caller is not served, so its counted statements show
+    no row it cannot read. Every pair reader calls it before `rules.pair_of`."""
     unknown = _unknown_sets(scope, heads)
     if not unknown:
         return scope

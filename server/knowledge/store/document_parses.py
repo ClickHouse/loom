@@ -480,6 +480,30 @@ def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
     return cast(ParseRow, {**row, "actor": actor, "tombstoned_at": at, "version": version})
 
 
+def left_behind(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
+    """A tombstone version of `row`, written by `actor`, that no later parse at its
+    address carries on from (`carried_on`): the record of a deleted document a writer
+    who is not served it writes over. Its `doc_version` is 0, the version of no document.
+    A tombstone keeps its instant, by which a restore of that document finds the anchor
+    rows its delete tombstoned (`anchoring.revive`); the restore sets the version again."""
+    return cast(
+        ParseRow,
+        {
+            **row,
+            "actor": actor,
+            "tombstoned_at": row["tombstoned_at"] or at,
+            "doc_version": 0,
+            "version": version_after(row["version"], at),
+        },
+    )
+
+
+def carried_on(rec: ParseRow) -> bool:
+    """Whether a parse at `rec`'s address reads `rec` as its previous record: every
+    record but a tombstone `left_behind` wrote."""
+    return rec["tombstoned_at"] is None or rec["doc_version"] != 0
+
+
 async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> None:
     """Write `rows` in one insert, visible to the next FINAL read."""
     if not rows:

@@ -1961,19 +1961,23 @@ async def commit_text(
     takes none when it is no longer a live document of the same writer. A live head
     keeps its own, and nothing is read. A head the request's label scope does not admit
     (`p.scope`) is decided over as none (`_seen`); once the write is decided, a live one
-    is removed under the claim, unannounced (`_remove_unserved`: one a hold keeps stays),
-    and the row lands above what the address then holds, its revision numbered past it.
-    Right before the store, what the deleted document then at the address left there ends
-    (`document_effects.end_left_behind`); a store known not to have landed, and whose head
-    did not move, takes its derived_from edges back (`EndedLineage.take_back`), as a
+    is removed under the claim, unannounced (`_remove_unserved`), and the row lands above
+    what the address then holds, its revision numbered past it. Right before the store,
+    what the deleted document then at the address left there ends
+    (`document_effects.end_left_behind`), its parse record stored as one no later parse
+    carries on from, so the write anchors as over no record, as do a retry of it and the
+    reconcile of a row still to publish; a store known not to have landed, and whose
+    head did not move, takes its derived_from edges back (`EndedLineage.take_back`), as a
     failed end does, so a restore of that document observes them again. Once the row is
     in, that document's held rows go but those of the values the write's own screen held
-    (`_record_row_in`), as none of them was placed again in the new text (`_held_rows`),
-    and the write anchors as over no parse record (`WriteContext.unserved_record`): a
-    live head a hold kept leaves its anchors and marks at the address, and the write
-    answers its open marks. The head's whole-row read under the claim
-    (`heads_under_claim`'s `unserved`), the removal, the end and that retirement run as
-    private work: none of their statements counts in the request."""
+    (`_record_row_in`), as none of them was placed again in the new text (`_held_rows`).
+    A live document whose removal was refused (a hold, unreadable holds, a moved head) is
+    the exception: it keeps its anchors, marks and held rows at the address, the write's
+    own anchoring alone reads its parse record as none (`WriteContext.unserved_record`),
+    and the write, as counted work, answers its open marks and stores its open drafts
+    `outdated` (`document_effects._outdate_drafts`). The head's whole-row read under the
+    claim (`heads_under_claim`'s `unserved`), the removal, the end and that retirement
+    run as private work: none of their statements counts in the request."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(
@@ -2021,7 +2025,8 @@ async def commit_text(
         over = documents_repo.version_of(head)
         plan = replace(plan, revision=next_revision(head))
     # The document at the address the write is not served, decided over as none: the
-    # removed head's tombstone, one deleted before, or a live one a hold kept.
+    # removed head's tombstone, one deleted before, or a live one whose removal was
+    # refused.
     hidden = head if seen is None else None
     replaced = None if _live_id(seen) else await _replaced_now(org, ns, moved_from)
     if turn_map is None:  # the same text at the next revision keeps the head's turns
@@ -2088,7 +2093,7 @@ async def commit_text(
     if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
         hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
     anchors = await document_effects.after_publish(
-        _stored_context(p, doc_row, seen, unserved_record=hidden is not None)
+        _stored_context(p, doc_row, seen, unserved_record=bool(_live_id(hidden)))
     )
     return CommitResult(
         revision=plan.revision,
@@ -2158,7 +2163,7 @@ async def _record_row_in(
     held values over `seen`, the head it decided over (`screening.after_stored`).
     `hidden`, the document at the address the write was not served, has its held rows of
     the values the new text drops retired as private work when it is deleted
-    (`screening.retire_unserved`); a live one, which a hold kept, keeps them."""
+    (`screening.retire_unserved`); a live one, whose removal was refused, keeps them."""
     org, ns, uri = p.body.org, p.body.namespace, p.body.source_uri
     metrics.record_knowledge_windows(text.chunks[0].content_class, len(text.chunks))
     await discussion_writes.record_turn_map(doc_row, turn_map)
@@ -2168,16 +2173,13 @@ async def _record_row_in(
 
 
 def _stored_context(
-    p: PreparedText,
-    doc_row: DocumentInsertRow,
-    head: DocumentRow | None,
-    *,
-    unserved_record: bool = False,
+    p: PreparedText, doc_row: DocumentInsertRow, head: DocumentRow | None, *, unserved_record: bool
 ) -> WriteContext:
     """The effects' view of a stored text write: a draft's publish is the person's act,
     anchored at the draft's commits and closing only the parts its dry run closed.
-    `unserved_record`: the write was decided over none above a document its writer is not
-    served, whose parse record its anchoring reads as none."""
+    `unserved_record`: the write was decided over none above a live document its writer
+    is not served, whose removal was refused, and whose parse record its anchoring reads
+    as none."""
     pub = p.publish
     keys = p.text.keys_digest if p.text is not None else None
     if pub is None:

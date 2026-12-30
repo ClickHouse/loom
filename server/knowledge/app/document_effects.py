@@ -68,7 +68,7 @@ from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.app.source_claims import ClaimNested
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.decision_links import FM_KEY as DECISIONS_KEY
-from server.knowledge.store import document_links
+from server.knowledge.store import document_links, document_parses
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
@@ -111,9 +111,9 @@ class WriteContext:
     # stamps on the item's record; None for a write that stored no new chunks, whose
     # record keeps its part
     keys_digest: str | None = None
-    # the write was decided over none above a document its writer is not served
-    # (`writes._seen`): its anchoring reads that document's parse record as none
-    # (`WaveReads.set_aside`)
+    # the write was decided over none above a live document its writer is not served
+    # (`writes._seen`), whose removal was refused: its anchoring reads that document's
+    # parse record as none (`WaveReads.set_aside`)
     unserved_record: bool = False
 
     @classmethod
@@ -516,20 +516,23 @@ NOTHING_ENDED: Final = EndedLineage()
 
 
 async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
-    """End what `prior`, a deleted document its writer is not served, left at its address,
-    under the address's claim, which the caller holds, right before that writer's row is
-    stored there (`writes.commit_text`): its delete's effects again, which a delete whose
-    effects were deferred or are still to publish has not written (its open drafts
-    outdated, its live anchors and parse record tombstoned, its open marks closed, its
+    """End what `prior`, a deleted document its writer is not served, left at its
+    address, under the address's claim, which the caller holds, right before that
+    writer's row is stored there (`writes.commit_text`): its delete's effects again,
+    which a delete whose effects were deferred or are still to publish has not written
+    (its open drafts outdated, its live anchors tombstoned, its open marks closed, its
     replaces and rests_on edges ended), and its derived_from edges, which a delete leaves
-    live and inert for a restore. The new document then holds none of its edges or
-    marks, and the write's own outdating finds none of its drafts (`_outdate_drafts`).
-    Each version keeps `prior`'s identity and names `actor`. Its statements run as private
-    work, so the request's counted work, spans and metrics leave them out, and its logs
-    come after it. Any failure raises: nothing is stored over state the new document
-    would take, or whose cost the request would count, and the derived_from edges it may
-    have ended are taken back. Returns those edges, which a row that then does not land
-    takes back too."""
+    live and inert for a restore. Its parse record is stored as one no later parse
+    carries on from (`document_parses.left_behind`), so whatever anchors the new document
+    (the write's effects, a retry's, the reconcile's once a row still to publish is
+    published) reads none and writes past it. The new document then holds none of its
+    edges, marks or section keys, and the write's own outdating finds none of its drafts
+    (`_outdate_drafts`). Each version keeps `prior`'s identity and names `actor`. Its
+    statements run as private work, so the request's counted work, spans and metrics
+    leave them out, and its logs come after it. Any failure raises: nothing is stored
+    over state the new document would take, or whose cost the request would count, and
+    the derived_from edges it may have ended are taken back. Returns those edges, which a
+    row that then does not land takes back too."""
     ctx = replace(
         WriteContext.deleted(prior, route="knowledge.delete", actor=actor),
         links=LinkPlan(derived_from=()),  # names no source: every derived_from edge ends
@@ -537,10 +540,13 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
     at = naive_utc_now_ms()
     with private_work(logs_after=True), op_named():
         # Not best effort, as the wave's is: a draft left open would cost the write's own
-        # outdating a read and an insert. Each it stores outdated reads so already.
+        # outdating a read and an insert. A draft it stores outdated already reads so: its
+        # document is deleted.
         await drafts.outdate_after([_written(ctx)], at=at)
         wave = await WaveReads.read([(ctx.org, ctx.namespace, ctx.source_uri)])
         plan = await _plan(ctx, at, None, wave)
+        if (rec := wave.record(ctx.org, ctx.namespace, ctx.source_uri)) is not None:
+            plan = replace(plan, parse=document_parses.left_behind(rec, at, actor=actor))
         links = LinkWave(ctx.org, at)
         # No open mark: the delete plan closes them, as a delete's own effects do.
         await link_effects.plan_links(links, [ctx.item(plan)], {}, links_open=wave.links_open)
