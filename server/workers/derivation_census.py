@@ -306,6 +306,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "it writes its run's keys and watermarks, recomputed vector centres, rebuilt "
             "access bitmaps and the org code rows it moves off emptied lists, no labelled table",
         ),
+        "content_retired_purge": (
+            "no_content",
+            "deletes retired versions' rows from content shards; it writes its run's keys and "
+            "watermarks, no labelled table",
+        ),
         "content_backups": (
             "no_content",
             "backs up content shards whole to an object store and deletes old backups there; "

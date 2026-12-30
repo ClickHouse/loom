@@ -10155,28 +10155,29 @@ Search finds a passage; three other reads cover the rest of the work with a long
   (`text_owner`), one line on how to write it (`write_note`) and the document's open
   marks (`stale_sections`): see
   [reading a document with `knowledge.get`](./living-documents.md#reading-a-document-with-knowledgeget).
-- **`knowledge.synthesize`** answers a `task` over up to 50 whole documents: every
-  live chunk is read in order in windows of `window_chars` that respect section
-  boundaries, each window is noted by the LLM, and the notes are folded into one
-  answer with `citations`. `max_windows` (default 64) caps the model calls; a corpus
-  needing more sets `truncated`. The windows are noted together, and so are the batches
-  of each fold round. A synthesis ends within 240 seconds: the model calls still running
-  then are cancelled and it abstains with `abstain_reason="timed_out"`, and the answer's
-  `degraded` names `timed_out`; name fewer documents or a lower `max_windows` and ask
-  again. The Python and TypeScript SDKs wait 300 seconds for the op while their caller
-  set no timeout. A citation names chunks the passes read (`[source#idx]`,
-  `[source#a-b]`, or a list of them separated by `,` or `;`); a citation of anything
-  else (a chunk past `max_windows`, an index that does not exist, another document) is
+- **`knowledge.synthesize`** answers a `task` over up to 50 whole documents, an address
+  named twice read once: every live chunk is read in order in windows of `window_chars`
+  that respect section boundaries, each window is noted by the LLM, and the notes are
+  folded into one answer with `citations`. `max_windows` (default 64) caps the model
+  calls; a corpus needing more sets `truncated`. The windows are noted together, and so
+  are the batches of each fold round. A synthesis ends within 240 seconds: the model
+  calls still running then are cancelled and it abstains with
+  `abstain_reason="timed_out"`, and the answer's `degraded` names `timed_out`; name
+  fewer documents or a lower `max_windows` and ask again. The Python and TypeScript SDKs
+  wait 300 seconds for the op while their caller set no timeout. A citation names chunks
+  the passes read (`[source#idx]`, `[source#a-b]`, or a list of them separated by `,` or
+  `;`); a citation of anything else (a chunk past `max_windows`, an index that does not
+  exist, a range that holds an index the call did not serve, another document) is
   removed from `answer` and listed in `unsupported_citations`, since following it would
-  read something the answer did not come from.
-  Of a list, the items that name chunks read stay, and each other item is removed and
-  listed, so a kept list can be narrower than the one the model wrote; a list none of
-  whose items names a chunk read is removed and listed whole. A window holds documents
-  whose citations are kept or documents whose citations are not, never both, so the list
-  a window is cited by is kept whole or removed whole. Which documents those are is
-  decided over every document of the call, whether or not `max_windows` cuts the read. A
-  chunk's text is data in its window's prompt: it stands between markers that carry the
-  chunk's label, and each note is data in the prompt that folds it
+  read something the answer did not come from. Of a list, the items that name chunks
+  read stay, and each other item is removed and listed, so a kept list can be narrower
+  than the one the model wrote; a list none of whose items names a chunk read is removed
+  and listed whole. A window holds documents whose citations are kept or documents whose
+  citations are not, never both, so the list a window is cited by is kept whole or
+  removed whole. Which documents those are is decided over every document of the call,
+  whether or not `max_windows` cuts the read. A chunk's text is data in its window's
+  prompt: it stands between markers that carry the chunk's label, and each note is data
+  in the prompt that folds it
   ([prompt safety](../architecture/security.md#prompt-safety)). `window_chars` counts
   each chunk with its markers, and the notes of one fold the same way. The label is the
   document's address as the model reads it, then `#` and the chunk's index: a character
@@ -10188,28 +10189,58 @@ Search finds a passage; three other reads cover the rest of the work with a long
   chunk of `wiki/Refunds?rev=3`, which the model reads as `wiki/Refunds_rev_3#0`, is
   cited as `[wiki/Refunds?rev=3#0]`. An address cannot stand in a citation when it holds
   a blank, `,`, `;`, `[` or `]`, which end a citation's source, a character whose
-  compatibility form holds one of them (a full-width comma or bracket, or a spacing
-  accent such as `´`, whose form holds a blank), or a character a reader does not see
-  (such as a control or format character, the zero-width joiners among them, a variation
-  selector or a letter that renders as a blank). No citation of its chunks is kept: each
-  is removed from `answer` and listed in `unsupported_citations`, so a citation an
-  answer keeps holds the stored address of a document the call read. A document that
-  should be cited takes an address without those characters, such as a URL with each of
-  them percent-encoded, a blank as `%20`. An address that holds `#` is cited as stored,
-  and a citation's index or range is its last `#` field: `[guide#3#0]` cites chunk 0 of
-  `guide#3`. `unsupported_citations` holds each removed citation as the model wrote it.
-  `cited_chunks` lists each chunk the kept citations name by its address as stored, with
-  the document `revision` the chunk was written as and, for an ingested file, its
-  `locator`. Two documents of one call whose addresses read alike reach the model under
-  one label, so a citation of that form names neither: it is removed from `answer` and
-  listed in `unsupported_citations`, as a citation of a chunk that was not read is. A
-  bracket holding anything else, or naming a source with a blank, comma or semicolon, is
-  prose and stays as written (of nested brackets, the innermost is read). An answer that
-  is empty (no letter or digit) as written or once those citations are removed, or that
-  still changes on the eighth pass that grounds its brackets, abstains with
-  `abstain_reason="empty_answer"`. A call sent again with the same idempotency key runs
-  again and answers from the documents its caller may read at that time.
-  With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
+  compatibility form (NFKC) holds one of them (a full-width comma or bracket, or a
+  spacing accent such as `´`, whose form holds a blank), or a character a reader does
+  not see (such as a control or format character, the zero-width joiners among them, a
+  variation selector, a letter that renders as a blank or a mark that only asks for two
+  signs to be drawn as one, as the format joiners do: the Tifinagh consonant joiner and
+  the Brahmi number joiner). No citation of its chunks is kept: each is removed from
+  `answer` and listed in `unsupported_citations`, so a citation an answer keeps holds
+  the stored address of a document the call read. A document that should be cited takes
+  an address without those characters, such as a URL with each of them percent-encoded,
+  a blank as `%20`. A mark that puts the next consonant under the one before it is seen
+  and stands in a citation, as every other combining mark a reader sees does: a virama,
+  the Zanabazar Square and Soyombo subjoiners, the Kawi conjoiner. An address that holds
+  `#` is cited as stored, and a citation's index or range is its last `#` field:
+  `[guide#3#0]` cites chunk 0 of `guide#3`. `unsupported_citations` holds each removed
+  citation as the model wrote it. `cited_chunks` lists each chunk the kept citations
+  name by its address as stored, with the document `revision` the chunk was written as
+  and, for an ingested file, its `locator`. Two documents of one call whose addresses
+  read alike reach the model under one label, so a citation of that form names neither:
+  it is removed from `answer` and listed in `unsupported_citations`, as a citation of a
+  chunk that was not read is. So is a citation of either of two documents of one call
+  whose addresses, as stored or as the model reads them, are equal once text is
+  normalized (NFKC), such as `café` spelled with a composed letter and with a combining
+  accent, or `doc` in full-width letters beside `doc`. A call that names one of them
+  alone cites it by its own address. A bracket holding anything else, or naming a source
+  with a blank, comma or semicolon, is prose and stays as written (of nested brackets,
+  the innermost is read), unless it reads as a citation in one of three readings: with
+  its compatibility forms folded (such as full-width or vertical brackets, or a
+  full-width `#`, `-`, digit, comma or semicolon; a superscript or subscript character
+  stays as written, so such a digit is no index), without the characters a reader does
+  not see, and, where an item names a document of the call or the calculation, without
+  the blanks between the item's parts (`[guide #3]`). Such a bracket is judged as the
+  citation it reads as, and so is an item of a citation as written that names no chunk
+  read by the label the model was shown, such as one that names its document by the
+  address as stored. An item whose source reads as one document of the call, by its
+  address as stored or as the model reads it, and whose chunks were read is written as
+  that document's citation (`source#idx` or `source#a-b`), so the bracket is served as a
+  citation of those chunks and counts in `citations` and `cited_chunks`; every other
+  item is removed and listed as the model wrote it, and the text of the bracket whole
+  when it keeps no item. So a served answer holds no bracket that reads as a citation
+  other than a citation of chunks the call read: a citation as written keeps its
+  padding, and its separators too where every item stays as written, and a bracket that
+  only reads as one is written in the canonical form, `[`, its items joined by `, `, and
+  `]`. Any other bracket is prose: a range written with an en dash or a minus sign, an
+  item with no source (`[guide#3, #4]`, `[guide#3,4]`), an index that holds a
+  superscript or subscript digit or digits of another script, a bracket of another
+  shape; and `[PR #42]` stays unless a document of the call is `PR`. An address in
+  `source_uris` is at most 2,048 characters, and a call that names a longer one is
+  refused (422). An answer that is empty (no letter or digit) as written or once those
+  citations are removed, or that still changes on the eighth pass that grounds its
+  brackets, abstains with `abstain_reason="empty_answer"`. A call sent again with the
+  same idempotency key runs again and answers from the documents its caller may read at
+  that time. With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
   task and the datasets' schemas, their names as data, and proposes a `knowledge.query`
   plan, which the server checks and runs over every row; the result is a note the answer

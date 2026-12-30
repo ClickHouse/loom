@@ -213,6 +213,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "RESOURCE_NOT_FOUND": NotFound,
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
     "NAMESPACE_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
+    "SELF_SIGNUP_DISABLED": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
     # a keyed memory update resent with another body, refused from the revision it wrote
     "IDEMPOTENT_CONFLICT": IdempotentConflict,

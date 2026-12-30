@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import upstream
 from server.memory.domain import code_change
@@ -165,6 +166,56 @@ async def test_a_row_read_alone_serves_its_changes_with_the_state_its_guidance_r
     )
 
 
+def _read_by_target(store: Store, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The namespaces the edge and version reads name, as they are named. Edges are found
+    under the target alone: an edge is stored under the namespace its call names."""
+    named: list[str] = []
+    edges, ladder = store.counted_edges, store.ladder_versions
+
+    async def counted_edges(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
+        named.append(namespace)
+        return await edges(org, namespace, keys) if namespace == NS else []
+
+    async def ladder_versions(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        named.append(namespace)
+        return await ladder(org, namespace, keys, **kw)
+
+    monkeypatch.setattr(operator_edges, "counted_edges", counted_edges)
+    monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    return named
+
+
+async def test_a_labelled_rows_notes_are_read_under_its_target(
+    store: Store, monkeypatch: pytest.MonkeyPatch, degraded: list[tuple[str, str, str]]
+) -> None:
+    """A row stored in its target's derived shadow, as a labelled write stores it, at a key
+    with a watched edge. Fails when its notes are read under the shadow: no edge is stored
+    there, so the row reads as having none, and its versions would be read under a label
+    scope whose target is the shadow, which holds none of the shadow's label sets and reads
+    every row of it. The row's notes are read under the target, answered under the row as
+    the caller named it, and memory.get's keep call names the target, where the edge is."""
+    named = _read_by_target(store, monkeypatch)
+    labelled = DEP._replace(namespace=naming.shadow_of(NS))
+    found = await upstream.notes_for_rows("o", [labelled], scope=WHOLE_NAMESPACE)
+    assert found[labelled].state == "changed"
+    row = MemoryRow(
+        memory_id="dep",
+        org="o",
+        **labelled._asdict(),
+        memory_type="decision",
+        value="pick a store => ClickHouse",
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=T0,
+        expires_at=None,
+    )
+    read = await upstream.upstream_changes("o", row, scope=WHOLE_NAMESPACE, op="memory.get")
+    (change,) = read.changes
+    assert change.keep_call is not None and change.keep_call.arguments.namespace == NS
+    assert set(named) == {NS} and degraded == []
+
+
 async def test_a_whitespace_edit_reads_the_texts_and_settles(store: Store) -> None:
     old, new = store.versions[1], store.versions[2]
     store.texts = {
@@ -242,8 +293,40 @@ async def test_a_lagging_history_is_read_again_once_published(
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
     assert found[DEP].state == "changed"
     assert [c.row.content_sha256 for n in found[DEP].notes for c in n.changes] == ["u3"]
-    assert waits == [("o", [NS], pg_memory.MEMORY_ROW)]
+    assert waits == [("o", [NS, naming.shadow_of(NS)], pg_memory.MEMORY_ROW)]
     assert store.ladder_reads == 2 and degraded == []
+
+
+async def test_a_labelled_rows_lagging_history_waits_for_the_shadows_writes(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority, a labelled row, stored in the derived shadow, whose
+    upstream's head is a revision the ClickHouse history does not hold yet. A labelled
+    head's delivery is owed under the shadow, and the wait sees only the deliveries of the
+    namespaces it names. Fails when the wait names the target alone: the revision is not
+    published, so the notes stay unknown. The wait names both names, and the notes name
+    the revision."""
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    shadow = naming.shadow_of(NS)
+    revised = ver("assumption/pg", "up", 6, "u3")
+    store.heads = {("a", "-", "-", "assumption/pg"): ("up", revised.version)}
+    waits: list[list[str]] = []
+
+    async def admit(org: str, namespaces: list[str], owed: int) -> bool:
+        waits.append(list(namespaces))
+        assert owed == pg_memory.MEMORY_ROW
+        if shadow in namespaces:
+            store.versions.append(revised)
+        return True
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    labelled = DEP._replace(namespace=shadow)
+    found = await upstream.notes_for_rows("o", [labelled], scope=WHOLE_NAMESPACE)
+    assert found[labelled].state == "changed"
+    assert [c.row.content_sha256 for n in found[labelled].notes for c in n.changes] == ["u3"]
+    assert waits == [[NS, shadow]] and degraded == []
 
 
 async def test_a_history_lagging_past_the_wait_answers_unknown(
@@ -635,6 +718,24 @@ async def test_a_flagged_hit_moves_down_and_a_held_one_stays(
     held = [_hit("decisions/db", 0.05)]
     await output.flag_upstream(_search(), held, move=True)
     assert held[0].upstream_changed is True and held[0]._upstream_ranked_down is False
+
+
+async def test_a_labelled_hit_is_flagged_under_its_target(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search hit whose row is stored in its target's derived shadow
+    (`stored_namespace`) is flagged under the shadow: no edge is stored there, and its
+    versions would be read under a label scope whose target is the shadow, which reads
+    every row of it."""
+    from server.memory.app.search import output
+
+    named = _read_by_target(store, monkeypatch)
+    monkeypatch.setattr(output, "request_scope", lambda: WHOLE_NAMESPACE)
+    hit = _hit("decisions/db", 0.05)
+    hit._row_namespace = naming.shadow_of(NS)
+    await output.flag_upstream(_search(), [hit], move=False)
+    assert hit.upstream_changed is True and hit._upstream_flag == "changed"
+    assert set(named) == {NS}
 
 
 async def test_a_read_for_another_time_carries_no_note(store: Store) -> None:

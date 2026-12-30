@@ -14,6 +14,8 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.erasure.store import consent, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -161,6 +163,10 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
     ),
     "live_heads_of": lambda c: pg_memory.live_heads_of("o", "n", "a", "u1", "k"),
     "guidance_heads": lambda c: pg_memory.guidance_heads([KEY, OTHER], _GUIDANCE_COLUMNS),
+    # Under a scope that also reads a set of the shadow, as memory.related's head read does.
+    "guidance_heads_in": lambda c: pg_memory.guidance_heads_in(
+        [KEY, OTHER], _GUIDANCE_COLUMNS, LabelScope(targets=("n",), shadows={shadow_of("n"): (7,)})
+    ),
     "restore_backlog heads": _backlog_heads,
 }
 
