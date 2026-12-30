@@ -7,6 +7,7 @@ leg's stages, the lexical union fallback, the key-match arm, graph / triple
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -854,6 +855,20 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         margin_s=60,
         ch=ch,
     )
+    if c["narrowed"]:
+        # a world time before 1970, which no stored start is at or before, and one past
+        # the end of a DateTime column, which every stored start is at or before
+        for world in (datetime(1960, 1, 1, tzinfo=UTC), datetime(2200, 1, 1, tzinfo=UTC)):
+            await past_time.keys_at(
+                replace(listed, world=world),
+                record_ns,
+                scope=scope,
+                after=ids[0],
+                limit=101,
+                since_s=1_700_000_000,
+                margin_s=60,
+                ch=ch,
+            )
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:

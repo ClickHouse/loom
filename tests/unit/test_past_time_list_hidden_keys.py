@@ -3,13 +3,13 @@ time asked.
 
 The statement that names a page's keys (`store.scope_reduction`) judges each key by the
 request's label condition on the version that may decide at the bound: about the record
-alone its head then, and about a world time its head too where the head starts by then
-and no version is a bounded correction, else any live version not below the last delete.
-A key whose deciding version the reader may not read is then never named, walked or
-checked, so the statements the request counts, their parameters, the answer and its
-coverage are those of a namespace without that key. A key whose hidden head does not
-decide, above a version the reader reads, is still named and listed. The heads the
-history holds no readable row of are read by the real statement (`store.heads_behind`)."""
+alone its head then, and about a world time its head too where the head starts by then,
+else any live version not below the last delete. A key whose deciding version the reader
+may not read is then never named, walked or checked, so the statements the request
+counts, their parameters, the answer and its coverage are those of a namespace without
+that key. A key whose hidden head does not decide, above a version the reader reads, is
+still named and listed. The heads the history holds no readable row of are read by the
+real statement (`store.heads_behind`)."""
 
 from __future__ import annotations
 
@@ -49,8 +49,11 @@ _WRITTEN, _BETWEEN, _ASKED, _LATER = (datetime(2026, 1, d, tzinfo=UTC) for d in 
 # Now, for the server's clock.
 _NOW = datetime(2026, 2, 1, tzinfo=UTC)
 
-# A world time before 1970, which no DateTime start is at or before.
+# A world time before 1970, which no DateTime start is at or before, and one past the end
+# of a DateTime column, which every start is at or before: its seconds as an unsigned
+# 32-bit number wrap to January 1970.
 _BEFORE_1970 = datetime(1960, 1, 1, tzinfo=UTC)
+_AFTER_2106 = datetime(2106, 3, 1, tzinfo=UTC)
 
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version,"
@@ -298,19 +301,41 @@ async def test_a_list_about_a_world_time_before_1970_answers_as_without_a_hidden
     world: Any, hidden: str
 ) -> None:
     """About a world time before 1970, which no stored start is at or before, the list
-    serves a key whose version holds from no known start until a stated end, and the
-    page answers and counts as one over a namespace without a hidden key of the same
-    shape. Fails when the statement that names the keys binds the world time as an
-    unsigned second: ClickHouse refuses the negative value and the request fails."""
+    serves a key whose version holds from no known start until a stated end, and one
+    whose hidden head at the time asked has a start, so does not hold then, above such a
+    version the reader reads. The page answers and counts as one over a namespace without
+    a hidden key of the first shape. Fails when the statement that names the keys binds
+    the world time as an unsigned second, since ClickHouse refuses the negative value, or
+    judges the head: the second key is never named."""
     ended = {"valid_to": _WRITTEN}
-    readable = _values(NS, "e", _SHARED, **ended)
+    held = (
+        _values(NS, "e", _SHARED, **ended),
+        _values(NS, "m", _SHARED, **ended),
+        _hidden(hidden, at=_BETWEEN),
+        # Today's head, which the reader reads.
+        _values(NS, "m", _SHARED, at=_LATER),
+    )
     runs = [
-        await _list(world, _setup(readable, *extra), world_time=_BEFORE_1970, limit=10)
-        for extra in ((_hidden(hidden, **ended),), ())
+        await _list(world, _setup(*held, *extra), world_time=_BEFORE_1970, limit=10)
+        for extra in ((_hidden(hidden, key="g", **ended),), ())
     ]
     for pages, _ in runs:
-        assert _listed(pages) == ["e"]
+        assert _listed(pages) == ["e", "m"]
     assert runs[0] == runs[1]
+
+
+@pytest.mark.parametrize("hidden", _HIDDEN)
+async def test_a_list_about_a_world_time_after_2106_judges_the_head(
+    world: Any, hidden: str
+) -> None:
+    """About a world time past the end of a DateTime column, which every stored start is
+    at or before, a key whose head at the time asked is hidden, above a version the
+    reader reads, is left out as the head decides, and the page answers and counts as one
+    over a namespace without the key. Fails when the statement binds the world time's
+    seconds as they are: the value wraps to January 1970, no head starts by it, and the
+    statement names the key for the readable version below."""
+    with_key, without = await _runs(world, _hidden_then(hidden), world_time=_AFTER_2106, limit=10)
+    assert with_key == without
 
 
 @pytest.mark.parametrize("limit", [1, 10])
@@ -356,14 +381,13 @@ async def test_a_key_whose_hidden_head_starts_after_the_world_time_is_listed(
 async def test_a_key_whose_hidden_head_follows_a_hidden_correction_is_listed(
     world: Any, hidden: str
 ) -> None:
-    """About a world time, a key whose hidden head at the time asked has a stored start
-    by the world time, directly above a hidden bounded correction whose span starts and
-    ends after the world time, above a version the reader reads that holds then, is
-    listed with that version: the head holds from the span's end at the earliest, so it
-    does not decide, the correction does not cover the world time, and the version below
-    serves. Fails when the statement that names the keys judges the head by its stored
-    start whatever the corrections counted then: the key is never named, and the list
-    leaves out a version the read serves."""
+    """About a world time, a key whose hidden head at the time asked is the copy
+    `memory.amend` writes above a hidden bounded correction whose span starts and ends
+    after the world time, above a version the reader reads that holds then, is listed
+    with that version: the copy starts at the span's end, so it does not decide, the
+    correction does not cover the world time, and the version below serves. Fails when
+    the statement that names the keys judges the head about a world time as it does
+    about the record alone: the key is never named."""
     held = (
         _values(NS, "m", _SHARED),
         _hidden(
@@ -373,9 +397,9 @@ async def test_a_key_whose_hidden_head_follows_a_hidden_correction_is_listed(
             valid_to=_LATER + timedelta(days=1),
             trace="amend:fix",
         ),
-        # The copy written above the correction, which keeps the life's first write as
-        # its start.
-        _hidden(hidden, at=_BETWEEN + timedelta(hours=12)),
+        # The copy written above the correction, whose stated start `memory.amend`
+        # moves to the span's end.
+        _hidden(hidden, at=_BETWEEN + timedelta(hours=12), valid_at=_LATER + timedelta(days=1)),
         # Today's head, which the reader reads.
         _values(NS, "m", _SHARED, at=_LATER),
     )
@@ -387,8 +411,9 @@ async def test_a_key_whose_hidden_head_follows_a_hidden_correction_is_listed(
 
 @pytest.mark.parametrize("world_time", [False, True])
 @pytest.mark.parametrize("verdict", ["pending", "not_retained"])
+@pytest.mark.parametrize("way", _HIDDEN)
 async def test_a_key_hidden_at_the_bound_answers_as_without_its_hidden_version(
-    world: Any, monkeypatch: pytest.MonkeyPatch, verdict: str, world_time: bool
+    world: Any, monkeypatch: pytest.MonkeyPatch, way: str, verdict: str, world_time: bool
 ) -> None:
     """A key whose one version at the time asked is hidden, and whose head today the
     reader reads, answers and counts as in a namespace without that hidden version,
@@ -399,7 +424,7 @@ async def test_a_key_hidden_at_the_bound_answers_as_without_its_hidden_version(
     reads its bounds and head, or when the statement that reads the heads the history
     lacks counts the hidden version as the key's history: the key adds no `pending` gap
     where the namespace without that version adds one."""
-    hidden = _hidden("under-a-removal")
+    hidden = _hidden(way)
     if verdict == "pending":
         # Today's head, which the history holds no row of.
         heads: tuple[str, ...] = (_values(NS, "m", _SHARED, at=_LATER),)
@@ -414,6 +439,43 @@ async def test_a_key_hidden_at_the_bound_answers_as_without_its_hidden_version(
     assert _behind(pages) == ([("pending", 1)] if verdict == "pending" else [])
     assert pages == pages_without
     assert counted == counted_without
+
+
+@pytest.mark.parametrize("shape", ["pending", "pending_at_the_bound", "not_retained"])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_key_whose_head_then_is_hidden_above_a_readable_version_counts_no_gap(
+    world: Any, monkeypatch: pytest.MonkeyPatch, way: str, shape: str
+) -> None:
+    """Pins a difference the page still has. A key with a version the reader reads, a
+    hidden one above it that is the head at the time asked, and a head today the reader
+    reads that the history lacks (`pending`, written after that time or at or before it)
+    or that is in the history and past the retention window (`not_retained`) counts in
+    no gap of the page's: the statement that names the keys leaves it out, and the
+    statement that reads the heads the history lacks finds a readable history row of it.
+    The namespace without the hidden version names the key for the readable one and
+    counts the gap, as a read by key answers it. Changes when the heads statement judges
+    the head's own version."""
+    readable = _values(NS, "m", _SHARED)
+    hidden = _hidden(way, at=_BETWEEN)
+    if shape == "pending":
+        heads: tuple[str, ...] = (_values(NS, "m", _SHARED, at=_LATER),)
+        history: tuple[str, ...] = ()
+    elif shape == "pending_at_the_bound":
+        heads, history = (_values(NS, "m", _SHARED, at=_BETWEEN + timedelta(hours=12)),), ()
+    else:
+        monkeypatch.setattr(settings, "retention_memory_days", 3650)
+        expired = _values(NS, "m", _SHARED, at=_LATER, expires_at=_LATER + timedelta(days=1))
+        heads, history = (expired,), (expired,)
+    (pages, _), (pages_without, _) = await _runs(
+        world,
+        (readable, hidden, *history),
+        world_time=False,
+        limit=10,
+        heads=heads,
+        kept=(readable, *history),
+    )
+    reason = "retention_window" if shape == "not_retained" else "pending"
+    assert (_behind(pages), _behind(pages_without)) == ([], [(reason, 1)])
 
 
 def _query(world_time: bool) -> Any:
@@ -489,9 +551,9 @@ def test_a_scope_with_nothing_to_leave_out_names_keys_with_the_plain_statement(
 ) -> None:
     """Under a label scope that reads no label column, every row the statement that names
     the keys reads is one the condition admits, so it tests no version by label, reads
-    no start or trace for a world time and binds no world time. Fails when it renders
-    the label test whatever the scope: each list about a world time then reads the
-    start columns and the trace of every version for nothing."""
+    no start for a world time and binds no world time. Fails when it renders the label
+    test whatever the scope: each list about a world time then reads the start columns
+    of every version for nothing."""
     sql, params = past_time.store.scope_reduction(
         _query(world_time),
         record_bound_ns(_ASKED),
@@ -502,5 +564,5 @@ def test_a_scope_with_nothing_to_leave_out_names_keys_with_the_plain_statement(
         since_s=int(_NOW.timestamp()),
         margin_s=60,
     )
-    assert "admitted" not in sql and "source_trace" not in sql
-    assert not {"w_s", "amend"} & params.keys()
+    assert "admitted" not in sql and "temporal_anchor" not in sql
+    assert "w_s" not in params

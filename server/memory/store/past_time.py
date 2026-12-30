@@ -39,7 +39,7 @@ from typing import Any
 from server.core import label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, fits_datetime_column
 from server.core.label_scope import LabelScope
 from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -51,7 +51,7 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
-from server.memory.domain.delete_marks import AMEND_TRACE, TRACE_BODY_SQL
+from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.memory_types import DEFINITION
@@ -712,18 +712,16 @@ _ADMITTED_LIVE = (
     f" >= greatest(maxIf(version, {_COUNTED} AND tombstoned_at IS NOT NULL), 1)"
 )
 # About a world time, whether the head at the record bound decides as it does about the
-# record alone: no counted version is a bounded correction, which moves a start or holds
-# only for its span, and every row of the head version starts by the world time, to the
-# second. The start tested is the one `domain.past_time.world_start` takes, or a later
-# stand-in where that one falls back past it, so a head dated by the world time decides.
+# record alone: every row of the head version starts by the world time, to the second.
+# The start tested is the one `domain.past_time.world_start` takes, or a later stand-in
+# where that one falls back past it. A bounded correction does not change this:
+# `memory.amend` writes the copy above it with a stated start no earlier than the span's
+# end, where `decide` would lift it to, and writes both in one microsecond, so no record
+# time holds the correction as the head.
 _HEAD_DECIDES = (
-    f"countIf({_COUNTED} AND startsWith(source_trace, {{amend:String}})) = 0"
-    " AND tupleElement(maxIf((version, coalesce(valid_at, temporal_anchor, created_at)),"
+    "tupleElement(maxIf((version, coalesce(valid_at, temporal_anchor, created_at)),"
     f" {_COUNTED}), 2) <= toDateTime({{w_s:UInt32}}, 'UTC')"
 )
-# The last second a DateTime column holds: every stored start is at or before it.
-# not a setting: the end of ClickHouse's DateTime range
-_DATETIME_LAST_S = 2**32 - 1
 
 
 def _reduction_params(
@@ -789,20 +787,28 @@ def scope_reduction(
     bound (`_ADMITTED_HEAD`, `_HEAD_DECIDES`, `_ADMITTED_LIVE`), so a key whose deciding
     version is hidden takes no place among the keys a page names and checks in the
     common shapes. About the record alone the version that decides is the head then.
-    About a world time it is too, unless a counted version is a bounded correction or a
-    row of the head version starts after the world time, and then any live version not
-    below the last delete may decide. Before 1970 no stored start is at or before the
-    world time, so every key takes the live-version test. A scope with nothing to leave
-    out admits every row the statement reads, so it renders the statement the plain
-    filter had. The caller still judges each key it names over its versions, read by the
-    names alone with their label columns.
+    About a world time it is too, unless a row of the head version starts after the world
+    time, and then any live version not below the last delete may decide. Before 1970 no
+    stored start is at or before the world time, so every key takes the live-version
+    test; past the end of a DateTime column every stored start is, so every key takes the
+    head test. A scope with nothing to leave out admits every row the statement reads, so
+    it renders the statement the plain filter had. The caller still judges each key it
+    names over its versions, read by the names alone with their label columns.
 
     The statement leaves out one kind of key the read lists. The retention window drops
     a version whose first write it has passed before the rule runs (`app.past_time.judge`),
     and a restore writes a snapshot's older first write at a new version. Where such a
     restored version is hidden and is the head at the bound, and the window has passed
     its first write but not that of a readable version below it, the read serves the
-    version below while the statement judges the restored head and leaves the key out."""
+    version below while the statement judges the restored head and leaves the key out.
+
+    A key whose hidden head at the bound sits above a readable version counts in no gap
+    of the page's, where a namespace without that head names the key by the version
+    below and counts it: when the key's readable head today is missing from the history
+    (`pending`), or is in the history and past the retention window (`retention_window`).
+    The statement leaves the key out and `heads_behind` finds a readable history row of
+    it. When the missing head was written at or before the bound, the page leaves out,
+    with no gap, a key a read by key answers `pending` for."""
     params = _reduction_params(query, record_ns, since_s, margin_s)
     params["page"] = int(limit)
     where = _key_filters(query, scope, params)
@@ -836,16 +842,16 @@ def scope_reduction(
         if head.tag_filter is not None:
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
-    world_s = None if query.world is None else math.floor(as_aware_utc(query.world).timestamp())
     if not label.reads_labels:
         admitted = ""
-    elif world_s is None:
+    elif query.world is None:
         admitted = _ADMITTED_HEAD
-    elif world_s < 0:
+    elif math.floor(as_aware_utc(query.world).timestamp()) < 0:
         admitted = _ADMITTED_LIVE
+    elif not fits_datetime_column(query.world):
+        admitted = _ADMITTED_HEAD
     else:
-        params["amend"] = AMEND_TRACE
-        params["w_s"] = min(world_s, _DATETIME_LAST_S)
+        params["w_s"] = math.floor(as_aware_utc(query.world).timestamp())
         admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
     selected = f",\n               {admitted} AS admitted" if admitted else ""
     kept = " AND admitted" if admitted else ""
