@@ -121,8 +121,14 @@ async def test_the_near_duplicate_check_reads_the_copys_bytes(
     written: _copy_vectors.Written,
 ) -> None:
     uris = written.uris[:3]
-    page = VectorPage(uris=uris, versions=(VERSION,) * 3, doc_ords=(0, 1, 2), rows=3)
-    sections = [(uri, 0, "") for uri in uris]
+    page = VectorPage(
+        namespaces=(NAMESPACE,) * 3,
+        uris=uris,
+        versions=(VERSION,) * 3,
+        doc_ords=(0, 1, 2),
+        rows=3,
+    )
+    sections = [(NAMESPACE, uri, 0, "") for uri in uris]
     read = {}
     for copy in (False, True):
         read[copy] = (
@@ -135,7 +141,7 @@ async def test_the_near_duplicate_check_reads_the_copys_bytes(
                 model=written.model,
                 dim=written.dim,
                 sections=sections,
-                versions=dict.fromkeys(uris, VERSION),
+                versions={(NAMESPACE, uri): VERSION for uri in uris},
                 copy=copy,
             ),
         )

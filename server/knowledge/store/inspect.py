@@ -79,11 +79,15 @@ async def _docs(params: dict[str, Any], org: str, namespace: str) -> str:
 
 async def _live_chunks(params: dict[str, Any], org: str, namespace: str) -> str:
     """The FROM and WHERE of a read of the namespace's live chunks, its namespace condition
-    bound in `params`; the liveness term reads the namespace bound as `ns`."""
-    names = await label_scope.where(params, org=org, targets=[namespace], prefix="lc")
+    bound in `params`; the liveness term reads the retirements of every namespace that
+    condition reads, the readable shadow included (`label_scope.read_names`), bound as
+    `nss`."""
+    scope = await label_scope.scope(org, [namespace])
+    params["nss"] = label_scope.read_names(scope)
+    names = label_scope.namespaces_sql(scope, params, prefix="lc")
     return (
         f"FROM loom.chunks WHERE org = {{org:String}} AND {names} "
-        f"AND {live_chunk_sql(namespace='ns')}"
+        f"AND {live_chunk_sql(namespaces='nss')}"
     )
 
 
@@ -114,15 +118,43 @@ async def document_groups(
     )
 
 
+async def _retired_chunks(
+    params: dict[str, Any], org: str, namespace: str, narrowed: str = ""
+) -> str:
+    """The FROM and WHERE of a read of the chunks of the namespace's retired ingestions that
+    the label condition admits, its terms bound in `params`. A retirement row carries no
+    label column (`chunks.retire_versions` writes it from the versions a write retires),
+    so it is counted through the chunks of the ingestion it retires, which carry their
+    document's label: a retirement of a version whose chunks the request does not read, a
+    labelled document's under a set it does not hold among them, or one no chunk backs,
+    counts nowhere. The retirements are read in every namespace the condition reads, the
+    readable shadow included (`label_scope.read_names`), bound as `nss`; `narrowed` is a
+    further term both sides take. The chunks are matched on the retirement's whole key,
+    whose first three columns are the chunks' sort key after `org`, so the primary index
+    prunes by address."""
+    scope = await label_scope.scope(org, [namespace])
+    params["nss"] = label_scope.read_names(scope)
+    names = label_scope.namespaces_sql(scope, params, prefix="lr")
+    return (
+        f"FROM loom.chunks WHERE org = {{org:String}} AND {names}{narrowed}"
+        " AND (namespace, embedding_model, source_uri, doc_version) IN ("
+        "SELECT namespace, embedding_model, source_uri, doc_version"
+        " FROM loom.chunk_supersessions"
+        f" WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}{narrowed})"
+    )
+
+
 async def retired_versions(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """Distinct (document, chunk version) pairs whose chunks were retired, across models:
-    the revisions a later write or a delete replaced, and every knowledge.ingest attempt
-    that inserted chunks and never published a document row (failed, cancelled, or beaten
-    by a later write), which no revision numbers."""
+    """Distinct (document, chunk version) pairs whose chunks were retired, across models,
+    of the chunks the request reads (`_retired_chunks`): the revisions a later write or a
+    delete replaced, and every knowledge.ingest attempt that inserted chunks and never
+    published a document row (failed, cancelled, or beaten by a later write), which no
+    revision numbers."""
+    params: dict[str, Any] = {"org": org}
+    retired = await _retired_chunks(params, org, namespace)
     row = await (ch or _default_client()).query_one(
-        "SELECT uniqExact(source_uri, doc_version) AS n FROM loom.chunk_supersessions "
-        "WHERE org = {org:String} AND namespace = {ns:String}",
-        params={"org": org, "ns": namespace},
+        f"SELECT uniqExact(namespace, source_uri, doc_version) AS n {retired}",
+        params=params,
     )
     return int(row["n"]) if row else 0
 
@@ -133,7 +165,7 @@ async def chunk_models(
     """(model, live, embedded, held) over the namespace's live chunks, most first: one row
     per embedding model the namespace was written under; `held` the chunks with no vector
     on purpose (`_HELD`)."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "held": HELD_UNEMBEDDED}
+    params: dict[str, Any] = {"org": org, "held": HELD_UNEMBEDDED}
     chunks = await _live_chunks(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
@@ -153,10 +185,12 @@ async def chunk_health(
 ) -> dict[str, Any] | None:
     """Over the live documents: how many there are, and how many (with up to MAX_SAMPLES
     URIs each) have no live chunk, a live chunk with no vector, live chunks none of which
-    is under `model`, or live chunks of more than one version under `model`. The
-    documents are filtered in a derived table before the join (CH 26.5's analyzer fails a
-    WHERE on a FINAL join side, NOT_FOUND_COLUMN_IN_BLOCK), and a missing chunk side
-    reads as 0 under either `join_use_nulls`."""
+    is under `model`, or live chunks of more than one version under `model`. A document's
+    chunks are those stored with it, under its own name and address: a person's kept
+    document in the derived shadow and the shared one in the target at one address are
+    two documents. The documents are filtered in a derived table before the join (CH
+    26.5's analyzer fails a WHERE on a FINAL join side, NOT_FOUND_COLUMN_IN_BLOCK), and a
+    missing chunk side reads as 0 under either `join_use_nulls`."""
     n = MAX_SAMPLES
     checks = {
         "without_chunks": "ifNull(c.live, 0) = 0",
@@ -173,7 +207,7 @@ async def chunk_health(
         f"groupArrayIf({n})(d.source_uri, {cond} AND {ingested}) AS {name}_ingested_uris"
         for name, cond in checks.items()
     )
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "held": HELD_UNEMBEDDED}
+    params: dict[str, Any] = {"org": org, "model": model, "held": HELD_UNEMBEDDED}
     docs = await _docs(params, org, namespace)
     chunks = await _live_chunks(params, org, namespace)
     return await (ch or _default_client()).query_one(
@@ -181,16 +215,16 @@ async def chunk_health(
         SELECT count() AS live_docs,
                {columns}
         FROM (
-            SELECT source_uri, ingestion_id {docs} AND superseded_at IS NULL
+            SELECT namespace, source_uri, ingestion_id {docs} AND superseded_at IS NULL
         ) AS d
         LEFT JOIN (
-            SELECT source_uri, count() AS live,
+            SELECT namespace, source_uri, count() AS live,
                    countIf(embedding_model = {{model:String}}) AS current,
                    countIf(embedding_dim = 0 AND NOT {_HELD}) AS unembedded,
                    uniqExactIf(doc_version, embedding_model = {{model:String}}) AS versions
             {chunks}
-            GROUP BY source_uri
-        ) AS c ON d.source_uri = c.source_uri
+            GROUP BY namespace, source_uri
+        ) AS c ON d.namespace = c.namespace AND d.source_uri = c.source_uri
         """,
         params=params,
     )
@@ -314,7 +348,8 @@ async def newest_documents(
     exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The newest live documents, at most `limit`, ties broken by source_uri, with their
+    """The newest live documents, at most `limit`, ties broken by source_uri, with the
+    namespace that stores each (the target's derived shadow for a labelled one), their
     source class, revision and the ingestion that published them ('' for a text write).
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` for the rows the listing leaves out, which take no place
@@ -324,8 +359,8 @@ async def newest_documents(
     left_out = exclude(params) if exclude is not None else ""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, title, toString(source_class) AS source_class, version, revision,
-               ingestion_id, ingested_at, {FORMAT_SQL} AS doc_format,
+        SELECT namespace, source_uri, title, toString(source_class) AS source_class, version,
+               revision, ingestion_id, ingested_at, {FORMAT_SQL} AS doc_format,
                {SCHEME_SQL} AS source_scheme, {_COVERAGE_COLUMNS}
         {docs} AND superseded_at IS NULL{f" AND {left_out}" if left_out else ""}
         ORDER BY ingested_at DESC, source_uri DESC
@@ -339,15 +374,20 @@ async def one_document(
     org: str, namespace: str, source_uri: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The document at `source_uri`, live or deleted, as `newest_documents` reads a row,
-    with `superseded_at`; empty when the namespace has none there."""
+    with `superseded_at`; empty when the namespace has none there.
+    The label condition may admit a row under the target and one under its derived shadow
+    (a labelled write over an unlabelled document leaves the target's tombstone beside
+    the shadow's live row): the newest live one answers, else the newest deleted one, as
+    `source_claims.served_document` chooses."""
     params: dict[str, Any] = {"org": org, "uri": source_uri}
     docs = await _docs(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, title, toString(source_class) AS source_class, version, revision,
-               ingestion_id, ingested_at, superseded_at, {FORMAT_SQL} AS doc_format,
+        SELECT namespace, source_uri, title, toString(source_class) AS source_class, version,
+               revision, ingestion_id, ingested_at, superseded_at, {FORMAT_SQL} AS doc_format,
                {SCHEME_SQL} AS source_scheme, {_COVERAGE_COLUMNS}
         {docs} AND source_uri = {{uri:String}}
+        ORDER BY superseded_at IS NULL DESC, version DESC
         LIMIT 1
         """,
         params=params,
@@ -356,23 +396,29 @@ async def one_document(
 
 async def head_notes(
     org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
-) -> dict[tuple[str, int], tuple[str, str]]:
-    """(source_uri, revision) -> the live revision's change note and the person who
-    published it from a draft, for each of `source_uris` with a live document."""
+) -> dict[tuple[str, str, int], tuple[str, str]]:
+    """(namespace, source_uri, revision) -> the live revision's change note and the person
+    who published it from a draft, for each of `source_uris` with a live document, by the
+    namespace that stores it: a person's kept document and the shared one at an address
+    each keep their own."""
     if not source_uris:
         return {}
-    params: dict[str, Any] = {"org": org, "uris": source_uris, "n": len(source_uris)}
+    # The target and its derived shadow each hold at most one live document an address.
+    params: dict[str, Any] = {"org": org, "uris": source_uris, "n": 2 * len(source_uris)}
     docs = await _docs(params, org, namespace)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, revision, change_note, published_by
+        SELECT namespace, source_uri, revision, change_note, published_by
         {docs} AND source_uri IN {{uris:Array(String)}} AND superseded_at IS NULL
         LIMIT {{n:UInt32}}
         """,
         params=params,
     )
     return {
-        (str(r["source_uri"]), int(r["revision"])): (str(r["change_note"]), str(r["published_by"]))
+        (str(r["namespace"]), str(r["source_uri"]), int(r["revision"])): (
+            str(r["change_note"]),
+            str(r["published_by"]),
+        )
         for r in rows
     }
 
@@ -380,13 +426,13 @@ async def head_notes(
 async def document_chunks(
     org: str, namespace: str, source_uris: list[str], model: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Per listed document, its live chunks: counts by state, versions under `model`,
-    characters per chunk (min, median, max) and the models they were written under."""
+    """Per listed document, by the namespace that stores it and its address, its live
+    chunks: counts by state, versions under `model`, characters per chunk (min, median,
+    max) and the models they were written under."""
     if not source_uris:
         return []
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "uris": source_uris,
         "model": model,
         "held": HELD_UNEMBEDDED,
@@ -394,7 +440,7 @@ async def document_chunks(
     chunks = await _live_chunks(params, org, namespace)
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, count() AS live,
+        SELECT namespace, source_uri, count() AS live,
                countIf(embedding_model = {{model:String}} AND embedding_dim > 0) AS searchable,
                countIf(embedding_dim = 0 AND NOT {_HELD}) AS unembedded,
                countIf(embedding_model != {{model:String}}) AS other_model,
@@ -404,7 +450,7 @@ async def document_chunks(
                max(lengthUTF8(content)) AS max_chars,
                arraySort(groupUniqArray(toString(embedding_model))) AS models
         {chunks} AND source_uri IN {{uris:Array(String)}}
-        GROUP BY source_uri
+        GROUP BY namespace, source_uri
         """,
         params=params,
     )
@@ -412,21 +458,43 @@ async def document_chunks(
 
 async def document_retired_versions(
     org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
-) -> dict[str, int]:
-    """source_uri -> distinct versions whose chunks were retired, for the listed ones."""
+) -> dict[tuple[str, str], int]:
+    """(namespace, source_uri) -> distinct versions whose chunks were retired, for the
+    listed addresses, of the chunks the request reads (`_retired_chunks`), by the
+    namespace that stores them: a caller adds those of a name a document moved from to
+    its own (`serving.in_history_of`)."""
     if not source_uris:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        """
-        SELECT source_uri, uniqExact(doc_version) AS n
-        FROM loom.chunk_supersessions
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND source_uri IN {uris:Array(String)}
-        GROUP BY source_uri
-        """,
-        params={"org": org, "ns": namespace, "uris": source_uris},
+    params: dict[str, Any] = {"org": org, "uris": source_uris}
+    retired = await _retired_chunks(
+        params, org, namespace, " AND source_uri IN {uris:Array(String)}"
     )
-    return {str(r["source_uri"]): int(r["n"]) for r in rows}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, source_uri, uniqExact(doc_version) AS n {retired}"
+        " GROUP BY namespace, source_uri",
+        params=params,
+    )
+    return {(str(r["namespace"]), str(r["source_uri"])): int(r["n"]) for r in rows}
+
+
+async def stored_names(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Each name of those the label condition reads that holds a document at one of
+    `source_uris`, live or deleted: its `namespace`, `source_uri`, whether the document
+    is `live` and its `label_set_id`, which says whether it is a person's kept one. The
+    target and its derived shadow both hold one when a person's kept document stands
+    beside the shared one, or when a write moved the document between them."""
+    if not source_uris:
+        return []
+    # The target and its derived shadow each hold at most one document an address.
+    params: dict[str, Any] = {"org": org, "uris": source_uris, "n": 2 * len(source_uris)}
+    docs = await _docs(params, org, namespace)
+    return await (ch or _default_client()).query_all(
+        f"SELECT namespace, source_uri, superseded_at IS NULL AS live, label_set_id {docs}"
+        " AND source_uri IN {uris:Array(String)} LIMIT {n:UInt32}",
+        params=params,
+    )
 
 
 # The most longer URIs `longer_document_uris` returns.
