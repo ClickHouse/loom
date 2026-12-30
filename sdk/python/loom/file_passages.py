@@ -195,8 +195,13 @@ def _limited(context: str) -> bool:
 
 
 _OMISSION = re.compile(
-    r"\b(?:(?:leaving|keeping|ruling)(?:\s+[\w-]+){0,8}\s+out|"
-    r"set(?:ting)?(?:\s+[\w-]+){0,8}\s+aside)\b",
+    r"\b(?:leav(?:e|ing)|keep(?:ing)?|rul(?:e|ing)|set(?:ting)?)"
+    r"(?:\s+[\w-]+){0,8}\s+(?:out|aside)\b",
+    re.I,
+)
+_REQUEST_PREFIX = re.compile(
+    r"^(?:please|kindly|(?:can|could|would|will) you|(?:i|we) (?:need|want|request)|"
+    r"review|inspect|search|locate|fix|explain|look (?:for|at|into))\b",
     re.I,
 )
 _MISSING_INPUT = re.compile(
@@ -207,6 +212,8 @@ _MISSING_INPUT = re.compile(
 
 
 def _omits_scope(query: str) -> bool:
+    if _REQUEST_PREFIX.match(query.lstrip()):
+        return True
     # A missing input can be the subject of a reported outcome.
     result = _MISSING_INPUT.match(query)
     return _OMISSION.search(query, result.end() if result else 0) is not None

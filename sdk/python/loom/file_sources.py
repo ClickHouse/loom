@@ -2683,7 +2683,10 @@ class SourceCatalog:
         if len(selected) < 2:
             if selected and context:
                 doc = next(d for d in self._passage_docs if d.path == selected[0])
-                if doc.header and not file_passage_terms.body_mentions(doc, first | second):
+                if doc.header and not all(
+                    file_passage_terms.body_mentions(doc, distinct - observed)
+                    for distinct in (first - second, second - first)
+                ):
                     return ()
             return _locations(left + " and " + right, selected)
         docs = [d for d in self._passage_docs if d.path in selected]

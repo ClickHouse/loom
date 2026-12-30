@@ -273,6 +273,12 @@ async def test_repeating_the_observation_cannot_introduce_another_file(reverse: 
         "Leaving the control module out of the search, ",
         "Keeping the control module out, ",
         "Setting the control module aside, ",
+        "Please leave the control module aside in your search, ",
+        "Leaving the control module aside, ",
+        "Kindly set the control module aside, ",
+        "Could you leave the control module out of this search, ",
+        "Please consider other code instead of the control module, ",
+        "I need a search that leaves the control module aside, ",
         "Leaving out the control module, ",
         "Leaving out the control module when searching, ",
     ],
@@ -343,11 +349,15 @@ async def test_two_questions_can_identify_one_location_without_an_explicit_count
     )
 
 
-@pytest.mark.parametrize("body", ["raise NotImplementedError", "pass", "return None"])
+@pytest.mark.parametrize(
+    "body",
+    ["raise NotImplementedError", "pass", "return None", "return invoice", "return account.credit"],
+)
 @pytest.mark.parametrize("prefix", ["", "_", "__"])
 async def test_declarations_alone_cannot_establish_an_implementation(
     body: str, prefix: str
 ) -> None:
+    body = body.replace("account.credit", f"{prefix}account.credit")
     text = (
         f"def {prefix}skip_transfer(\n"
         f"    invoice, {prefix}account, {prefix}credit, {prefix}limit\n):\n    {body}\n"
@@ -358,7 +368,8 @@ async def test_declarations_alone_cannot_establish_an_implementation(
     assert not index.shortlist(alternate, expected_commit=_HEAD)
 
     choice = await _choice(_QUERY)
-    sources = _SOURCES | {_OTHER: f"def {prefix}restore_payment_balance(payment):\n    {body}\n"}
+    empty = body.replace("invoice", "payment").replace(f"{prefix}account.credit", "payment")
+    sources = _SOURCES | {_OTHER: f"def {prefix}restore_payment_balance(payment):\n    {empty}\n"}
     assert not choice.candidate_lines(
         _QUERY, sources=_catalog(text=sources, linked=False), texts=sources, expected_commit=_HEAD
     )
