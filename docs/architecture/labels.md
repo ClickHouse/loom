@@ -2420,18 +2420,19 @@ and `memory.outcome_run` share:
   other rows at the key;
 - any other hit names no row: a chunk, a session digest, an entity summary, a computed hit
   (`derived_aggregate`, `temporal_diff`), a memory or current-state hit whose row's head
-  the search did not find or could not read, each hit of a trace row logged before `returned_rows` existed or whose rows do not
-  match its keys one for one ([rolling upgrades](rolling-upgrades.md)), and each recalled
-  key a run's row stores. Such a hit is served only to a request whose scope hides no row
-  of the namespace and its shadow (`LabelScope.hides_none_of`): no removal it does not
-  hold, or could not read or verify, applies; the shadow's label sets were read whole; and
-  it reads each of them on every writer's rows under any mode, none carrying items and none
-  read on its own rows alone. A scope with no caller (a worker, auth off) reads no shadow
-  row, so the checks below serve it such a hit only while the shadow holds no live set and
-  no row. Any other request is served no such hit, whichever rows are stored at its key,
-  and none of their reads run. To a request whose scope hides none, such a hit is served
-  while the scope reads every row its key could mean, live or deleted, under the namespace
-  the trace names for it, else under the namespace and its shadow:
+  the search did not find or could not read, each hit of a trace row logged before
+  `returned_rows` existed or whose rows do not match its keys one for one
+  ([rolling upgrades](rolling-upgrades.md)), and each recalled key a run's row stores. Such
+  a hit is served only to a request whose scope hides no row of the namespace and its
+  shadow (`LabelScope.hides_none_of`): no removal it does not hold, or could not read or
+  verify, applies; the shadow's label sets were read whole; and it reads each of them on
+  every writer's rows under any mode, none carrying items and none read on its own rows
+  alone. A scope with no caller (a worker, auth off) reads no shadow row, so the checks
+  below serve it such a hit only while the shadow holds no live set and no row. Any other
+  request is served no such hit, whichever rows are stored at its key, and none of their
+  reads run. To a request whose scope hides none, such a hit is served while the scope
+  reads every row its key could mean, live or deleted, under the namespace the trace names
+  for it, else under the namespace and its shadow:
   - a memory key, or the key `observation:<key>` quotes: a row is stored at the key, and
     the scope reads each (`reads.hidden_keys`, its `whole`);
   - `summary:<session>`: the scope reads every row stored at the key, and is served the
@@ -2449,30 +2450,32 @@ and `memory.outcome_run` share:
 
   With nothing hidden, these reads tell only whether a memory key's, a chunk's or an entity
   summary's rows are still stored; a digest's and a computed hit's key need none. The scope
-  judges the shadow's sets by the copy this replica cached, which may predate a set
-  another replica stored since, whose rows the scope reads as hidden. So after those reads
-  the shadow's live sets are read again, past the copy and sequentially consistent
+  judges the shadow's sets by the copy this replica cached, which may predate a set another
+  replica stored since, whose rows the scope reads as hidden. So after those reads the
+  shadow's live sets are read again, past the copy and sequentially consistent
   (`namespace_labels.live_set_ids`): a set is stored before its rows, so the sets read then
   hold the set of every live set's row the reads found, and when the scope does not read
   each of them, or the shadow holds more sets than one read lists, no such hit is served.
   That read runs whenever a hit is judged by its name, which follows the hits the row lists
   and the request's scope alone, never the rows stored. A row can also carry a set no
-  longer stored: a user erasure takes the sets that hold the user's person entry and
-  leaves the rows that carry them ([the request ledger](#the-request-ledger-of-labelled-rows)),
+  longer stored: a user erasure takes the sets that hold the user's person entry and leaves
+  the rows that carry them ([the request ledger](#the-request-ledger-of-labelled-rows)),
   and no request reads such a row. So when the scope reads every live set, one more
   statement asks whether the shadow holds a row of any other set, in the tables the hits
-  are judged by:
-  `loom.memory` for a key, a digest, a computed hit or a chunk's parent,
+  are judged by: `loom.memory` for a key, a digest, a computed hit or a chunk's parent,
   `loom.memory_chunks` for a chunk, `loom.entity_summaries` for an entity summary
   (`reads.shadow_holds_other_sets`). It reads every stored version, unmerged, in the
   shadow's range of each table's sort key, and stops at the first such row; while one is
-  stored, no such hit is served. Whether it runs follows the hits, the scope and the
-  shadow's live sets, never the rows.
+  stored, no such hit is served. An admin's `memory.delete_unreadable` of each such row
+  does not reopen those hits, since its tombstone keeps the row's label: they are served
+  again once retention or an erasure has removed every version of each such row. Whether
+  the statement runs follows the hits, the scope and the shadow's live sets, never the
+  rows.
 
 A key names no row on its own: one key holds a row for each writer and session, and a
-labelled version of it in the shadow, so the name alone cannot tell which of them a hit came
-from. Judged by the rows at its name, a hit that names no row would tell a reader of the
-rows hidden from it: served while the reader reads any row there, a key would be listed
+labelled version of it in the shadow, so the name alone cannot tell which of them a hit
+came from. Judged by the rows at its name, a hit that names no row would tell a reader of
+the rows hidden from it: served while the reader reads any row there, a key would be listed
 with the score a hidden row took; served only while it reads every row, a key whose own row
 the reader reads would be left out because a hidden row is stored there. So whether such a
 hit is served follows the reader's own scope alone. The trace names the row of a memory hit
@@ -2482,11 +2485,10 @@ of that row's live head, read by its identity in one statement for all such hits
 search, after the answer and before the trace row is stored
 (`telemetry._name_current_state`), so the read adds nothing to the answer's latency. A
 memory or current-state hit whose head neither read found, or whose read failed, names no
-row. Nor do the other kinds, only the
-namespace the leg read each in: a chunk's row is told apart by its content hash and import
-user, and an entity summary's by its writer and user, which `returned_rows` does not hold;
-a digest is served by the rows it repeats; and a computed hit is figured from several
-rows.
+row. Nor do the other kinds, only the namespace the leg read each in: a chunk's row is told
+apart by its content hash and import user, and an entity summary's by its writer and user,
+which `returned_rows` does not hold; a digest is served by the rows it repeats; and a
+computed hit is figured from several rows.
 
 It fails closed: a hit no row holds now, such as one whose row retention or an erasure
 removed, is not served, since nothing tells whether that row was labelled, and a read that

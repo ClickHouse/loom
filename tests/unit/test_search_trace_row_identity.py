@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from server.core import label_scope
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, ddl_less_vector_codec
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -111,6 +111,8 @@ def _store(monkeypatch: pytest.MonkeyPatch, *rows: str, sets: tuple[int, ...] = 
         _trace_row("r4", [("k2", 0.2, "elsewhere", "")]),
         # Its hit at `k1` came from the namespace's row alone.
         _trace_row("r5", [("k1", 0.1, "n", OWN)]),
+        # A transcript chunk's hit, which names no row.
+        _trace_row("r6", [("chunk:s1:3", 0.35)]),
     )
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     monkeypatch.setattr(trace, "get_client", lambda: ch)
@@ -225,6 +227,34 @@ def test_a_hit_that_names_no_row_is_not_served_while_a_row_of_an_erased_set_stay
     served = ([], [], 0) if orphan else (["k1", "k2"], [0.4, 0.3], 2)
     assert _listed("r3") == served
     assert _run_keys(local, "r3") == served[0]
+    assert _listed("r5") == (["k1"], [0.1], 1)
+
+
+def _chunk_row(namespace: str, session: str, index: int, label_set_id: int = 0) -> str:
+    """One transcript chunk, with no vector."""
+    return (
+        "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id,"
+        " chunk_index, content_sha256, content, embedding, embedding_model, label_set_id)"
+        f" VALUES ('o', '{namespace}', 'a', '-', '{session}', {index}, repeat('a', 64),"
+        f" 'said', [], 'm', {label_set_id})"
+    )
+
+
+@pytest.mark.parametrize("orphan", [False, True], ids=["no-chunk-of-it", "its-chunk-stays"])
+def test_a_chunk_hit_is_not_served_while_a_chunk_of_an_erased_set_stays(
+    monkeypatch: pytest.MonkeyPatch, orphan: bool
+) -> None:
+    """Fails when a chunk hit, which names no row, is served while the shadow holds a chunk
+    of a label set no longer stored, at another pair: no one reads that chunk, so the
+    reader, who reads every live set, is served no hit judged by its name while it stays."""
+    _reader(monkeypatch, (7,), loaded=(7,))
+    chunks = [_chunk_row("n", "s1", 3)]
+    if orphan:
+        chunks.append(_chunk_row(_SHADOW, "s2", 0, label_set_id=9))
+    rows = tuple(r for r in _MEMORY if HIDDEN not in r)
+    _store(monkeypatch, *rows, ddl_less_vector_codec("memory_chunks"), *chunks, sets=(7,))
+    served = ([], [], 0) if orphan else (["chunk:s1:3"], [0.35], 1)
+    assert _listed("r6") == served
     assert _listed("r5") == (["k1"], [0.1], 1)
 
 

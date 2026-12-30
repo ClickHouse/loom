@@ -1316,6 +1316,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _TRACE_NAMES,
     ),
+    "server.memory.store.reads:shadow_holds_other_sets": (
+        "whether a derived shadow holds a row of a label set outside the live sets given, "
+        "past the label condition: it reads label set ids alone and serves no row, and its "
+        "answer only leaves more of a trace's hits that name no row out "
+        "(`key_holders.trace_hits_read`)"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:chunk_rows",

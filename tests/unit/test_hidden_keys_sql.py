@@ -467,7 +467,7 @@ async def test_a_shadow_holds_a_row_of_another_set_in_the_tables_asked(tmp_path:
     """Fails when `shadow_holds_other_sets` misses a shadow row of a set outside those given
     in a table asked, a deleted one or an unmerged older version included, or counts one
     of a table not asked, of another namespace or of another org. A list of sets past one
-    form field is bound whole."""
+    form field is bound whole, and no table, or one it does not read, is refused."""
     ch = _Answers(
         tmp_path,
         "SET enable_quantized_codec = 1",
@@ -491,7 +491,9 @@ async def test_a_shadow_holds_a_row_of_another_set_in_the_tables_asked(tmp_path:
     async def holds(sets: Any, *tables: str) -> bool:
         return await reads.shadow_holds_other_sets("acme", _SHADOW, sets, tables, ch=ch)  # type: ignore[arg-type]
 
-    memory, chunks, summaries = reads.SHADOW_ROW_TABLES
+    memory = reads.SHADOW_ROW_TABLES["key"]
+    chunks = reads.SHADOW_ROW_TABLES["chunk"]
+    summaries = reads.SHADOW_ROW_TABLES["entity_summary"]
     assert not await holds({7, 13}, memory)
     # The older version of `k` carries 13 until a merge replaces it.
     assert await holds({7}, memory)
@@ -502,5 +504,9 @@ async def test_a_shadow_holds_a_row_of_another_set_in_the_tables_asked(tmp_path:
     many = set(range(100_000, 120_000)) | {7, 9, 11, 13}
     assert not await holds(many, memory, chunks, summaries)
     assert await holds(many - {11}, memory, chunks, summaries)
+    # No table, or one it does not read, is refused before any statement.
     statements = len(ch.answers)
-    assert not await holds({7}) and len(ch.answers) == statements
+    for tables in ((), ("loom.memory_versions",), (memory, "loom.memory_versions")):
+        with pytest.raises(ValueError):
+            await holds({7}, *tables)
+    assert len(ch.answers) == statements
