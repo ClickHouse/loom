@@ -236,87 +236,99 @@ def _dependants(target: tuple[str, str], n: int, namespace: str = NS) -> list[Li
     ]
 
 
-class _Naming:
-    """`document_links.naming` over the edges a test sets, each call's bounds kept, and
-    the edges its reads returned since the pages they name were last decided
-    (`links_read._dependants`), which may never pass NAMING_MAX."""
+def _declaring(e: LinkRow) -> tuple[str, str, str]:
+    """An edge's key in the reverse table past its target and kind."""
+    return (e["namespace"], e["source_uri"], e["edge_id"])
+
+
+class _Reverse:
+    """`document_links.reverse_keys` and `edges_at` over the live edges a test sets and the
+    reverse keys whose edge the link table no longer holds (`gone`), each read's documents
+    and keys a document kept, and the edges its reads returned since the pages they name
+    were last decided (`links_read._dependants`), which may never pass NAMING_MAX."""
 
     def __init__(self) -> None:
         self.edges: list[LinkRow] = []
-        self.calls: list[tuple[int, int | None]] = []
+        self.gone: list[LinkRow] = []
+        self.calls: list[tuple[int, int]] = []
         self.held = 0
 
-    async def read(
+    async def keys(
         self,
         org: str,
         targets: Any,
         *,
         kind: str,
-        limit: int,
-        per_target: int | None = None,
-        after: tuple[str, str] | None = None,
-    ) -> list[LinkRow]:
-        assert limit <= document_links.NAMING_MAX, "a read takes at most NAMING_MAX edges"
-        self.calls.append((limit, per_target))
-        taken = dict.fromkeys(targets, 0)
-        out = []
-        for e in sorted(self.edges, key=lambda e: (e["namespace"], e["source_uri"])):
-            t = (e["target_namespace"], e["target_uri"])
-            if after is not None and (e["namespace"], e["source_uri"]) <= after:
-                continue
-            if t in taken and (per_target is None or taken[t] < per_target):
-                taken[t] += 1
-                out.append(e)
-        self.held += len(out[:limit])
+        per_target: int,
+        after: tuple[str, str, str] | None = None,
+    ) -> dict[tuple[str, str], list[tuple[str, str, str]]]:
+        assert per_target * len(targets) <= document_links.NAMING_MAX, "a read past NAMING_MAX"
+        self.calls.append((len(targets), per_target))
+        out: dict[tuple[str, str], list[tuple[str, str, str]]] = {t: [] for t in targets}
+        for e in sorted(self.edges + self.gone, key=_declaring):
+            t, key = (e["target_namespace"], e["target_uri"]), _declaring(e)
+            if t in out and len(out[t]) < per_target and (after is None or key > after):
+                out[t].append(key)
+        return out
+
+    async def at(self, org: str, keys: Any, *, kind: str) -> list[LinkRow]:
+        wanted = {(t, k) for t, ks in keys.items() for k in ks}
+        out = [
+            e
+            for e in self.edges
+            if ((e["target_namespace"], e["target_uri"]), _declaring(e)) in wanted
+        ]
+        self.held += len(out)
         assert self.held <= document_links.NAMING_MAX, "edges held past NAMING_MAX"
-        return out[:limit]
+        return out
 
 
 @pytest.fixture
-def naming(monkeypatch: pytest.MonkeyPatch) -> _Naming:
-    fake = _Naming()
+def reverse(monkeypatch: pytest.MonkeyPatch) -> _Reverse:
+    fake = _Reverse()
     decide = links_read._dependants
 
     async def dependants(org: str, edges: Any) -> Any:
         fake.held = 0
         return await decide(org, edges)
 
-    monkeypatch.setattr(document_links, "naming", fake.read)
+    monkeypatch.setattr(document_links, "reverse_keys", fake.keys)
+    monkeypatch.setattr(document_links, "edges_at", fake.at)
     monkeypatch.setattr(links_read, "_dependants", dependants)
     return fake
 
 
 @pytest.mark.asyncio
-async def test_derived_into_lists_readable_dependants_only(naming: _Naming) -> None:
+async def test_derived_into_lists_readable_dependants_only(reverse: _Reverse) -> None:
     """The pages in a namespace the caller cannot read are neither listed nor counted:
     two readable and 20 unreadable dependants list two, with no `more`."""
-    naming.edges = _dependants(OPEN_SRC, 2) + _dependants(OPEN_SRC, 20, SECRET)
+    reverse.edges = _dependants(OPEN_SRC, 2) + _dependants(OPEN_SRC, 20, SECRET)
     listed, more = (await links_read.derived_into(ORG, [OPEN_SRC]))[OPEN_SRC]
     assert [d.namespace for d in listed] == [NS, NS] and more is False
     _no_hidden_name([d.model_dump() for d in listed])
 
 
 @pytest.mark.asyncio
-async def test_derived_into_reads_a_share_of_each_document(naming: _Naming) -> None:
+async def test_derived_into_reads_a_share_of_each_document(reverse: _Reverse) -> None:
     """A document with 150 dependants lists 100 and says more exist; one listed beside it
     still lists its own two."""
     quiet = (NS, "kb/quiet.md")
-    naming.edges = _dependants(OPEN_SRC, 150) + _dependants(quiet, 2)
+    reverse.edges = _dependants(OPEN_SRC, 150) + _dependants(quiet, 2)
     into = await links_read.derived_into(ORG, [OPEN_SRC, quiet])
     assert (len(into[OPEN_SRC][0]), into[OPEN_SRC][1]) == (100, True)
     assert (len(into[quiet][0]), into[quiet][1]) == (2, False)
-    assert naming.calls == [(202, 101)]
+    assert reverse.calls == [(2, 101)]
 
 
 @pytest.mark.asyncio
 async def test_derived_into_reads_past_the_dependants_it_does_not_list(
-    naming: _Naming, monkeypatch: pytest.MonkeyPatch
+    reverse: _Reverse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A deleted page keeps its edges live: 150 dependants whose first 101 by address hold
     20 deleted pages still list 100 and say more exist, from a second read twice as wide;
     with 140 deleted, the ten live ones are listed and no more."""
-    naming.edges = _dependants(OPEN_SRC, 150)
-    pages = sorted((e["namespace"], e["source_uri"]) for e in naming.edges)
+    reverse.edges = _dependants(OPEN_SRC, 150)
+    pages = sorted((e["namespace"], e["source_uri"]) for e in reverse.edges)
     deleted = set(pages[:20])
 
     async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
@@ -325,7 +337,7 @@ async def test_derived_into_reads_past_the_dependants_it_does_not_list(
     monkeypatch.setattr(documents, "page_documents", page_documents)
     listed, more = (await links_read.derived_into(ORG, [OPEN_SRC]))[OPEN_SRC]
     assert [(d.namespace, d.source_uri) for d in listed] == pages[20:120] and more is True
-    assert naming.calls == [(101, 101), (202, 202)]
+    assert reverse.calls == [(1, 101), (1, 202)]
     deleted = set(pages[:140])
     listed, more = (await links_read.derived_into(ORG, [OPEN_SRC]))[OPEN_SRC]
     assert [(d.namespace, d.source_uri) for d in listed] == pages[140:] and more is False
@@ -348,7 +360,7 @@ _OPERATOR = AuthInfo(
     ids=["fifty-documents", "one-document", "edges-held"],
 )
 async def test_more_dependants_than_a_read_takes_list_the_same_with_hidden_ones(
-    naming: _Naming,
+    reverse: _Reverse,
     monkeypatch: pytest.MonkeyPatch,
     documents: int,
     hidden: int,
@@ -368,9 +380,9 @@ async def test_more_dependants_than_a_read_takes_list_the_same_with_hidden_ones(
         monkeypatch.setattr(document_links, "NAMING_MAX", naming_max)
     docs = [(NS, f"kb/source-{i:02}.md") for i in range(documents)]
     readable = [e for d in docs for e in _dependants(d, 101)]
-    naming.edges = readable
+    reverse.edges = readable
     without = await links_read.derived_into(ORG, docs)
-    naming.edges = readable + [
+    reverse.edges = readable + [
         _edge(f"{d[1]}-hidden-{j}", d, ("audit", f"kb/{d[1]}-h{j:03}.md"))
         for d in docs
         for j in range(hidden)
@@ -379,6 +391,22 @@ async def test_more_dependants_than_a_read_takes_list_the_same_with_hidden_ones(
 
     assert {(len(listed), more) for listed, more in without.values()} == {(100, True)}
     assert got == without
+
+
+async def test_keys_whose_edge_is_gone_are_read_past(reverse: _Reverse) -> None:
+    """Fails when a reverse key whose edge the link table no longer holds (an erasure
+    between its two deletes, a scrubbed edge) ends a document's reads: 300 such keys, first
+    by address, fill its first read and most of its second, and its 101 readable pages lie
+    past them. It lists 100 and says more exist; with such keys alone, it lists none and
+    its reads end."""
+    reverse.edges = _dependants(OPEN_SRC, 101)
+    reverse.gone = [_edge(f"gone-{j}", OPEN_SRC, ("archive", f"kb/g{j:03}.md")) for j in range(300)]
+    listed, more = (await links_read.derived_into(ORG, [OPEN_SRC]))[OPEN_SRC]
+    assert (len(listed), more) == (100, True)
+    assert reverse.calls == [(1, 101), (1, 202), (1, 404)]
+    reverse.edges, reverse.calls = [], []
+    assert (await links_read.derived_into(ORG, [OPEN_SRC]))[OPEN_SRC] == ([], False)
+    assert reverse.calls == [(1, 101), (1, 202)]
 
 
 async def test_derived_from_counts_in_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -396,7 +424,7 @@ async def test_derived_from_counts_in_the_request(monkeypatch: pytest.MonkeyPatc
         return {}
 
     async def readable(org: str, targets: Any) -> set[tuple[str, str]]:
-        _read(1)  # the gate's check and the withheld-copies read
+        _read(1)  # one statement, standing for the gate's check and withheld-copies read
         return {t for t in targets if t[0] == NS}
 
     async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
@@ -488,7 +516,7 @@ def _gate(
 
 
 async def test_a_namespace_whose_every_dependant_is_withheld_counts_no_statement(
-    naming: _Naming, monkeypatch: pytest.MonkeyPatch
+    reverse: _Reverse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the check of the pages built from a document counts in the request: a
     page of `ops` that a read of `ops` leaves out was built from OPEN_SRC, and the gate's
@@ -500,9 +528,9 @@ async def test_a_namespace_whose_every_dependant_is_withheld_counts_no_statement
     def read() -> Awaitable[Any]:
         return links_read.derived_into(ORG, [OPEN_SRC])
 
-    naming.edges = _dependants(OPEN_SRC, 1)
+    reverse.edges = _dependants(OPEN_SRC, 1)
     without = await left(read)
-    naming.edges.append(_edge("withheld", OPEN_SRC, withheld))
+    reverse.edges.append(_edge("withheld", OPEN_SRC, withheld))
     got = await left(read)
 
     assert [d.namespace for d in got.answer[OPEN_SRC][0]] == [NS]
@@ -510,7 +538,7 @@ async def test_a_namespace_whose_every_dependant_is_withheld_counts_no_statement
 
 
 async def test_the_withheld_copies_read_of_a_namespace_the_audience_cuts_counts_nowhere(
-    naming: _Naming, monkeypatch: pytest.MonkeyPatch
+    reverse: _Reverse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A page of `ops`, which the operator reads and the request's audience cuts, was
     built from OPEN_SRC: the check reads `ops`'s withheld copies to learn whether the page
@@ -521,9 +549,9 @@ async def test_the_withheld_copies_read_of_a_namespace_the_audience_cuts_counts_
     def read() -> Awaitable[Any]:
         return links_read.derived_into(ORG, [OPEN_SRC])
 
-    naming.edges = _dependants(OPEN_SRC, 1)
+    reverse.edges = _dependants(OPEN_SRC, 1)
     without = await left(read)
-    naming.edges.append(_edge("cut", OPEN_SRC, (OPS, "kb/cut.md")))
+    reverse.edges.append(_edge("cut", OPEN_SRC, (OPS, "kb/cut.md")))
     got = await left(read)
 
     assert [d.namespace for d in got.answer[OPEN_SRC][0]] == [NS]
@@ -532,18 +560,20 @@ async def test_the_withheld_copies_read_of_a_namespace_the_audience_cuts_counts_
 
 
 @pytest.mark.parametrize("how", ["platform", "cut"])
+@pytest.mark.parametrize("first", ["withheld", "gone"])
 async def test_a_page_past_the_one_that_proves_more_leaves_no_note(
-    naming: _Naming, monkeypatch: pytest.MonkeyPatch, how: str
+    reverse: _Reverse, monkeypatch: pytest.MonkeyPatch, how: str, first: str
 ) -> None:
-    """Fails when the check of a page that only a page the reader may not read made
+    """Fails when the check of a page that only a row the reader may not read made
     `derived_into` reach leaves what it notes: under a limit of 2, OPEN_SRC has three
     readable pages of `docs`, the third of which proves more, and after them by address
     one of `ops`, which a platform grant admits the operator on or the request's audience
-    cuts. A withheld page of `audit`, first by address, takes a place in the first read,
-    so a second read reaches the page of `ops`. Its check would leave the `ops` pair for
-    a `namespace.platform_access` audit row and the recorded check, or the audience's cut
-    of `ops` in the reply's coverage, which a world without the withheld page leaves
-    alone."""
+    cuts. A withheld page of `audit`, or a reverse key of `audit` whose edge is gone,
+    first by address, takes a place in the first read, so a second read reaches the page
+    of `ops`. Its check would leave the `ops` pair for a `namespace.platform_access` audit
+    row and the recorded check, or the audience's cut of `ops` in the reply's coverage,
+    which a world without that row leaves alone. The gone key's page is checked nowhere,
+    so it leaves no `audit` pair either."""
     withheld = ("audit", "kb/withheld.md")
     cut = frozenset({OPS}) if how == "cut" else frozenset()
     left = _gate(monkeypatch, withheld={withheld}, cut=cut)
@@ -551,9 +581,12 @@ async def test_a_page_past_the_one_that_proves_more_leaves_no_note(
     def read() -> Awaitable[Any]:
         return links_read.derived_into(ORG, [OPEN_SRC], limit=2)
 
-    naming.edges = _dependants(OPEN_SRC, 3) + [_edge("ops", OPEN_SRC, (OPS, "kb/ops.md"))]
+    reverse.edges = _dependants(OPEN_SRC, 3) + [_edge("ops", OPEN_SRC, (OPS, "kb/ops.md"))]
     without = await left(read)
-    naming.edges.append(_edge("withheld", OPEN_SRC, withheld))
+    if first == "withheld":
+        reverse.edges.append(_edge("withheld", OPEN_SRC, withheld))
+    else:
+        reverse.gone.append(_edge("gone", OPEN_SRC, ("audit", "kb/gone.md")))
     got = await left(read)
 
     assert OPS in got.withheld_reads and OPS not in without.withheld_reads
@@ -562,7 +595,7 @@ async def test_a_page_past_the_one_that_proves_more_leaves_no_note(
 
 
 async def test_the_page_that_proves_more_and_a_cut_before_it_keep_their_notes(
-    naming: _Naming, monkeypatch: pytest.MonkeyPatch
+    reverse: _Reverse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The checks of the pages read up to the one that proves more keep what they note,
     whether a withheld page pushed a read on or not: under a limit of 2, OPEN_SRC has two
@@ -577,12 +610,12 @@ async def test_the_page_that_proves_more_and_a_cut_before_it_keep_their_notes(
     def read() -> Awaitable[Any]:
         return links_read.derived_into(ORG, [OPEN_SRC], limit=2)
 
-    naming.edges = _dependants(OPEN_SRC, 2) + [
+    reverse.edges = _dependants(OPEN_SRC, 2) + [
         _edge("ops", OPEN_SRC, (OPS, "kb/ops.md")),
         _edge("web", OPEN_SRC, (web, "kb/web.md")),
     ]
     without = await left(read)
-    naming.edges.append(_edge("withheld", OPEN_SRC, withheld))
+    reverse.edges.append(_edge("withheld", OPEN_SRC, withheld))
     got = await left(read)
 
     listed, more = without.answer[OPEN_SRC]
@@ -594,7 +627,7 @@ async def test_the_page_that_proves_more_and_a_cut_before_it_keep_their_notes(
 
 @pytest.mark.parametrize("how", ["platform", "cut"])
 async def test_a_read_that_fails_after_its_checks_leaves_none_of_their_notes(
-    naming: _Naming, monkeypatch: pytest.MonkeyPatch, how: str
+    reverse: _Reverse, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     """Fails when a check of a read that fails before it is decided leaves what it noted:
     under a limit of 2, a withheld page of `audit` and two readable pages of `docs` fill
@@ -614,7 +647,7 @@ async def test_a_read_that_fails_after_its_checks_leaves_none_of_their_notes(
         return [_title_row(a, f"Title of {a[1]}") for a in addresses]
 
     monkeypatch.setattr(documents, "page_documents", page_documents)
-    naming.edges = [
+    reverse.edges = [
         _edge("withheld", OPEN_SRC, ("audit", "kb/withheld.md")),
         *_dependants(OPEN_SRC, 3),
         _edge("ops", OPEN_SRC, (OPS, "kb/ops.md")),
@@ -636,7 +669,7 @@ async def test_a_read_that_fails_after_its_checks_leaves_none_of_their_notes(
 
 @pytest.mark.parametrize("how", ["platform", "cut"])
 async def test_a_page_past_one_documents_proof_keeps_its_notes_for_another_without_one(
-    naming: _Naming, monkeypatch: pytest.MonkeyPatch, how: str
+    reverse: _Reverse, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     """A page two documents name keeps what its check noted while one of them stands on
     it: under a limit of 2, a withheld page of `audit` makes OPEN_SRC read on, and its
@@ -647,7 +680,7 @@ async def test_a_page_past_one_documents_proof_keeps_its_notes_for_another_witho
     quiet, shared = (NS, "kb/quiet.md"), (OPS, "kb/shared.md")
     cut = frozenset({OPS}) if how == "cut" else frozenset()
     left = _gate(monkeypatch, withheld={("audit", "kb/withheld.md")}, cut=cut)
-    naming.edges = [
+    reverse.edges = [
         _edge("withheld", OPEN_SRC, ("audit", "kb/withheld.md")),
         *_dependants(OPEN_SRC, 3),
         _edge("shared-open", OPEN_SRC, shared),
@@ -712,27 +745,32 @@ def _read(rows: int) -> None:
     ids=["unreached", "labelled"],
 )
 async def test_a_dependant_the_reader_may_not_read_moves_no_figure(
-    naming: _Naming, monkeypatch: pytest.MonkeyPatch, hidden: tuple[str, str]
+    reverse: _Reverse, monkeypatch: pytest.MonkeyPatch, hidden: tuple[str, str]
 ) -> None:
-    """Fails when the reverse read of the edges, or a read its rounds decide, counts in
-    the request: a page of a namespace the caller does not reach, or a labelled page of
-    the derived shadow, built from OPEN_SRC adds its edge to the rows the reverse read
-    reads, and the unreached one, first by address, takes a place in the first read, so
-    a second read twice as wide and the titles read of the page it finds run. The
-    request's `Server-Timing` and ledger row would hold them, which a world without that
-    page leaves alone; the answer is the same in both."""
-    read = naming.read
+    """Fails when the reverse reads, or a read their rounds decide, count in the request: a
+    page of a namespace the caller does not reach, or a labelled page of the derived
+    shadow, built from OPEN_SRC adds its key to the rows the keys read reads and its edge
+    to those of the edges read, and the unreached one, first by address, takes a place in
+    the first read, so a second read twice as wide and the titles read of the page it
+    finds run. The request's `Server-Timing` and ledger row would hold them, which a world
+    without that page leaves alone; the answer is the same in both."""
+    keys, at = reverse.keys, reverse.at
 
-    async def reverse(org: str, targets: Any, **kw: Any) -> list[LinkRow]:
+    async def counted_keys(org: str, targets: Any, **kw: Any) -> Any:
         wanted = set(targets)
-        _read(sum((e["target_namespace"], e["target_uri"]) in wanted for e in naming.edges))
-        return await read(org, targets, **kw)
+        _read(sum((e["target_namespace"], e["target_uri"]) in wanted for e in reverse.edges))
+        return await keys(org, targets, **kw)
+
+    async def counted_at(org: str, taken: Any, **kw: Any) -> list[LinkRow]:
+        _read(sum(map(len, taken.values())))
+        return await at(org, taken, **kw)
 
     async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
         _read(len(addresses))
         return [_title_row(a, f"Title of {a[1]}") for a in addresses]
 
-    monkeypatch.setattr(document_links, "naming", reverse)
+    monkeypatch.setattr(document_links, "reverse_keys", counted_keys)
+    monkeypatch.setattr(document_links, "edges_at", counted_at)
     monkeypatch.setattr(documents, "page_documents", page_documents)
 
     async def figures() -> tuple[Any, str, dict[str, str]]:
@@ -742,13 +780,13 @@ async def test_a_dependant_the_reader_may_not_read_moves_no_figure(
             header = server_timing_header(9, 8, narrowed=False)
         return into, header, request_work_columns(bag)
 
-    naming.edges = _dependants(OPEN_SRC, 3)
+    reverse.edges = _dependants(OPEN_SRC, 3)
     without = await figures()
-    naming.edges.append(_edge("hidden", OPEN_SRC, hidden))
+    reverse.edges.append(_edge("hidden", OPEN_SRC, hidden))
     got = await figures()
 
     listed, more = got[0][OPEN_SRC]
-    assert [d.source_uri for d in listed] == [e["source_uri"] for e in naming.edges[:2]]
+    assert [d.source_uri for d in listed] == [e["source_uri"] for e in reverse.edges[:2]]
     assert more is True
     assert got == without
 

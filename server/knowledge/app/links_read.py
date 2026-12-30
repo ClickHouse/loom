@@ -497,17 +497,19 @@ async def derived_into(
 ) -> dict[Key, Into]:
     """Each of `docs`: the live pages built from it that the reader reads, by address,
     at most `limit` (true: more exist); the pages they cannot read are not counted, nor
-    are deleted ones, whose edges stay live. A reverse read takes the first `limit + 1`
-    edges of each document, as many documents a read as fit in NAMING_MAX edges; a
-    document it leaves short of `limit + 1` pages, with edges left, reads on from the
-    last page it read, twice as many edges each time up to NAMING_MAX, until it holds
-    `limit + 1` or its edges end. No bound cuts what is listed or `more`: a page the
-    reader may not read takes a place in a read. Every statement counts in no part of
-    the request (`item_links_read.uncounted`): the reverse reads read the edges of pages
-    the reader may not read, which decide whether a document reads on and which pages'
-    checks and titles are read. So each read's checks hold what they note
-    (`link_targets.notes_held`) and give it back for the pages up to the one that proves
-    `more`, by address, or for every page of a document that has none."""
+    are deleted ones, whose edges stay live. A read takes the first `limit + 1` keys of
+    each document in the reverse table, as many documents a read as fit in NAMING_MAX
+    keys, then the live edges at those keys; a document it leaves short of `limit + 1`
+    pages, with keys left, reads on from the last key it took, twice as many keys each
+    time up to NAMING_MAX, until it holds `limit + 1` or its keys end. A key decides
+    where the next read starts whether or not its edge is live, so a key whose edge is
+    gone is read past. No bound cuts what is listed or `more`: a page the reader may not
+    read takes a place in a read. Every statement counts in no part of the request
+    (`item_links_read.uncounted`): the reads take the keys of pages the reader may not
+    read, which decide whether a document reads on and which pages' checks and titles
+    are read. So each read's checks hold what they note (`link_targets.notes_held`) and
+    give it back for the pages of its live edges up to the one that proves `more`, by
+    address, or for every such page of a document that has none."""
     # Imported here: the item links read reaches this module through its imports.
     from server.knowledge.app import item_links_read
 
@@ -517,9 +519,9 @@ async def derived_into(
 async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, Into]:
     into: dict[Key, list[DerivedIntoOut]] = {k: [] for k in docs}
     wanted, each = list(into), min(limit + 1, document_links.NAMING_MAX)
-    after: dict[Key, Key] = {}  # the last page read of each document that reads on
+    after: dict[Key, document_links.Declaring] = {}  # the last key of each that reads on
     while wanted:
-        reads: list[tuple[Sequence[Key], Key | None]]
+        reads: list[tuple[Sequence[Key], document_links.Declaring | None]]
         if after:
             reads = [((k,), after[k]) for k in wanted]
         else:
@@ -527,36 +529,41 @@ async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, 
             reads = [(part, None) for part in batched(wanted, fit)]
         left: list[Key] = []
         # One read's edges at a time, at most NAMING_MAX, and of each document's pages the
-        # first `limit + 1` found, which decide what is listed and `more`.
+        # first `limit + 1` by address, which decide what is listed and `more`: a later
+        # read's pages sort after an earlier one's.
         for part, past in reads:
-            edges = await document_links.naming(
-                org, part, kind="derived_from", limit=each * len(part), per_target=each, after=past
+            taken = await document_links.reverse_keys(
+                org, part, kind="derived_from", per_target=each, after=past
             )
+            edges = await document_links.edges_at(org, taken, kind="derived_from")
             with link_targets.notes_held() as held:
                 found = await _dependants(org, edges)
             for target, page in found:
                 into[target].append(page)
-            read: dict[Key, list[Key]] = defaultdict(list)
-            for e in edges:
-                read[(e["target_namespace"], e["target_uri"])].append(
-                    (e["namespace"], e["source_uri"])
-                )
             for k in part:
+                into[k].sort(key=_address)
                 del into[k][limit + 1 :]
-                if len(read[k]) == each and len(into[k]) <= limit:
+                if len(taken[k]) == each and len(into[k]) <= limit:
                     left.append(k)
-                    after[k] = max(read[k])
-            # A document's reads take its edges in address order from the start, and it
-            # reads on while it holds at most `limit` pages, so the page that proves more,
-            # `into[k][limit]`, sits in its last read. An earlier read gives back every
-            # page and the last read those up to that one: the same pages with or without
-            # pages the reader may not read.
+                    after[k] = taken[k][-1]
+            # A document's reads take its keys in order from the start, and it reads on
+            # while it holds at most `limit` pages, so the page that proves more,
+            # `into[k][limit]`, is found in its last read. An earlier read gives back the
+            # pages of all its live edges and the last read those up to that one: the same
+            # pages with or without pages the reader may not read. A key whose edge is
+            # gone names no page here.
             upto = {k: _address(into[k][limit]) for k in part if len(into[k]) > limit}
-            held.give_back(
-                at for k, ats in read.items() for at in ats if k not in upto or at <= upto[k]
-            )
+            kept: list[Key] = []
+            for e in edges:
+                doc, at = (
+                    (e["target_namespace"], e["target_uri"]),
+                    (e["namespace"], e["source_uri"]),
+                )
+                if doc not in upto or at <= upto[doc]:
+                    kept.append(at)
+            held.give_back(kept)
         wanted, each = left, min(each * 2, document_links.NAMING_MAX)
-    return {k: (sorted(into[k], key=_address)[:limit], len(into[k]) > limit) for k in docs}
+    return {k: (into[k][:limit], len(into[k]) > limit) for k in docs}
 
 
 async def _readable_rows(org: str, pages: set[Address]) -> set[Address]:

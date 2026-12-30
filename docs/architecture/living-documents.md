@@ -2362,22 +2362,24 @@ never the code marks. A source the reader cannot read, or one gone, is served by
 state alone, with no address, title or revision, and its note is worded from the served
 view (`mark_notes.source_clause`). `use_guidance.document_guidance(built_from=...)` sets
 `freshness.source`, the worse of it and a sync state. `knowledge.inspect` serves
-`derived_from` and `derived_into`, the readable live pages naming the document. A reverse
-read takes the first 101 edges of each document, as many documents a read as fit in
-10,000 edges. A document left short of 101 readable live pages with edges left (a deleted
-page keeps its edges live) reads on from the last page it read, twice as many edges each
-time up to 10,000 a read, until it holds 101 or its edges end, so no bound cuts what it
-lists or `derived_into_more`. The reverse reads read the edges of pages the reader may not
-read, which take places in those reads and so decide whether a document reads on and
-which pages are checked and titled. So every statement of `derived_into`, the reverse
+`derived_from` and `derived_into`, the readable live pages naming the document. A read
+takes the first 101 keys of each document from the reverse table, as many documents a
+read as fit in 10,000 keys, then the live edges at those keys. A document left short of
+101 readable live pages with keys left (a deleted page keeps its edges live) reads on from
+the last key it took, twice as many keys each time up to 10,000 a read, until it holds 101
+or its keys end, so no bound cuts what it lists or `derived_into_more`; a key whose edge
+is gone moves the next read past it. The reverse reads read the keys of pages the reader
+may not read, which take places in those reads and so decide whether a document reads on
+and which pages are checked and titled. So every statement of `derived_into`, the reverse
 reads, the pages' checks and withheld-copies reads and their titles, counts in no part of
 the request (`item_links_read.uncounted`), and a page the reader may not read changes no
 figure of the request. A check keeps what it notes only for a namespace with a page kept
 (`link_targets.readable_rows`, as [links](links.md#resolution-and-visibility) describes),
-and only for the pages read up to the one that proves `derived_into_more`, by address, or
-every page read when none does (`link_targets.notes_held`): a read takes a fixed number of
-edges, so pages the reader may not read decide how far past that page it reaches. A page
-the reader may not read leaves no recorded check, audit row or audience cut
+and only for the pages of the live edges read up to the one that proves
+`derived_into_more`, by address, or every such page when none does
+(`link_targets.notes_held`): a read takes a fixed number of keys, so pages the reader may
+not read decide how far past that page it reaches. A page the reader may not read, or a
+key whose edge is gone, leaves no recorded check, audit row or audience cut
 ([links](links.md#the-end-read)).
 
 **Confirm.** `link_confirm.confirm_sources` checks that the caller reads every

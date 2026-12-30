@@ -1190,15 +1190,19 @@ async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _derived_into_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The pages built from some documents: the first edges of each, then those of one
-    document on from the last page a read took."""
+    """The pages built from some documents: the first keys of each in the reverse table,
+    then those of one document on from the last key a read took, and the edges at the keys
+    taken."""
     from server.knowledge.store import document_links
 
     docs = [(NS, "kb/one.md"), (NS, "kb/two.md")]
-    await document_links.naming(ORG, docs, kind="derived_from", limit=202, per_target=101, ch=ch)
-    await document_links.naming(
-        ORG, docs[:1], kind="derived_from", limit=202, per_target=202, after=(NS, "p.md"), ch=ch
+    edge = "0f4e6b0a-5d7e-4c1a-9a51-3c0d6c9b2e11"
+    await document_links.reverse_keys(ORG, docs, kind="derived_from", per_target=101, ch=ch)
+    await document_links.reverse_keys(
+        ORG, docs[:1], kind="derived_from", per_target=202, after=(NS, "p.md", edge), ch=ch
     )
+    taken = {docs[0]: [(NS, "p.md", edge), (NS, "q.md", edge)]}
+    await document_links.edges_at(ORG, taken, kind="derived_from", ch=ch)
 
 
 async def _decision_link_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
