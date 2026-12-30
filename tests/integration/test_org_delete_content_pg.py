@@ -1,0 +1,277 @@
+"""An org deletion's steps on content shards (`server/erasure/app/org_delete_content.py`,
+docs/architecture/content-shards.md#deleting-an-org) on real shards: a test ClickHouse's
+databases registered as two pooled shards and a dedicated one in a Postgres of the test's
+own. The content key step deletes the org's keys after stopping its namespaces; the masking
+pass drops its namespace on a pooled shard; the shard step drops its dedicated database,
+keeps the ids, and deletes its directory rows; a deletion stopped after that drop resumes
+from its key step; a cluster name no service knows holds the step before that drop; a key
+step cut short goes on after the namespace its record keeps; the key step takes its leases
+with no take wait. Skips without LOOM_CH_HOST."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from server.core import ch, content_directory, content_placement, pg
+from server.core.content_directory import Entry
+from server.erasure.app import content_masking, org_delete_content
+from server.erasure.store import org_deletions, org_scope
+from server.erasure.store.org_deletions import CONTENT_KEYS, CONTENT_SHARDS, PG_BATCHES
+from server.settings import settings
+from tests.integration._content_shards import Shards, own_shards
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
+    async with own_shards(monkeypatch) as found:
+        # A run masks the heads inserted up to now, not a recount's settle time ago.
+        monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
+        # The masking pass's drop deletes the batch logs on the cell's service.
+        cell = ch.get_client()
+        await cell.connect()
+        try:
+            yield found
+        finally:
+            await cell.disconnect()
+
+
+def _ample() -> float:
+    """The time left in a pass that never runs out."""
+    return 600.0
+
+
+async def _place(org: str, namespace: str, shard: int) -> Entry:
+    async with pg.transaction() as conn:
+        made = await content_directory.place(conn, org, [namespace], shard=shard)
+    await content_placement.insert_placement(made)
+    return made[0]
+
+
+async def _state(shard: int, entry: Entry) -> str | None:
+    c = await content_directory.writer_client(shard)
+    found = (await content_placement.rows(c, entry.org_id, [entry.ns_id])).get(entry.ns_id)
+    return None if found is None else found.state
+
+
+async def _databases(shards: Shards) -> set[str]:
+    c = await content_directory.writer_client(shards.pooled[0])
+    rows = await c.query_all(
+        "SELECT name FROM system.databases WHERE name IN {names:Array(String)}",
+        {"names": list(shards.databases)},
+    )
+    return {str(r["name"]) for r in rows}
+
+
+async def test_an_org_deletion_drops_its_pooled_namespaces_and_dedicated_database(
+    shards: Shards,
+) -> None:
+    org = shards.dedicated_org
+    team = await _place(org, "team", shards.pooled[0])
+    ops = await _place(org, "ops", shards.dedicated)
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+
+    # The content key step: every namespace stopped and left out of reads, then its keys.
+    await org_delete_content.key_step(record, _ample)
+    assert record.step == PG_BATCHES and record.content == {"org_id": team.org_id}
+    assert record.unreadable_at is not None
+    assert await _state(shards.pooled[0], team) == "dropping"
+    assert await _state(shards.dedicated, ops) == "dropping"
+    entries = await content_directory.org_entries(org)
+    assert {e.namespace: e.state for e in entries} == {"team": "dropping", "ops": "dropping"}
+    assert await org_deletions.content_ids([org]) == {team.org_id: org}
+
+    # The shard step waits for the masking pass on the pooled shard, and drops nothing.
+    record.step = CONTENT_SHARDS
+    assert await org_delete_content.shard_step(record) is False
+    assert set(shards.databases) <= await _databases(shards)
+    result = content_masking.Result()
+    await content_masking.mask_shard(shards.pooled[0], result)
+    assert await _state(shards.pooled[0], team) == "dropped"
+
+    assert await org_delete_content.shard_step(record) is True
+    # The dedicated database is gone, and its namespace's id is kept on the pooled shard.
+    assert shards.databases[2] not in await _databases(shards)
+    assert await _state(shards.pooled[0], ops) == "dropped"
+    assert record.dropped_at is not None and record.backups_expire_at is not None
+    window = record.backups_expire_at - record.dropped_at
+    assert window.days == 2 * settings.content_backup_window_days
+    [warehouse] = record.content["warehouses"]
+    assert warehouse["services"] == [shards.writer]
+    # The directory rows went: the org's namespaces, its dedicated shard and warehouse, and
+    # its id last; the pooled shards stay.
+    assert await content_directory.org_places(org) == (None, {})
+    left = await shards.fetch(
+        "SELECT shard FROM loom.content_shards WHERE shard = ANY($1::bigint[])",
+        [*shards.pooled, shards.dedicated],
+    )
+    assert sorted(r["shard"] for r in left) == sorted(shards.pooled)
+    named = await shards.fetch(
+        "SELECT warehouse FROM loom.content_warehouses WHERE warehouse = $1", warehouse["name"]
+    )
+    assert named == []
+    # Of the content tables, nothing is left (the wraps go with the Postgres batches).
+    steps = (*org_scope.CONTENT_KEY_TABLES, *org_scope.PG_ORG_CONTENT, "loom.leases")
+    found = await org_scope.pg_counts(org)
+    assert not set(found) & {f"pg:{t}" for t in steps}, found
+    # Its backups have not expired: `loom doctor` names nothing yet.
+    assert await org_delete_content.findings() == []
+    # A run again finds nothing left to do.
+    assert await org_delete_content.shard_step(record) is True
+
+
+async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom org erase` starts a stuck deletion again at its content key step. Fails when
+    that step writes to the dedicated database the shard step dropped before it failed
+    (UNKNOWN_DATABASE on every run, so the org stays stuck for good), or when the shard
+    step cannot finish from there."""
+    org = shards.dedicated_org
+    team = await _place(org, "team", shards.pooled[0])
+    ops = await _place(org, "ops", shards.dedicated)
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    await org_delete_content.key_step(record, _ample)
+    await content_masking.mask_shard(shards.pooled[0], content_masking.Result())
+
+    # The shard step drops the dedicated database, then fails before its directory rows go.
+    forget, failing = content_directory.forget_org, [True]
+
+    async def forget_org(*args: Any) -> None:
+        if failing:
+            raise RuntimeError("Postgres did not answer")
+        await forget(*args)
+
+    monkeypatch.setattr(content_directory, "forget_org", forget_org)
+    record.step = CONTENT_SHARDS
+    with pytest.raises(RuntimeError):
+        await org_delete_content.shard_step(record)
+    assert shards.databases[2] not in await _databases(shards)
+    assert {e.namespace for e in await content_directory.org_entries(org)} == {"team", "ops"}
+
+    # Run again from the key step, as `loom org erase` does: the dropped shard is left out.
+    failing.clear()
+    record.step = CONTENT_KEYS
+    await org_delete_content.key_step(record, _ample)
+    assert record.step == PG_BATCHES
+    assert await _state(shards.pooled[0], team) == "dropped"
+    assert await _state(shards.pooled[0], ops) == "dropped"
+    record.step = CONTENT_SHARDS
+    assert await org_delete_content.shard_step(record) is True
+    assert await content_directory.org_places(org) == (None, {})
+    steps = (*org_scope.CONTENT_KEY_TABLES, *org_scope.PG_ORG_CONTENT, "loom.leases")
+    found = await org_scope.pg_counts(org)
+    assert not set(found) & {f"pg:{t}" for t in steps}, found
+
+
+async def test_a_cluster_the_service_does_not_know_holds_the_step_before_any_drop(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cluster name is configuration. Fails when the shard step drops the dedicated
+    database before it finds it cannot read the warehouse's caches: the org would then wait
+    with its shard registered and its database gone, failing every pass on that shard."""
+    org = shards.dedicated_org
+    await _place(org, "ops", shards.dedicated)
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    await org_delete_content.key_step(record, _ample)
+    record.step = CONTENT_SHARDS
+    known = settings.ch_cluster
+    monkeypatch.setattr(settings, "ch_cluster", "loom_no_such_cluster")
+    assert await org_delete_content.shard_step(record) is False
+    assert set(shards.databases) <= await _databases(shards)
+    assert record.dropped_at is None
+    assert {e.namespace for e in await content_directory.org_entries(org)} == {"ops"}
+    # With the cluster the services know, the same step finishes.
+    monkeypatch.setattr(settings, "ch_cluster", known)
+    assert await org_delete_content.shard_step(record) is True
+    assert shards.databases[2] not in await _databases(shards)
+
+
+async def test_a_key_step_cut_short_goes_on_after_the_namespace_its_record_keeps(
+    shards: Shards,
+) -> None:
+    """The cursor through Postgres and back, as the next pass reads the record. Fails when
+    that pass stops again a namespace a pass before stopped, which moves its `placement` row
+    a generation up again: an org whose namespaces outlast a pass would never reach its
+    commit."""
+    org = shards.dedicated_org
+    docs = await _place(org, "docs", shards.pooled[0])
+    ops = await _place(org, "ops", shards.pooled[0])
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    left = iter([1.0, 0.0])
+    assert not await org_delete_content.key_step(record, lambda: next(left))
+    c = await content_directory.writer_client(shards.pooled[0])
+    stopped = (await content_placement.rows(c, docs.org_id, [docs.ns_id]))[docs.ns_id]
+    assert stopped.state == "dropping"
+    assert await _state(shards.pooled[0], ops) == "active"
+
+    _, records, _ = await org_deletions.open_deletions()
+    [read] = [r for r in records if r.org == org]
+    assert (read.step, read.cursor) == (CONTENT_KEYS, {"stopped": "docs"})
+    assert await org_delete_content.key_step(read, _ample)
+    assert (read.step, read.cursor) == (PG_BATCHES, None)
+    again = (await content_placement.rows(c, docs.org_id, [docs.ns_id]))[docs.ns_id]
+    assert again.generation == stopped.generation
+    assert await _state(shards.pooled[0], ops) == "dropping"
+
+
+async def test_the_key_step_takes_its_leases_with_no_take_wait(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under local durability every take of a writer lease, a released one's too, waits the
+    TTL plus the send bound, ten minutes here. Fails when the key step waits it for each
+    namespace: the org's stop wait has outlasted every writer, and the waits would hold
+    the deletion pass past its deadline."""
+    monkeypatch.setattr(settings, "pg_durability", "local")
+    monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 600)
+    org = shards.dedicated_org
+    for namespace in ("team", "ops", "docs"):
+        await _place(org, namespace, shards.pooled[0])
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    async with asyncio.timeout(60):
+        await org_delete_content.key_step(record, _ample)
+    assert record.step == PG_BATCHES
+    entries = await content_directory.org_entries(org)
+    assert {e.namespace: e.state for e in entries} == dict.fromkeys(
+        ("team", "ops", "docs"), "dropping"
+    )
+    # Each lease went back released.
+    found = await shards.fetch(
+        "SELECT holder FROM loom.leases WHERE name LIKE $1", f"content-writer:{entries[0].org_id}:%"
+    )
+    assert found and {r["holder"] for r in found} == {""}

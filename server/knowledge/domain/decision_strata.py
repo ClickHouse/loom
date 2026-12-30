@@ -930,6 +930,12 @@ def nobody(item: str, span: Span) -> str:
     return ""
 
 
+def anyone(item: str, span: Span) -> str:
+    """A `person` that names everyone alike: labels settle under it as they would were
+    every name they compare one person's."""
+    return "anyone"  # one name `same_person` matches, so every later check is reached
+
+
 def turns_of(turn_map: TurnMap | None) -> Sequence[Turn] | None:
     return turn_map.turns if turn_map is not None else None
 
@@ -1060,12 +1066,12 @@ def compared_people(a: Sequence[GoldDecision], b: Sequence[GoldDecision]) -> set
     reads the names of those alone; none when the labels mark the same people's spans."""
     asked: set[tuple[str, Span]] = set()
 
-    def anyone(item: str, span: Span) -> str:
+    def asking(item: str, span: Span) -> str:
         asked.add((item, span))
-        return "anyone"  # one name `same_person` matches, so every later check is reached
+        return anyone(item, span)
 
     if len(a) == len(b):
-        _pairable(a, b, anyone)
+        _pairable(a, b, asking)
     return asked
 
 

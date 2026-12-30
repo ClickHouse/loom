@@ -341,11 +341,21 @@ a restored snapshot's row the snapshot's. A row of a worker, or of a route that 
 id such as a sign-in, has an empty `request_id`.
 
 `audit.list`, `erasure.export` and `namespace.snapshot` return an `erasure.failed` or
-`erasure.abandoned` row's subject with its failure reason cut to the step and the error's
-kind, and every subject without the labels of the rows it names (`row_labels`), so a hash
-recomputed from those rows can differ from the stored one. So does one
-from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name.
-`loom compliance verify-chain` checks the stored rows.
+`erasure.abandoned` row's subject with its failure reason (`error`, `last_error`) cut to
+the forms the saga writes, and every subject without the labels of the rows it names
+(`row_labels`), so a hash recomputed from those rows can differ from the stored one. So
+does one from a `mirror` row of `audit.list`, whose stored namespace is the mirror's
+name. `loom compliance verify-chain` checks the stored rows.
+
+`shown_reason` in `server/erasure/domain/failure_reason.py` makes the cut. A step's
+failure reads as the step, then a Loom error's code and message, a residue failure's
+counts or any other error's kind alone, and as the step alone when the text stored after
+it is in none of those forms. A failure outside a step reads as the code and message or
+the kind, with no step. A namespace erasure whose only residue is the earlier versions a
+versioned document bucket keeps of its erased originals reads as its whole reason, a
+sentence that says so ([the receipt](../memory/retention-and-erasure.md#the-receipt)). A
+stored reason in none of these forms reads as
+`the saga failed; the error is in the server log`.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, a copy's

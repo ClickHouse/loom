@@ -65,8 +65,10 @@ settings:
   # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
   # document vector index's graphs before a search reads them. A content search kills a
   # hedge's losing statement on every replica of its content warehouse's cluster of this
-  # name. A server without it answers for itself; '' reads only the connected server. A
-  # ClickHouse of more than one replica sets it to the cluster that holds
+  # name, and an org deletion reads every replica's cache of a dedicated warehouse it
+  # drops there, waiting on a service that does not know the name rather than read one
+  # replica. A server without it answers for itself; '' reads only the connected server.
+  # A ClickHouse of more than one replica sets it to the cluster that holds
   # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
   # server each read reaches, and a cluster with a replica that does not answer leaves
   # every graph cold. [restart]
@@ -3624,7 +3626,8 @@ settings:
   # erasure_reclaim_enabled: true
 
   # Hours from the start of one compaction pass to the start of the next; each pass
-  # applies the deleted mask of every table with masked parts. [live]
+  # applies the deleted mask of every table with masked parts. Content shards take
+  # `content_compaction_interval_hours`. [live]
   # erasure_compaction_interval_hours: 24
 
   # Seconds one erasure step waits for its mutation (submitted with mutations_sync=0,
@@ -4555,6 +4558,36 @@ settings:
   # (docs/architecture/content-shards.md#access-groups). Read at each run; the default
   # is an estimate. [live]
   # content_compaction_group_page: 10000
+
+  # Seconds one pass of the retired-version purge on content shards may run
+  # (docs/architecture/content-shards.md#the-retired-version-purge); a shard it does not
+  # reach, or leaves midway, is purged again at the worker's next look. [restart]
+  # content_retired_purge_pass_seconds: 3600
+
+  # Hours between the starts of the compaction passes on content shards, and within
+  # which a pass rewrites a shard's masked rows out of its parts
+  # (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose
+  # PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to
+  # 720 hours. Read at each look. [live]
+  # content_compaction_interval_hours: 24
+
+  # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
+  # past it takes a bound of its PB ÷ this many days, so no org rewrites more each day.
+  # [live]
+  # content_compaction_pb_a_day: 12
+
+  # Content shard bytes a PB of source takes, which turn an org's metered stored bytes
+  # into PB of source: 3,675 B a chunk at 4.1×10^10 chunks a PB (an estimate). [live]
+  # content_source_pb_bytes: 150675000000000
+
+  # Days between space passes of a content shard, each of which rewrites the `segments`
+  # partitions whose masked share passed `content_space_pass_masked_share`: sealed rows
+  # whose key is gone are unreadable, so only their space waits for this pass. [live]
+  # content_space_pass_days: 30
+
+  # The share of a `segments` partition's rows a delete masked past which the space pass
+  # rewrites it. The default is an estimate. [live]
+  # content_space_pass_masked_share: 0.2
 
   # The object store prefix the shards of content warehouses that no ClickHouse Cloud
   # service backs up are backed up to (docs/architecture/content-shards.md#backups), as

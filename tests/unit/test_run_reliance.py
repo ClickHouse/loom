@@ -795,10 +795,10 @@ STORED = "Renewal call. ACME-7 asked for a second seat."
 SHOWN = "Renewal call. masked asked for a second seat."
 
 
-def _document_content(monkeypatch: pytest.MonkeyPatch) -> Any:
+def _document_content(monkeypatch: pytest.MonkeyPatch, stored_in: str = "n") -> Any:
     """A call that reads the content of one document item of namespace `n` whose receipt
-    names revision 3 and one passage, which the ingestion `V1`, the live one, holds as
-    `STORED`."""
+    names revision 3 and one passage, which the ingestion `V1`, the live one, stored under
+    `stored_in`, holds as `STORED`."""
     from server.knowledge.app import past_time
     from server.tasks.app import run_as_served
 
@@ -812,6 +812,7 @@ def _document_content(monkeypatch: pytest.MonkeyPatch) -> Any:
             stored=frozenset({(ONE, V1)}),
             live={ONE: (3, V1)},
             retired={},
+            stored_in={(ONE, V1): stored_in},
         )
 
     monkeypatch.setattr(runs_store, "receipted_passages", receipted)
@@ -825,6 +826,25 @@ def _class_declared() -> list[Any]:
     from server.core.field_classes import Declaration
 
     return [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
+
+
+async def test_a_reliance_passage_of_the_shadow_is_masked_under_the_shadows_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The passage's ingestion is stored in the namespace's derived shadow, whose document
+    holds the value; the namespace's document at the address holds none. Fails when the
+    text is masked under the namespace's document, which leaves the shadow's value in
+    it."""
+    from tests.unit._field_class_world import classed_world
+
+    classed = classed_world(monkeypatch, _class_declared())
+    classed.value(ONE, "ACME-7", ns="n~derived")
+    read = _document_content(monkeypatch, stored_in="n~derived")
+
+    [masked] = (await read()).revisions[(DOCUMENT, ONE)]
+    assert masked.served is not None
+    assert [(p.chunk_idx, p.text) for p in masked.served.passages] == [(0, SHOWN)]
+    assert [items for items, _, _ in classed.reads] == [[("n~derived", ONE)]]
 
 
 async def test_a_reliance_passage_masks_the_values_of_a_class_the_request_does_not_read(

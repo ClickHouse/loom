@@ -516,16 +516,15 @@ async def test_a_held_row_of_a_key_table_is_waited_for_then_rewrapped(cell: str)
 
 
 async def test_an_org_deletion_deletes_the_key_rows_before_the_wraps(cell: str) -> None:
-    """The org's deletion takes its source keys and its speaker key before its wraps, so no
-    key row is left to open as other bytes under a first wrap a later statement makes."""
+    """The org's deletion takes its source keys at its content key step, then its speaker
+    key before its wraps, so no key row is left to open as other bytes under a first wrap a
+    later statement makes."""
     org = unique_org("keys-org-delete")
     await _namespace(org, "team")
     await _writer(org, ("team", DIRECT))
-    tables = (
-        "loom.content_source_keys",
-        "loom.content_speaker_keys",
-        "loom.content_key_retirements",
-    )
+    async with pg.transaction() as conn:
+        assert await org_scope.delete_content_keys(conn, org) >= 1
+    tables = ("loom.content_speaker_keys", "loom.content_key_retirements")
     for batch in [b for b in org_scope.PG_ORG_BATCHES if b.table in tables]:
         after = None
         while True:
