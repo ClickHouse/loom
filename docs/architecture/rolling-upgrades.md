@@ -28210,7 +28210,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_get_by_id_revision.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1099. **The ledger row of a request that holds its store parts back has no statement
+1101. **The ledger row of a request that holds its store parts back has no statement
       figures** (no migration, no stored form, no wire field): N leaves
       `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
       `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms` out
