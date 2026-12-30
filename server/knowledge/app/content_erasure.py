@@ -50,6 +50,7 @@ from server.knowledge.app import content_holds, content_writer
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.store import permission_feeds, shard_erasure, shard_holds, source_keys
 from server.settings import settings
+from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
@@ -206,7 +207,8 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
     no restore replaced, each namespace with waiting rows, the step run on each waiting
     document no active hold names any more, and its rows written done, until `stop_at`
     (monotonic). A shard that cannot be read, or a namespace whose holds cannot be read or
-    whose run fails, is left for a later pass."""
+    whose run fails, is left for a later pass; a shard's or a run's failure is noted on the
+    pass."""
     entries: dict[str, dict[int, Entry]] = {}
     for shard_id in await content_directory.serving_shards():
         if time.monotonic() >= stop_at:
@@ -215,6 +217,7 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
         try:
             await _finish_shard(shard_id, entries, result, stop_at)
         except Exception as e:  # noqa: BLE001 — one shard's failure leaves the rest to run
+            pass_context.note_failure(e, "content hold waits shard")
             log.warning("content erasure: waits on shard %d left: %s", shard_id, e)
             result.failed.append(f"shard {shard_id}")
 
@@ -242,6 +245,7 @@ async def _finish_shard(
             log.warning("content erasure: waits of %s left: %s", log_value(org), e)
             result.unreadable += 1
         except Exception as e:  # noqa: BLE001 — one namespace's failure leaves the rest to run
+            pass_context.note_failure(e, "content hold waits namespace")
             log.warning("content erasure: waits of %s left: %s", log_value(org), e)
             result.failed.append(f"{org}/{entry.namespace}")
 

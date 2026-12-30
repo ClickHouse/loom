@@ -47,6 +47,7 @@ from tests.unit import clickhouse_local
 TEAM = Entry("acme", "team", 7, 11, (ShardRange(0, 0, 1),), "active", 1, 2)
 MIRROR = Entry("acme", "acl-" + "a" * 24, 7, 12, (ShardRange(0, 0, 1),), "active", 1, 1)
 SOURCE = uuid.UUID("11111111-2222-4333-8444-555555555555")
+FOREVER = float("inf")
 
 
 def _hold(hold_no: int, *targets: Target, state: str = "active") -> dict[str, Any]:
@@ -270,6 +271,79 @@ async def test_a_hold_let_go_on_a_namespace_being_moved_waits_for_a_later_pass(
     result = content_holds.Released()
     await content_holds._let_go("acme", "team", 1, result)
     assert result.left and result.holds == 0
+
+
+class _LetGo:
+    """The holds with a key and no active record, and the orgs whose hold rule fails."""
+
+    def __init__(self) -> None:
+        self.keys: list[tuple[str, str, int]] = []
+        self.fails: set[str] = set()
+        self.limits: list[int] = []
+
+
+@pytest.fixture
+def let_go(monkeypatch: pytest.MonkeyPatch) -> _LetGo:
+    """The stores a release pass reads and writes, in memory: each hold covers one content
+    namespace, its owner's."""
+    f = _LetGo()
+
+    @contextlib.asynccontextmanager
+    async def connection() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def read_let_go(_conn: Any, limit: int) -> list[tuple[str, str, int]]:
+        f.limits.append(limit)
+        return sorted(f.keys)[:limit]
+
+    async def covered(org: str, owner: str) -> list[Entry]:
+        return [Entry(**{**TEAM.__dict__, "org": org, "namespace": owner})]
+
+    @contextlib.asynccontextmanager
+    async def operation_leases(
+        org: str, namespace: str, buckets: Any, *, entry: Any = None
+    ) -> AsyncIterator[list[Any]]:
+        yield []
+
+    async def read(entry: Entry) -> content_holds.Holds:
+        return content_holds.Holds(entry.namespace)
+
+    async def apply_rule(entry: Entry, holds: content_holds.Holds) -> int:
+        if entry.org in f.fails:
+            raise BackendUnavailableError("the shard's writer is down", retry_after_s=1)
+        return 1
+
+    async def delete_hold(_conn: Any, org: str, namespace: str, hold_no: int) -> None:
+        f.keys.remove((org, namespace, hold_no))
+
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(pg, "transaction", connection)
+    monkeypatch.setattr(hold_keys, "let_go", read_let_go)
+    monkeypatch.setattr(hold_keys, "delete_hold", delete_hold)
+    monkeypatch.setattr(content_holds, "_covered", covered)
+    monkeypatch.setattr(content_holds, "read", read)
+    monkeypatch.setattr(content_holds, "apply_rule", apply_rule)
+    monkeypatch.setattr(content_writer, "operation_leases", operation_leases)
+    return f
+
+
+async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted: list[str] = []
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
+    let_go.fails = {"acme"}
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.holds, result.erased, result.failed) == (1, 1, ["acme/team/H-1"])
+    assert noted == ["content hold release"] and let_go.keys == [("acme", "team", 1)]
+    # The key of the hold that failed stays, so the next call reads the hold.
+    let_go.fails = set()
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert (again.holds, again.failed) == (1, []) and let_go.keys == []
+    assert noted == ["content hold release"]
 
 
 # -- a step's keys -------------------------------------------------------------------------

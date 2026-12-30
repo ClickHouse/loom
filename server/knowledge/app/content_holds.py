@@ -66,6 +66,7 @@ from server.knowledge.store.content_postings import mark_recount
 from server.knowledge.store.hold_keys import KeptKey
 from server.knowledge.store.legal_holds import hold_owners
 from server.settings import settings
+from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
@@ -364,7 +365,8 @@ class Released:
 
 async def release_holds(result: Released, stop_at: float) -> None:
     """For each hold let go, until `stop_at` (monotonic): the rule on every content
-    namespace it covered, then its keys deleted."""
+    namespace it covered, then its keys deleted. A hold whose release fails is noted on the
+    pass and keeps its key, so a later pass reads it again."""
     page = int(settings.content_hold_release_page)
     async with pg.connection() as conn:
         let_go = await hold_keys.let_go(conn, page)
@@ -377,6 +379,7 @@ async def release_holds(result: Released, stop_at: float) -> None:
         except HoldsUnreadableError:
             result.unreadable += 1
         except Exception as e:  # noqa: BLE001 — one hold's failure leaves the rest to run
+            pass_context.note_failure(e, "content hold release")
             log.warning("content holds: release of H-%d left for the next pass: %s", hold_no, e)
             result.failed.append(f"{org}/{owner}/H-{hold_no}")
     result.left |= len(let_go) >= page
