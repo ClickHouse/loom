@@ -28472,7 +28472,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step is needed. `tests/unit/test_document_past_time.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1108. **The upstream rule hands a row to the other name's alive line where a stated end
+1110. **The upstream rule hands a row to the other name's alive line where a stated end
       or expiry passes on the version it serves** (no migration, no setting, no wire
       field; no stored row changes shape). A person's kept version in the derived shadow
       holds the memory id of the shared version beside it. When the version the rule
