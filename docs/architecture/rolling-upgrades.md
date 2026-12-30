@@ -15659,10 +15659,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      shape; wire change on `knowledge.source.list`, `.inspect` and `.update`). N shows a
      private channel of a chat source, in `channels` and in `items`, in full to a reader
      one of its copies' access lists admits, with `documents` counted over those copies;
-     to a namespace admin no list admits, by its name-only fields and `listing_state`; in
-     full to a platform admin; and to anyone else not at all. On list and inspect with
-     sign-in on, N-1 shows such a channel in full only to a platform admin and by name
-     only to a namespace admin, so there it shows no caller more than N does: until every
+     to a namespace admin no list admits, by its name-only fields and `listing_state`; and
+     to anyone else not at all. On list and inspect with sign-in on, N-1 shows such a
+     channel by name only to a namespace admin, so there it shows a member of the namespace
+     no more than N does. An N-1 that admits a platform admin to every namespace shows that
+     admin the channel in full, where N admits none by that role (rule 1091). Until every
      replica runs N, a member sees the channel on N's replicas alone. N-1's update answers
      show more: they give the admin who sent one each channel item whole, `read_from`
      included, where N gives an admin no copy admits the item's type and id alone, so
@@ -15677,8 +15678,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      alone. Nothing else is stored, so a rollback leaves nothing behind.
      `tests/unit/test_source_items_view.py` and
      `tests/unit/test_slack_private_listing.py` check N's side, and the mixed-version gate
-     checks that N-1's list and inspect answers to a platform admin and to a namespace
-     admin are within N's and that neither shows a viewer the channel
+     checks that N-1's list and inspect answers to a namespace admin are within N's and that neither shows a viewer the channel
      (`private_channels_across`).
 
 673. **A write that keeps a document's text keeps the time of that text** (no migration,
@@ -28260,9 +28260,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build without `fresh` serves the text and names the field in `ignored_args` on
   both (`fetch_fresh_across`, rule 652);
 - a chat source whose private channels' copies their members read answers
-  `knowledge.source.list` and `inspect` to a platform admin and to the namespace's admin on
-  the base build within what this build answers the same caller, channel by channel and
-  field by field, this build shows that admin the channel by name, and neither build
+  `knowledge.source.list` and `inspect` to the namespace's admin on the base build
+  within what this build answers the same caller, channel by channel and field by field,
+  this build shows that admin the channel by name, and neither build
   shows a viewer the channel or its id (`private_channels_across`, rule 672; skipped
   where the base build reads no private channel);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
