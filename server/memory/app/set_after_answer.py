@@ -407,6 +407,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             peer_ids=peers,
             namespace=input.namespace,
             expected_sha256=judged,
+            expected_applies_when=w.memory_row["applies_when"],
         )
         if landed != "conflict":
             return ""
@@ -423,6 +424,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             refined_peers=result.refined_peers,
             ch=ch,
             expected_sha256=judged,
+            expected_applies_when=w.memory_row["applies_when"],
             follows=follows,
             flagged=flagged,
         )
@@ -453,6 +455,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             namespace=input.namespace,
             memory_id=w.memory_id,
             expected_sha256=judged,
+            expected_applies_when=w.memory_row["applies_when"],
             update=flagged_by_pin,
         )
         if not pinned_flag:
@@ -490,6 +493,7 @@ async def _land_duplicate(
         namespace=input.namespace,
         memory_id=w.memory_id,
         expected_sha256=judged,
+        expected_applies_when=w.memory_row["applies_when"],
         update=lambda _row: {"status": "duplicate", "duplicate_of": canonical},
     )
     if not landed:

@@ -1041,6 +1041,9 @@ def _version(row: dict[str, Any]) -> int:
         ("rejected", "verified", "conflicted"),
         ("duplicate", "verified", "duplicate"),
         ("conflict", "pinned", "conflicted"),
+        ("conflict", "cues", "active"),
+        ("rejected", "cues", "active"),
+        ("duplicate", "cues", "active"),
         ("conflict", "edited", "active"),
         ("conflict", "redacted", "active"),
     ],
@@ -1074,6 +1077,8 @@ async def test_a_verdict_lands_on_the_row_as_changed_while_its_check_ran(
             await verify_mod.write_attestation(
                 read[memory_id], actor="human:ann", verified_at=_NOW, sha=sha, via=""
             )
+        elif between == "cues":
+            row.update(applies_when=["billing"], version=row["version"] + 1)
         elif between == "redacted":  # a mutation: no version, and the stored hash stays
             row.update(value=REDACTED_VALUE, redacted_at=_NOW)
         else:
@@ -1086,12 +1091,12 @@ async def test_a_verdict_lands_on_the_row_as_changed_while_its_check_ran(
         return await check(**kw)
 
     monkeypatch.setattr(cf, "check_on_commit", changed_meanwhile)
-    out = await write_mod.handle_memory_set(_new(value={"limit": 5.0}))
+    out = await write_mod.handle_memory_set(_new(value={"limit": 5.0}, applies_when=["shipping"]))
     await _steps_ran()
     [before], row = at_verdict, head(out.memory_id)
     lands = status != "active"
     assert (row["status"], row["version"]) == (status, before["version"] + lands)
-    kept = ("value", "content_sha256", "verified_by", "verified_sha256", "pinned")
+    kept = ("value", "content_sha256", "applies_when", "verified_by", "verified_sha256", "pinned")
     assert {c: row[c] for c in kept} == {c: before[c] for c in kept}
     assert max(_documents(ch), key=_version)["status"] == status
     assert len(_verdict_rows(calls)) == lands
@@ -1105,10 +1110,11 @@ async def test_a_verdict_lands_on_the_row_as_changed_while_its_check_ran(
     ("change", "retires"),
     [
         ({"content_sha256": sha256_value({"limit": 5})}, True),
+        ({"applies_when": ["billing"]}, False),
         ({"value": {"limit": 6}, "value_text": '{"limit": 6}', "content_sha256": "new"}, False),
         ({"value": "[REDACTED]", "value_text": REDACTED_VALUE, "redacted_at": _NOW}, False),
     ],
-    ids=["verified", "edited", "redacted"],
+    ids=["verified", "cues", "edited", "redacted"],
 )
 async def test_a_late_refinement_retires_its_peers_while_the_row_holds_the_content_judged(
     monkeypatch, change: dict[str, Any], retires: bool
@@ -1140,6 +1146,7 @@ async def test_a_late_refinement_retires_its_peers_while_the_row_holds_the_conte
         new_memory_key=row.memory_key,
         refined_peers=[_peer()],
         expected_sha256=sha256_value({"limit": 5.0}),
+        expected_applies_when=[],
         record_into={},
         decided=[_PEER_ID],
         ch=object(),

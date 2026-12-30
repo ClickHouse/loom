@@ -1079,6 +1079,7 @@ async def test_a_pending_document_serves_a_restore_only_with_the_same_cues(
     head = {**row, "version": 3, "applies_when": ["stranded"] if changed else ["offline"]}
     async with own_connection() as conn:
         monkeypatch.setattr(pg, "fetch", conn.fetch)
+        monkeypatch.setattr(pg, "connection", lambda: contextlib.nullcontext(conn))
         await conn.execute(
             f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) "
             "VALUES ($1, 'n', 1, now(), '-', 'a', '-', 'k', $2, 1, $3, 'a', 'derived', '', $4)",

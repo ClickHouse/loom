@@ -1159,6 +1159,7 @@ async def apply_refines(
     ch: Any = None,
     record_into: dict[str, list[dict[str, Any]]] | None = None,
     expected_sha256: str = "",
+    expected_applies_when: list[str] | None = None,
     expected_version: int | None = None,
     skip_peer: Callable[[Any], bool] | None = None,
     reason: str = "",
@@ -1216,7 +1217,9 @@ async def apply_refines(
     # itself would put a lock on every memory.set. One difference: B's own inline check saw
     # a peer active that this then retires, so B's conflict_with can name a superseded row
     # (review queue only).
-    if expected_sha256 and (new_row is None or not takes_verdict(new_row, expected_sha256)):
+    if expected_sha256 and (
+        new_row is None or not takes_verdict(new_row, expected_sha256, expected_applies_when)
+    ):
         return 0
     # A review can change the status or flags without changing the text.
     if expected_version is not None and (new_row is None or new_row.version != expected_version):
@@ -1422,6 +1425,7 @@ async def mark_peers_conflicted(
     new_memory_id: str,
     peer_ids: list[str],
     expected_sha256: str = "",
+    expected_applies_when: list[str] | None = None,
     peer_sha256: dict[str, str] | None = None,
     guard_versions: Mapping[str, int] | None = None,
     namespace: str,
@@ -1496,7 +1500,7 @@ async def mark_peers_conflicted(
     # read would rebuild the version before it at a higher one. A row retired since
     # (by a verdict reached since, or the resolver's) is left retired, and so are its
     # peers.
-    judged_skip, version = judged_write(expected_sha256)
+    judged_skip, version = judged_write(expected_sha256, expected_applies_when)
 
     def _skip_new(row: Any) -> bool:
         return row.status not in _MARKABLE or (judged_skip is not None and judged_skip(row))
@@ -1573,6 +1577,7 @@ async def mark_judged_write(
     namespace: str,
     memory_id: str,
     expected_sha256: str,
+    expected_applies_when: list[str] | None = None,
     update: Callable[[Any], dict[str, Any]],
 ) -> bool:
     """Land a verdict reached after a write on that row alone, no peer touched:
@@ -1583,7 +1588,7 @@ async def mark_judged_write(
     other name is left (`protection_gate.rejudged_apart`). Whether it landed."""
     import server.memory.store as memory_repo
 
-    judged_skip, version = judged_write(expected_sha256)
+    judged_skip, version = judged_write(expected_sha256, expected_applies_when)
     if judged_skip is None:
         return False  # a row stored without a hash is no write a later verdict can name
 
@@ -1620,6 +1625,7 @@ async def mark_judged_write(
 
 def judged_write(
     sha: str,
+    expected_applies_when: list[str] | None = None,
 ) -> tuple[Callable[[Any], bool] | None, Callable[[Any], dict[str, Any]]]:
     """(skip, version) for `write_versions_by_ids` landing a later verdict on the
     write it judged: a row `takes_verdict` refuses is left alone, and the new version is
@@ -1628,15 +1634,20 @@ def judged_write(
     if not sha:
         return None, lambda _row: {}
     return (
-        lambda row: not takes_verdict(row, sha),
+        lambda row: not takes_verdict(row, sha, expected_applies_when),
         lambda row: {"version": int(row.version) + 1},
     )
 
 
-def takes_verdict(row: Any, sha: str) -> bool:
+def takes_verdict(row: Any, sha: str, expected_applies_when: list[str] | None = None) -> bool:
     """Whether a verdict on the content `sha` hashes may land on `row`: it holds that
     content still. A redaction replaces the content and keeps the stored hash."""
-    return row.redacted_at is None and holds_content(row, sha)
+    # A cue-only rewrite changes the vector without changing the answer hash.
+    return (
+        row.redacted_at is None
+        and (expected_applies_when is None or row.applies_when == expected_applies_when)
+        and holds_content(row, sha)
+    )
 
 
 def holds_content(row: Any, sha: str) -> bool:

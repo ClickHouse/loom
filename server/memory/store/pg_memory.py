@@ -3886,21 +3886,26 @@ async def keys_owed_document(keys: Sequence[IdentityKey]) -> set[IdentityKey]:
     """Which of these exact keys' heads a delivery still owes ClickHouse a search document
     (`_KEYS_OWED_DOCUMENT`), in one read for the batch: the document is its publisher's
     to store until that target is complete."""
-    keys = [k for k in keys if not pg.unstorable(k)]
-    if not keys:
+    unique = list(dict.fromkeys(k for k in keys if not pg.unstorable(k)))
+    if not unique:
         return set()
-    rows = await pg.fetch(_KEYS_OWED_DOCUMENT, *_key_arrays(keys))
-    return {
-        identity_key(r)
-        for r in rows
-        if r["own"]
-        or (
-            r["revision"] is not None
-            and r["content_key"] is not None
-            and open_row(r["head"], r["content_key"]).get("applies_when", [])
-            == open_row(r["revision"], r["content_key"]).get("applies_when", [])
-        )
-    }
+    owed: set[IdentityKey] = set()
+    # One key can have many pending revisions, each carrying a full memory.
+    async with pg.transaction() as conn:
+        async for row in conn.cursor(_KEYS_OWED_DOCUMENT, *_key_arrays(unique), prefetch=32):
+            key = identity_key(row)
+            if key in owed:
+                continue
+            if row["own"] or (
+                row["revision"] is not None
+                and row["content_key"] is not None
+                and open_row(row["head"], row["content_key"]).get("applies_when", [])
+                == open_row(row["revision"], row["content_key"]).get("applies_when", [])
+            ):
+                owed.add(key)
+                if len(owed) == len(unique):
+                    break
+    return owed
 
 
 async def head_by_id(

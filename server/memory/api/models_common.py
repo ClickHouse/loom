@@ -63,13 +63,10 @@ def _check_cues(cues: list[str]) -> list[str]:
     return cues
 
 
+APPLIES_WHEN_HELP = "Omit to keep the current recall phrases or pass [] to clear them."
 AppliesWhen = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]],
-    Field(
-        max_length=8,
-        fail_fast=True,
-        description="Short trigger phrases for recall. Omit to keep, [] to clear.",
-    ),
+    Field(max_length=8, fail_fast=True, description="Short trigger phrases for recall."),
     AfterValidator(_check_cues),
 ]
 

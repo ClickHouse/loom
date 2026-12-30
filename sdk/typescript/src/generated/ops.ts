@@ -21429,6 +21429,7 @@ export interface BulkSetEntry {
   char_limit?: number | null;
   pinned?: boolean;
   files?: string[];
+  /** Omit to keep the current recall phrases or pass [] to clear them. */
   applies_when?: string[] | null;
   concepts?: string[];
   topics?: string[];
@@ -23998,6 +23999,7 @@ export interface MemorySetInput {
   relations?: Array<[string, string, string]>;
   entity_types?: Record<string, string> | null;
   files?: string[] | null;
+  /** Omit to keep the current recall phrases or pass [] to clear them. */
   applies_when?: string[] | null;
   confidence?: number;
   source_trace?: string;
@@ -27267,7 +27269,7 @@ export interface SnapshotMemoryRow {
   on_expire?: string;
   expire_reason?: string;
   files?: string[];
-  /** Short trigger phrases for recall. Omit to keep, [] to clear. */
+  /** Short trigger phrases for recall. */
   applies_when?: string[];
   concepts?: string[];
   input_namespaces?: string[];
@@ -27339,7 +27341,7 @@ export interface SnapshotLabelledRow {
   on_expire?: string;
   expire_reason?: string;
   files?: string[];
-  /** Short trigger phrases for recall. Omit to keep, [] to clear. */
+  /** Short trigger phrases for recall. */
   applies_when?: string[];
   concepts?: string[];
   input_namespaces?: string[];

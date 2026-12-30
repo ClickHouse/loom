@@ -634,7 +634,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         )
         await past_time_search.candidates(sql, params, "value_distance", ch=ch)
         score_params: dict[str, Any] = {}
-        score = _lexical_score_expr(words, score_params)
+        score = _lexical_score_expr(words, score_params, stored_json=True)
         sql, params = past_time_search.words_leg(as_of, score, 60, label=label_for([NS]))
         await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
 

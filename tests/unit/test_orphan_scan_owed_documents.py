@@ -10,6 +10,8 @@ the delivery's document, without the conflict mark that document carries.
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -116,16 +118,15 @@ async def test_the_owed_read_joins_the_batch_to_the_deliveries_in_one_statement(
     nothing a publisher will send, and text Postgres cannot store is never sent."""
     calls: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+    async def cursor(sql: str, *args: Any, prefetch: int):
         calls.append((sql, args))
+        assert 0 < prefetch < 50
+        yield {**_key("owed"), "own": True}
         # An older delivery without its content key cannot prove the cues match.
         row = sealed({"applies_when": ["offline"]})
-        return [
-            {**_key("owed"), "own": True},
-            {**_key("lost"), "own": False, "head": row, "revision": row, "content_key": None},
-        ]
+        yield {**_key("lost"), "own": False, "head": row, "revision": row, "content_key": None}
 
-    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "transaction", lambda: nullcontext(SimpleNamespace(cursor=cursor)))
     keys = [("o", "n", "a", "u", "s", k) for k in ("owed", "lost", NUL)]
     assert await pg_memory.keys_owed_document(keys) == {("o", "n", "a", "u", "s", "owed")}
     ((sql, args),) = calls
@@ -139,9 +140,41 @@ async def test_the_owed_read_joins_the_batch_to_the_deliveries_in_one_statement(
 async def test_the_owed_read_of_no_storable_key_sends_no_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+    def transaction() -> None:
         raise AssertionError("no key to read")
 
-    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "transaction", transaction)
     assert await pg_memory.keys_owed_document([]) == set()
     assert await pg_memory.keys_owed_document([("o", "n", "a", "u", "s", NUL)]) == set()
+
+
+@pytest.mark.asyncio
+async def test_repeated_keys_stop_at_the_first_matching_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = ("o", "n", "a", "u", "s", "owed")
+    opened = []
+
+    def open_row(row, content_key):
+        opened.append(row)
+        return row
+
+    async def cursor(sql: str, *args: Any, prefetch: int):
+        assert args[-1] == ["owed", "other"]
+        head = {"applies_when": ["offline"]}
+        for i in range(50):
+            yield {
+                **_key("owed"),
+                "own": False,
+                "head": head,
+                "revision": head if i else {},
+                "content_key": b"k",
+            }
+        yield {**_key("other"), "own": True}
+        raise AssertionError("both keys have a match")
+
+    monkeypatch.setattr(pg, "transaction", lambda: nullcontext(SimpleNamespace(cursor=cursor)))
+    monkeypatch.setattr(pg_memory, "open_row", open_row)
+    other = (*key[:-1], "other")
+    assert await pg_memory.keys_owed_document([key] * 50 + [other]) == {key, other}
+    assert len(opened) == 4
