@@ -172,6 +172,11 @@ def _scope_reply(*paths: str, **changes: Any) -> dict[str, Any]:
         "How is the   input file normalized.",
         "Where is the parcel weight added?",
         "Where does checkout calculate the output path?",
+        "Where does the resolver normalize a filename?",
+        "Where is the input path validated?",
+        "How does checkout store the source file?",
+        "How does this code normalize a path?",
+        "How is the source file saved?",
         "How does the path resolver normalize a directory?",
         "A receipt shows two totals. How does checkout normalize a directory? Which rates qualify?",
         "How does checkout implement the rounding rule?",
@@ -340,6 +345,28 @@ async def test_preview_does_not_retry_an_invalid_or_inspectable_response(
         ("How does the full path to the invoice service look?", {}),
         ("Where does the implementation of the invoice service go?", {}),
         ("Where is the source file for checkout stored?", {}),
+        *(
+            (f"Where does the project {verb} the source file for checkout?", {})
+            for verb in ("store", "save", "place", "write", "create", "generate", "find", "load")
+        ),
+        *(
+            (f"Where is the source file for checkout {verb}?", {})
+            for verb in ("saved", "placed", "written", "generated", "read")
+        ),
+        ("Where does the build save the checkout handler?", {}),
+        ("Where does the project store the checkout service?", {}),
+        ("Where does the build find the checkout handler?", {}),
+        ("Where does the build put the checkout module?", {}),
+        ("Where does the project keep the checkout source?", {}),
+        ("Where does checkout write the receipt?", {}),
+        ("Where is the receipt written?", {}),
+        ("Where do we find the checkout source file?", {}),
+        ("Where does the process set the repository directory?", {}),
+        (
+            "A receipt shows two totals. How does checkout add tax? "
+            "Where does the project store the checkout module?",
+            {},
+        ),
         ("Where does the invoice service live?", {}),
         ("Where does the invoice service reside?", {}),
         ("Where does checkout apply the tariff and show me the file path?", {}),

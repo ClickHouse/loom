@@ -130,14 +130,14 @@ _BEHAVIOR = re.compile(
     r"(?i:(?:how|why|when|where|what) (?:do|does|did)) "
     r"(?!(?:i|we|you|one|anyone|someone)\b)(?:(?:an?|the|my|our|its) )?+"
     r"(?P<actor>[a-z][a-z'-]*(?: [a-z][a-z'-]*)*?) "
-    r"(?:accept|add|apply|build|calculate|call|catch|check|choose|compute|convert|create|"
+    r"(?P<active>accept|add|apply|build|calculate|call|catch|check|choose|compute|convert|create|"
     r"decide|decode|define|delete|detect|determine|encode|filter|find|format|generate|"
     r"handle|implement|load|merge|normalize|open|parse|pass|process|raise|read|reject|"
     r"remove|request|resolve|return|round|save|select|send|set|skip|sort|store|switch|"
     r"transform|trigger|update|use|validate|write) "
     r"(?P<object>(?:[a-z][a-z'-]* )*[a-z0-9][a-z0-9'-]*)"
     r"|(?i:(?:how|why|when|where) (?:is|are|was|were)) (?:[a-z][a-z'-]* )+"
-    r"(?:added|calculated|checked|computed|converted|decoded|encoded|filtered|formatted|"
+    r"(?P<passive>added|calculated|checked|computed|converted|decoded|encoded|filtered|formatted|"
     r"generated|handled|normalized|parsed|processed|read|removed|rounded|saved|sent|set|"
     r"sorted|stored|updated|validated|written)"
 )
@@ -154,7 +154,12 @@ _LOCATION_NOUN = re.compile(
 _LOCATION_SUBJECT = re.compile(
     rf"{_LOCATION_NOUN.pattern}(?:$| (?:to|for|of|from|at|under|in|that|which)\b)", re.I
 )
-_LOCATION_PREDICATE = re.compile(r"\b(?:live|reside|belong|sit|exist|stored|saved)\b", re.I)
+_LOCATION_PREDICATE = re.compile(
+    r"\b(?:live|reside|belong|sit|exist|find|stored?|saved?|write|written)\b", re.I
+)
+_PATH_OPERATION = re.compile(
+    r"(?:calculate|compute|decode|encode|normalize|parse|validate)d?|format(?:ted)?"
+)
 # Check each question after splitting a supported pair. A conjunction inside
 # one question can add another task, even without an explicit command.
 _FOLLOW_UP = re.compile(
@@ -218,12 +223,13 @@ def _operation(question: str) -> bool:
         or (_LOCATION_NOUN.search(obj) and _REPORT_REQUEST.search(obj))
     ):
         return False
-    # "Where is the file stored?" asks for a location. "How is the file
-    # stored?" asks about the operation.
-    if question.lower().startswith("where ") and (
-        _LOCATION_PREDICATE.search(question) or _DEFINITION.search(question)
-    ):
-        return False
+    # "Where" can ask for the location of a file or the operation that
+    # computes a path. Require an explicit operation in either voice.
+    if question.lower().startswith("where "):
+        if _LOCATION_PREDICATE.search(question) or _DEFINITION.search(question):
+            return False
+        if _LOCATION_NOUN.search(question) or re.search(r"\b(?:sources?|code)\b", question):
+            return bool(_PATH_OPERATION.fullmatch(match["active"] or match["passive"]))
     return True
 
 
