@@ -38,6 +38,9 @@ def test_credentials_stay_out_of_repr_and_in_the_payload() -> None:
         ),
         # An invitation's secret admits whoever holds it, and the link carries it.
         GrantsAcceptInviteInput(org="o", namespace="n", secret=_CANARY),
+        SelfSignupInput(
+            namespace="n", password="pw-avery-1", org="o", invite=_CANARY, invite_namespace="n"
+        ),
         GrantsInviteOutput(outcome="invited", role="writer", link_path=_CANARY),
         GrantsInviteOutput(outcome="invited", role="writer", url=_CANARY),
     ]

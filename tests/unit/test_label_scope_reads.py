@@ -103,8 +103,16 @@ _BACKGROUND = (
     "called only by a background job, which serves no caller: the loader gives it the plain filter"
 )
 _USAGE_LEDGER = (
-    "picks the row a usage ledger write credits for keys already served: it returns ids, "
-    "never row content"
+    "picks the row a usage ledger write credits for keys already served. A request with no "
+    "caller (auth off) has no reader to hide a row from. The usage fold's acted credit, a "
+    "worker's write, holds no caller to load the condition of the run it credits: that "
+    "run's keys are in the namespace its read addressed, a target, since no token names a "
+    "shadow, so the credit never lands on a shadow copy. It can land on a target's own row "
+    "that a removal hides from some reader; no total counts the acted kind "
+    "(`memory_usage_totals_mv` maps evidence, recall, used and harm alone), and only "
+    "memory.search's `acted_count` reads it (`payload._fill_hit_usage`). A request with a caller "
+    "picks under its own condition (`usage._newest_admitted_ids`, "
+    "`pg_memory._newest_admitted_heads`). It returns ids, never row content"
 )
 _SERVED_HEADS = (
     "reads the current head of keys a serving read admitted, to check the revision that read "
@@ -941,7 +949,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _BACKGROUND,
     ),
-    "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    "server.memory.store.usage:_newest_ids": _USAGE_LEDGER,
+    "server.memory.store.pg_memory:_newest_heads": _USAGE_LEDGER,
     "server.core.label_scope:_own_sql": (
         "the label condition's own-row term of a table of search documents: it names the "
         "memory rows the reader wrote under the term's own sets, by key, and serves no row"
@@ -1120,7 +1129,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
-    "server.memory.store.pg_memory:newest_live_ids": _USAGE_LEDGER,
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
@@ -1177,7 +1185,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.near_duplicates:_copied",
             "server.knowledge.store.vector_copy:distances",
-            "server.memory.app.procedure:_load_key_embeddings",
             "server.memory.store.decision_reviews:corrected_in_review",
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:_span_end",
