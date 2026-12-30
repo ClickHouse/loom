@@ -429,6 +429,7 @@ _MAPS_HELPERS = {
     ("app.source_sync", "mirror_state"),
     ("app.sources", "_read_state"),
     ("app.source_worker_turns", "current"),
+    ("app.source_worker_turns", "turn_at"),
     ("app.slack_sources", "state_of"),
 }
 # The state reads; `source_sync._states` and `source_revocation._running` pass their

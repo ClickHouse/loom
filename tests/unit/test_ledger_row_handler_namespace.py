@@ -1164,7 +1164,7 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     async def _ready() -> bool:
         return True
 
-    async def _no_head(_row: Any) -> Any:
+    async def _no_head(*_a: Any) -> Any:
         return SimpleNamespace(head=await _head())
 
     @contextlib.asynccontextmanager
@@ -1768,6 +1768,7 @@ _FINDS_IT_FOR = {
     ("server/memory/app/decision_mirror.py", "collection_of_id"): {
         ("server/memory/app/handlers.py", "handle_memory_get_by_id"),
         ("server/memory/app/handlers.py", "_memory_get_by_id_at"),
+        ("server/memory/app/decision_review.py", "_reviewed_row"),
     },
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names

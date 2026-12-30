@@ -24,6 +24,9 @@ HOLDERS = {"held", "withheld"}
 # (module, function, the read as written) and what it holds, none of it withheld. Each
 # entry admits one read.
 OTHER_TYPES = {
+    ("server/knowledge/app/decision_strata.py", "half", "m.pairs"): (
+        "decision_strata.match's result, the mined decisions paired with their gold ones"
+    ),
     ("server/knowledge/app/speaker_documents.py", "purge_revisions", "plan.pairs"): (
         "document_purge.RevisionPlan.pairs, the addresses and revisions the purge removed"
     ),

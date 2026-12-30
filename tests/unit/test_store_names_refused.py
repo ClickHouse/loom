@@ -723,6 +723,12 @@ _MIRROR_ONLY = {
     # does not check; one stored elsewhere is served only from a namespace the export
     # authorized or the gate's admin check admits, and neither admits a code store
     "server/erasure/app/person_export.py",
+    # a decision stored in a mirror rests on one listed item: its owner is written and
+    # served only as that item's list admits the person, a review's text is drawn from that
+    # item alone, and its reviewers are those the list admits; a code store holds no memory
+    "server/memory/app/decision.py",
+    "server/memory/app/decision_review.py",
+    "server/memory/app/decision_trust.py",
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
     "server/erasure/app/saga.py",  # the privacy mark of a scope that names a mirror
     # a scope's steps erase the mirrors the registry holds for its namespaces; a mirror
