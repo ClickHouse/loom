@@ -4246,7 +4246,7 @@ through `guidance_heads`, which reads Postgres heads there.
   counts for whoever calls. It reads and hides by the name a ref is stored under, so its
   refs do not follow a moved key ([rule 1104](rolling-upgrades.md#the-rules)). It reads
   the first 5,000 refs of the repository across the org, where N reads each caller's
-  names up to 5,000 a name ([rule 1110](rolling-upgrades.md#the-rules)).
+  names up to 5,000 a name ([rule 1120](rolling-upgrades.md#the-rules)).
 
 ## Scoped memories
 

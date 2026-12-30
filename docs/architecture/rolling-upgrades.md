@@ -28832,7 +28832,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_hold_stored_rows.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1110. **A repository's instruction-file refs are read by the names each caller reads, up
+1120. **A repository's instruction-file refs are read by the names each caller reads, up
       to 5,000 a name** (no migration, no wire field, no stored row changes;
       `instructions.refs_for_repo`). N's sync, plan and hide bind the names they read in
       the refs read and keep at most 5,000 refs under each; N's plan binds the request's
