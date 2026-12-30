@@ -1651,16 +1651,16 @@ the audience's cut, which marks the reply's coverage. So a row that is dropped o
 withheld leaves none of them. A check that could not be verified reads no withheld copy
 and gets nothing back, unless it noted an audience cut, which is noted again only for a
 kept row; where the gate marks the answer the server's for it, the mark stays: a check
-that cannot decide fails closed. A read that checks addresses a caller names, rather than
-rows it found, takes `link_targets.readable`, where every check notes what it admits, so
-an address that holds nothing and one that holds a withheld document leave the same
-notes. A labelled document's row is reached through its target, since the gate refuses
-every caller a derived shadow, and the label scope alone judges its label set: a link
-that ends at a document of a set the reader lacks resolves to nothing for that reader, as
-one that names nothing, and a link such a document asserts is dropped with its owner. A
-row of a capped shadow, or of a shadow past `SHADOW_IDS_BOUND_MAX` label sets, is judged
-by the entries its `input_namespaces` hold, which every head read selects
-(`_HEAD_COLUMNS`). A mirrored copy needs its access list to admit the caller now
+that cannot decide fails closed. A read that checks addresses a caller or a stored link
+names, rather than rows it found, takes `link_targets.readable`, where every check notes
+what it admits, so an address that holds nothing and one that holds a withheld document
+leave the same notes. A labelled document's row is reached through its target, since the
+gate refuses every caller a derived shadow, and the label scope alone judges its label
+set: a link that ends at a document of a set the reader lacks resolves to nothing for
+that reader, as one that names nothing, and a link such a document asserts is dropped
+with its owner. A row of a capped shadow, or of a shadow past `SHADOW_IDS_BOUND_MAX`
+label sets, is judged by the entries its `input_namespaces` hold, which every head read
+selects (`_HEAD_COLUMNS`). A mirrored copy needs its access list to admit the caller now
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
 copy is never read. A mirrored copy the caller did not name is readable, as the other end
 of a link or as the item that asserts a link or an alias, only where search and listing
@@ -2307,18 +2307,17 @@ The readers take the code plane's own rows through `owned_ends`, at their stored
 authority and of the closing asserter class only, since the extractors' audit governs
 only the extractors of knowledge sources. For a caller they add the strong `fixes` links
 at the same ends through `node_links` with `authority_terms(scope, "strong")` in the
-scope of a links read addressed to the code namespace, at the keys of each end's address,
-its stored forms and the aliases of the item stored there where the caller may read that
-item live (`address_keys`), the ends kept as stored, so a `github` source's links count
-only where the caller reads the item that asserts them.
-An end counts when it is the entry repository's change or issue, and a change only when
-the namespace's ledger holds it. A source's link that adds an end calls
-`degradations.unkeepable()`: the code plane's own links are the same for every reader of
-the namespace, a source's only for the callers who read it, so no cache keeps a response
-built on one, and notes the rows of the items asserting it on the run's record of the
-caller's reads ([labels](labels.md#recording-the-labelled-rows-a-run-read)). A source's
-link to an end the code plane's own links already name adds nothing and is noted
-nowhere.
+scope of a links read addressed to the code namespace, at the keys of each end's
+address, its stored forms and the aliases of the item stored there where the caller may
+read that item live (`address_keys`), the ends kept as stored, so a `github` source's
+links count only where the caller reads the item that asserts them. An end counts when
+it is the entry repository's change or issue, and a change only when the namespace's
+ledger holds it. A source's link that adds an end calls `degradations.unkeepable()`:
+the code plane's own links are the same for every reader of the namespace, a source's
+only for the callers who read it, so no cache keeps a response built on one, and notes
+the rows of the items asserting it on the run's record of the caller's reads
+([labels](labels.md#recording-the-labelled-rows-a-run-read)). A source's link to an end
+the code plane's own links already name adds nothing and is noted nowhere.
 
 ### Re-deriving after a profile change
 

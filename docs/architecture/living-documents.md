@@ -2451,10 +2451,12 @@ edges, the live replaces edges naming its documents (S2), only for the marks rea
 serve a replacer (`marks_for(replaced_by=True)`: a get, a search page, a mark's history),
 and `links_read.serve` picks each document's replacer: of the live ones
 (`page_documents`), one the reader reads first, then the newest edge version. One the
-reader cannot read is served as `readable: false` alone. A hit with a replacer ranks
-below its peers as a demoting mark does, its note leads with the replaced line
-(`mark_notes.replaced_line`) and its guidance gives the reason `document_replaced` with
-`next_step: "recheck_source"`. `knowledge.get` answers `replaced_by`, also on
+reader cannot read is served as `readable: false` alone. The replacers are rows the
+reverse read found, so their checks and withheld-copies reads count in no part of the
+request (`link_targets.readable_rows`, `item_links_read.uncounted`). A hit with a
+replacer ranks below its peers as a demoting mark does, its note leads with the replaced
+line (`mark_notes.replaced_line`) and its guidance gives the reason `document_replaced`
+with `next_step: "recheck_source"`. `knowledge.get` answers `replaced_by`, also on
 `found: false`, and `replaces`; a list row answers `replaced_by`
 (`links_read.replacers`), and a list whose links read fails serves its rows without it
 and notes `links_unread`. A mark's history (`knowledge.inspect`) names the document whose
