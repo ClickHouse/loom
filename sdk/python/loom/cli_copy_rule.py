@@ -82,8 +82,8 @@ lists them). A page with more after it ends with the `since=` and `cursor=` that
 the next one: a cursor is refused with any other `since`, and 90 days back from a later
 time is another one. `--rule` prints one rule's records from the page that was read,
 and the count line says how many records the page held. A caller who does not read a
-rule's source, or whose label scope of it leaves some of its memories out, is printed
-`source counts withheld` in place of the counts over that source.
+rule's source, or does not hold every removal entry of it, is printed `source counts
+withheld` in place of the counts over that source.
 
 With `--json`, every action but `schedule` prints the op's answer and nothing else on
 standard output. A dry run of `save` or `delete` with `--json` sends no request and
@@ -860,8 +860,9 @@ def _past_subject(row: object) -> dict[str, Any] | None:
 def _past_line(row: object) -> str:
     """One record on one line: when, the rule and its revision, whether it was a
     preview or which kind of run, what it counted, and on whose authority. A count the
-    record lacks prints `-`, and the counts over a source the caller does not read
-    print as withheld, never as a zero."""
+    record lacks prints `-`, and the counts over a source the server withholds from the
+    caller, one it does not read or one it does not hold every removal entry of, print
+    as withheld, never as a zero."""
     served: Mapping[str, Any] = row if isinstance(row, Mapping) else {}
     ts, actor = _line(served.get("ts")), _line(served.get("actor"))
     subject = _past_subject(row)

@@ -36,7 +36,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import MemoryCopyRuleListInput, MemoryCopyRuleRunInput
 from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
 from server.memory.app import copy_ops, copy_rule_standing, copy_rule_unattended, copy_rules
-from server.memory.app.copy_rule_standing import OwnerStanding
+from server.memory.app.copy_rule_standing import OwnerStanding, Standing
 from server.memory.app.copy_rule_unattended import run_unattended
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import (
@@ -77,7 +77,7 @@ READER = principal("writer", subject="sa:reader", namespaces=(TEAM, SOURCE))
 ALICE = principal("writer", subject="alice", namespaces=(TEAM, SOURCE), service_account=False)
 
 
-def _standing(verdict: str) -> OwnerStanding:
+def _standing(verdict: Standing) -> OwnerStanding:
     """`verdict`, with the claims of `alice`, the rules' owner, where it is `ok`."""
     claims = AuthorizationClaims(
         subject="alice", org=ORG, namespaces=(), roles=(), is_service_account=False
@@ -129,7 +129,7 @@ def world(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def standing(*asked: Any) -> OwnerStanding:
         stubbed.asked_standing.append(asked)
-        return _standing(str(stubbed.standing))
+        return _standing(stubbed.standing)
 
     async def owner_scope(org: str, source: str, claims: Any) -> Any:
         # The owner reads every row of the source: `labels` installs the real one.
@@ -965,7 +965,7 @@ VIEWER = principal(
     "viewer", subject="viewer@example.com", namespaces=(TEAM,), service_account=False
 )
 # A source memory that carries a removal entry, which a reader of the source may not read.
-REMOVED = {"reach_removed": ("r9:0:default_label",)}
+REMOVED: dict[str, Any] = {"reach_removed": ("r9:0:default_label",)}
 
 
 async def last_run(world: Any, monkeypatch: pytest.MonkeyPatch, auth: Any) -> Any:
@@ -976,7 +976,9 @@ async def last_run(world: Any, monkeypatch: pytest.MonkeyPatch, auth: Any) -> An
         mine = [r for r in world.runs if r["rule_id"] in ids]
         return [max(mine, key=lambda r: r["version"])] if mine else []
 
-    monkeypatch.setattr(copy_rules.run_repo, "for_namespace", for_namespace)
+    from server.memory.store import copy_rule_runs
+
+    monkeypatch.setattr(copy_rule_runs, "for_namespace", for_namespace)
     with acting_as(auth):
         out = await copy_rules.handle_copy_rule_list(
             MemoryCopyRuleListInput(org=ORG, namespace=TEAM, rule_id="runbooks")
@@ -988,6 +990,7 @@ async def last_run(world: Any, monkeypatch: pytest.MonkeyPatch, auth: Any) -> An
 def kept_subject(out: Any) -> dict[str, Any]:
     """The audit subject this request kept for the run that answered `out`."""
     sent = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False)
+    assert op.audit_subject is not None
     return op.audit_subject(sent, out.model_dump(mode="json"))
 
 
@@ -1531,7 +1534,9 @@ def labels(world: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 def _source_table(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """The candidates read on clickhouse-local over three source rows: one that carries no
     removal, one that carries `LAPSED` and one that carries `STANDING`."""
-    monkeypatch.setattr(copy_rules.repo, "candidates", read_candidates)
+    from server.memory.store import copy_rules as copy_rule_store
+
+    monkeypatch.setattr(copy_rule_store, "candidates", read_candidates)
     world.ch = LocalCH(
         *_setup(_source("a/plain")),
         _labelled("f/lapsed", SOURCE, "reach_removed", f"['{LAPSED.entry}']"),

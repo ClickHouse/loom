@@ -12,6 +12,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
@@ -336,7 +338,7 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
 
 
 def test_the_audit_tail_answers_a_runs_counts_by_the_callers_label_scope_of_the_source(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The tail holds a copy rule run of `notes`, which the caller reads, and one of
     `vault`, which it does not. The first is kept whole only while the caller's label
@@ -357,7 +359,7 @@ def test_the_audit_tail_answers_a_runs_counts_by_the_callers_label_scope_of_the_
     from server.memory.app import snapshot_rows
     from server.memory.domain.copy_rules import RUN_EVENT
 
-    def ran(source: str) -> dict:
+    def ran(source: str) -> dict[str, Any]:
         subject = {"rule_id": "r", "from_namespace": source, "matched": 3, "applied": 1}
         return {
             "ts": datetime.now(UTC),
@@ -370,30 +372,30 @@ def test_the_audit_tail_answers_a_runs_counts_by_the_callers_label_scope_of_the_
         }
 
     class _CH:
-        async def query_all(self, sql, params=None):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             return [ran("notes"), ran("vault")] if "loom.audit_log" in sql else []
 
-        async def query_one(self, sql, params=None):
+        async def query_one(self, sql: str, params: Any = None) -> None:
             return None
 
-        async def insert(self, *a, **k):
+        async def insert(self, *a: Any, **k: Any) -> None:
             return None
 
-    async def _rows(*_a, **_k):
+    async def _rows(*_a: Any, **_k: Any) -> snapshot_rows.NamespaceRows:
         return snapshot_rows.NamespaceRows([])
 
-    async def _no_types(org, namespace):
+    async def _no_types(org: str, namespace: str) -> list[Any]:
         return []
 
-    async def row_in_scope(org, namespace, *_a, **_k):
+    async def row_in_scope(org: str, namespace: str, *_a: Any, **_k: Any) -> bool:
         return namespace == "notes"
 
-    async def note(_auth, **_k):
+    async def note(_auth: Any, **_k: Any) -> bool:
         return False
 
     lapsed: list[bool] = []
 
-    async def loader(org, targets):
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
         unheld = {t: ("r9#0:default_label",) for t in targets if lapsed[-1]}
         return label_scope.LabelScope(targets=tuple(targets), unheld=unheld)
 

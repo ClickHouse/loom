@@ -369,6 +369,29 @@ async def test_a_label_scope_that_cannot_be_read_withholds_the_counts_and_marks_
     assert answered_unverified()
 
 
+@pytest.mark.parametrize(
+    "unverified", [True, False], ids=["removals_unread", "removals_past_their_bound"]
+)
+async def test_a_label_scope_without_the_removals_withholds_the_counts(
+    monkeypatch: pytest.MonkeyPatch, unverified: bool
+) -> None:
+    """A scope whose removals went unread, or ran past `label_removals_max`, names no
+    entry in `unheld` and leaves out every memory of the source that carries one the
+    caller is not shown to hold (`summary_unread`). Its source's counts are withheld.
+    Fails when the check reads `unheld` alone."""
+
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=tuple(targets), summary_unread=True, removals_unverified=unverified
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    counted = await copy_rule_audit.counted_sources(
+        ORG, [_run("notes")], frozenset({"notes"}), op="audit.list"
+    )
+    assert counted == frozenset()
+
+
 @pytest.mark.parametrize("lapsed_for_caller", [False, True], ids=["reads_all", "leaves_out"])
 async def test_audit_list_and_an_export_answer_a_runs_counts_by_the_callers_label_scope(
     monkeypatch: pytest.MonkeyPatch, lapsed_for_caller: bool

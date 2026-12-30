@@ -418,6 +418,7 @@ async def test_the_audit_rows_counts_reach_only_a_reader_of_the_source_that_read
     )
     monkeypatch.setattr(label_scope, "_loader", _serves_set_7)
     out = await run()
+    assert op.audit_subject is not None
     subject = op.audit_subject(
         MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks"),
         out.model_dump(mode="json"),
@@ -869,6 +870,7 @@ async def test_the_audit_row_counts_a_row_past_the_bound_and_carries_no_label_of
     monkeypatch.setattr(copy_rules, "MAX_CANDIDATES", 1)
     stubbed.read = [_memory("a"), _memory("b", reach_removed=(removal,))]
     out = await run()
+    assert op.audit_subject is not None
     subject = op.audit_subject(
         MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks"),
         out.model_dump(mode="json"),

@@ -93,7 +93,10 @@ RUN_SUBJECT_KEPT = (
     "authorized_by",
 )
 # The fields that count the source namespace's memories, `failed` among them, a write
-# that left no row in the destination: read only by a caller who reads the source.
+# that left no row in the destination. A run's answer to a requester who does not read
+# the source nulls them (`copy_rules._withheld`), and its audit subject drops them for a
+# caller who does not read the source or does not hold every removal entry of it
+# (`scoped_run_subject`, `failure_reason.caller_audit_subject`).
 RUN_SUBJECT_WITHHELD = (
     "matched",
     "would_apply",
@@ -107,10 +110,10 @@ RUN_SUBJECT_WITHHELD = (
 
 
 def scoped_run_subject(subject: Mapping[str, Any]) -> dict[str, Any]:
-    """A run's audit subject for a caller who does not read the rule's source: the kept
-    fields it holds, as stored, and the mark that the source counts are withheld. A
-    field in neither tuple is dropped, so one a later change adds is withheld until it
-    is classed."""
+    """A run's audit subject for a caller who does not read the rule's source, or does
+    not hold every removal entry of it: the kept fields it holds, as stored, and the
+    mark that the source counts are withheld. A field in neither tuple is dropped, so
+    one a later change adds is withheld until it is classed."""
     kept = {name: subject[name] for name in RUN_SUBJECT_KEPT if name in subject}
     return {**kept, "source_counts": "withheld"}
 

@@ -833,19 +833,19 @@ class Evaluated(NamedTuple):
     `whole` and `told` count, a copy that decided an outcome other than a collision or a
     stopped copy, which the audit row carries (`_labelled_subject`). It carries no
     candidate's label: its counts over the source are answered only to a reader of the
-    source whose label scope leaves none of the source's memories out
-    (`copy_rule_audit.counted_sources`). `shared_copies` holds the copy ids of the
-    proposals written that every reader of the destination reads, which a requester who
-    does not read the source is named (`_withheld`); `applied_shared` counts them, which
-    the run record keeps, and `replaced` the proposals written over an undecided one
-    `whole.pending` counts. `failed_plain` counts the failed writes of the candidates
-    that carry no removal entry, which every reader of the source reads, and the run
-    record keeps it: no write of a memory that carries a removal is counted there. A
-    plain match takes its key and its place in the bound ahead of any match that carries
-    a removal (`_plain_first`), so within a run neither count depends on a memory some
-    reader of the source does not read. Across runs one can: the bound counts the
-    labelled proposals earlier runs wrote, which can fill it. `bound_full` holds when
-    the rule held its bound of undecided proposals as the run started (`run_outcome`)."""
+    source who holds every removal entry of it (`copy_rule_audit.counted_sources`).
+    `shared_copies` holds the copy ids of the proposals written that every reader of the
+    destination reads, which a requester who does not read the source is named
+    (`_withheld`); `applied_shared` counts them, which the run record keeps, and
+    `replaced` the proposals written over an undecided one `whole.pending` counts.
+    `failed_plain` counts the failed writes of the candidates that carry no removal
+    entry, which every reader of the source reads, and the run record keeps it: no write
+    of a memory that carries a removal is counted there. A plain match takes its key and
+    its place in the bound ahead of any match that carries a removal (`_plain_first`),
+    so within a run neither count depends on a memory some reader of the source does not
+    read. Across runs one can: the bound counts the labelled proposals earlier runs
+    wrote, which can fill it. `bound_full` holds when the rule held its bound of
+    undecided proposals as the run started (`run_outcome`)."""
 
     whole: MemoryCopyRuleRunOutput
     served: MemoryCopyRuleRunOutput

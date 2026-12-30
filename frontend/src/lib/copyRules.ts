@@ -538,7 +538,7 @@ export interface PastRun {
   /** Writes that failed; null when the record withholds it, as a count of the source. */
   failed: number | null;
   /** True when the server withheld the counts of the rule's source namespace: the
-   *  reader does not read that namespace. */
+   *  reader does not read that namespace, or does not hold every removal entry of it. */
   withheld: boolean;
 }
 

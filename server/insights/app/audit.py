@@ -226,15 +226,16 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 
 async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
     """`page` as `audit.list` answers the caller: a row that names a labelled row only
-    when the caller's label scope admits its label (`audit_label.served`), a copy's source
-    name, and a copy rule run's source counts, only to a caller who reads that source, the
-    namespaces of a changed default label, the namespace at the other end of a document
-    move, the namespaces a declassification dropped, the namespace a restored snapshot
-    was taken from and the namespace of a forked procedure's original only to one who
-    reads them, the namespaces an account's, a token's or a consent's row lists as held
-    only as the caller's read of the whole org shows them, beside the namespace the row
-    is filed under, and a repository group edit's members, or a trunk access change's
-    branches, only to one `code.repos` lists them to.
+    when the caller's label scope admits its label (`audit_label.served`), a copy's
+    source name only to a caller who reads that source, a copy rule run's source counts
+    only to one who also holds every removal entry of it, the namespaces of a changed
+    default label, the namespace at the other end of a document move, the namespaces a
+    declassification dropped, the namespace a restored snapshot was taken from and the
+    namespace of a forked procedure's original only to one who reads them, the
+    namespaces an account's, a token's or a consent's row lists as held only as the
+    caller's read of the whole org shows them, beside the namespace the row is filed
+    under, and a repository group edit's members, or a trunk access change's branches,
+    only to one `code.repos` lists them to.
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
     share one depends on the rows left out: the label filter runs as a page's does

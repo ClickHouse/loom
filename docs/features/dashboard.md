@@ -2316,8 +2316,8 @@ when the next is due:
   count depends on who ran the rule or who reads it, and a labelled proposal is in
   neither. Writes that failed are counted on the same line for a reader of the source:
   those of memories that carry no removal entry. A reader of the source sees every failed
-  write it reads, those of memories that carry a removal included, in the run's answer
-  and in Past runs.
+  write it reads, those of memories that carry a removal included, in the run's answer,
+  and in Past runs when it holds every removal entry of the source.
 - "Last run", a time and one of the lines below, for a run that waited, stopped or failed.
 - "Last run by hand" in place of "Last run" when that run was the owner's own. A restricted
   namespace stops only a scheduled or requested run.
@@ -2352,12 +2352,12 @@ were proposed, held back and failed. Kind reads "Preview", "Run" for the owner's
 asked for. By names who asked for a preview and the owner on whose authority a run was
 made; a requested run reads the owner, then "requested by" and the account. A preview's
 count reads as what it would have proposed. The counts of a rule's source namespace go
-only to a reader of that namespace who reads all of its memories: for anyone else the Held
-back and Failed cells read "withheld", and so does the Proposed cell of a preview, while a
-run's Proposed cell keeps its count, which records what was written into this namespace. A
-record the dashboard cannot read shows when and by whom alone. The list covers every rule
-of the namespace, a deleted rule's included, and has no filter by rule. A namespace that
-holds no rule shows it under the empty state.
+only to a reader of that namespace who holds every removal entry of it: for anyone else
+the Held back and Failed cells read "withheld", and so does the Proposed cell of a
+preview, while a run's Proposed cell keeps its count, which records what was written into
+this namespace. A record the dashboard cannot read shows when and by whom alone. The list
+covers every rule of the namespace, a deleted rule's included, and has no filter by rule.
+A namespace that holds no rule shows it under the empty state.
 
 A repository index and a tracker namespace hold no copy rule: with one in the header the
 page says what the namespace holds instead. A server that does not serve the copy rule

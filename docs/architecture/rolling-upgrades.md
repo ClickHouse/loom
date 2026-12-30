@@ -28085,11 +28085,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       default label names, refused `owner_lost_access` when the owner lacks one, and a
       restricted one answers `restricted`. N's `audit.list`, namespace snapshot audit tail
       and `erasure.export` answer a `memory.copy_rule.run` audit row's counts over the
-      source only to a reader of the source whose label scope of it leaves no row out, and
-      serve every other reader of the destination the row without them. A match that
-      carries no removal entry takes its key and its place in the rule's bound before one
-      that carries a removal. A requester who does not read the source is answered only
-      the proposals every reader of the destination reads (`rows`, `applied`), and its
+      source only to a reader of the source who holds every removal entry of it, and serve
+      every other reader of the destination the row without them. A match that carries no
+      removal entry takes its key and its place in the rule's bound before one that
+      carries a removal. A requester who does not read the source is answered only the
+      proposals every reader of the destination reads (`rows`, `applied`), and its
       `failed` is zero. A requested run whose label scope or label state is unverified,
       the requester's of the source or the destination's, is recorded `failed`,
       `standing_unverified`. The run record's `failed` counts only the failed writes of
@@ -28103,24 +28103,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       in the requester's label scope alone and names that requester every proposal it
       wrote, so a run N-1 makes can propose a row that N leaves out. N-1 takes keys and
       places in the bound in candidate order alone, and an N-1 replica serves a run row's
-      counts over the source to every reader of the source, whatever its label scope of
-      the source leaves out. An N-1 replica answers a requester who does not read the
-      source the run's whole `failed`. It records a requested run whose requester's label
-      scope is unverified as `ran`, and one whose label state went unread as `failed`,
-      `error` or `usage_unavailable`, where N records `failed`, `standing_unverified`. An
-      N-1 run records `failed` over every failed write, and `waiting` when it proposed
-      nothing and deferred a match, and that row is served until the rule's next run;
-      N-1's list and audit projection serve `failed` to every viewer of the destination,
-      from a row either build wrote. A run's copy keeps each removal its source carries on
-      both builds (`labels.label_for_copy`), so the copy is served to no reader the
-      removal leaves out. Every run follows the rule once every process runs N. No release
-      before N holds copy rules or labels, and N's upgrade from 1.4 is a full stop ([the
-      first release after 1.4](#the-first-release-after-14-needs-a-full-stop)), so only
-      builds no release carries share this window. No operator step is needed. A rollback
-      is the full stop's restore. `tests/unit/test_copy_rule_unattended.py`,
+      counts over the source to every reader of the source, whatever removal entries of
+      the source it lacks. An N-1 replica answers a requester who does not read the source
+      the run's whole `failed`. It records a requested run whose requester's label scope
+      is unverified as `ran`, and one whose label state went unread as `failed`, `error`
+      or `usage_unavailable`, where N records `failed`, `standing_unverified`. An N-1 run
+      records `failed` over every failed write, and `waiting` when it proposed nothing and
+      deferred a match, and that row is served until the rule's next run; N-1's list and
+      audit projection serve `failed` to every viewer of the destination, from a row
+      either build wrote. A run's copy keeps each removal its source carries on both
+      builds (`labels.label_for_copy`), so the copy is served to no reader the removal
+      leaves out. Every run follows the rule once every process runs N. No release before
+      N holds copy rules or labels, and N's upgrade from 1.4 is a full stop ([the first
+      release after 1.4](#the-first-release-after-14-needs-a-full-stop)), so only builds
+      no release carries share this window. No operator step is needed. A rollback is the
+      full stop's restore. `tests/unit/test_copy_rule_unattended.py`,
       `tests/unit/test_copy_rule_standing.py`, `tests/unit/test_copy_rule_preview.py`,
-      `tests/unit/test_copy_rule_audit_projection.py` and `tests/unit/test_label_scope.py`
-      check N's side; the mixed-version gate does not check this rule.
+      `tests/unit/test_copy_rule_audit_projection.py`,
+      `tests/unit/test_namespace_snapshot.py` and `tests/unit/test_label_scope.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -156,8 +156,8 @@ async def handle_namespace_snapshot(
         input.org, events, op="namespace.snapshot", filed_under=[input.namespace] * len(events)
     )
     told = named | held | {input.namespace}
-    # A run's counts over its source, only where the caller's label scope of the source
-    # leaves none of its memories out.
+    # A run's counts over its source, only where the caller holds every removal entry of
+    # the source.
     counted = await counted_sources(input.org, events, told, op="namespace.snapshot")
     for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:

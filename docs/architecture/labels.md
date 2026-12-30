@@ -94,7 +94,7 @@ requester's label scope too. Under the Postgres memory authority a newer head th
 does not admit is no candidate either. A row of the source's shadow is never one, since a
 rule never copies it. The `memory.copy_rule.run` row of every call counts the candidates
 without naming them, so its counts over the source are answered only to a reader of the
-source whose label scope of it leaves no row out ([copy
+source who holds every removal entry of it ([copy
 rules](copy-rules.md#who-reads-a-runs-record)). A run's write reads its source again in
 the run's label scope: a read that finds no row there, or another row under the key than
 the one evaluated, such as a newer row of the shadow at the same identity, is `refused`,
@@ -2412,7 +2412,7 @@ under `run.grade`), a document's protection and hidden-text rows, and the
 export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
 labelled copy whose state it counts, beside those the request noted of the proposals it
 wrote. It carries no candidate's entry: its counts over the source are answered only to a
-reader of the source whose label scope of it leaves no row out ([copy
+reader of the source who holds every removal entry of it ([copy
 rules](copy-rules.md#who-reads-a-runs-record)). The row of a preview, the owner's run or a
 requested run counts what its caller was answered. A scheduled run's row, which has no
 caller, counts what each copy at a candidate's key decided, a copy no request reads
