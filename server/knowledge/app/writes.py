@@ -2986,9 +2986,9 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     under the source's claim over the head read there (`commit_text`); with
     `expected_revision`, only over that live revision. An earlier version at the
     address is retired, as an upsert retires it. The caller's label scope of the target,
-    built once, decides over the head before the claim and under it (`_seen`: one it does
-    not admit is written over as none) and the screen reads the decisions on its held
-    values under it."""
+    built once, decides over the head before the claim and under it (`_seen`,
+    `_seen_under_claim`: one the request is not served is written over as none), and the
+    screen reads the decisions on its held values under it."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = authorship(input)
@@ -3645,14 +3645,13 @@ async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
 
 
 async def _relabel_held(head: DocumentRow, label: Mapping[str, Any]) -> None:
-    """The held rows of `head`'s label set taken to `label`, the label a relabel in place
-    stored it with (`held_items.relabel`), so its decisions follow it to its new readers.
-    A failure is logged and left: the rows keep the old label, whose decisions the new
-    readers then do not read, and the relabelled head stands."""
+    """The held rows of `head`, those at its address that carry its label set and no
+    removal it lacks, taken to `label`, the label a relabel in place stored it with
+    (`held_items.relabel`), so its decisions follow it to its new readers. A failure is
+    logged and left: the rows keep the old label, whose decisions the new readers then do
+    not read, and the relabelled head stands."""
     try:
-        await held_items.relabel(
-            head.org, head.namespace, head.source_uri, was=head.label_set_id, label=label
-        )
+        await held_items.relabel(head.org, head.namespace, head.source_uri, was=head, label=label)
     except Exception as e:  # noqa: BLE001 — a relabelled head must not fail on its held rows
         log.warning(
             "held values of a relabelled document in %s keep its old label: %s",

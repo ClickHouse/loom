@@ -10876,10 +10876,12 @@ text: the row is not carried to the new version, so a later release never writes
 value there. A write that decides over the document at the address as read reads every
 row: a sync, an upload's job, a source worker's put, a `knowledge.bulk_add` batch, a
 draft's publish and an internal rewrite. A relabel in place or a move gives its new label
-to the held rows of the document's label set, and in a namespace to those stored before
-held rows carried a label. In the derived shadow such a row may describe another label's
-document, and a row of another label set at the address describes another document:
-neither is moved, and a placeholder of either in a moved document stays text.
+to the held rows at the address that carry the document's label set and no removal it
+lacks, which every reader of the document reads. A row of another label set, or one that
+carries a removal the document lacks, describes another document at the address, and a
+row stored before held rows carried a label carries none to tell: none of them is moved.
+A move leaves such a row at the source, where the source's purge deletes it with its
+value, and a placeholder of it in the copy stays text.
 
 A row stored before held rows carried a label is a decision in no derived shadow, and in
 a namespace only for a writer whose label scope leaves out none of its rows, so for none

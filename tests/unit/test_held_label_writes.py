@@ -222,8 +222,8 @@ def relabelled(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     async def store_edit(now: Any, row: Any, *_: Any, **__: Any) -> None:
         steps.append(("row", row["label_set_id"]))
 
-    async def relabel(org: str, ns: str, uri: str, *, was: int, label: Any) -> None:
-        steps.append(("held", was, label["label_set_id"]))
+    async def relabel(org: str, ns: str, uri: str, *, was: Any, label: Any) -> None:
+        steps.append(("held", was.label_set_id, label["label_set_id"]))
 
     async def owner(org: str, ns: str, uri: str, label: Any) -> None:
         steps.append(("owned", label["label_set_id"]))

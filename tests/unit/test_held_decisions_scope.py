@@ -9,15 +9,16 @@ A row an older build wrote, which carries no label, is no decision in a shadow, 
 target only for a writer whose scope keeps every row of it, so none while the org's
 removals are unread. Past the ids one statement binds, and in a capped shadow, a row's set
 is judged by its entries in SQL. A release, a purge, a write taken back and a purge's
-carried decisions keep a row's label, and a relabel in place moves the rows of the
-document's label set to its new one, an older build's row with them only in a target.
+carried decisions keep a row's label, and a relabel in place or a move takes the rows that
+carry the document's label set and no removal it lacks, never an older build's row.
 
 A defect these fail on: a value stored raw, held where the policy refuses or masks, or
 masked where it refuses, because a document the writer cannot read decided on it; a
 hidden row copied under the writer's label through a placeholder its text holds; a read
-that binds every readable set of a shadow, or reads none of a capped one's; and a row
-whose label a decision, a take-back or a relabel drops, leaves behind, or gives to an
-older build's row of another label's document.
+that binds every readable set of a shadow, or reads none of a capped one's; a row whose
+label a decision, a take-back or a relabel drops or leaves behind; and a relabel or a
+move that gives the document's label to another document's row at the address, of its
+set under a removal it lacks, or to an older build's row.
 
 The credential-shaped value is joined from parts while a test runs.
 """
@@ -416,65 +417,77 @@ async def test_a_purges_carried_decision_keeps_the_rows_label(
     assert _label(carried) == (READ, [REMOVAL], 1)
 
 
-def _with_others(namespace: str, own_set: int) -> list[dict[str, Any]]:
-    """At URI in `namespace`: the row of the document of label set `own_set`, a row an
-    older build wrote of another value, and a row of another label set's document."""
-    own = _row(namespace, "released", label_set_id=own_set)
-    older = {**_row(namespace, "held", carried=False), "match_hmac": "h-older", "item_id": "older"}
-    other = {**_row(namespace, "released", label_set_id=UNREAD), "match_hmac": "h-other"}
-    other["item_id"] = "other"
-    return [own, older, other]
+def _beside(namespace: str, own_set: int) -> list[dict[str, Any]]:
+    """At URI in `namespace`: the row of a version of the document of label set `own_set`
+    that carries no removal, and three rows of other values beside it, each of which may
+    describe another document at the address: one an older build wrote, which carries no
+    label; one of another label set; and one of the same set that carries REMOVAL."""
+
+    def another(key: str, state: str, **label: Any) -> dict[str, Any]:
+        return {**_row(namespace, state, **label), "match_hmac": f"h-{key}", "item_id": key}
+
+    return [
+        _row(namespace, "released", label_set_id=own_set),
+        another("older", "held", carried=False),
+        another("other", "released", label_set_id=UNREAD),
+        another("removed", "released", label_set_id=own_set, reach_removed=(REMOVAL,)),
+    ]
 
 
-@pytest.mark.parametrize(
-    ("namespace", "own_set", "older"),
-    [
-        pytest.param(SHADOW, READ, (0, [], 0), id="in-a-shadow"),
-        pytest.param(TARGET, 0, (3, [REMOVAL], 1), id="in-a-target"),
-    ],
-)
-async def test_a_relabel_in_place_moves_the_rows_of_the_documents_label_set(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    namespace: str,
-    own_set: int,
-    older: tuple[int, list[str], int],
+# (namespace, the document's label set, whether the document carries REMOVAL)
+_DOCUMENTS = [
+    pytest.param(SHADOW, READ, False, id="in-a-shadow"),
+    pytest.param(TARGET, 0, False, id="in-a-target"),
+    pytest.param(SHADOW, READ, True, id="in-a-shadow-under-the-removal"),
+    pytest.param(TARGET, 0, True, id="in-a-target-under-the-removal"),
+]
+
+
+def _document(own_set: int, removed: bool) -> dict[str, Any]:
+    return {"label_set_id": own_set, "reach_removed": [REMOVAL] if removed else []}
+
+
+def _its_rows(removed: bool) -> set[str]:
+    """The keys of the rows of `_beside` that describe the document: its own, and the row
+    under REMOVAL only when the document carries REMOVAL, so every reader of it reads
+    that row too."""
+    return {_key(), *(["h-removed"] if removed else [])}
+
+
+NEW_LABEL = {"label_set_id": 3, "reach_removed": ["fin#1:y"]}
+
+
+@pytest.mark.parametrize(("namespace", "own_set", "removed"), _DOCUMENTS)
+async def test_a_relabel_in_place_moves_the_rows_of_the_document_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, namespace: str, own_set: int, removed: bool
 ) -> None:
-    """The rows of the document's label set take the new label at a later version; a row
-    of another label set at the address describes another document's version and keeps
-    its own. An older build's row, which carries no label, moves with them in a target,
-    whose rows at the address are all its document's, and keeps none in a shadow, where it
-    may describe another label's document: it stays no decision for every scoped writer
-    there, and the document's new readers never follow it."""
-    await _world(tmp_path / "w", monkeypatch, _with_others(namespace, own_set))
-    await held_items.relabel(
-        ORG, namespace, URI, was=own_set, label={"label_set_id": 3, "reach_removed": [REMOVAL]}
-    )
-    rows = await held_items.rows_of(ORG, namespace, URI, label_set_id=3)
-    moved = {_key(): (3, [REMOVAL], 1)} | ({"h-older": older} if older[2] else {})
-    assert {r["match_hmac"]: _label(r) for r in rows} == moved
-    left = await held_items.item(ORG, namespace, "", "older")
-    assert left is not None and _label(left) == older
-    assert (left["version"] == 5) == (namespace == SHADOW)  # stored again only in a target
-    other = await held_items.item(ORG, namespace, "", "other")
-    assert other is not None and (_label(other), other["version"]) == ((UNREAD, [], 1), 5)
+    """The rows that carry the document's label set and no removal it lacks take the new
+    label at a later version. Every other row keeps its label and version: a row of
+    another set, or one that carries a removal the document lacks, describes another
+    document there, and a row an older build wrote carries no label to tell, so the
+    document's new readers never follow a decision made on a document they cannot read.
+    Fails when a relabel takes the rows by label set alone, or takes an older build's."""
+    await _world(tmp_path / "w", monkeypatch, _beside(namespace, own_set))
+    await held_items.relabel(ORG, namespace, URI, was=_document(own_set, removed), label=NEW_LABEL)
+    rows = await held_items.rows_of(ORG, namespace, URI, document=NEW_LABEL)
+    assert {r["match_hmac"] for r in rows} == _its_rows(removed)
+    assert all(_label(r) == (3, ["fin#1:y"], 1) for r in rows)
+    for key in sorted({"h-older", "h-other", "h-removed"} - _its_rows(removed)):
+        left = await held_items.item(ORG, namespace, "", key.removeprefix("h-"))
+        assert left is not None and left["version"] == 5 and left["label_set_id"] != 3
 
 
-@pytest.mark.parametrize(
-    ("namespace", "own_set", "taken"),
-    [
-        pytest.param(SHADOW, READ, {_key()}, id="in-a-shadow"),
-        pytest.param(TARGET, 0, {_key(), "h-older"}, id="in-a-target"),
-    ],
-)
-async def test_a_move_copies_the_rows_of_the_documents_label_set(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, namespace: str, own_set: int, taken: set[str]
+@pytest.mark.parametrize(("namespace", "own_set", "removed"), _DOCUMENTS)
+async def test_a_move_copies_the_rows_of_the_document_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, namespace: str, own_set: int, removed: bool
 ) -> None:
-    """The rows a move copies to where the document goes (`rows_of`): its label set's, and
-    an older build's only in a target; never another label's document's."""
-    await _world(tmp_path / "w", monkeypatch, _with_others(namespace, own_set))
-    rows = await held_items.rows_of(ORG, namespace, URI, label_set_id=own_set)
-    assert {r["match_hmac"] for r in rows} == taken
+    """The rows a move copies to where the document goes (`rows_of`): those that carry
+    its label set and no removal it lacks; never another document's at the address, nor
+    one an older build wrote, which stays at the source and goes with its purge. Fails
+    when a move takes the rows by label set alone, or takes an older build's."""
+    await _world(tmp_path / "w", monkeypatch, _beside(namespace, own_set))
+    rows = await held_items.rows_of(ORG, namespace, URI, document=_document(own_set, removed))
+    assert {r["match_hmac"] for r in rows} == _its_rows(removed)
 
 
 ENTRY, OTHER_ENTRY = "eng#1", "ops#2"

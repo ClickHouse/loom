@@ -1613,8 +1613,8 @@ async def test_a_copy_carries_the_held_values_and_its_take_back_removes_them(
     inserted: list[dict[str, Any]] = []
     restored: list[tuple[list[Any], list[Any]]] = []
 
-    async def rows_of(org: str, ns: str, uri: str, *, label_set_id: int) -> list[dict[str, Any]]:
-        return [value] if (ns, uri, label_set_id) == ("src", URI, 0) else []
+    async def rows_of(org: str, ns: str, uri: str, *, document: Any) -> list[dict[str, Any]]:
+        return [value] if (ns, uri, document.label_set_id) == ("src", URI, 0) else []
 
     async def stored_rows(*args: Any) -> list[dict[str, Any]]:
         return []

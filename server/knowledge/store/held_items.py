@@ -39,12 +39,16 @@ _CARRIED_COLUMNS = (
 )
 # Each address's floor (`carry_decisions`); an address outside the bound array has none.
 _FLOOR = "transform(source_uri, {uris:Array(String)}, {revs:Array(UInt64)}, toUInt64(0))"
-# The rows of the document of label set `{set}` at an address of a target: its own, and
-# those an older build wrote, which carry no label. In a shared derived shadow a row an
-# older build wrote may describe another label's document there, as a row of another
-# label set does, so the document's rows there are those that carry its set (`_of_set`).
-_OF_SET = "(label_carried = 0 OR label_set_id = {set:UInt64})"
-_OF_SET_IN_SHADOW = "(label_carried = 1 AND label_set_id = {set:UInt64})"
+# The rows at an address that describe a version of the document of label set `{set}` and
+# removals `{removed}` (`_of_document`): those that carry its set and no removal it lacks,
+# so every reader of the document reads each. A row of another set, or one that carries a
+# removal the document lacks, describes another document there (another label's, in a
+# shared derived shadow, or one under a removal); a row an older build wrote carries no
+# label to tell, and stays with none of them.
+_OF_DOCUMENT = (
+    "(label_carried = 1 AND label_set_id = {set:UInt64} "
+    "AND hasAll({removed:Array(String)}, reach_removed))"
+)
 # A version past the row it stores again, on ClickHouse's clock as `next_version` reads it.
 _NEWER = "greatest(version + 1, toUInt64(toUnixTimestamp64Nano(now64(9))))"
 # The label of the document version a row describes (`label_of`), which a write that
@@ -275,9 +279,11 @@ async def _paged(
         after = (str(rows[-1]["source_uri"]), str(rows[-1]["match_hmac"]))
 
 
-def _of_set(namespace: str) -> str:
-    """The rows of the document of label set `{set}` at an address of `namespace`."""
-    return _OF_SET_IN_SHADOW if naming.is_shadow(namespace) else _OF_SET
+def _of_document(document: object) -> dict[str, Any]:
+    """The parameters of `_OF_DOCUMENT` for the document version `document` (its row, as
+    stored)."""
+    label = label_scope.carried(document, label_scope.DEPENDENT_COLUMNS)
+    return {"set": label["label_set_id"], "removed": label["reach_removed"]}
 
 
 async def rows_of(
@@ -285,18 +291,19 @@ async def rows_of(
     namespace: str,
     source_uri: str,
     *,
-    label_set_id: int,
+    document: object,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Every row of the document of label set `label_set_id` at the address (`_of_set`),
-    every column but `version`: what a move copies to where the document goes. A
-    decision statement: a row it misses leaves a placeholder with no value, or drops a
-    person's decision."""
+    """Every row at the address of the document whose version `document` is (its row, as
+    stored), by its label (`_OF_DOCUMENT`), every column but `version`: what a move copies
+    to where the document goes. A row an older build wrote stays, and goes with the
+    source's purge. A decision statement: a row it misses leaves a placeholder with no
+    value, or drops a person's decision."""
     return await _paged(
         ch or _default_client(),
         _ROW_COLUMNS,
-        f"source_uri = {{uri:String}} AND {_of_set(namespace)}",
-        {"org": org, "ns": namespace, "uri": source_uri, "set": label_set_id},
+        f"source_uri = {{uri:String}} AND {_OF_DOCUMENT}",
+        {"org": org, "ns": namespace, "uri": source_uri, **_of_document(document)},
         "knowledge.screen.moved",
     )
 
@@ -369,14 +376,16 @@ async def decisions_for(
 def _readable_term(namespace: str, scope: LabelScope | None, params: dict[str, Any]) -> str:
     """The rows of `namespace` a writer under `scope` reads, as one term, its values bound
     in `params`: with no scope, every row. Else, in a shadow, a row that carries its
-    version's label and that `namespaces_sql` keeps of the shadows alone (a label set the
-    scope reads, bound by id, or past `SHADOW_IDS_BOUND_MAX` ids and in a capped shadow
-    judged by its entries in SQL; no removal the scope leaves out; no version a
-    publication request lets in); in a target, every row when `scope` keeps all of them
-    whatever removals they carry (`LabelScope.leaves_out`), else a row that carries its
-    label and no removal the scope leaves out. So a decision on another label's document
-    at the address, on one whose removal the writer lacks, or on one whose row carries no
-    label to judge, is none."""
+    version's label and that `namespaces_sql` keeps of the shadows alone: a label set the
+    scope reads (bound by id; where the sets are stored in ClickHouse, `admit`, past
+    `SHADOW_IDS_BOUND_MAX` ids and in a capped shadow judged by its entries in SQL, while
+    under the Postgres authority every readable id is bound, as every labelled read binds
+    them there), no removal the scope leaves out, and no version a publication request
+    lets in. In a target, every row when `scope` keeps all of them whatever removals they
+    carry (`LabelScope.leaves_out`), else a row that carries its label and no removal the
+    scope leaves out. So a decision on another label's document at the address, on one
+    whose removal the writer lacks, or on one whose row carries no label to judge, is
+    none."""
     if scope is None:
         return "1"
     if naming.is_shadow(namespace):
@@ -535,15 +544,19 @@ async def relabel(
     namespace: str,
     source_uri: str,
     *,
-    was: int,
+    was: object,
     label: Mapping[str, Any],
     ch: _CHClient | None = None,
 ) -> None:
-    """The rows of the document of label set `was` at the address (`_of_set`), each
-    stored again past itself with `label`, that of the version a relabel stored in place
-    (`label_of` its row): their decisions follow the document to its new readers, and
-    leave those it no longer has. One statement, run in ClickHouse. A decision statement:
-    a row it misses keeps its decision from the document's readers."""
+    """The rows at the address of the document whose version `was` is (its row before a
+    relabel in place, as stored), by its label (`_OF_DOCUMENT`), each stored again past
+    itself with `label`, that of the version the relabel stored (`label_of` its row):
+    their decisions follow the document to its new readers, and leave those it no longer
+    has. One statement, run in ClickHouse. A row an older build wrote keeps no label. A
+    release or a purge that read a row before this statement and stores it after puts it
+    back on the old label: the new readers then read no decision on its value, and the
+    screen applies the policy to it. A decision statement: a row it misses keeps its
+    decision from the document's readers."""
     client = ch or _default_client()
     columns = label_of(label)
     # Sequential: a decision inserted just before, on another replica, is read too.
@@ -553,12 +566,12 @@ async def relabel(
             "{to_removed:Array(String)} AS reach_removed, toUInt8(1) AS label_carried, "
             f"{_NEWER} AS version) FROM (SELECT * FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
-            f"AND source_uri = {{uri:String}} AND removed = 0 AND {_of_set(namespace)})",
+            f"AND source_uri = {{uri:String}} AND removed = 0 AND {_OF_DOCUMENT})",
             params={
                 "org": org,
                 "ns": namespace,
                 "uri": source_uri,
-                "set": was,
+                **_of_document(was),
                 "to_set": columns["label_set_id"],
                 "to_removed": columns["reach_removed"],
             },

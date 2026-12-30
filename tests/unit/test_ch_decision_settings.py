@@ -4438,7 +4438,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         "kb://acme/notes.md",
-        label_set_id=0,
+        document={},
         ch=c,  # type: ignore[arg-type]
     ),
     # A relabel in place moves the document's held rows, and their decisions, to its label.
@@ -4446,7 +4446,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         "kb://acme/notes.md",
-        was=0,
+        was={},
         label={"label_set_id": 7, "reach_removed": []},
         ch=c,  # type: ignore[arg-type]
     ),
