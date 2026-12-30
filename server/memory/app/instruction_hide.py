@@ -11,11 +11,11 @@ with no `X-Loom-Client` hides only what both clients load; a request with no `X-
 hides nothing. A failed read of the refs serves every memory. Hiding is a serving
 decision: no memory is written.
 
-`org_has_refs_cached` answers whether an org holds any ref, so an org that never synced
-reads nothing. One cached read per (org, repository) serves both clients. A sync calls
-`forget` for its org, so this replica serves what it just wrote; another replica catches up
-within the TTL. A serving path reads both as private work (`present_refs`): they select refs
-of every namespace of the org, those its caller does not read too.
+One cached read per (org, repository) serves both clients. It selects refs of every
+namespace of the org, including those the caller does not read, so it runs as private work
+(`present_refs`). A sync calls `forget` for its org, so this replica serves what it just
+wrote; another replica catches up within the TTL. `org_has_refs_cached` answers whether an
+org holds any ref, so a memory read in an org that never synced reads no ref.
 """
 
 from __future__ import annotations
@@ -116,18 +116,17 @@ async def _present_masks(org: str, repo_id: str) -> dict[StatedKey, int]:
 
 async def present_refs(org: str, *, op: str) -> Stated:
     """What the request's repository already states for the request's client. NOTHING
-    without `X-Loom-Repo`, for an org with no refs, and when the read fails (noted as a
-    partial answer: the memory is served). Both reads select refs of every namespace of
-    the org, so they run as private work, counted in no statement total or `Server-Timing`,
-    with the op alone in their `log_comment` (`ch.op_named`); what they log is logged once
-    they end."""
+    without `X-Loom-Repo`, and when the read fails (noted as a partial answer: the memory is
+    served). The read selects refs of every namespace of the org, so it runs as private
+    work, counted in no statement total or `Server-Timing`, with the op alone in its
+    `log_comment` (`ch.op_named`); what it logs is logged once it ends. No probe of whether
+    the org holds a ref gates it: whether it runs, and so whether it can fail, would
+    depend on refs of namespaces the caller does not read."""
     repo_id = current_request_repo()
     if not repo_id:
         return NOTHING
     try:
         with private_work(logs_after=True), op_named():
-            if not await org_has_refs_cached(org):
-                return NOTHING
             masks = await _present_masks(org, repo_id)
     except Exception as e:  # noqa: BLE001 — a failed read serves the memory, never hides it
         degradations.partial(op, "instruction_refs_unread", e)
@@ -218,7 +217,12 @@ def drop_stated_rows(rows: list[dict[str, Any]], refs: Stated) -> tuple[list[dic
     return served, dropped
 
 
+def note_org_has_refs(org: str) -> None:
+    """A read found a ref of `org`: this replica's answer of whether it holds any says so."""
+    _ORG.put(org, True)
+
+
 def forget(org: str) -> None:
     """After a sync wrote refs for `org`: drop this replica's cached refs of the org."""
     _PRESENT.pop_where(lambda key, _value: key[0] == org)
-    _ORG.put(org, True)
+    note_org_has_refs(org)

@@ -27,11 +27,10 @@ from server.core import (
     usage_counters,
 )
 from server.core.background import gather_or_cancel
-from server.core.ch import caller_shaped, get_client, op_named
+from server.core.ch import caller_shaped, get_client
 from server.core.cursor_envelope import filters_digest
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now
-from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
 from server.core.logging_config import log_value
@@ -330,36 +329,33 @@ _INSTRUCTION_STATES: dict[str, tuple[str, ...]] = {
 async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
     """The id filters `instruction_state`, `marker`, `applies` and `kept_only` ask for, or
     None when no memory is in the asked state, so the list reads nothing in loom.memory. The
-    state is gated by the per-replica cache the entries' refs read behind, so the two agree.
-    That cache's probe reads every namespace of the org, so it runs as private work and the
-    state read of the namespace runs whatever it answers. Both read refs whatever the
-    request's label scope serves, so neither gates a list whose reads note in its answer
-    what the request's scope leaves out or asks for (`_notes_left_out`): an empty full read
-    answers it, the same with or without a ref of a row the scope hides. The marker and a scope
-    need no read: a marker in an open rules PR has no ref yet, so the list matches it
-    against loom.memory itself. Under `instruction_state` the answer withholds its store
-    parts (`request_work.withhold_store_parts`): whether the list reads loom.memory, and
-    what its subquery reads, depend on refs of rows it does not serve. `applies="ended"`
-    reads which sessions and branches of the namespace ended first, and `kept_only` the
-    person's kept label sets the request reads (`kept_count.kept_list_sets`), raising
-    where the list would be short."""
+    state read covers the namespace and its derived shadow, never the org: a memory it finds
+    marks the org as holding refs in the per-replica cache the entries' refs read behind
+    (`instruction_hide.note_org_has_refs`), so the two agree at once. It reads refs whatever
+    the request's label scope serves, so it does not gate a list whose reads note in its
+    answer what the request's scope leaves out or asks for (`_notes_left_out`): an empty
+    full read answers it, the same with or without a ref of a row the scope hides. The
+    marker and a scope need no read: a marker in an open rules PR has no ref yet, so the
+    list matches it against loom.memory itself. Under `instruction_state` the answer
+    withholds its store parts (`request_work.withhold_store_parts`): whether the list reads
+    loom.memory, and what its subquery reads, depend on refs of rows it does not serve.
+    `applies="ended"` reads which sessions and branches of the namespace ended first, and
+    `kept_only` the person's kept label sets the request reads
+    (`kept_count.kept_list_sets`), raising where the list would be short."""
     from server.memory.app import instruction_hide, kept_count
     from server.memory.store import instructions as refs_store
 
     ref_states = None
     if input.instruction_state:
-        # The rows the state matches, and whether the probe below spares the read, depend
-        # on refs of rows the caller is not served.
+        # The rows the state matches, and whether the state read below spares the list's
+        # read, depend on refs of rows the caller is not served.
         request_work.withhold_store_parts()
         ref_states = list(_INSTRUCTION_STATES[input.instruction_state])
         if not _notes_left_out(input):
-            # The org probe reads every namespace of the org: it runs unseen and decides
-            # no statement, so the state read of the namespace runs whatever it answers.
-            in_state = await refs_store.any_memory_in_state(input.org, input.namespace, ref_states)
-            with private_work(logs_after=True), op_named():
-                synced = await instruction_hide.org_has_refs_cached(input.org)
-            if not (synced and in_state):
+            if not await refs_store.any_memory_in_state(input.org, input.namespace, ref_states):
                 return None
+            # The entries' refs read behind this cache: they agree with the state read.
+            instruction_hide.note_org_has_refs(input.org)
     id_prefix = uuid_prefix(parse_marker(input.marker)[0]) if input.marker else ""
     ended_lineages: list[str] = []
     merged: list[tuple[str, str, datetime]] = []

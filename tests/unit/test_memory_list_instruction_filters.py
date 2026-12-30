@@ -267,15 +267,16 @@ async def test_a_list_withholds_its_store_parts_where_refs_it_does_not_serve_dec
 async def test_a_ref_of_a_namespace_the_caller_does_not_read_changes_no_state_filtered_list(
     reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, sort_by: str
 ) -> None:
-    """Whether the org holds a ref is read over every namespace of the org, so that probe
-    runs as private work, and the list sends its state read whatever the probe answers.
-    The answer, the statements, rows and bytes the request counts and its `Server-Timing`
-    are the same with or without a ref of a namespace the caller does not read, beside a
-    memory of the listed namespace in the state or none. Each read of the refs is noted as
-    one statement of 100 bytes a ref it selects. Fails when the probe is counted or
+    """The state read covers the listed namespace and its derived shadow, never the org,
+    and decides alone whether the list reads its rows. The answer, the statements, rows
+    and bytes the request counts, its ledger columns and its `Server-Timing` are the same
+    with or without a ref of a namespace the caller does not read, beside a memory of the
+    listed namespace in the state or none. Each read of the refs is noted as one statement
+    of 100 bytes a ref it selects. Fails when a read of the org's refs is counted or
     decides whether the state read runs."""
     from server.core import request_work
     from server.memory.app import instruction_hide
+    from server.observability.event_args import request_work_columns
     from server.transport.http import server_timing_header
 
     RecordingCH(strict=False).install(monkeypatch, "server.memory.app.query")
@@ -306,31 +307,37 @@ async def test_a_ref_of_a_namespace_the_caller_does_not_read_changes_no_state_fi
                 )
                 header = server_timing_header(0, 0, narrowed=False)
             work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
-            seen[(len(shown), len(hidden))] = (out.model_dump(), work, header)
+            columns = request_work_columns(bag)
+            seen[(len(shown), len(hidden))] = (out.model_dump(), work, columns, header)
     assert seen[(0, 0)] == seen[(0, 1)]
     assert seen[(1, 0)] == seen[(1, 1)]
     assert (seen[(0, 0)][1], seen[(1, 0)][1]) == ((1, 0, 0), (1, 1, 100))
 
 
-async def test_an_org_that_never_synced_lists_no_memory_in_a_state_and_reads_no_memory(
-    reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("sort_by", ["recency", "score"])
+async def test_a_list_serves_the_memories_in_a_state_while_the_cache_says_the_org_has_none(
+    reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, sort_by: str
 ) -> None:
-    """The filter is gated by the cache the entries' refs read behind, so the two agree,
-    for a list that notes nothing it leaves out (`_quiet`): its state read runs, as in an
-    org that holds refs, and its rows are not read."""
+    """For a minute after a sync on another replica, this replica's cache can still say
+    the org holds no ref. The state read finds the memories in the state and decides the
+    list alone: it lists them, and marks the org as holding refs, so the entries carry
+    theirs. Fails when the cached answer turns the list away, or the entries come without
+    their refs."""
+    from server.memory.app import instruction_hide
 
     async def never(org: str, **kw: Any) -> bool:
         return False
 
+    RecordingCH(strict=False).install(monkeypatch, "server.memory.app.query")
     monkeypatch.setattr(refs_store, "org_has_refs", never)
-    for sort_by in ("recency", "score"):
-        with _quiet():
-            out = await Q._handle_memory_list(
-                _list(instruction_state="present", sort_by=sort_by), None
-            )
-        assert out.entries == []
-    assert reads["states"] == [("present", "kept")] * 2
-    assert reads["list"] == reads["count"] == []
+    assert await instruction_hide.org_has_refs_cached(ORG) is False  # cached for a minute
+    with _quiet():
+        out = await Q._handle_memory_list(_list(instruction_state="present", sort_by=sort_by), None)
+    assert reads["states"] == [("present", "kept")]
+    if sort_by == "recency":
+        assert [e.memory_key for e in out.entries] == ["rules/pnpm", "notes/plain"]
+        assert [r.state for r in out.entries[0].instruction_refs] == ["present"]
+    assert await instruction_hide.org_has_refs_cached(ORG) is True
 
 
 async def test_the_counts_under_a_state_filter_are_read_again_on_each_list(

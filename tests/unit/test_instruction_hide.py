@@ -242,8 +242,14 @@ async def test_watermark_row_hides_nothing(store: _Store) -> None:
 # --- reads and caching ------------------------------------------------------------------
 
 
-async def test_failed_read_serves(store: _Store) -> None:
-    store.refs = [_ref()]
+@pytest.mark.parametrize("refs", ["none", "another-namespace"])
+async def test_failed_read_serves_and_is_noted_whatever_the_org_holds(
+    store: _Store, refs: str
+) -> None:
+    """No probe of whether the org holds a ref gates the read, so a failed read is noted
+    whether the org holds no ref or only refs of a namespace the caller does not read.
+    Fails when the note depends on refs of another namespace."""
+    store.refs = [_ref(namespace="team")] if refs == "another-namespace" else []
     store.fail = RuntimeError("ClickHouse unreachable")
     _from()
     degradations.begin()
@@ -257,12 +263,14 @@ async def test_one_read_serves_both_clients(store: _Store) -> None:
     assert await _served([_hit()]) == []
     _from("codex")
     assert await _served([_hit()]) == [KEY]
-    assert (store.org_reads, store.repo_reads) == (1, 1)
+    assert (store.org_reads, store.repo_reads) == (0, 1)
 
 
-async def test_org_without_refs_reads_once_per_ttl(
+async def test_a_repository_without_refs_is_read_once_per_ttl(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """An org with no ref reads the repository's refs once a minute per replica, as one
+    that holds some does: no probe of the org spares it the read."""
     from server.core import ttl_cache
 
     clock = ManualClock(t=time.monotonic())
@@ -270,10 +278,10 @@ async def test_org_without_refs_reads_once_per_ttl(
     _from()
     for _ in range(3):
         assert await _served([_hit()]) == [KEY]
-    assert (store.org_reads, store.repo_reads) == (1, 0)
+    assert (store.org_reads, store.repo_reads) == (0, 1)
     clock.advance(61)
     assert await _served([_hit()]) == [KEY]
-    assert (store.org_reads, store.repo_reads) == (2, 0)
+    assert (store.org_reads, store.repo_reads) == (0, 2)
 
 
 async def test_no_hits_read_nothing(store: _Store) -> None:
@@ -286,25 +294,25 @@ async def test_no_hits_read_nothing(store: _Store) -> None:
 async def test_forget_drops_org_entries(store: _Store) -> None:
     """A sync on this replica is served at once: `forget` drops the org's cached refs."""
     _from()
-    assert await _served([_hit()]) == [KEY]  # the org has no ref yet, and that is cached
+    assert await _served([_hit()]) == [KEY]  # the repository has no ref yet, and that is cached
     store.refs = [_ref()]
     assert await _served([_hit()]) == [KEY]
     hide.forget(ORG)
     assert await _served([_hit()]) == []
-    assert store.repo_reads == 1
+    assert store.repo_reads == 2
 
 
 async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
     store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The org probe and the refs read cover every namespace of the org, so they run as
-    private work: their statements count in no statement total or `Server-Timing`, and
-    their `log_comment` holds the op alone (`ch.op_named`), so an operator still finds
-    them in `system.query_log`. The request id is in neither `log_comment` nor `query_id`,
-    or the compute meter would count the reads in the request's ledger row. A record they
-    log is held until they end. A statement after the hide returns counts. Fails when a
-    read carries the request id or counts, when its record is logged at once or dropped,
-    or when the request's bag stays hidden past the hide."""
+    """The refs read covers every namespace of the org, so it runs as private work: its
+    statement counts in no statement total or `Server-Timing`, and its `log_comment` holds
+    the op alone (`ch.op_named`), so an operator still finds it in `system.query_log`. The
+    request id is in neither `log_comment` nor `query_id`, or the compute meter would count
+    the read in the request's ledger row. A record it logs is held until it ends. A
+    statement after the hide returns counts. Fails when the read carries the request id or
+    counts, when its record is logged at once or dropped, or when the request's bag stays
+    hidden past the hide."""
     import logging
 
     from server.core import ch, request_work
@@ -312,24 +320,16 @@ async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
     store.refs = [_ref()]
     comments: list[str] = []
     query_ids: list[str | None] = []
-    has_refs, refs_for_repo = store._org_has_refs, store._refs_for_repo
+    refs_for_repo = store._refs_for_repo
 
-    def seen() -> None:
+    async def _refs(org: str, repo_id: str, **kw: Any) -> dict[Any, RefRow]:
         comments.append(ch.query_settings()["log_comment"])
         query_ids.append(ch.statement_settings("SELECT 1").get("query_id"))
         request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
-
-    async def _has_refs(org: str, **kw: Any) -> bool:
-        seen()
-        return await has_refs(org, **kw)
-
-    async def _refs(org: str, repo_id: str, **kw: Any) -> dict[Any, RefRow]:
-        seen()
         logging.getLogger("server.memory.store.instructions").warning("refs past the cap")
-        assert not caplog.records, "held until the reads end"
+        assert not caplog.records, "held until the read ends"
         return await refs_for_repo(org, repo_id, **kw)
 
-    monkeypatch.setattr(hide.store, "org_has_refs", _has_refs)
     monkeypatch.setattr(hide.store, "refs_for_repo", _refs)
     _from()
     bag = request_work.begin()
@@ -340,7 +340,7 @@ async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
         request_work.note_ch_summary({"read_rows": 0, "read_bytes": 0, "elapsed_ns": 1})
     finally:
         request_work._current.set(None)
-    assert comments == ["memory.search", "memory.search"]
+    assert comments == ["memory.search"]
     assert query_ids and not any(q and "req-123" in q for q in query_ids)
     assert bag.ch_statements == 1
     assert refs.masks, "the record was held, so the read did not fail"
@@ -760,3 +760,51 @@ async def test_for_file_leaves_out_a_stated_row(
     assert "Run make format first." not in out.rendered
     assert out.in_instruction_file_dropped == 1
     assert out.model_dump()["in_instruction_file_dropped"] == 1
+
+
+async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_file_lookup_or_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """memory.for_file's read of the repository's refs reads every namespace of the org,
+    including those the caller does not read. Its answer, the statements, rows and bytes it
+    counts, its ledger columns and its `Server-Timing` are the same with or without a ref
+    in a namespace the caller does not read, beside a ref in one it reads or none. The
+    refs read counts nowhere, and the statement noted once the hide returns counts. Fails
+    when the request counts the read, or none past the hide."""
+    from server.core import request_work
+    from server.memory.app import for_file as mff
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+    from tests.unit.instruction_refs_fakes import CountedRefs, ref_row
+    from tests.unit.test_file_rules_shared import _OwnCH, _request, _row
+
+    ident = {"agent": "a", "user_id": "-", "session_id": "-", "version": 1}
+    rows = [
+        _row(KEY, "Run make format first.", content_sha256=SHA, **ident),
+        _row("other", "Keep the header sorted.", content_sha256=OLD, **ident),
+    ]
+    monkeypatch.setattr(mff, "get_client", lambda: _OwnCH({"session": rows}))
+    monkeypatch.setattr(mff.pg, "enabled", lambda: False)
+    refs = CountedRefs(monkeypatch, imported_by=(mff,))
+    _from()
+    seen: dict[tuple[int, int], tuple[Any, ...]] = {}
+    for shown in ([], [ref_row("session", KEY, sha8=SHA[:8])]):
+        for hidden in ([], [ref_row("platform", KEY, sha8=SHA[:8])]):
+            refs.hold(*shown, *hidden)
+            bag = request_work.begin()
+            try:
+                out = await mff.handle_memory_for_file(_request(org=ORG))
+                header = server_timing_header(0, 0, narrowed=False)
+            finally:
+                request_work._current.set(None)
+            answer = (
+                [h.memory_key for h in out.hits],
+                out.rendered,
+                out.in_instruction_file_dropped,
+            )
+            work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+            assert (work, refs.served) == ((1, 0, 0), 1), (shown, hidden)
+            seen[(len(shown), len(hidden))] = (answer, work, request_work_columns(bag), header)
+    assert seen[(0, 0)] == seen[(0, 1)]
+    assert seen[(1, 0)] == seen[(1, 1)]
+    assert (seen[(0, 0)][0][0], seen[(1, 0)][0][0]) == ([KEY, "other"], ["other"])

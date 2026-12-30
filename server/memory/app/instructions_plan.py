@@ -40,8 +40,9 @@ from server.auth import namespace_labels
 from server.code.app.index.instructions_lint import is_instruction_file
 from server.core import label_scope
 from server.core.background import gather_or_cancel
-from server.core.ch import get_client
+from server.core.ch import get_client, op_named
 from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.ifc import copied_class
 from server.core.naming import is_shadow, shadow_of, target_of
@@ -508,8 +509,12 @@ class _Planner:
         out: the plan's namespaces and their readable derived shadows, since a ref is
         stored under its memory's own namespace. Under a token narrowed to one user only
         that user's: a ref copies its memory's identity, so another user's memory never
-        shapes this plan."""
-        stored = await store.refs_for_repo(self.org, self.tag.removeprefix("repo:"))
+        shapes this plan. The read selects the refs of every namespace of the org, so it runs
+        as private work with the op alone in its `log_comment` (`ch.op_named`): counted, it
+        would make the request's statements tell refs of namespaces its caller does not
+        read. What it logs is logged once it ends."""
+        with private_work(logs_after=True), op_named():
+            stored = await store.refs_for_repo(self.org, self.tag.removeprefix("repo:"))
         names = label_scope.read_names(await label_scope.scope(self.org, self.namespaces))
         for key, ref in stored.items():
             if (

@@ -1610,8 +1610,9 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_answer_and
     every namespace of the org, including those the caller does not read. The answer, the
     statements the request counts and its `Server-Timing` are the same with or without a
     ref in a namespace the caller does not read, beside a ref in one it reads or none. The
-    org probe and the refs read count nowhere, and the statement noted once the hide
-    returns counts. Fails when the request counts either read, or none past the hide."""
+    refs read counts nowhere, nor would a probe of the org, and the statement noted once
+    the hide returns counts. Fails when the request counts a read of the org's refs, or
+    none past the hide."""
     from server.core import request_work
     from server.memory.domain.request_repo import set_request_client, set_request_repo
     from server.transport.http import server_timing_header

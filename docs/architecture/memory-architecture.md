@@ -3912,8 +3912,7 @@ through `guidance_heads`, which reads Postgres heads there.
   shadow's rows included. The commit applies to the row of a memory the request does not
   serve too, counted nowhere in the answer: its marker found sets it `present` at the
   marker's hash, path and clients (`kept` stays kept at its hash) when it is the one ref
-  of the call's namespaces with that id and the marker resolved to no other memory, and
-  its marker gone declines it. The call moves the watermark past the commit, so a
+  of the call's namespaces with that id, and its marker gone declines it. The call moves the watermark past the commit, so a
   reader's sync of it would not apply it. A shadow keeps no watermark. Declines, keeps and
   undone declines need no commit.
 - **Resolution.** A marker, decline or keep resolves against the stored refs of every
@@ -3928,26 +3927,33 @@ through `guidance_heads`, which reads Postgres heads there.
   lookup reads the derived shadows the request's label scope reads, so a labelled memory
   resolves to its shadow. A stored ref is read only when its memory lies in the request's
   read scope (a token bounded to one user reads that user's rows alone) and the request's
-  label scope serves it where its key lives now (`instructions.unserved_refs`): the
-  key's label heads under the namespace and its shadow, read with no value in one
-  statement (`label_heads_by_identity_keys`), of which the head under the ref's name is
-  judged by `label_scope.admits`, live or deleted, or the head under the other name when
-  the one under the ref's name is the version a move left. A key with no head to judge
-  admits nothing, and a head read or label scope load that fails fails the call before
-  it writes. Any other ref is not there for the call: its marker stays unmatched, the
-  commit applies to it counted nowhere, its undo is unmatched, and it names no namespace
-  in `unwritable_namespaces`, where an id whose every ref is hidden is looked up as one
-  no ref knows and a failed head read, after the writes, names no namespace from a ref
-  and notes a partial answer. Such a ref still holds its id: its marker is not looked
-  up, as one whose refs sit in another namespace is not, so no lookup writes a second
-  ref of the id (another version of the key, or a restored namespace's copy) that would
-  leave the marker resolving nowhere for every caller. The statements a sync runs still
-  depend on refs the caller does not read (the head read runs whenever the namespaces it
-  names hold a ref, and a hidden ref's marker is not looked up), so every sync's answer
-  leaves its statement count and bytes read out of `Server-Timing`
-  (`request_work.withhold_store_parts`). The head read binds two identity keys per ref,
-  a form field of them per statement (about 780 keys of common length): a repository's
-  5,000 refs take about 13 statements, each a primary-key lookup.
+  label scope serves it where its key lives now (`instructions.unserved_refs`): the key's
+  label heads under the namespace and its shadow, read with no value in one statement
+  (`label_heads_by_identity_keys`), of which the head under the ref's name is judged by
+  `label_scope.admits`, live or deleted, or the head under the other name when the one
+  under the ref's name is the version a move left. A key with no head to judge admits
+  nothing, and a head read or label scope load that fails fails the call before it writes.
+  Any other ref is not there for the call: its marker stays unmatched, the commit applies
+  to it counted nowhere, its undo is unmatched, and it names no namespace in
+  `unwritable_namespaces`, where an id whose every ref is hidden is looked up as one no
+  ref knows and a failed head read, after the writes, names no namespace from a ref and
+  notes a partial answer. Such a ref still holds its id: its marker is not looked up, as
+  one whose refs sit in another namespace is not, so no lookup writes a second ref of the
+  id (another version of the key, or a restored namespace's copy) that would leave the
+  marker resolving nowhere for every caller. A caller who reads another memory of the id,
+  one no served ref of the call names, sees its marker unmatched where a call without the
+  hidden ref would resolve it, as a ref of any other namespace already causes. A hidden
+  ref does not count toward the several refs that leave a marker unmatched: beside one
+  served ref of the id, the marker resolves to it. The statements a sync runs still depend
+  on refs the caller does not read (the head read runs whenever the namespaces it names
+  hold a ref, and a hidden ref's marker is not looked up), so every sync's answer leaves
+  its statement count and bytes read out of `Server-Timing`
+  (`request_work.withhold_store_parts`); its ledger row and compute still count them. The
+  read of the repository's refs selects every namespace's, so it runs as private work,
+  counted nowhere in the request, as `memory.instructions_plan`'s read of them does. The
+  head read binds two identity keys per ref, a form field of them per statement (about 780
+  keys of common length): a repository's 5,000 refs take about 13 statements, each a
+  primary-key lookup.
 - **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in
   sort-key order, at most 5,000, so a namespace that keeps any row past the cap keeps its
   watermark. No read filters `state` under `FINAL`: ClickHouse may move that predicate to
@@ -3971,33 +3977,37 @@ through `guidance_heads`, which reads Postgres heads there.
   and notes a partial answer. `memory.list` reads the refs of a page's entries in one
   statement the same way. Every entry carries them (`LIST_ENTRY_ALWAYS`), so the
   dashboard gets them without naming the field.
-- **List filters.** `memory.list` `instruction_state` lists the memories whose newest
-  ref is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline
-  left out). The list, its counts and the score path filter on `(namespace, memory_id) IN`
-  an `argMax` subquery of the refs of the namespace and its derived shadow, so the ids
-  stay in ClickHouse however many there are (a bound list of them would outgrow one form
-  field at about 3,000 ids). A ref names the row under its own name, or the row under the
-  other name when the version under its own name is the one a move left, as the reads
-  above show it, and the list's own label condition admits the row or leaves it out: a
-  ref of a row the caller's labels hide adds no entry, count or page. A `LIMIT 1` probe of
-  the namespace's refs answers an empty page without reading `loom.memory` when no memory
-  is in the state, or when the cached answer of whether the org holds any ref says none
-  holds one. That answer is read over every namespace of the org, so it is read as
-  private work, as the hide reads it, and the probe runs whatever it says. Both read refs
-  whatever the caller's labels serve, so a list whose answer notes what the request's
-  per-item scope leaves out or asks for (its `applied` entry and left-out count: under a
-  scope that counts, or a recency list that folds in or asks for the per-item decisions)
-  skips the probe and reads `loom.memory`, which answers it the same with or without a
-  hidden row's ref, and every list under `instruction_state` leaves its statement count
-  and bytes read out of `Server-Timing`. A score-ordered list the probe answers empty
-  loads no label scope: it serves no row, so the run's record holds the listed namespace
-  alone, as a loaded scope would leave it, and its coverage reads the audience the gate
-  noted. A `known_version` poll under `instruction_state` is never answered `unchanged`:
-  a sync writes refs and no version of the namespace, so the namespace version stands
-  while the memories the filter matches change. `marker` lists the memory whose id
-  starts with the marker's 12 hex digits and reads `loom.memory` only, since a marker in
-  an open rules pull request has no ref yet. Both are refused beside a time field: they
-  read today's state.
+- **List filters.** `memory.list` `instruction_state` lists the memories whose newest ref
+  is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline left
+  out). The list, its counts and the score path filter on `(namespace, memory_id) IN` an
+  `argMax` subquery of the refs of the namespace and its derived shadow, so the ids stay
+  in ClickHouse however many there are (a bound list of them would outgrow one form field
+  at about 3,000 ids). A ref names the row under its own name, or the row under the other
+  name when the version under its own name is the one a move left, as the reads above show
+  it, and the list's own label condition admits the row or leaves it out: a ref of a row
+  the caller's labels hide adds no entry, count or page. A `LIMIT 1` probe of the refs of
+  the namespace and its derived shadow answers an empty page without reading `loom.memory`
+  when no memory is in the state. It reads no other namespace, and when it finds a memory
+  it marks the org as holding refs in the cache the entries' refs read behind, so an entry
+  carries its refs at once even while that cache still holds an answer read before a sync
+  on another replica. The probe reads the refs whatever the caller's labels serve, so a
+  list whose answer notes what the request's per-item scope leaves out or asks for (its
+  `applied` entry and left-out count: under a scope that counts, or a recency list that
+  folds in or asks for the per-item decisions) skips the probe and reads `loom.memory`,
+  which answers it the same with or without a hidden row's ref, and every list under
+  `instruction_state` leaves its statement count and bytes read out of `Server-Timing`. A
+  list that takes the probe reads the shadow's refs whatever the caller's labels serve, so
+  whether it reads `loom.memory` after it, and what its subquery reads, depend on a
+  labelled row's ref the caller does not read, and its ledger row and compute count those
+  statements: only `Server-Timing` leaves them out. A score-ordered list the probe answers
+  empty loads no label scope: it serves no row, so the run's record holds the listed
+  namespace alone, as a loaded scope would leave it, and its coverage reads the audience
+  the gate noted. A `known_version` poll under `instruction_state` is never answered
+  `unchanged`: a sync writes refs and no version of the namespace, so the namespace
+  version stands while the memories the filter matches change. `marker` lists the memory
+  whose id starts with the marker's 12 hex digits and reads `loom.memory` only, since a
+  marker in an open rules pull request has no ref yet. Both are refused beside a time
+  field: they read today's state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,
@@ -4037,18 +4047,21 @@ through `guidance_heads`, which reads Postgres heads there.
   `instruction_file`. It is a serving decision, not a belief change: no memory is
   written, and a revised memory, whose hash no longer matches the line, is served again.
   The repository's present refs are read once a minute per replica, by key prefix under
-  `FINAL`, and an org with no refs reads only the per-org probe; a sync drops its
-  replica's cache at once, and another replica serves the old answer for at most a
-  minute. The probe and the read select refs of every namespace of the org, including
-  those the caller does not read, so both run as private work: the request counts them
-  in neither its statements nor its `Server-Timing`, their `log_comment` names the op
-  alone, and what they log is logged once they end. A failed read serves every memory
-  and notes a partial answer (`instruction_refs_unread`). The repository read runs only
-  when the probe finds a ref, so a ref in a namespace the caller does not read still
-  changes two things: the request's time (`app` and `handler` in `Server-Timing`, the
-  ledger row's duration, and the waits of its other statements for a share slot), and,
-  when that read fails, the partial-answer note. The dashboard, the SDKs and a plain MCP
-  client send no header and see every memory.
+  `FINAL`, in an org that holds no ref too: no probe of whether the org holds one gates
+  the read, since whether it ran, and so whether it could fail, would depend on refs of
+  namespaces the caller does not read. A sync drops its replica's cache at once, and
+  another replica serves the old answer for at most a minute. The read selects refs of
+  every namespace of the org, including those the caller does not read, so it runs as
+  private work: the request counts it in neither its statements nor its `Server-Timing`,
+  its `log_comment` names the op alone, and what it logs is logged once it ends. A failed
+  read serves every memory and notes a partial answer (`instruction_refs_unread`). A ref
+  in a namespace the caller does not read still changes the request's time, by the rows
+  the read selects: `app` and `handler` in `Server-Timing`, the ledger row's duration,
+  and the waits of its other statements for a share slot. The read keeps at most 5,000
+  refs of the repository in sort-key order, by namespace and memory id, so refs of
+  namespaces that sort first can push the caller's out of it; their memories are then
+  served. The dashboard, the SDKs and a plain MCP client send no header and see every
+  memory.
   `memory.for_file`'s documents (`include_documents`) read the same `X-Loom-Client`: no
   section of a repository file the client loads by itself is offered, by the table of
   those files in `server/memory/domain/instruction_lines.py` (`HOST_LOADED`), which the

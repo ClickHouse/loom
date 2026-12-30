@@ -2,15 +2,19 @@
 its real handler and compares the work the request counts.
 
 `CountedRefs.refs` holds every ref in the org, in any namespace. Each read of the store
-notes one statement of 100 bytes for each ref it selects on the request's work bag, as the
-ClickHouse client notes a statement's summary. Each return from
+(the repository's refs, and whether the org holds any) notes one statement of 100 bytes for
+each ref it selects on the request's work bag, as the ClickHouse client notes a statement's
+summary. Each return from
 `instruction_hide.present_refs` notes one more statement of no rows, so a private block
-left open past the hide hides that statement too.
+left open past the hide hides that statement too. A module that imports `present_refs` by
+name (`memory.for_file`) is named in `imported_by`, so its calls note that statement too.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -43,7 +47,9 @@ def _note(n: int) -> None:
 class CountedRefs:
     """The refs in the org, the store's reads of them, and the hide's returns (`served`)."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *, imported_by: Sequence[ModuleType] = ()
+    ) -> None:
         self.refs: list[RefRow] = []
         self.served = 0
         present_refs = instruction_hide.present_refs
@@ -64,7 +70,8 @@ class CountedRefs:
 
         monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
         monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs_for_repo)
-        monkeypatch.setattr(instruction_hide, "present_refs", _present_refs)
+        for module in (instruction_hide, *imported_by):
+            monkeypatch.setattr(module, "present_refs", _present_refs)
 
     def hold(self, *refs: RefRow) -> None:
         """The org holds `refs` alone, read afresh: this replica's caches are emptied."""

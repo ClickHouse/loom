@@ -200,6 +200,58 @@ async def test_all_stated_reason_and_second_plan_counts_marked(world: World) -> 
     assert second.already_stated == []
 
 
+async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_no_count(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan reads the repository's refs in every namespace of the org, including those
+    the caller does not read, and keeps those of its own namespaces afterwards. Its answer,
+    the statements, rows and bytes it counts, its ledger columns and its `Server-Timing`
+    are the same with or without a ref in a namespace the caller does not read, beside a
+    ref in one it reads or none. Each read of the refs is noted as one statement of 100
+    bytes a ref it selects, and one more statement is noted once the plan's step returns.
+    Fails when the request counts the read, or none past it."""
+    from server.core import request_work
+    from server.memory.store.instructions import RefRow
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    def note(n: int) -> None:
+        request_work.note_ch_summary({"read_rows": n, "read_bytes": 100 * n, "elapsed_ns": 1})
+
+    stored, read_refs = world.refs_for_repo, instructions_plan._Planner.read_refs
+
+    async def counted(org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
+        refs = await stored(org, repo_id)
+        note(len(refs))
+        return refs
+
+    async def then_counted(self: Any) -> None:
+        await read_refs(self)
+        note(0)
+
+    monkeypatch.setattr(world, "refs_for_repo", counted)
+    monkeypatch.setattr(instructions_plan._Planner, "read_refs", then_counted)
+    world.memory(1)
+    shown = world.ref(1, state="present", loaded_by=("claude-code",))
+    hidden = replace(shown, namespace="platform", memory_id=mid(2), memory_key="rules/k2")
+    seen: dict[tuple[int, int], tuple[Any, ...]] = {}
+    for mine in ([], [shown]):
+        for others in ([], [hidden]):
+            world.refs = {r.key: r for r in (*mine, *others)}
+            bag = request_work.begin()
+            try:
+                out = await plan({"AGENTS.md": "# App\n"})
+                header = server_timing_header(0, 0, narrowed=False)
+            finally:
+                request_work._current.set(None)
+            work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+            assert work == (1, 0, 0), (mine, others)
+            columns = request_work_columns(bag)
+            seen[(len(mine), len(others))] = (out.model_dump(), work, columns, header)
+    assert seen[(0, 0)] == seen[(0, 1)]
+    assert seen[(1, 0)] == seen[(1, 1)]
+
+
 async def test_new_text_none_when_unchanged(world: World) -> None:
     world.memory(1, tags=ASSISTANT)
     out = await plan({"AGENTS.md": "# App\n"}, memory_ids=[mid(1)])
