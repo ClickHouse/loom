@@ -562,6 +562,7 @@ def test_a_buffered_tombstone_hides_the_stored_name() -> None:
         repo = _Named()
         reads = RoundReads(repo, ORG, NS)
         row = _symbol("f", "pkg.f", "s1")
+        row["kind"] = "function"
         row["tombstoned_at"] = "2020-01-01 00:00:00"
         await reads.insert_rows("code_symbols", [row])
         merged, _preferred = await reads.name_candidate_views(ORG, NS, ["f"])
@@ -582,6 +583,7 @@ def test_a_later_buffered_row_replaces_its_tombstone() -> None:
     async def go() -> Any:
         reads = RoundReads(_Named(), ORG, NS)
         gone = _symbol("f", "pkg.f", "s1")
+        gone["kind"] = "function"
         gone["tombstoned_at"] = "2020-01-01 00:00:00"
         live = _symbol("f", "pkg.f", "s1")
         live["kind"] = "method"
@@ -590,6 +592,28 @@ def test_a_later_buffered_row_replaces_its_tombstone() -> None:
         return merged
 
     assert asyncio.run(go())["f"] == [("s1", "pkg.f", "method")]
+
+
+def test_a_buffered_parser_row_keeps_another_tiers_candidate() -> None:
+    """The store groups by tier. A buffered parser row replaces that tier's kind only."""
+
+    class _Named(_Repo):
+        async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
+            cands = [("s1", "pkg.f", "function"), ("s1", "pkg.f", "class")]
+            return {"f": cands}, {"f": cands}
+
+    async def go() -> Any:
+        reads = RoundReads(_Named(), ORG, NS)
+        row = _symbol("f", "pkg.f", "s1")
+        row["kind"] = "method"
+        row["tier"] = "treesitter"
+        await reads.insert_rows("code_symbols", [row])
+        merged, _preferred = await reads.name_candidate_views(ORG, NS, ["f"])
+        return merged
+
+    got = asyncio.run(go())["f"]
+    assert ("s1", "pkg.f", "class") in got
+    assert ("s1", "pkg.f", "method") in got
 
 
 def test_a_flush_during_the_read_cannot_hide_the_buffered_name() -> None:
