@@ -96,14 +96,16 @@ def import_link_rows(chunks: list[tuple[dict[str, Any], list[str]]]) -> list[dic
 
 # A user-bound import can name the same session and index as a capture or another import.
 type ChunkAddress = tuple[str, int, str, str]
-# A chunk's address under the name it is stored in: a labelled chunk and its links are
-# stored in the derived shadow, where the target's chunk of the same address is not theirs.
+# A chunk's address under the name it is stored in, its session, index, bound importer
+# and hash: a labelled chunk and its links are stored in the derived shadow, where the
+# target's chunk of the same address is not theirs. An empty hash addresses every link at
+# the position, as a capture's and an older link's are read, even across edits.
 type LinkAddress = tuple[str, str, int, str, str]
 
 
 KEYS_SQL = f"""
 SELECT namespace, session_id, chunk_index, import_user_id,
-       if(empty(import_user_id), '', toString(content_sha256)) AS link_hash,
+       toString(content_sha256) AS link_hash,
        groupUniqArray(memory_key) AS memory_keys
 FROM {SOURCES_TABLE} FINAL
 WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
@@ -119,22 +121,19 @@ async def chunk_memory_keys(
     org: str,
     chunks: list[LinkAddress],
 ) -> dict[LinkAddress, list[str]]:
-    """Sorted memory keys by the name a chunk is stored in, its session, index and bound
-    importer. Only the names `chunks` are stored in are read: a link row carries no label,
-    and is served only beside the chunk at its address, which the read of the chunk's own
-    label admitted."""
+    """Sorted memory keys of each address of `chunks` that has links: those of its hash, or
+    of every hash at its position for an address with an empty hash. Only the names
+    `chunks` are stored in are read: a link row carries no label, and is served only beside
+    the chunk at its address, which the read of the chunk's own label admitted."""
     if not chunks:
         return {}
     names = sorted({ns for ns, _, _, _, _ in chunks})
     sessions = sorted({sid for _, sid, _, _, _ in chunks})
     rows = await ch.query_all(KEYS_SQL, params={"org": org, "names": names, "sessions": sessions})
-    return {
-        (
-            str(r["namespace"]),
-            str(r["session_id"]),
-            int(r["chunk_index"]),
-            str(r["import_user_id"]),
-            str(r["link_hash"]),
-        ): sorted(str(k) for k in (r.get("memory_keys") or []))
-        for r in rows
-    }
+    found: dict[LinkAddress, set[str]] = {}
+    for r in rows:
+        at = (str(r["namespace"]), str(r["session_id"]), int(r["chunk_index"]))
+        owner, keys = str(r["import_user_id"]), {str(k) for k in r.get("memory_keys") or []}
+        found.setdefault((*at, owner, str(r["link_hash"])), set()).update(keys)
+        found.setdefault((*at, owner, ""), set()).update(keys)
+    return {a: sorted(found[a]) for a in dict.fromkeys(chunks) if a in found}

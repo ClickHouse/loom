@@ -110,6 +110,7 @@ from server.erasure.store.scope_reads import (
     consolidated_slices,
     hashes,
     slices_or_one_empty,
+    under_targets,
     user_key_pairs,
     user_summary_rows,
 )
@@ -1936,16 +1937,17 @@ async def delete_memory_chunks_by_user(
     user, and the no-user ('-') chunks whose parent (namespace, key) pairs are
     the user's, read from loom.memory (tombstoned rows included — the memory
     step runs first and the chunks must follow it, not escape it). Another
-    user's chunks of a shared key stay (`CHUNK_KEYS_IN`). The chunks of a summary of
-    the user's memories go too, by the summary's agent, user and key."""
+    user's chunks of a shared key stay (`CHUNK_KEYS_IN`), matched under their names'
+    targets (`under_targets`). The chunks of a summary of the user's memories go too, by
+    the summary's agent, user and key."""
     ch = ch or _default_client()
     total = 0
-    for part in slices_or_one_empty(await user_key_pairs(org, user_id, ch=ch)):
+    for part in slices_or_one_empty(under_targets(await user_key_pairs(org, user_id, ch=ch))):
         total += await delete_scoped(
             "loom.memory_chunks",
             org=org,
             scope_where=CHUNK_KEYS_IN,
-            params={"uid": user_id, "keys": part},
+            params={"uid": user_id, "target_keys": part},
             tombstoned_by=tombstoned_by,
             ch=ch,
         )

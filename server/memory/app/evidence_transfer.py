@@ -36,7 +36,8 @@ from datetime import datetime
 from typing import Any, Final, Literal
 
 import server.memory.store as memory_repo
-from server.core import audit_label, label_scope, per_item_scope, request_work
+from server.auth import machines
+from server.core import audit_label, instances, label_scope, per_item_scope, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
@@ -70,6 +71,7 @@ from server.memory.domain.okf_evidence import (
     evidence_keys,
     imported_trace,
 )
+from server.memory.domain.provenance import OKF_TRACE_PREFIX
 from server.memory.domain.sensitivity import joined_overlaps_high
 from server.memory.store.reads import HiddenKeys, WriterKey
 from server.observability import audit as _audit
@@ -294,10 +296,22 @@ def _chunk_at(row: dict[str, Any]) -> ChunkAddress:
 
 
 def _link_at(row: dict[str, Any]) -> LinkAddress:
-    # Captures and older links identify a position, even across edits. A chunk's links are
-    # stored beside it: a labelled chunk's in the derived shadow.
+    """The links a chunk is exported with. A capture's identify a position, even across
+    edits; an import stores each link with its chunk's hash, so two imported chunks at one
+    position are named with their own. A chunk's links are stored beside it: a labelled
+    chunk's in the derived shadow."""
     session, index, owner, sha = _chunk_at(row)
-    return str(row["namespace"]), session, index, owner, sha if owner else ""
+    imported = str(row.get("source_url") or "").startswith(OKF_TRACE_PREFIX)
+    return str(row["namespace"]), session, index, owner, sha if owner or imported else ""
+
+
+def _hold_at(row: dict[str, Any]) -> LinkAddress:
+    """The links that judge a chunk's hold: every link at its position for a chunk with no
+    user. The link table keeps one row per position and key for those
+    (`loom.memory_chunk_sources`' sort key), so a key two imported chunks at one position
+    share is stored with one hash alone, and the other chunk is still held by it."""
+    ns, session, index, owner, sha = _link_at(row)
+    return ns, session, index, owner, sha if owner else ""
 
 
 async def _chunk_names(input: MemoryExportEvidenceInput, params: dict[str, Any]) -> str:
@@ -349,7 +363,8 @@ async def _export_chunks(
         # A chunk follows the row it was cut from, its parent key at its writer: it is left
         # out when the caller reads no row of that key or does not read one of its writer's
         # rows of it, and its link to a key the caller reads no row of is dropped.
-        found = await chunk_memory_keys(ch, org=input.org, chunks=[_link_at(r) for r in rows])
+        at = [a for r in rows for a in (_link_at(r), _hold_at(r))]
+        found = await chunk_memory_keys(ch, org=input.org, chunks=at)
         links.update(found)
         parents = [_parent(r) for r in rows]
         named_keys = {p.memory_key for p in parents} | {k for v in found.values() for k in v}
@@ -398,7 +413,11 @@ async def _export_chunks(
     # A chunk stored without a vector holds a high shape, or the head or tail of one cut at
     # a chunk boundary, which its own text does not show.
     kept = await _exported(
-        input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in shown], hidden
+        input,
+        chunks,
+        [int(r.get("embedding_dim") or 0) == 0 for r in shown],
+        hidden,
+        [links.get(_hold_at(r), []) for r in shown],
     )
     # The run's record takes each chunk served with the label columns of its own row.
     served = {id(c) for c in kept}
@@ -430,6 +449,7 @@ async def _exported(
     items: list[Any],
     stored_held: list[bool] | None = None,
     hidden: Collection[str] = frozenset(),
+    held_by: list[list[str]] | None = None,
 ) -> list[Any]:
     """The `items` that are exported, each naming its class (`okf_evidence.evidence_class`):
     all but those `okf_evidence.evidence_is_high` keeps back, given which of their linked
@@ -437,16 +457,22 @@ async def _exported(
     from one read of their linked keys (`evidence_marks`). With `include_high` every item is
     exported, and each one that would have been kept back is audited as a key read of a
     'high' row is. A chunk is held back by every key it is linked to, `hidden` (keys the
-    caller reads no row of) included, and then names, in the answer and its audit row, only
-    the others."""
+    caller reads no row of) included, and by each key `held_by` names for it (`_hold_at`),
+    and then names, in the answer and its audit row, only the others."""
     if not items:
         return items
-    linked = [k for item in items for k in evidence_keys(item) if k]
-    marks = await memory_repo.evidence_marks(input.org, input.namespace, linked)
+    more = held_by or [[] for _ in items]
+    linked = [
+        k for item, own in zip(items, more, strict=True) for k in (*evidence_keys(item), *own)
+    ]
+    marks = await memory_repo.evidence_marks(input.org, input.namespace, [k for k in linked if k])
     for item in items:
         item.source_class = evidence_class(item, marks.own, _trace(item))
     marked = stored_held or [False] * len(items)
-    held = [h or evidence_is_high(item, marks.high) for item, h in zip(items, marked, strict=True)]
+    held = [
+        h or evidence_is_high(item, marks.high) or not marks.high.isdisjoint(own)
+        for item, h, own in zip(items, marked, more, strict=True)
+    ]
     if hidden:
         # Named with the keys the caller reads, once every key has judged it: a chunk whose
         # parent key is hidden is already left out.
@@ -464,13 +490,20 @@ async def _exported(
                 "kind": input.kind,
                 "session_id": item.session_id,
                 **({"chunk_index": item.chunk_index} if input.kind == "chunks" else {}),
-                "memory_keys": [k for k in evidence_keys(item) if k],
+                "memory_keys": _audited_keys(item, own, hidden),
             }
-            for item, h in zip(items, held, strict=True)
+            for item, h, own in zip(items, held, more, strict=True)
             if h
         ],
     )
     return items
+
+
+def _audited_keys(item: Any, held_by: list[str], hidden: Collection[str]) -> list[str]:
+    """The keys an audit row of a held item names: those it is exported with, then those
+    of `held_by` the caller reads a row of."""
+    named = [k for k in evidence_keys(item) if k]
+    return named + [k for k in dict.fromkeys(held_by) if k and k not in hidden and k not in named]
 
 
 def _importer_user(input: MemoryImportEvidenceInput) -> str | None:
@@ -526,8 +559,8 @@ async def _without_forgotten[T](
     out: MemoryImportEvidenceOutput,
 ) -> list[T]:
     """The `items` none of whose rows in `policy` holds a text a previous deletion refuses
-    (`refusals.without_forgotten`): an item's row, and for a chunk stored in the derived
-    shadow the same row under the target (`refusals.raw_content_policy_rows`). A deletion
+    (`refusals.refused_rows`): an item's row, and for a chunk stored in the derived shadow
+    the same row under the target (`refusals.raw_content_policy_rows`). A deletion
     is a decision, as a blacklist pattern is: an item that holds one is dropped, counted in
     `skipped` and named by `name` in `forgotten_chunks` or `forgotten_digests`, as `kind`
     says, and the rest of the call is written. The insert's fence still checks what is
@@ -536,11 +569,11 @@ async def _without_forgotten[T](
     source proof."""
     from server.memory.store import refusals
 
-    rows = [(at, row) for at, own in enumerate(policy) for row in own]
-    _, gone_at = await refusals.without_forgotten(
-        get_client(), [at for at, _ in rows], [row for _, row in rows]
-    )
-    refused = set(gone_at)
+    # Each policy row with the position of the item it checks.
+    owners = [at for at, own in enumerate(policy) for _ in own]
+    flat = [row for own in policy for row in own]
+    found = await refusals.refused_rows(get_client(), flat) if flat else []
+    refused = {owners[n] for n in found}
     kept = [item for at, item in enumerate(items) if at not in refused]
     gone = [item for at, item in enumerate(items) if at in refused]
     if gone:
@@ -592,6 +625,21 @@ async def _chunk_label(
         handles = {await labels.person_user(ctx, label, a) for a in asked}
     # One person per label: each name it admits is that person's one handle.
     return label, handles.pop()
+
+
+async def _refuse_unbound_apart(
+    label: LabelSet, chunks: list[EvidenceChunk], user: str | None
+) -> None:
+    """503 `rollout_incomplete`, before anything is stored, for a call that would store a
+    chunk with no user in the target's derived shadow (`label.stored_apart`) while a live
+    replica is older than `label_scope.IMPORT_CHUNKS_MIGRATION`: that replica's user erasure
+    matches such a chunk, and its links, under the shadow's name alone, so it would leave
+    one whose parent row lies in the target and pass its census. A user-bound chunk is
+    erased by its user on every build, and a chunk stored in the target is matched there."""
+    if not label.stored_apart or all(named(user or c.user_id or "-") for c in chunks):
+        return
+    if not await instances.fleet_at_cached(label_scope.IMPORT_CHUNKS_MIGRATION):
+        raise machines.rollout_refusal(stored_nothing=True)
 
 
 def _chunk_row(
@@ -774,8 +822,9 @@ async def handle_memory_import_evidence(
     input: MemoryImportEvidenceInput,
 ) -> MemoryImportEvidenceOutput:
     """memory.import_evidence: the call's chunks under the label of what its runs read
-    (`_chunk_label`), computed first, so a refusal stores nothing, and kept on the input
-    for the audit row (`import_audit_subject`); then its digests, which take none."""
+    (`_chunk_label`), computed first, so a refusal stores nothing (`_refuse_unbound_apart`
+    too), and kept on the input for the audit row (`import_audit_subject`); then its
+    digests, which take none."""
     from server.embedding import get_embedder
     from server.memory.store import build_session_summary_row, summary_sources
 
@@ -789,6 +838,7 @@ async def handle_memory_import_evidence(
     out.skipped += len(input.chunks) - len(sendable)
     if sendable:
         input._label, chunk_user = await _chunk_label(input, sendable, importer_user)
+        await _refuse_unbound_apart(input._label, sendable, chunk_user)
         if chunks := await _chunks_with_hold(input, sendable, out):
             await _write_chunks(input, chunks, chunk_user, input._label, embedder, now, out)
 

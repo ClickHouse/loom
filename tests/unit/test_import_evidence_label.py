@@ -4,8 +4,9 @@ label that names a namespace or a person stores them in the target's derived sha
 its set id, a removal rides them in the target, and a run that read nothing stores them in
 the target unlabelled. Text per-item reads attribute, a person entry the import's user does
 not name and label state that cannot be read refuse the call before anything is written.
-A label that names a namespace waits for every live build, and one wider than the setting
-allows is refused, with nothing written either way. A labelled import marks its request as
+A label that names a namespace waits for every live build, as does one that would store a
+chunk with no user in the shadow, and one wider than the setting allows is refused, with
+nothing written either way. A labelled import marks its request as
 one that touched a labelled row, its audit row names the chunks' label and a stored write is
 counted by what its label rests on. The run's record is faked (`test_label_for_write.world`);
 the label is computed for real.
@@ -24,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, request_work
+from server.core import instances, label_scope, request_work
 from server.core.errors import (
     DerivationPendingError,
     DerivedFromMirrorError,
@@ -247,6 +248,54 @@ async def test_a_label_naming_a_namespace_waits_for_every_build_with_nothing_wri
         await evidence_transfer.handle_memory_import_evidence(_import())
     assert refused.value.extra["reason"] == "rollout_incomplete"
     assert bound.ch.inserts == {} and bound.recorded == []
+
+
+@pytest.fixture
+def before_import_gate(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """A live replica runs a build below `label_scope.IMPORT_CHUNKS_MIGRATION`; every other
+    gate is passed. Returns the gates asked."""
+    asked: list[int] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        asked.append(migration)
+        return migration != label_scope.IMPORT_CHUNKS_MIGRATION
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    return asked
+
+
+async def test_a_chunk_with_no_user_waits_for_every_replica_to_erase_it_in_the_shadow(
+    bound: Bound, world: World, wired: tuple[ImportCH, list[str]], before_import_gate: list[int]
+) -> None:
+    """Fails when an import stores a chunk with no user in the shadow while an older replica
+    serves: that replica's user erasure matches such a chunk under the shadow's name alone,
+    so it would leave one whose parent row lies in the target and pass its census. The call
+    is refused before the blacklist, the label state or the embedder sees anything."""
+    world.records[TOKEN_RUN] = _reads("vault")
+    with pytest.raises(OverloadedError) as refused:
+        await evidence_transfer.handle_memory_import_evidence(_import())
+    assert refused.value.extra == {
+        "reason": "rollout_incomplete",
+        "retryable": True,
+        "retry_after_s": 30,
+    }
+    assert bound.ch.inserts == {} and bound.recorded == [] and wired[1] == []
+    assert label_scope.IMPORT_CHUNKS_MIGRATION in before_import_gate
+
+
+async def test_a_chunk_bound_to_a_user_or_stored_in_the_target_does_not_wait_for_the_gate(
+    bound: Bound, world: World, before_import_gate: list[int]
+) -> None:
+    """Every build's user erasure matches a chunk bound to its user, and one stored in the
+    target under the target's name, so neither waits for the import gate."""
+    await evidence_transfer.handle_memory_import_evidence(_import())
+    assert _stored(bound) == _row(NS, 0, [])
+    bound.ch.inserts.clear()
+    world.records[TOKEN_RUN] = _reads("vault")
+    await evidence_transfer.handle_memory_import_evidence(_import(user_id="u1"))
+    set_id = label_scope.label_identity(("vault#0",), 0)
+    assert _stored(bound) == _row(shadow_of(NS), set_id, [], user="u1")
+    assert label_scope.IMPORT_CHUNKS_MIGRATION not in before_import_gate
 
 
 async def test_a_label_wider_than_the_setting_refuses_the_call_with_nothing_written(
