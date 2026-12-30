@@ -89,9 +89,7 @@ _TRANSFER = 2
 _RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined)\b)[A-Za-z_]\w*")
 _VALUE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*(;?)[ \t]*(#.*)?\r?$")
 _RETURN = re.compile(r"([ \t]*)(?:return|yield)[ \t]+")
-_RETURN_LOCAL = re.compile(
-    r"(?m)^[ \t]+(?:return|yield)[ \t]+[A-Za-z_]\w*[ \t]*;?[ \t]*(?:#.*)?\r?$"
-)
+_RETURN_LINE = re.compile(r"(?m)^[ \t]+(?:return|yield)[ \t]+\w")
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
@@ -443,21 +441,29 @@ def _value_words(name: str) -> tuple[str, ...]:
     return tuple(word.lower() for word in _PART.findall(name)) if name.isascii() else ()
 
 
-def _aliases(
+def _python_results(
     path: str, sources: Mapping[str, str], trees: dict[str, ast.Module]
-) -> dict[int, tuple[int, str]]:
-    """Follow only a single direct binding and return in the same function body."""
-    if not path.endswith(".py") or not _RETURN_LOCAL.search(sources[path]):
+) -> dict[int, tuple[int, str | None]]:
+    """Verify a direct field or one unambiguous alias before checking its spelling."""
+    if not path.endswith(".py") or not _RETURN_LINE.search(sources[path]):
         return {}
     try:
         module = source_tree(path, sources, trees)
     except (SyntaxError, ValueError, RecursionError, OverflowError):
         return {}
+    # A yield can be inside a larger expression. A physical newline may
+    # separate the first member from the rest of a calculation.
+    found: dict[int, tuple[int, str | None]] = {
+        node.lineno - 1: (node.lineno - 1, None)
+        for node in ast.walk(module)
+        if isinstance(node, (ast.Return, ast.Yield))
+        and node.end_lineno == node.lineno
+        and isinstance(node.value, ast.Attribute)
+    }
     items = list(module.body)
     for item in module.body:
         if isinstance(item, ast.ClassDef):
             items.extend(item.body)
-    found = {}
     for fn in items:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -474,6 +480,11 @@ def _aliases(
                 ):
                     if counts is None:
                         counts = _bindings(fn)
+                        # A nested nonlocal write belongs to this scope even
+                        # though the nested function's own locals do not.
+                        for decl in ast.walk(fn):
+                            if isinstance(decl, (ast.Nonlocal, ast.Global)):
+                                counts.update(decl.names)
                     if counts[name] == 1:
                         found[step.lineno - 1] = assigned[name]
     return found
@@ -486,7 +497,7 @@ def _returned(
     mask: bytearray,
     digest: _Digest,
     path: str,
-    aliases: dict[int, tuple[int, str]],
+    results: dict[int, tuple[int, str | None]],
 ) -> Iterator[tuple[int, bytes]]:
     """Index the windows that return a named value, including a simple local alias."""
     text = lines[line]
@@ -500,7 +511,13 @@ def _returned(
     section = line // passages.SECTION_LINES
     first = section
     name = value[1]
-    if not path.endswith(".py"):
+    if path.endswith(".py"):
+        if line not in results:
+            return
+        start_line, alias = results[line]
+        first = start_line // passages.SECTION_LINES
+        name = alias or name
+    else:
         # A newline in a script can continue a member access or calculation.
         if value[3] or not (
             value[2]
@@ -508,10 +525,7 @@ def _returned(
             or (line + 1 < len(lines) and lines[line + 1].lstrip().startswith("}"))
         ):
             return
-    if line in aliases:
-        start_line, name = aliases[line]
-        first = start_line // passages.SECTION_LINES
-    elif "." not in name:
+    if "." not in name:
         return
     if name.startswith(("self.", "this.")):
         name = name.partition(".")[2]
@@ -565,13 +579,13 @@ def _build(
         header = bytearray()
         start = 0
         returned: set[tuple[int, bytes]] = set()
-        aliases = _aliases(path, verified, trees) if trees is not None else {}
+        results = _python_results(path, verified, trees) if trees is not None else {}
         lines = text.split("\n")
         for n, line in enumerate(lines, 1):
             if (n - 1) % passages.SECTION_LINES == 0:
                 active.append(0)
             if len(line) <= _MAX_LINE and ("return" in line or "yield" in line):
-                returned.update(_returned(lines, n - 1, start, mask, digest, path, aliases))
+                returned.update(_returned(lines, n - 1, start, mask, digest, path, results))
             if active[-1] < _TRANSFER or control < 3:
                 seen, level = _line_activity(line, mask, start, reserved)
                 if seen:

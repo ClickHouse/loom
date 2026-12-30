@@ -62,6 +62,9 @@ def test_both_location_questions_can_identify_one_file(second: str) -> None:
         "balance = account.credit\n    return balance",
         "balance: int = account.credit\n    return balance",
         'audit(f"adjusted {(balance := account.credit)}")\n    return balance',
+        "def refresh():\n        nonlocal balance\n        balance = account.credit\n    refresh()\n    return balance",
+        "result = (\n        yield invoice.balance\n        / 100\n    )\n    return account.credit",
+        "result = (\n        yield invoice.balance\n        .total\n    )\n    return account.credit",
         "balance = account.credit\n    audit(\n    balance=invoice.balance\n    )\n    return balance",
         "if invoice.manual: balance = account.credit\n    return balance",
         "total, balance = 0, account.credit\n    return balance",
@@ -74,8 +77,12 @@ def test_both_location_questions_can_identify_one_file(second: str) -> None:
 )
 def test_a_return_must_carry_the_requested_result(replacement: str) -> None:
     text = reports._LOCAL[reports._OWNER].replace("return balance", replacement)
-    index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
-    assert not index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD)
+    files = reports._LOCAL | {reports._OWNER: text}
+    index = reports._catalog(text=files, linked=False)
+    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=reports._HEAD)
+    assert lazy
+    for source in (index, lazy):
+        assert not source.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD)
 
 
 @pytest.mark.parametrize("ext", ["ts", "js"])

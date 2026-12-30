@@ -288,9 +288,10 @@ Two questions that ask where operations happen can also have one answer
 in the local catalog. The same file must lead both searches, and each
 operation needs its own evidence in the body. For a question about a
 returned value, the SDK looks for a return or yield of the named field.
-Within the Python catalog limits above, it can also follow a local name
-assigned once to that field in the same function body. A request for
-two files still rules out one result.
+For Python, the catalog limits above apply. The SDK can also follow a
+local name assigned once to that field in the same function body. The
+assignment and return must fit within two adjacent eight-line sections.
+A request for two files still rules out one result.
 
 For a question about one behavior, two test files in a three-file preview
 can help identify the implementation. The SDK checks the opening of a
