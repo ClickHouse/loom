@@ -1084,12 +1084,19 @@ rule there and, sent to the queue, its session's queued windows; a 503 from eith
 says `retryable: true` too. More reads than one read holds answer 422 `label_too_wide`
 (cause `reads`), more items than `kept_label_max_items` answer 422
 `per_item_label_over_limit`, and facts kept for a person whom the request's `user_id` does
-not name answer 422 `person_entry_user`. A capture sent with `proposed` answers 403
-`AUTH_INSUFFICIENT` with `reason: "review_required"`, since nothing stored in the derived
-namespace is held for review: send it without `proposed`. So does one whose facts the
-namespace's review rule would hold ([under the review rule](#under-the-review-rule)), a
-restatement of a fact its key already holds included, since the whole capture is refused
-before the model is asked. In every case nothing is stored.
+not name answer 422 `person_entry_user`.
+
+If those reads require Loom to store the facts separately, the facts cannot enter
+the review queue. This applies when you ask for personal review with `proposed`
+in your own namespace or when the [namespace requires review](#under-the-review-rule).
+Loom refuses the whole capture with HTTP 403, code `AUTH_INSUFFICIENT` and
+`reason: "review_required"`. The check runs before Loom queues the capture,
+calls the model or saves anything. It applies even if the capture would only
+repeat an existing fact.
+
+Keep the capture private with all source references. Check source access before
+trying again. For a shared namespace, ask an admin to check which sources the
+reviewers can read.
 
 ### Under the review rule
 
