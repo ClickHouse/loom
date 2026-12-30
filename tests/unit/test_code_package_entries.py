@@ -43,3 +43,13 @@ def test_broken_manifests_do_not_hide_another_package() -> None:
     ]
     groups = ordered_lead_groups(manifests)
     assert [path for path, _ in groups] == ["packages/demo/package.json"]
+
+
+def test_workspace_name_does_not_hide_the_repository_package() -> None:
+    manifests = [
+        ("package.json", '{"private":true, "name":"workspace"}'),
+        ("packages/other/package.json", '{"main":"index.js"}'),
+        ("packages/widget/package.json", '{"main":"index.js"}'),
+    ]
+    groups = ordered_lead_groups(manifests, preferred="widget")
+    assert [path for path, _ in groups] == ["packages/widget/package.json"]

@@ -111,25 +111,20 @@ _PERIPHERAL_PKG = re.compile(
 def ordered_lead_groups(
     manifests: list[tuple[str, str]], *, preferred: str = ""
 ) -> list[tuple[str, list[str]]]:
-    """The root and the published package of the same name, when one exists.
+    """Prefer the root and the published package named for the repository.
 
-    Otherwise up to four published packages. Benchmark, documentation and test
-    packages are not where a repository starts. `preferred` is the repository
-    name when the root manifest names no package.
+    A private workspace can have a different name. Use the root manifest name
+    when the repository name is unknown, then fall back to four published packages.
     """
     groups = [
         (path, cands)
         for path, cands in grouped_entry_candidates(manifests)
         if cands and not _PERIPHERAL_PKG.search(path)
     ]
+    if not preferred:
+        root = next((text for path, text in manifests if path == "package.json"), "")
+        preferred = str((_object(root) or {}).get("name") or "")
     root_name = preferred.rsplit("/", 1)[-1]
-    for path, text in manifests:
-        if "/" not in path:
-            data = _object(text) or {}
-            named = str(data.get("name") or "").rsplit("/", 1)[-1]
-            if named:
-                root_name = named
-            break
 
     def key(item: tuple[str, list[str]]) -> tuple[int, str]:
         path = item[0]
