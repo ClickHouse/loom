@@ -190,16 +190,17 @@ def standing_lines[R: NamedVersion](
     kept version leaves them the shared version, and the tombstone a keyed write leaves on
     the version under the other name leaves the key to the row it wrote. Of each name's
     newest version that counts at K, the one the request may read (`readable`) stands
-    first, then the one it may read that is served (a delete or a version stored unserved
-    is not), as a read with no time field leaves out a head the request may not read and
-    takes a served one first (`reads.WILDCARD_KEY_ORDER`). Names that tie are returned
-    together, so the newer decides; one name's rows are returned whole."""
+    first, then the one it may read that is not a delete, then the one it may read that
+    is served (a version stored unserved is not), as a read with no time field leaves out
+    a head the request may not read, then a delete, and takes a served one first
+    (`reads.WILDCARD_KEY_ORDER`). Names that tie are returned together, so the newer
+    decides; one name's rows are returned whole."""
     held = list(rows)
     heads = _line_heads(held, record_ns)
 
-    def rank(head: R) -> tuple[bool, bool]:
+    def rank(head: R) -> tuple[bool, bool, bool]:
         seen = readable(head)
-        return seen, seen and _served(head)
+        return seen, seen and head.tombstoned_at is None, seen and _served(head)
 
     if not heads:
         return held

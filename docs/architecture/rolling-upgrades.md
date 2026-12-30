@@ -28196,7 +28196,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       both read the rows of the baseline schema with their own statements, and nothing is
       stored, so a rollback restores N-1's answers and needs no step.
       `tests/unit/test_past_time_kept_versions.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      does not check this rule. N also reads a key's versions under the namespace and
+      under a shadow the request reads as two lines, and a delete ends only its own
+      (`domain.past_time.standing_lines`), where N-1 takes the newest version under either
+      name. So at a past time N serves a holder the shared version after their delete of
+      their kept version, and the version a delete under one name leaves beside it, where
+      N-1 answers the key as deleted; serves a reader of a labelled write's moved version
+      that version, where N-1 answers `no_recorded_assertion`; and says `since` and
+      `superseded_at` of the served version's line. `memory.changes` on N lists such a key
+      `revised` or `retired` where N-1 lists it `deleted` or, after the delete, `restored`,
+      and dates a change to a version under the other name by when that version's line
+      began to stand, so `changed_at` can move to a later version than N-1's. A search at
+      a past time ranks the key at the version that stands. Neither build stores anything
+      for this, so a rollback restores N-1's answers and needs no step;
+      `tests/unit/test_past_time_name_lines.py` checks N's side.
 
 1101. **A read at a past time takes a row key's head from its history where the stored
       head is another person's kept version** (no migration, no setting, no wire field, no
