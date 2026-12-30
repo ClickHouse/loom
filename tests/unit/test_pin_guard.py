@@ -2137,6 +2137,96 @@ async def test_update_by_id_meets_the_pin_of_its_rows_label_set_alone(
 
 
 @pytest.mark.pinned_holders
+@pytest.mark.parametrize("conditional", [False, True], ids=["plain", "if-match"])
+async def test_a_share_meets_the_pin_of_the_set_its_scope_left_out_past_a_bound(
+    written: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, conditional: bool
+) -> None:
+    """Fails when a share's write (`memory.update_by_id` with `per_item_outcome:
+    labelled`) judges its row beside the pinned rows without the share's own settlement
+    of its items: the request's scope left the set the row moves to out past a bound,
+    unchecked, so only that settlement, every item admitting the caller, reads the set's
+    pins, and another identity's pin of another text there refuses the share 409,
+    unnamed, with no version stored. The share stored its label set first (check 7 runs
+    at the write), which serves no row. Under `if_match_sha256` the share is written
+    from the head read again under the key's lock."""
+    from server.memory.store import protection_gate
+
+    kept = (*_S.entries, label_scope.kept_entry("alice"))
+    kept_set = label_scope.label_identity(kept, _ITEMS)
+    held = AdmitContext(allowed=frozenset(_S.entries))
+
+    async def past_bound(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        named = [t for t in targets or () if not naming.is_reserved_name(t)]
+        shadows = {naming.shadow_of(t): (kept_set,) for t in named}
+        return LabelScope(
+            targets=targets,
+            org=org,
+            shadows=shadows,
+            per_item={shadow: frozenset({kept_set}) for shadow in shadows},
+            items_past_bound=True,
+            allowed=held.allowed,
+            held=held,
+            admit=held,
+        )
+
+    revised = RevisedRow(
+        items=(ItemRef("kb", "https://wiki.example.com/p"),), kept=True, person="alice", home="n"
+    )
+    recorded: list[LabelSet] = []
+
+    async def revised_with_set(_org: str, _row: Any) -> tuple[RevisedRow, int]:
+        return revised, _ITEMS
+
+    async def serves(_org: str, _row: Any) -> bool:
+        return True
+
+    async def key_pair(*_: Any, **__: Any) -> Pair[Any]:
+        return Pair(None, (), ())
+
+    async def shared_outcome(_org: str, _home: str, items: Any, person: str) -> Resolved:
+        return Resolved("labelled", tuple(items), person, "derived_from_mirror", names_items=True)
+
+    async def record_write(_org: str, _target: str, label: LabelSet, *, actor: str) -> None:
+        recorded.append(label)
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(label_scope, "_loader", past_bound)
+    monkeypatch.setattr(labels, "revised_with_set", revised_with_set)
+    monkeypatch.setattr(labels, "serves", serves)
+    monkeypatch.setattr(labels, "request_person", lambda: "alice")
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    monkeypatch.setattr(labels, "shared_outcome", shared_outcome)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(protection_gate, "refuse_early", nothing)
+    identity = {k: v for k, v in _WRITER.model_dump().items() if k != "namespace"}
+    row = _pinned_in(
+        _SHADOW,
+        9,
+        **identity,
+        pinned=0,
+        value=_THIRD,
+        content_sha256=sha256_value(_THIRD),
+        label_set_id=kept_set,
+        input_namespaces=list(kept),
+    )
+    written.store.insert("loom.memory", [row])
+    await written.pins.insert("loom.memory", [_pin_of(_S.entries, items=_ITEMS)])
+    stored = copy.deepcopy(written.store.versions)
+    sent = {"if_match_sha256": sha256_value(_THIRD)} if conditional else {}
+    body = MemoryUpdateByIdInput(
+        org="o", memory_id=row["memory_id"], per_item_outcome="labelled", **sent
+    )
+    with per_item_scope.bound(_MODES["admitted"][0]), pytest.raises(HTTPException) as refused:
+        await update_mod.handle_memory_update_by_id(body)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["pinned_blocker_id"] == ""
+    assert written.store.versions == stored
+    assert [(label.entries, label.item_set_id) for label in recorded] == [(_S.entries, _ITEMS)]
+
+
+@pytest.mark.pinned_holders
 async def test_a_bulk_entry_meets_the_pin_of_its_own_label_set_alone(
     written: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

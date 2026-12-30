@@ -4160,7 +4160,7 @@ A person shares a kept row with `memory.update_by_id` and `per_item_outcome: lab
 leaves the row's label as it is, or `labelled`, and refuses `kept` as a value the op does
 not act on. A share stores the row as it is, its `char_limit` included unless the call
 sends one. Its checks run in order, and each refusal names no item. A refusal by checks 1
-to 6 stores nothing. Check 7 runs at the write, after the label set of the shared row is
+to 6 stores nothing. At the write, check 7 runs after the label set of the shared row is
 stored, so a refusal there leaves that set stored, serving no row:
 
 1. The call changes nothing the row says: a `value`, `tags`, `concepts`, `entities`,

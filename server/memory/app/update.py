@@ -1629,7 +1629,9 @@ async def _write_revision(
     `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark.
     `relabel`: the label columns the row stores in place of its own, a share's
     (`share.prepare`), and `items_read` whether every item of that label admits the caller,
-    as the share's settlement found (`share.Share.items_read`), for its pin guard."""
+    as the share's settlement found (`share.Share.items_read`), for its pin guard. For a
+    row shared already `relabel` is None, and `items_read` speaks for the row's own label,
+    which the share keeps."""
     import server.memory.store as memory_repo
 
     _refuse_unrevisable(input, existing, op=op)

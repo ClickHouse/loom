@@ -76,9 +76,10 @@ class Share:
     @property
     def items_read(self) -> bool:
         """Whether every item the shared row carries admits the caller, as the share's
-        settlement found (`Resolved.names_items`): whether its pin guard reads the pinned
-        rows of the set it moves to where the request's scope did not check that set
-        (`conflict_candidates.pinned_key_holders`)."""
+        settlement found (`Resolved.names_items`): what its pin guard takes as
+        `items_read` (`conflict_candidates._reads_unseen`), which decides whether it reads
+        the pinned rows of the set the shared row is stored with where the request's scope
+        did not check that set."""
         return self.resolved.names_items
 
 
