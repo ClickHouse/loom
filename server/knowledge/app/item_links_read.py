@@ -10,18 +10,19 @@ to the reader; the items a read starts from are found by address (`seed_refs`). 
 entity end resolves to its records once an answer's links are served, in one
 `entity_read.resolve_links` call per answer, as the item of the node that lists its link
 mentions it, and a node one record answers carries that record's live call, which no
-read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut
-or cursor tells that an unreadable link exists, and no finding record or decision at its
-other end is read, so no failure to read one is noted or logged for it (`_held_ends`).
-A node's degree, cut and state count the links its read gathered, served or not, so an
-answer that lists the node notes their rows (`counted_rows`). `knowledge.get` with
-`links` walks its item's links, those of the items it names or those of the entity
-record it reads, hop by hop (`read_links`, `read_item_links`), with `links.derived` adds
-the links its namespace's derived rules compute from the item read (`links_derived`),
-fits the graph to what the reply budget leaves (`answer_graph`, `Room`), and retains the
-proof of each mirrored copy its answer serves, so access that ends before it is sent
-refuses it. A search with `expand` reads those of every hit it serves at once, at depth
-1 (`expand`).
+read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut or
+cursor tells that an unreadable link exists, and no finding record or decision at its
+other end is read but a version of the decision that asserts it, which that decision's
+check reads with it (`_read_first`), so no other failure to read one is noted or logged
+for it (`_held_ends`). A node's degree, cut and state count the links its read gathered,
+served or not, so an answer that lists the node notes their rows (`counted_rows`).
+`knowledge.get` with `links` walks its item's links, those of the items it names or
+those of the entity record it reads, hop by hop (`read_links`, `read_item_links`), with
+`links.derived` adds the links its namespace's derived rules compute from the item read
+(`links_derived`), fits the graph to what the reply budget leaves (`answer_graph`,
+`Room`), and retains the proof of each mirrored copy its answer serves, so access that
+ends before it is sent refuses it. A search with `expand` reads those of every hit it
+serves at once, at depth 1 (`expand`).
 
 The statements that read the items a read starts from (`seed_refs`), the items a
 search's hits are stored at (`_placed`) and its pages (`node_links`) count in no part of
@@ -1041,16 +1042,15 @@ async def _resolve[K: Hashable](
 ) -> tuple[dict[K, Resolved], dict[Address, Admitted | None], dict[Address, ServedRow]]:
     """`resolve`, with the row of each of `owners` the reader may read, as an answer that
     serves a link it asserts notes it (`served_row`). The finding records and decisions
-    among `owners` are resolved before any owner is checked, as are those at the ends of
-    rows an item of `readable` asserts, or that name no owner (an end its caller checked);
-    those at the other ends are resolved once the owner check kept a row toward them, so
-    no record or decision is read for a row it drops (`_held_ends`)."""
+    among `owners` are resolved before any owner is checked, as are those at the ends
+    `_read_first` names; those at the other ends are resolved once the owner check kept a
+    row toward them, so no record or decision is read for a row it drops (`_held_ends`)."""
     org = scope.org
     out: dict[K, Resolved] = {}
     owners = set(owners)
     first = {
         *(u for _, u in owners),
-        *(e.address for e in ends.values() if not e.owners or any(o in readable for o in e.owners)),
+        *(e.address for e in ends.values() if _read_first(e, readable, owners)),
     }
     records, decisions = await _held_ends(scope, sorted(first))
     # A finding's links are owned by its record, and a decision's lineage by the decision:
@@ -1138,8 +1138,10 @@ async def _held_ends(
     failure in `degraded` and the log (`finding_records_unread`, `decisions_unread`,
     `mirror_unread`) and resolves nothing, which drops the links of what it was to resolve.
     `_resolve` names only the owners of the rows a page holds, whose check this read is,
-    and the ends of the rows the reader may read, so such a note and log line follow only
-    those rows: the end of a row the owner check drops is never read."""
+    with the version of a decision owner its row names, which that owner's check reads in
+    the same statements, and the ends of the rows the reader may read, so such a note and
+    log line follow only those rows and owners: no other end of a row the owner check
+    drops is read (`_read_first`)."""
     # A finding's record is read under the reader's label scope. A decision's own label
     # columns are not read: a namespace whose rows the scope may leave out shows none of
     # its decisions.
@@ -1151,6 +1153,26 @@ async def _held_ends(
             findings.resolve_records(scope.org, scope.namespaces, named),
             decision_ends.resolve(scope.org, decision_namespaces, named, mirrors=homes),
         )
+
+
+def _read_first(end: EndRef, readable: Container[Address], owners: Container[Address]) -> bool:
+    """Whether `_resolve` reads the record or decision at `end` before the owner check: an
+    end that names no owner (one its caller checked), one an item of `readable` asserts
+    (the seed, or an owner an earlier page admitted), and a version of a decision among
+    `owners` that asserts its row, as each `supersedes` row of a decision's lineage is.
+    That decision's check reads its key in the same statements (`decision_ends.resolve`),
+    which the version adds only its versions read to: a failure there is the owner's,
+    named whatever its row."""
+    if not end.owners or any(o in readable for o in end.owners):
+        return True
+    if (ref := parse_decision_address(end.address)) is None:
+        return False
+    return any(
+        o in owners
+        and (own := parse_decision_address(o[1])) is not None
+        and (own.namespace, own.memory_key) == (ref.namespace, ref.memory_key)
+        for o in end.owners
+    )
 
 
 def _held_end(address: str) -> bool:
@@ -1252,8 +1274,9 @@ def _unnoted() -> Iterator[None]:
     the answer the server's, a count that failed marks the per-item entry, and a read that
     failed names its `degraded` entry and logs a line. `_resolve` reads in it only the
     owners of a page's rows, whose row such a failure cannot tell from one the reader may
-    read, and the ends of the rows the owner check keeps (`_held_ends`), so none of these
-    follows the end of a row it drops.
+    read, with the version of a decision owner its row names, read in that owner's own
+    statements, and the ends of the rows the owner check keeps (`_held_ends`), so none of
+    these follows the end of a row it drops but as its owner's (`_read_first`).
 
     It binds no memo, so its reads take and fill the memos of the read around it: inside a
     links read's pages, the copies those keep apart (`uncounted`); from `resolve` as link

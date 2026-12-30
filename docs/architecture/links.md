@@ -1691,12 +1691,17 @@ the item it governs from (`_decision_row`), so an answer that serves it, as an e
 the item asserting a link, and a chain that places or counts it, note that item as read.
 
 The finding records and decisions that own a page's rows are resolved before the owner
-check, since resolving them is that check, and so are those at the ends of rows an item
-the read already checked asserts. Those at the other ends are resolved once the check has
-kept a row toward them (`_held_ends`): a second round of the same reads, which a page
-takes only when the check keeps such a row. So no record or decision is read at the end
-of a row the check drops. A row whose owner could not be checked is dropped, and the end
-it names is not read.
+check, since resolving them is that check. So are those at the ends of rows an item the
+read may read asserts (the seed, or an owner an earlier page admitted), and a version of
+the decision that owns its row, as each `supersedes` row of a decision's lineage names:
+that decision's check reads its key in the same statements, to which the version adds the
+versions read, and a failure of that read fails the check with it (`_read_first`). Those
+at the other ends are resolved once the check has kept a row toward them (`_held_ends`):
+a second round of the same reads, which a page takes only when the check keeps a row
+toward a record or decision other than a version of the row's own decision, as a
+document asserting the seed's link to a decision does. So no record or decision is read
+at the end of a row the check drops but such a version. A row whose owner could not be
+checked is dropped, and the end it names is not read.
 
 What these reads note for an answer stays off the request (`_unnoted`): the check drops
 some of the rows whose owners they resolve, and an answer need not serve every row it
@@ -1712,6 +1717,8 @@ check of a per-item decision whose plan cannot read the access lists it asks, na
 `degraded` entry (`knowledge: finding_records_unread`, `knowledge: decisions_unread`,
 `knowledge: mirror_unread`) and logs a line. Those follow only an owner, whose row a
 failure cannot tell from one the reader may read, and the end of a row the check keeps.
+When the reads of both rounds fail, the line is logged once for each, and `degraded`
+lists the note once.
 So the run's record of the reads, the stored answer of an idempotent call, the
 `include_per_item` count and the `namespace.platform_access` audit rows are the same
 whether or not a row the reader may not read names a record or a decision, and so are
