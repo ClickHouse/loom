@@ -1,6 +1,7 @@
 """The fault gate's client (scripts/gates/testsupport/fault_gate/workload.py): the token
 each request carries, what an answer says when none came, how long its search check waits
-for a write, and which writes an erasure stops."""
+for a write, which writes an erasure stops, and that the admin org is placed before it
+creates an org."""
 
 from __future__ import annotations
 
@@ -15,7 +16,9 @@ from typing import Any
 import httpx
 import pytest
 
+from scripts.gates import fault_gate
 from scripts.gates.testsupport.fault_gate import workload
+from scripts.gates.testsupport.fault_gate.deployment import GateError
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.schedule import WRITE_OPS, Op
 from scripts.gates.testsupport.fault_gate.workload import Answer, Client, Tokens, Workload
@@ -133,3 +136,29 @@ async def test_a_failed_erasure_is_followed_until_recovery_ends_it(
         e = Erasure(1, "user_id", "fg-a", "u", 0.0, ref="e-1")
         await load.follow(e)
         assert (e.state, answers, e.open()) == (state, [], False)
+
+
+def test_the_local_admin_org_is_placed_before_it_creates_an_org(tmp_path: Path) -> None:
+    """A platform admin's request places no org, so one with the org's own token comes
+    first; a refusal says what the server said."""
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.rsplit("/", 1)[-1]
+        sent.append(op)
+        if len(sent) < 3:
+            return httpx.Response(200, json={})
+        detail = {"code": "FORBIDDEN", "message": "not placed here"}
+        return httpx.Response(403, json={"detail": detail})
+
+    async def run() -> None:
+        wl = Workload(7, {"A": "http://a"}, tmp_path)
+        wl.client.http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        runner: Any = SimpleNamespace(
+            wl=wl, d=SimpleNamespace(servers={"A": SimpleNamespace(url="http://a")})
+        )
+        await fault_gate._run(runner, ())
+
+    with pytest.raises(GateError, match="FORBIDDEN.*not placed here"):
+        asyncio.run(run())
+    assert sent == ["namespace.list", "org.create", "org.create"]

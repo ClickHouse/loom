@@ -53,7 +53,7 @@ class Answer:
     code: str = ""
     committed: bool | None = None
     unknown: bool = False
-    # The client's exception when no answer came (status 0).
+    # The client's exception when no answer came (status 0), else what a refusal said.
     error: str = ""
 
     def __str__(self) -> str:
@@ -131,6 +131,7 @@ class Client:
             str(detail.get("code", "")),
             detail.get("committed"),
             bool(detail.get("outcome_unknown")),
+            str(detail.get("message") or ""),
         )
 
     async def close(self) -> None:

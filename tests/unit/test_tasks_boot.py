@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -589,6 +590,33 @@ async def test_a_user_id_past_the_spellings_read_leaves_out_the_tasks_under_the_
     assert await _boot(unfinished([erasure])) == len(kept)
     assert set(db.tasks) == {r["task_id"] for r in kept}
     assert db.directory_reads == ["tie"]
+
+
+@pytest.mark.asyncio
+async def test_the_users_past_the_spellings_read_are_counted_in_one_warning(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the task copy matches a user under the id alone and logs nothing, logs a
+    line for each user, or writes a user id or an address in the line: one warning names
+    the org and how many of its users more pairs name than the spellings read takes. A
+    user within that read is not counted."""
+    past = ["Maya@x.test", "Noor@x.test"]
+    db.accounts = [
+        {"org": "acme", "owner_email": f"u-{n}", "contact_email": address.lower()}
+        for address in past
+        for n in range(aliases.WHOLE_TIE_ROWS + 1)
+    ]
+    db.accounts.append({"org": "acme", "owner_email": "u-bob", "contact_email": "bob@x.test"})
+    with caplog.at_level(logging.WARNING, logger=saga_steps.__name__):
+        await saga_steps.names_the_users("acme", [*past, "bob@x.test"])
+    [line] = [r.getMessage() for r in caplog.records if r.name == saga_steps.__name__]
+    assert "tasks of 2 users of org 'acme'" in line
+    assert f"more than {aliases.WHOLE_TIE_ROWS} pairs" in line
+    assert "x.test" not in line and "u-" not in line
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=saga_steps.__name__):
+        await saga_steps.names_the_users("acme", ["bob@x.test"])
+    assert [r for r in caplog.records if r.name == saga_steps.__name__] == []
 
 
 @pytest.mark.asyncio
