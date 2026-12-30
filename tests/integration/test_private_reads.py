@@ -121,6 +121,9 @@ async def _events(
     for r in rows:
         cost = ("out_ch_", "out_pg_", "out_stage_", "out_loop_")
         r["args"] = {k: v for k, v in dict(r["args"]).items() if not k.startswith(cost)}
+        if legs := r["args"].get("out_vector_legs"):
+            # Parallel reads can finish in any order. Compare every leg, including repeats.
+            r["args"]["out_vector_legs"] = sorted(json.loads(legs))
     sizes = [int(r.pop("response_tokens")) for r in rows]
     return [dict(r) for r in rows], sizes
 
