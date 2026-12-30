@@ -121,7 +121,14 @@ _REPORT = (
     [
         _REPORT,
         _REPORT.replace("Why does the invoice skip transfer?", "Which invoice skips transfer?"),
+        _REPORT.replace("Why does the invoice skip", "Why is the invoice skipping"),
         _REPORT.replace("applied?", "applied when the account is active?"),
+        _REPORT.replace("applied?", "reduced by half?"),
+        _REPORT.replace("applied?", "grouped by account?"),
+        _REPORT.replace(
+            "How is the account credit limit applied?",
+            "How does the account disregard a credit limit?",
+        ),
         _REPORT.replace("skip transfer?", "bypass the balance transfer?"),
     ],
 )
@@ -136,6 +143,7 @@ async def test_both_operations_in_one_active_file_can_resolve_locally(question: 
         _REPORT.replace("How is the", "How does MissingBilling apply the"),
         _REPORT.replace("applied?", "applied and which unrelated engine ships the parcel?"),
         _REPORT.replace("Why does the invoice skip", "Why do you skip"),
+        _REPORT.replace("Why does the invoice skip", "Why is the search skipping"),
         _REPORT.replace("Why does the invoice skip", "Why does the invoice skip reading"),
         _REPORT.replace("skip transfer?", "skip transfer, without looking elsewhere?"),
         _REPORT.replace("account credit limit", "account credit limit in another file"),
@@ -292,6 +300,14 @@ async def test_repeating_the_observation_cannot_introduce_another_file(reverse: 
     "prefix",
     [
         "Leaving the control module out of the search, ",
+        "Leaving the 'control' module out, ",
+        "Leaving the 'control module' out of the search, ",
+        "Leaving the “control module” out, ",
+        "Leaving the control module (billing) out, ",
+        "Leaving the control module, accounts and reports out, ",
+        "Leaving src.control module out of the search, ",
+        "Setting the 'control module' aside, ",
+        "Keeping the ‘control module’ out, ",
         "Disregarding the control module, ",
         "Bypassing the control module, ",
         "Keeping the control module out, ",
@@ -315,9 +331,7 @@ async def test_a_scope_before_the_observation_prevents_a_read(prefix: str) -> No
     assert deferred
     assert not deferred.shortlist(query, expected_commit=_HEAD)
     assert not index.shortlist(query, expected_commit=_HEAD)
-    assert not await _compare(
-        prefix.replace("control module", "ledger") + _QUERY.replace("A ", "a ")
-    )
+    assert not await _compare(prefix.replace("control", "ledger") + _QUERY.replace("A ", "a "))
 
 
 @pytest.mark.parametrize("actor", ["Ledger", "Carrier"])
@@ -331,6 +345,15 @@ async def test_a_named_actor_in_a_passive_question_also_needs_a_binding(actor: s
             f"How is the payment balance restored by the {actor}?",
         )
     )
+
+
+async def test_a_condition_marker_can_also_be_the_verb_of_the_action() -> None:
+    from loom.file_passages import action_text
+
+    assert action_text("Which value is provided") == "Which value is provided"
+    assert action_text("How is it set once") == "How is it set once"
+    assert action_text("How is it set once a flag changes") == "How is it set"
+    assert action_text("Which value is provided when I retry") == "Which value is provided"
 
 
 @pytest.mark.parametrize("actor", ["Ledger", "Carrier"])
@@ -355,6 +378,7 @@ async def test_a_named_actor_cannot_be_replaced_by_an_unrelated_file(actor: str)
         "Our overdue invoice stops an automatic transfer and changes the display.",
         "Our overdue invoice stops an automatic transfer with the output 'Please retry'.",
         "Leaving out a price stops an automatic transfer on our overdue invoice.",
+        "Setting a value out of range stops an automatic transfer on our overdue invoice.",
     ],
 )
 async def test_a_report_can_describe_missing_input_or_displayed_text(context: str) -> None:

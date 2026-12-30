@@ -195,8 +195,9 @@ def _limited(context: str) -> bool:
 
 
 _OMISSION = re.compile(
-    r"\b(?:leav(?:e|ing)|keep(?:ing)?|rul(?:e|ing)|set(?:ting)?)"
-    r"(?:\s+[\w-]+){0,8}\s+(?:out|aside)\b",
+    # Quoted names, paths and lists can all occur before the particle.
+    r"\b(?:leav(?:e[sd]?|ing)|keep(?:s|ing)?|kept|rul(?:e[sd]?|ing))\b"
+    r"[^?!;]{0,256}?\s(?:out|aside)\b|\bset(?:s|ting)?\b[^?!;]{0,256}?\saside\b",
     re.I,
 )
 _REQUEST_PREFIX = re.compile(
@@ -209,6 +210,11 @@ _MISSING_INPUT = re.compile(
     r"raises|returns|shows|stops|triggers|yields)\b",
     re.I,
 )
+_MISSING_OPTION = re.compile(
+    r"\b(?:if|when) (?:i|we) leave out (?:[\w-]+ ){0,4}"
+    r"(?:flag|argument|option|parameter|field|value)\?$",
+    re.I,
+)
 
 
 def _omits_scope(query: str) -> bool:
@@ -216,7 +222,20 @@ def _omits_scope(query: str) -> bool:
         return True
     # A missing input can be the subject of a reported outcome.
     result = _MISSING_INPUT.match(query)
-    return _OMISSION.search(query, result.end() if result else 0) is not None
+    return (
+        _OMISSION.search(_MISSING_OPTION.sub("", query), result.end() if result else 0) is not None
+    )
+
+
+_PROGRESSIVE_SKIP = re.compile(
+    rf"\b(?:why|where|how) (?:is|are) (?:the|my|our) (?!(?:{_NOT_A_SYMPTOM})\b)[\w-]+ skipping\b",
+    re.I,
+)
+
+
+def _limited_questions(query: str) -> bool:
+    # "Why is the importer skipping a row?" describes the program's action.
+    return _omits_scope(query) or bool(_LIMITED_REPORT.search(_PROGRESSIVE_SKIP.sub("", query)))
 
 
 def restricted_report(query: str) -> bool:
@@ -227,10 +246,7 @@ def restricted_report(query: str) -> bool:
     context = query[: asks[0].start(1)].strip()
     return bool(
         _SEARCH_SCOPE.search(context)
-        or (
-            len(asks) == 2
-            and (_limited(context) or _omits_scope(query) or _LIMITED_REPORT.search(query))
-        )
+        or (len(asks) == 2 and (_limited(context) or _limited_questions(query)))
     )
 
 
@@ -264,7 +280,7 @@ def _observed(context: str) -> bool:
 
 _LIMITED_REPORT = re.compile(
     r"\b(?:(?:limited|restricted|confined) to|apart from|outside|"
-    r"disregard(?:ing)?|bypassing|excepting|discounting|barring|"
+    r"disregarding|bypassing|excepting|barring|"
     r"skipping|ignoring|avoiding|omitting|excluding)\b",
     re.I,
 )
@@ -299,7 +315,7 @@ def action_text(part: str) -> str:
     """A condition gives context but cannot supply the requested action."""
     action = part.partition(",")[2].strip() if part.lower().startswith("if ") else part
     return re.split(
-        r"\s+(?:if|when|whenever|while|once|provided|after|before|as soon as)\b",
+        r"\s+(?:if|when|whenever|while|once|provided that|after|before|as soon as)(?=\s+\w)",
         action,
         maxsplit=1,
         flags=re.I,
@@ -308,7 +324,7 @@ def action_text(part: str) -> str:
 
 def _named_actor(part: str) -> bool:
     # A passive agent can name a required owner just like an active subject.
-    if re.search(r"\bby\s+(?!default\b)", part, re.I):
+    if re.search(r"""(?i:\bby\s+(?:(?:an?|the|our|my)\s+)?)['"‘“]?[A-Z]""", part):
         return True
     action = action_text(part)
     if role := class_subject(action):
@@ -353,8 +369,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or _requested_count(query)
         or _SEARCH_SCOPE.search(query)
         or _limited(query)
-        or _LIMITED_REPORT.search(query)
-        or _omits_scope(query)
+        or _limited_questions(query)
         or _context_only(query)
     ):
         return None
