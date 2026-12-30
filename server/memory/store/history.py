@@ -211,11 +211,16 @@ async def list_history(
     through_ns: int | None = None,
     below: int | None = None,
     without: Sequence[tuple[str, int]] = (),
+    stored: str = "",
     ch: _CHClient | None = None,
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
     tombstoned + redacted rows; entity-only re-emits are left out, and so is each
     version the namespace's label scope leaves out.
+
+    `stored`, with `identity` naming the target: the one name whose versions are read,
+    the target or its derived shadow, each judged by the target's label scope. A scope
+    built for a shadow's own name holds none of its label sets and admits every version.
 
     `without` names (memory_id, version) pairs read as if they were never stored: no
     version is compared with one, and none is another's `next_version`.
@@ -271,6 +276,9 @@ async def list_history(
     if without:
         ident_where += " AND (memory_id, version) NOT IN {without:Array(Tuple(UUID, UInt64))}"
         params["without"] = [(m, int(v)) for m, v in without]
+    if stored:
+        ident_where += " AND namespace = {stored:String}"
+        params["stored"] = stored
     page = ""
     for name, test, bound in (
         ("after_ns", "version > {after_ns:UInt64}", after_ns),

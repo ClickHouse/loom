@@ -4126,7 +4126,10 @@ person. Tags match as stored, case-sensitively.
   `undo` reads the two newest versions with the head's reach, not through
   `memory.history` (it serves no text), and writes the older one's tags back only while
   both are live versions of one memory that differ in scope tags alone (the history of a
-  key also lists a deleted memory's versions). A row named by id is found through
+  key also lists a deleted memory's versions). It reads the versions stored where the
+  head is, each judged by the target's label scope as the head was: a version the caller
+  may not read is read as one never stored, so neither the answer nor the tags written
+  back come from it. A row named by id is found through
   `namespace_for_id` with the writer role and by key through `row_reach`; a row the
   caller cannot write answers `not_found`, as a missing one does.
 - **Ending.** A session row ends once its lineage has had no run open for

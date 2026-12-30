@@ -38,16 +38,19 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     monkeypatch.setattr(ae, "live_rows_for_key", store.live_rows_for_key)
 
     async def list_history(
-        identity: memory_repo.Identity, memory_key: str, *, limit: int, scope: Any
+        identity: memory_repo.Identity, memory_key: str, *, limit: int, scope: Any, stored: str
     ) -> list[HistoryVersion]:
-        """The identity's newest versions of the key, from the store's rows. An undo reads
-        them with the head's reach, whatever the caller's read scope."""
+        """The identity's newest versions of the key stored under `stored`, from the store's
+        rows. An undo reads them with the head's reach, whatever the caller's read scope,
+        where the head is stored."""
         assert scope is WHOLE_NAMESPACE
-        ident = ("org", "namespace", "agent", "user_id", "session_id")
+        ident = ("org", "agent", "user_id", "session_id")
         rows = [
             r
             for r in store.versions
-            if r["memory_key"] == memory_key and all(r[f] == getattr(identity, f) for f in ident)
+            if r["memory_key"] == memory_key
+            and r["namespace"] == stored
+            and all(r[f] == getattr(identity, f) for f in ident)
         ]
         newest = sorted(rows, key=lambda r: -int(r["version"]))[:limit]
         return [HistoryVersion.from_row(r) for r in newest]

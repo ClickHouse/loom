@@ -105,6 +105,7 @@ from server.memory.store import (
 )
 from server.memory.store import reads as memory_reads
 from server.memory.store import webhooks as webhook_store
+from server.memory.store.history import HistoryVersion
 from server.observability import audit, metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
@@ -3461,3 +3462,75 @@ async def test_the_miners_tag_write_its_row_cannot_carry_is_refused(
         await _tagged(store, memory_id, MINED_NAMED)
     assert refused.value.to_detail()["cause"] == "record"
     assert (store.versions, recorded.labels) == (before, [])
+
+
+def _history_read(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore
+) -> list[tuple[str, str, int]]:
+    """`list_history` over the store's versions as its statement reads them: the key under
+    the identity, the versions the scope of the identity's namespace admits (a scope of a
+    shadow's own name holds none of its label sets and admits every row of it), and with
+    `stored` that name's alone. Each read's (namespace, stored, limit) goes on the list
+    returned."""
+    reads: list[tuple[str, str, int]] = []
+
+    async def list_history(
+        identity: mr.Identity,
+        memory_key: str,
+        *,
+        scope: Any,
+        limit: int = 100,
+        stored: str = "",
+        **_: Any,
+    ) -> list[HistoryVersion]:
+        reads.append((identity.namespace, stored, limit))
+        held = await label_scope.scope(identity.org, [identity.namespace])
+        ident = ("org", "agent", "user_id", "session_id")
+        rows = [
+            r
+            for r in store.versions
+            if r["memory_key"] == memory_key
+            and all(r[f] == getattr(identity, f) for f in ident)
+            and (not stored or r["namespace"] == stored)
+            and label_scope.admits(r, held)
+        ]
+        newest = sorted(rows, key=lambda r: -int(r["version"]))[:limit]
+        return [HistoryVersion.from_row(r) for r in newest]
+
+    monkeypatch.setattr(mr, "list_history", list_history)
+    return reads
+
+
+@pytest.mark.parametrize("before", ["hidden", "missing"])
+async def test_an_undo_of_apply_everywhere_reads_no_version_its_caller_cannot(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, before: str
+) -> None:
+    """Fails when an undo of memory.apply_everywhere of a row of the derived shadow reads
+    the key's versions under the shadow's own name, whose scope admits every label set, and
+    writes back the scope tags of the version before the head though the caller may not
+    read it: the versions are judged by the target's label scope, as the head was, so a
+    hidden version answers as a missing one, `nothing_to_undo` with nothing written, and
+    the read and the answer are the same whether it is stored or not."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch)
+    reads = _history_read(monkeypatch, store)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED, tags=APPLIED)
+    (head,) = _live(store, OLD).values()
+    if before == "hidden":
+        # The version before the head, under a label set the request does not read.
+        store.versions.append(
+            {
+                **head,
+                "version": int(head["version"]) - 1,
+                "tags": list(SCOPED),
+                "input_namespaces": list(HIDDEN.entries),
+                "label_set_id": HIDDEN.label_set_id,
+            }
+        )
+    written = list(store.versions)
+    out = await apply_mod.handle_memory_apply_everywhere(
+        MemoryApplyEverywhereInput(org=ORG, memory_id=memory_id, undo=True)
+    )
+    assert (out.applied, out.reason) == (False, "nothing_to_undo")
+    assert store.versions == written
+    assert reads == [(NS, SHADOW, 2)]
