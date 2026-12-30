@@ -3,8 +3,13 @@ reads it by: an entry of `USER_HIT_KEYS` for a row one of its steps deletes, the
 keys for a current-state observation, or the ground on which the form takes no entry.
 
 A defect this fails on: a retrieval leg that builds its hits under a key head the list
-does not hold (a new form, or a form whose head changed) or in a shape the scan does not
-read, and an entry whose key no leg builds.
+does not hold (a new form, or a form whose head changed), a constructor of the two hit
+classes whose key the scan does not read, and an entry whose key no leg builds. The scan
+reads a key where a constructor of those classes takes it inside a function and where a
+statement of the memory plane aliases `concat('<word>:' ...` to `memory_key`. A key set
+on a hit afterwards (`replace`, `model_copy`), built by a call around a stored key, by a
+name beside a literal in an `or`, through `model_validate`, by another class or by
+another statement shape adds no head.
 """
 
 from __future__ import annotations
@@ -35,7 +40,7 @@ _ENTRY_KEY = re.compile(r"concat\('(\w+:)'")
 LISTED = "the listed keys"
 # The grounds on which a key form takes no entry.
 RAW_TURN = "a raw session turn: a model call that prints one runs outside the response cache"
-CODE_PLANE = "a hit of the code plane, built from the code index or from memories the window lists"
+CODE_PLANE = "a hit of the code plane, built from the code index or from pool memories' code links"
 FIXED = "one fixed key of a computed row, which names no stored row"
 
 # The head of each key form a hit is built under (the key up to its first colon, the whole
@@ -44,7 +49,7 @@ FIXED = "one fixed key of a computed row, which names no stored row"
 # memory, a summary built from memories, a namespace-wide copy) builds no key: the listed
 # keys and `steps_memory.user_copy_keys` read those. No step of a `user_id` erasure
 # deletes a row of the code index; `code:` is also the head of the note on the pool's
-# memories whose code moved (`code:staleness`), each a hit the window lists by its key.
+# memories whose code moved (`code:staleness`), which names each by its key.
 KEY_FORMS: dict[str, str] = {
     "chunk:": "memory_chunks.tombstone",
     "summary:": "summaries.tombstone",
@@ -175,7 +180,7 @@ def test_each_key_form_of_a_row_a_user_step_deletes_is_built_by_an_entry_of_that
 
 
 def test_a_key_form_with_no_entry_is_of_a_raw_turn_of_the_code_plane_or_one_fixed_key() -> None:
-    assert "code_index.purge" not in dict(USER_STEPS)
+    assert not any(name.startswith("code_index.") for name, _ in USER_STEPS)
     for head, ground in KEY_FORMS.items():
         for planes, constant in _built().get(head, frozenset()):
             if ground == RAW_TURN:
