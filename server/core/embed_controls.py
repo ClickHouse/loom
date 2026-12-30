@@ -73,8 +73,7 @@ _unusable: set[tuple[str, ...]] = set()
 
 class ControlsInput(ClosedModel):
     """An org's controls as `/v1/admin/content_embedding.set` takes them and its override
-    stores them, each left out at its default: the one check of both. It takes no unknown
-    key and names a bounded number of them in its refusal (`ClosedModel`)."""
+    stores them, each left out at its default: the one check of both."""
 
     # The org's share of each shard's embedding drain against the other orgs there.
     weight: float = Field(1.0, ge=0.01, le=1000, strict=True)
