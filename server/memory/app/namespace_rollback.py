@@ -19,12 +19,15 @@ bound of those whose rows it reads whole (`bounded`); the reads that judge the o
 as private work (`_unseen`). The call writes every key of such a name whose head the
 caller reads: a key whose version then it does not read is tombstoned under its head's
 label, as a key created since is, and a key whose head was written since the plan is left
-as one gone already, whatever label that head carries: it is neither named, checked,
-reinstated nor removed (`readable`, `_reinstated_in_plan_order`, `_remove`), and a head
-written between the apply's read and its write refuses the batch (`_write`). The keys whose
-head the caller does not read are written after the answer, apart and as private work too,
-page by page to the last, and nothing the call answers, counts or audits for its caller
-depends on what is checked or found there (`roll_back_apart`)."""
+as one gone already, whatever that head carries: it is neither named, checked, reinstated
+nor removed (`readable`, `_reinstated_in_plan_order`, `_remove`). A head written between
+the apply's read and its write, which the commit refuses with `AdmissionContendedError`
+(under Postgres `SourceDeletedError` for a delete under a live version) or whose admission
+refuses the batch, makes the batch read its heads again, which leaves that key (`_write`,
+`_Moved`). The keys whose head the caller does not read are written after the answer,
+apart and as private work too, page by page to the last, and nothing the call answers,
+counts or audits for its caller depends on what is checked or found there
+(`roll_back_apart`)."""
 
 from __future__ import annotations
 
@@ -46,7 +49,12 @@ from server.core.ch import op_named
 from server.core.datetimes import naive_utc_now
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    ChecksRequiredError,
+    ValidationError,
+)
 from server.core.past_time import record_bound_ns
 from server.memory.app import graph_write_marks, suite_holds, webhooks
 from server.memory.domain import rollback as svc
@@ -524,10 +532,10 @@ async def apply_rollback(
     refuses the text, one of a name whose rows it may not read whole (`leaves_out`) whose
     head was written since is neither reinstated nor removed (`_reinstated_in_plan_order`,
     `_remove`), and one protected since stays (`protection_gate.rejudged`). A head of such
-    a name written between a batch's read and its write refuses the batch with 503
-    `ADMISSION_CONTENDED` (`_write`). `checked` is
-    what `refuse_before_writes` answered for a check of this plan beside the others of one
-    rollback, so a refusal comes before any of them writes.
+    a name written between a batch's read and its write makes the batch read its heads
+    again, which leaves that key (`_Moved`). `checked` is what `refuse_before_writes`
+    answered for a check of this plan beside the others of one rollback, so a refusal comes
+    before any of them writes.
 
     `apart`: the keys the caller is not told of (`roll_back_apart`). A row written over a
     head a blacklist sweep deleted that a pattern matches is left out without a hit or a
@@ -652,9 +660,13 @@ async def apply_rollback(
         applied.noted(*(row for pair in kept for row in pair))
         applied.leave(*((p.row, p.head) for p in swept))
 
+    # A batch refused as `_Moved` runs again from its read, which leaves the moved key
+    # (`_planned`), within the same LOOM_PG_ADMISSION_ROUNDS as a row protected since.
     for i in range(0, len(plan.reinstate), _INSERT_BATCH):
         await protection_gate.rejudged_apart(
-            functools.partial(reinstate, plan.reinstate[i : i + _INSERT_BATCH]), ch=ch
+            functools.partial(reinstate, plan.reinstate[i : i + _INSERT_BATCH]),
+            ch=ch,
+            again=(_Moved,),
         )
     for i in range(0, len(plan.remove), _INSERT_BATCH):
         await protection_gate.rejudged(
@@ -667,8 +679,16 @@ async def apply_rollback(
                 applied=applied,
                 stub=_stub,
                 ch=ch,
-            )
+            ),
+            again=(_Moved,),
         )
+
+
+class _Moved(Exception):
+    """A batch of a name whose rows the caller may not read whole (`leaves_out`) refused
+    before any of it landed, with a head of its keys moved since the batch read it, or
+    possibly so (`_write`). Its read again leaves that key (`_planned`), so no row is
+    written over the moved head and no refusal depends on it, whatever it carries."""
 
 
 async def _planned(
@@ -810,17 +830,24 @@ async def _write(
     ch: Any,
     landed: Callable[[int], None],
     policy: Mapping[tuple[str, str], int] | None = None,
-    exact: bool = False,
+    exact: bool,
 ) -> None:
     """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
     retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
     retires the vectors and sends the live keys' stubs, and `fenced_once_committed`
-    fences the batch's 'high' rows. Under Postgres a head moved since its read refuses
-    the commit with 503 `ADMISSION_CONTENDED`; on ClickHouse so does one with `exact`, a
-    batch of a name whose rows the caller may not read whole (`leaves_out`), whose head
-    written since may carry a label or a removal the caller does not read
-    (`store.insert_versions_over_heads`)."""
-    from server.memory.app.high_fence import fence_high, fenced_once_committed
+    fences the batch's 'high' rows.
+
+    Under Postgres a head moved since its read refuses the commit with
+    `AdmissionContendedError`, or `SourceDeletedError` for a live row over a head deleted
+    since; on ClickHouse `exact` refuses one with `AdmissionContendedError` too
+    (`store.insert_versions_over_heads`). `exact` is set for a batch of a name whose rows
+    the caller may not read whole (`leaves_out`), whose head written since may carry a
+    label or a removal the caller does not read: such a refusal of it, before any of it
+    landed, raises `_Moved`, and so does a refusal of its admission (a required suite, the
+    review rule) when a head of its keys moved since the batch read it, since the admission
+    judged that head (`_moved_since`). The batch then runs again from its read
+    (`protection_gate.rejudged`)."""
+    from server.memory.app.high_fence import CommitAnswer, fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]
     # Each key's live stub, or None: a reinstated live row owes its document until it lands.
@@ -854,7 +881,7 @@ async def _write(
         if stubs:
             await store.insert_embedding_rows(stubs, ch=ch)
 
-    async with fenced_once_committed(lambda: fence, op="namespace.rollback", ch=ch) as answer:
+    async def _commit(answer: CommitAnswer) -> None:
         await store.insert_versions_over_heads(
             [p.row for p in batch],
             [p.head for p in batch],
@@ -872,6 +899,36 @@ async def _write(
         )
         # Each row holds the pairs of the value it went back to.
         graph_write_marks.note_rows(p.row for p in batch)
+
+    # Bound before the block, so a refusal raised as it opens reads as not committed.
+    answer = CommitAnswer()
+    try:
+        async with fenced_once_committed(lambda: fence, op="namespace.rollback", ch=ch) as answer:
+            await _commit(answer)
+    except pg_memory.AdmissionContendedError as e:
+        if exact and not answer.committed:
+            raise _Moved from e
+        raise
+    except (ChecksRequiredError, AuthInsufficientError) as e:
+        if exact and not answer.committed and await _moved_since(batch, ch=ch):
+            raise _Moved from e
+        raise
+
+
+async def _moved_since(batch: Sequence[_Planned], *, ch: Any) -> bool:
+    """Whether the head of a key of `batch` is no longer the one the batch read: read
+    again after its admission refused it, which judged the heads it read under its
+    fences."""
+    heads = await store.memory_rows_by_identity_keys(
+        [store.identity_key(p.head) for p in batch],
+        ch=ch,
+        sequential=True,
+        include_tombstoned=True,
+    )
+    return any(
+        (head := heads.get(store.identity_key(p.head))) is None or head.version != p.head.version
+        for p in batch
+    )
 
 
 async def _reinstated(
