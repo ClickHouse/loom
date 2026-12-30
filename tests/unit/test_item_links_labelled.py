@@ -515,6 +515,43 @@ async def test_a_read_past_nodes_that_kept_different_counts_reads_as_far_as_the_
     assert list(more) == [q] and [x.other_address for x in more[q].links] == [qs[-1]]
 
 
+async def test_a_read_past_two_nodes_of_one_address_reads_each_from_its_own_last_link(
+    world: LinkWorld,
+) -> None:
+    """The same address under `pub` and its derived shadow, a document of each, keyed
+    alike: `disjoint` puts the two nodes in separate batches, so `holds_more` reads each
+    past its own last link. Fails when it reads both in one read, where the one key holds
+    one position and one node is read from the other's last link. The `pub` node kept two
+    of three links and holds one more; the shadow's node kept all three and holds none."""
+    world.doc(SEED, ns=SHADOW, title="Seed", label_set_id=OPEN)
+    ends = sorted((f"docs/e{i}.md" for i in (1, 2, 3)), key=lambda u: key(ORG, u))
+    for uri in ends:
+        world.doc(uri)
+        world.link(SEED, SEED, uri)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    terms = item_links_read.authority_terms(scope, "strong")
+    seed = item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
+    shadowed = item_links_read.SeedRef(SHADOW, SEED, SEED, "pub", (key(ORG, SEED),))
+
+    async def read(ref: item_links_read.SeedRef, want: int) -> item_links_read.NodeLinks:
+        got = await item_links_read.node_links(scope, [ref], [], terms, want, hub_degree=2, skip=())
+        return got[ref]
+
+    reads = [(seed, await read(seed, 1)), (shadowed, await read(shadowed, 2))]
+    assert [len(nl.links) for _, nl in reads] == [2, 3]
+    assert item_links_read.disjoint([seed, shadowed]) == [[seed], [shadowed]]
+    world.pages.clear()
+
+    more = await item_links_read.holds_more(scope, reads, [], terms, hub_degree=2, skip=())
+
+    assert list(more) == [seed] and [x.other_address for x in more[seed].links] == [ends[-1]]
+    assert [p.after for p in world.pages] == [
+        {seed.keys[0]: LinkPosition(2, 0, *last)}
+        for _, nl in reads
+        if (last := nl.last_key) is not None
+    ]
+
+
 async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

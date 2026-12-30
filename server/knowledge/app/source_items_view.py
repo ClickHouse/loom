@@ -39,6 +39,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.auth import reach
 from server.auth.context import current_auth
 from server.core.diagnostics import private_work
 from server.core.request_work import mark_mirrored
@@ -206,15 +207,19 @@ async def update_view(
     the update asked for the admin grant, so a source every reader of the namespace reads
     shows its channels to that admin, sign-in off included, and a mirrored one where an
     admin may read a listing at all (`source_access.admin_reads_listing`), on a request
-    that can be marked."""
+    that can be marked. An update narrowed to an audience is shown the channels as a
+    reader who is no admin is; a mirrored source's still marks its request."""
+    narrowed = reach.narrowed()
 
     async def admin(s: KnowledgeSource) -> bool:
         if s.access == NAMESPACE_ACCESS:
-            return True
-        return source_access.admin_reads_listing(current_auth(), s) and mark_mirrored()
+            return not narrowed
+        # Marked before the verdict, as a list marks its request (`sources._admin_reads`).
+        marked = source_access.admin_reads_listing(current_auth(), s) and mark_mirrored()
+        return marked and not narrowed
 
     async def admin_role(s: KnowledgeSource) -> bool:
-        return True  # the update itself asked for the namespace's admin grant
+        return not narrowed  # the update itself asked for the namespace's admin grant
 
     seen = await read(
         src.org,
@@ -248,6 +253,17 @@ def apply_channels(
         elif (entry := listing_visibility.project(c.model_dump() | figures, shown)) is not None:
             out.append(KnowledgeSourceChannel.model_validate(entry))
     return out
+
+
+def audience_channels(
+    channels: Sequence[KnowledgeSourceChannel], view: ItemsView
+) -> list[KnowledgeSourceChannel]:
+    """The `channels` an update's probe names and its mining hint counts: on a request
+    narrowed to an audience those `view` shows in full, each as given, and every one
+    otherwise."""
+    if not reach.narrowed():
+        return list(channels)
+    return [c for c in channels if view.visibility.get(c.id, "hidden") == "full"]
 
 
 def apply_teams(teams: Sequence[KnowledgeSourceTeam], view: ItemsView) -> list[KnowledgeSourceTeam]:

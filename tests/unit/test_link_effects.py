@@ -1330,6 +1330,8 @@ async def test_a_bulk_of_150_closes_the_marks_of_a_document_its_second_wave_repl
 
 
 HIDDEN = (naming.shadow_of(NS), "kb/hidden.md")  # another label's document's address
+# The request reads the target and no label set of its shadow, whose sets its loader read.
+_UNSERVED = label_scope.LabelScope(targets=(NS,), shadows={}, loaded={HIDDEN[0]: frozenset({7})})
 
 
 def _anchoring_reads(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1426,7 +1428,7 @@ async def test_a_write_over_a_document_its_writer_is_not_served_inherits_none_of
         _publication_pending(monkeypatch)
     else:
 
-        async def deferred(org: str, doc: DocumentRow) -> None:
+        async def deferred(org: str, doc: DocumentRow, **_: Any) -> None:
             gone = {"version": doc.version + 1, "superseded_at": AT}
             docs.documents[doc.source_uri] = doc.model_copy(update=gone)
 
@@ -1442,7 +1444,7 @@ async def test_a_write_over_a_document_its_writer_is_not_served_inherits_none_of
         landed(table, rows)
 
     monkeypatch.setattr(store, "_landed", recorded)
-    unserved = label_scope.LabelScope(targets=(NS,), shadows={})
+    unserved = _UNSERVED
 
     def body(uri: str) -> KnowledgeUpsertInput:
         return KnowledgeUpsertInput(
@@ -1501,9 +1503,7 @@ async def test_a_write_that_cannot_end_what_a_hidden_document_left_stores_nothin
         org=ORG, namespace=HIDDEN[0], source_uri=HIDDEN[1], title="Mine", content="# Mine\n"
     )
     with pytest.raises(RuntimeError, match="cut off"):
-        await writes.handle_knowledge_upsert(
-            body, scope=label_scope.LabelScope(targets=(NS,), shadows={})
-        )
+        await writes.handle_knowledge_upsert(body, scope=_UNSERVED)
     assert (docs.documents[HIDDEN[1]], docs.chunks) == (hidden, [])
     assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == ["h1"]
 
@@ -1523,9 +1523,6 @@ def _mine(uri: str = HIDDEN[1]) -> KnowledgeUpsertInput:
     return KnowledgeUpsertInput(
         org=ORG, namespace=HIDDEN[0], source_uri=uri, title="Mine", content="# Mine\n"
     )
-
-
-_UNSERVED = label_scope.LabelScope(targets=(NS,), shadows={})
 
 
 def _store_failure(how: str) -> BaseException:
@@ -1631,7 +1628,7 @@ async def test_a_write_refused_after_it_removes_a_hidden_document_ends_none_of_i
     docs.documents[HIDDEN[1]] = _doc(HIDDEN[1], namespace=HIDDEN[0], label_set_id=7)
     store.edges = [_edge("h1", A, HIDDEN)]
 
-    async def deferred(org: str, doc: DocumentRow) -> None:
+    async def deferred(org: str, doc: DocumentRow, **_: Any) -> None:
         gone = {"version": doc.version + 1, "superseded_at": AT}
         docs.documents[doc.source_uri] = doc.model_copy(update=gone)
 
@@ -1749,14 +1746,12 @@ async def test_a_same_text_write_over_a_hidden_document_parses_its_own_record(
     docs.documents[HIDDEN[1]] = hidden
     assert parses[HIDDEN[1]]["agent"] == "hid-agent"
 
-    async def deferred(org: str, doc: DocumentRow) -> None:
+    async def deferred(org: str, doc: DocumentRow, **_: Any) -> None:
         gone = {"version": doc.version + 1, "superseded_at": AT}
         docs.documents[doc.source_uri] = doc.model_copy(update=gone)
 
     monkeypatch.setattr(writes, "_remove_unserved", deferred)
-    await writes.handle_knowledge_upsert(
-        body("own-agent"), scope=label_scope.LabelScope(targets=(NS,), shadows={})
-    )
+    await writes.handle_knowledge_upsert(body("own-agent"), scope=_UNSERVED)
     mine, rec = docs.documents[HIDDEN[1]], parses[HIDDEN[1]]
     assert mine.content_sha256 == hidden.content_sha256 and mine.version > hidden.version + 1
     assert (rec["agent"], rec["doc_version"], rec["tombstoned_at"]) == (

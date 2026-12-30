@@ -1403,11 +1403,13 @@ async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
         erasure_id=erasure_id,
         requested_at=row["requested_at"],
         previously_completed=done - reopen,
+        residue=residue,
         resumes_abandoned=str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX),
     )
     print(
         f"    resumed → {out.status}: residue={out.residue_count} "
         f"{json.dumps(out.residue or {}, sort_keys=True)}"
+        + (f" reason={out.failure_reason[:160]}" if out.failure_reason else "")
     )
     return 0 if out.status == "completed" else 1
 

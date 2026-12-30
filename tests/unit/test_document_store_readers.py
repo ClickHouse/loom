@@ -363,6 +363,7 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.item_links_read.OwnerCheck.__call__",
         "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read._resolve",
         "knowledge.app.item_links_read.seed_refs",
@@ -405,8 +406,6 @@ APPLIES = frozenset(
         "knowledge.app.worklist.stale_sections",
         "memory.app.declassify.Reader.admits",
         "memory.app.declassify.Reader.served",
-        "memory.app.entity_address_decide.dry_run_mentions",
-        "memory.app.entity_suggestions._examples",
         "memory.app.labelled_list._derived",
         "tracker.app.loom_gate.read_scope",
     }
@@ -575,11 +574,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # documents a later page of a link-filtered search serves again, those of the sample
     # a source profile preview draws, those of a link audit's sampled owners, and those
     # of the items an entity suggestion's example or an address decision's dry run
-    # names a mention by, each then checked by `visible`; and those a source profile
-    # preview reads once a chunk is planned, of items it checked before it read their
-    # text, to leave out one whose head moved since
+    # names a mention by (`OwnerCheck`), each then checked by `visible`; and those a
+    # source profile preview reads once a chunk is planned, of items it checked before it
+    # read their text, to leave out one whose head moved since
     "knowledge.app.item_links_read.head_rows": (
         "inner",
+        "knowledge.app.item_links_read.OwnerCheck.__call__",
         "knowledge.app.item_links_read._readable_heads",
         "knowledge.app.item_links_read._resolve",
         "knowledge.app.item_links_read.seed_refs",
@@ -587,8 +587,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.source_profile._readable",
         "knowledge.app.source_profile.preview",
-        "memory.app.entity_address_decide.dry_run_mentions",
-        "memory.app.entity_suggestions._examples",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
@@ -712,6 +710,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._bulk_priors": "writer",
     "knowledge.app.writes._bulk_write": "writer",
+    "knowledge.app.writes._claim_rows": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
     "knowledge.app.writes._duplicate_chunks": "writer",
@@ -730,7 +729,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._supersede_other_name": "writer",
     "knowledge.app.writes._unchanged": "writer",
-    "knowledge.app.writes._update_metadata": "writer",
     "knowledge.app.writes.head_refusal": "writer",
     "knowledge.app.writes.prepare_text": "writer",
     "knowledge.app.writes.unpublished_head": "writer",
@@ -900,6 +898,10 @@ TABLE_MODULES: dict[str, str] = {
     # The document check's statements, the near-duplicate rule's too: a report names no
     # address the inspection hides, and its counts count every live document.
     "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.named",
+    # A stale_since page reads the documents its marks belong to only to keep those the
+    # label condition admits; the list's document term carries the bound.
+    "server/knowledge/store/document_marks.py": "through: "
+    "knowledge.app.document_reads.run_checked_list",
     "server/knowledge/store/document_parses.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",
