@@ -154,10 +154,22 @@ async def test_a_nested_getter_must_be_bound_to_the_package(replacement: str) ->
 
 
 @pytest.mark.parametrize(
-    "path", ["src/cargo/tracking.py", "cargo/__init__.py", "src/cargo/codes/__init__.py"]
+    "path",
+    [
+        "src/cargo/tracking.py",
+        "src/cargo/__getattr__.py",
+        "cargo/__init__.py",
+        "src/cargo/codes/__init__.py",
+    ],
 )
 async def test_another_module_can_change_the_binding(path: str) -> None:
     assert not await _inspect(edits={path: "def other(): pass\n"})
+
+
+@pytest.mark.parametrize("tail", [".py", "/__init__.py"])
+async def test_importing_a_child_can_replace_the_helper(tail: str) -> None:
+    changed = _FILES[_MODULE] + "import cargo.normalize\nlookup = lambda: 'parcel'\n"
+    assert not await _inspect(edits={_MODULE: changed, "src/cargo/normalize" + tail: "code = 1\n"})
 
 
 @pytest.mark.parametrize(
@@ -192,7 +204,7 @@ async def test_a_second_target_needs_a_more_specific_link() -> None:
     assert not await _inspect(links=((0, 0, 1, 0), (0, 0, 2, 0)))
 
 
-@pytest.mark.parametrize("where", ["origin", "target", "getter"])
+@pytest.mark.parametrize("where", ["origin", "target", "getter", "origin_class", "target_class"])
 @pytest.mark.parametrize("change", ["Badge.normalize = str", "del Badge.normalize"])
 async def test_a_replaced_class_member_is_not_the_indexed_helper(where: str, change: str) -> None:
     files = _FACTORY.copy()
@@ -201,7 +213,9 @@ async def test_a_replaced_class_member_is_not_the_indexed_helper(where: str, cha
             "        if name", f"        {change}\n        if name"
         )
     else:
-        path = _MODULE if where == "origin" else _FORMAT
+        path = _MODULE if where.startswith("origin") else _FORMAT
+        if where.endswith("_class"):
+            change = f"class Override:\n    {change}"
         files[path] += change + "\n"
     assert not await _inspect(edits=files, links=_NESTED)
 

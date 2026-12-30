@@ -33,6 +33,24 @@ _IMPLICIT = frozenset(dir(ModuleType)).union(
 )
 
 
+def _child(init: str, name: str, files: set[str]) -> bool:
+    # Importing a submodule sets an attribute on its parent package.
+    child = init.removesuffix("__init__.py") + name
+    return child + ".py" in files or any(p.startswith(child + "/") for p in files)
+
+
+def _member_write(tree: ast.Module, owner: str, method: str) -> bool:
+    # Class bodies execute on import, outside the module's binding scope.
+    return any(
+        isinstance(n, ast.Attribute)
+        and not isinstance(n.ctx, ast.Load)
+        and n.attr == method
+        and isinstance(n.value, ast.Name)
+        and n.value.id == owner
+        for n in ast.walk(tree)
+    )
+
+
 def _getter(tree: ast.Module, edge: Link) -> tuple[ast.FunctionDef, set[str]] | None:
     caller = edge.caller
     root = caller.path[:-3].replace("/", ".")
@@ -98,6 +116,8 @@ def _target(
                 or method in hidden
                 or method in _bindings(tree)
                 or method in _bindings(origin)
+                or _member_write(tree, owner, method)
+                or _member_write(origin, owner, method)
             ):
                 return None
             container = classes[0]
@@ -107,6 +127,7 @@ def _target(
     if (
         target.qualified != module + "::" + target.name
         or imported in hidden
+        or _child(edge.caller.path, imported, files)
         or _bindings(origin)[imported] != 1
         or not named_import(origin, edge.caller.path, target.path, imported, files)
         or _bindings(container)[target.name] != 1
@@ -195,11 +216,10 @@ def suggest(
         return ()
     init = roots.pop()
     root = init.removesuffix("/__init__.py")
-    child = f"{root}/{key}"
     if (
         not absolute_import(root.replace("/", "."), package, files)
-        or child + ".py" in files
-        or any(p.startswith(child + "/") for p in files)
+        or _child(init, key, files)
+        or _child(init, "__getattr__", files)
     ):
         return ()
     edges = [
