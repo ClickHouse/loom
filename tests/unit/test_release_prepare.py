@@ -119,9 +119,13 @@ def test_a_bump_moves_every_version_and_nothing_else(tmp_path: Path) -> None:
     # The files still parse as what they are.
     for path in ("server.json", "frontend/package-lock.json", "sdk/typescript/package-lock.json"):
         json.loads((root / path).read_text())
-    lock = tomllib.loads((root / "uv.lock").read_text())
-    (server,) = [p for p in lock["package"] if p["name"] == "clickhouse-loom-server"]
-    assert server["version"] == target
+    for path, name in (
+        ("uv.lock", "clickhouse-loom-server"),
+        ("chat_app/uv.lock", "clickhouse-loom"),
+    ):
+        lock = tomllib.loads((root / path).read_text())
+        (package,) = [p for p in lock["package"] if p["name"] == name]
+        assert package["version"] == target
     for path in ("frontend/package-lock.json", "sdk/typescript/package-lock.json"):
         data = json.loads((root / path).read_text())
         assert data["version"] == data["packages"][""]["version"] == target
@@ -1389,3 +1393,39 @@ def test_a_soaked_candidate_run_again_after_its_final_is_told_to_run_the_final(
     assert error and "v1.2.0 is already tagged" in error
     assert "v1.2.0-rc.3 is not run and its tag stays" in error
     assert "If no v1.2.0 run passed its version job, the release run published nothing" in error
+
+
+@pytest.mark.parametrize(
+    ("version", "tagged", "base"),
+    [
+        ("1.5.0", False, "HEAD~1"),
+        ("1.5.0", True, "refs/tags/v1.5.0"),
+        ("1.5.1", False, "refs/tags/v1.5.0"),
+    ],
+)
+def test_only_the_first_compatible_release_can_use_its_parent_before_tagging(
+    tmp_path: Path, version: str, tagged: bool, base: str
+) -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = workflow["jobs"]["mixed-version"]["steps"]
+    (step,) = [s for s in steps if "--schema-from-head" in s.get("run", "")]
+    git_repo.git(tmp_path, "init", "-q")
+    _commit(tmp_path, "base")
+    if tagged:
+        git_repo.git(tmp_path, "tag", "v1.5.0")
+    (tmp_path / "server.py").write_text(f'__version__ = "{version}"\n')
+    gate = tmp_path / "scripts/gates/mixed_version.py"
+    gate.parent.mkdir(parents=True)
+    gate.write_text("import sys\nprint(*sys.argv[1:])\n")
+    result = subprocess.run(
+        ["bash", "-ec", step["run"]],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == f"--require --base {base} --schema-from-head"

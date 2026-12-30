@@ -3262,8 +3262,16 @@ jobs:
       # ClickHouse release can refuse, and a published tag cannot change. The step checks
       # that the published build serves beside head on head's schema, not that it installs
       # on an empty ClickHouse or that head migrates a schema the published build created.
-      - name: Published build event-view compatibility
-        run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
+      # Before the first compatible release has a tag, test both boot orders with the parent.
+      - name: Event-view compatibility on the schema from head
+        run: |
+          version=$(python -c 'from server import __version__; print(__version__)')
+          tag=$(git tag --list v1.5.0)
+          base=refs/tags/v1.5.0
+          if [[ "$version" == 1.5.0 && -z "$tag" ]]; then
+            base=HEAD~1
+          fi
+          python scripts/gates/mixed_version.py --require --base "$base" --schema-from-head
 
   mixed-version-pg:
     needs: [validate-ref, clickhouse]

@@ -73,6 +73,7 @@ FOLLOWERS = [
     Pin("uv.lock", r'^name = "clickhouse-loom-server"\nversion = "(?P<v>[^"]+)"$'),
     Pin("server.json", TOP_JSON),
     Pin("sdk/python/pyproject.toml", _PROJECT),
+    Pin("chat_app/uv.lock", r'^name = "clickhouse-loom"\nversion = "(?P<v>[^"]+)"$'),
     # Loom Lite's package and the server release it installs.
     Pin("lite/pyproject.toml", _PROJECT),
     Pin("lite/npm/package.json", TOP_JSON),
