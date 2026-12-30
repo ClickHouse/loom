@@ -100,7 +100,7 @@ loom ontology export --namespace billing -o ontology.yaml
 
 `namespace.plan_ontology` answers what applying a file would change and writes nothing. With `base` set to the version last applied, each field is compared three ways: a field only the file changed is written, one only ClickHouse Loom changed keeps ClickHouse Loom's value, and one both changed differently is a conflict. [The three-way comparison](../features/ontology-files.md#the-three-way-comparison).
 
-An apply that sends the plan's `expect` writes exactly what the plan showed. A term whose digest moved since the plan becomes a conflict, and nothing is written. [Writing exactly the plan](../features/ontology-files.md#writing-exactly-the-plan). An apply with `source` records the commit in `loom.ontology_files`, including when no term changed. The next plan reads that commit as its base. [Applied files](../features/ontology-files.md#applied-files).
+An apply that sends the plan's `expect` writes exactly what the plan showed. A term whose digest moved since the plan becomes a conflict, and nothing is written. [Writing exactly the plan](../features/ontology-files.md#writing-exactly-the-plan). An apply with `source` records the commit in `loom.ontology_files`, including when no term changed. A plan that sends `source` answers that version in `last_applied`. The workflow reads the commit and sends the file at it as `base`. [Applied files](../features/ontology-files.md#applied-files).
 
 ```bash
 loom ontology apply ontology.yaml --base base.yaml --source acme/shop:ontology.yaml --commit 3f2a1c9e4b7d --namespace billing --apply
