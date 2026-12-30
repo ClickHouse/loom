@@ -313,6 +313,10 @@ async def test_type_parameters_can_shadow_the_import_or_type_check(path: str, pa
         (_HELPER, "def setup():\n    global isinstance\n    isinstance = issubclass\nsetup()"),
         (_WRAPPER, "from . import packing\npacking.dict = int"),
         (_WRAPPER, "namespace = globals()\nnamespace['_pack'] = prepare"),
+        (_WRAPPER, "namespace, other = globals(), {}\nnamespace['_pack'] = int"),
+        (_PUBLIC, "[a, namespace] = [{}, vars()]\nnamespace['pack_order'] = int"),
+        (_HELPER, "(a, [b, namespace]) = {}, [{}, globals()]\nnamespace['dict'] = int"),
+        (_WRAPPER, "namespace, other = *[globals()], {}\nnamespace['_pack'] = int"),
         (_PUBLIC, "namespace = vars()\nnamespace['pack_order'] = int"),
         (_HELPER, "namespace: dict = globals()\nnamespace['dict'] = int"),
     ],
@@ -323,7 +327,7 @@ async def test_indirect_writes_can_hide_an_import_or_type_check(path: str, extra
 
 async def test_unrelated_writes_and_namespace_reads_do_not_hide_a_type_check() -> None:
     files = _FILES | {
-        _PUBLIC: _FILES[_PUBLIC] + "keys = sorted(globals())\n",
+        _PUBLIC: _FILES[_PUBLIC] + "keys, count = sorted(globals()), len(globals())\n",
         _HELPER: _FILES[_HELPER] + "globals()['config'] = {}\n",
     }
     assert await _inspect(files=files) == _PAIR

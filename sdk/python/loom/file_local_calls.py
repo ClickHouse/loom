@@ -139,7 +139,7 @@ def _mutations(
                 value is not None
             ):
                 # An alias of an object or namespace dictionary can hide later writes.
-                for owner, field in _mapping_writes(value, "*"):
+                for owner, field in _mapping_writes(value, "*", unpack=namespace_aliases):
                     if owner is not None or namespace_aliases:
                         yield owner, field
             case ast.Attribute(receiver, name, ast.Store() | ast.Del()):
@@ -174,8 +174,16 @@ def _mutations(
                 yield from _mapping_writes(mapping, "*")
 
 
-def _mapping_writes(mapping: ast.expr, field: str) -> Iterator[tuple[ast.expr | None, str]]:
+def _mapping_writes(
+    mapping: ast.expr, field: str, *, unpack: bool = False
+) -> Iterator[tuple[ast.expr | None, str]]:
     match mapping:
+        # Unpacking a sequence can expose a namespace. A call that reads it need not.
+        case ast.Tuple(elts) | ast.List(elts) if unpack:
+            for elt in elts:
+                yield from _mapping_writes(elt, field, unpack=True)
+        case ast.Starred(value) if unpack:
+            yield from _mapping_writes(value, field, unpack=True)
         case ast.Attribute(obj, "__dict__") | ast.Call(ast.Name("vars"), [obj]):
             yield obj, field
         case ast.Call(ast.Name("vars" | "globals" | "locals")):
