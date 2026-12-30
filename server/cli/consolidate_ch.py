@@ -664,9 +664,44 @@ def _rewrite_links(
                     ) from exc
 
 
+def _retry_payload(projection: str, payload: str, org: str, target: str) -> str:
+    """Two retries use a serialized identity instead of the failure row's org."""
+    from server.memory.app.projection_failures import EXPIRY_MIRROR, SENSITIVITY_FACTS
+
+    if projection not in (EXPIRY_MIRROR, SENSITIVITY_FACTS):
+        return payload
+    try:
+        data = json.loads(payload)
+        if projection == EXPIRY_MIRROR:
+            items = data["items"]
+            if not isinstance(items, list) or not items:
+                raise ValueError
+            keys = [key for key, _, _ in items]
+        else:
+            keys = [data["key"]]
+    except (ValueError, TypeError, KeyError, IndexError) as e:
+        raise move_ch.MoveRefused("memory_projection_failures: malformed retry") from e
+    for key in keys:
+        if not isinstance(key, list) or len(key) != 6 or not all(isinstance(k, str) for k in key):
+            raise move_ch.MoveRefused("memory_projection_failures: malformed retry identity")
+        if key[0] != org:
+            raise move_ch.MoveRefused("memory_projection_failures: a retry names another org")
+        key[0] = target
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
 def check_renamed_ids(src: Any, source: Endpoint, org: str, target: str) -> None:
     database = source.database
     check_category_links(src, database, org, target)
+    with src.query_row_block_stream(
+        f"SELECT projection, payload FROM {move_ch.quoted(database)}.memory_projection_failures "
+        "WHERE org = {org:String} AND status != 'resolved'",
+        parameters={"org": org},
+        settings=dict(FRESH_READS),
+    ) as blocks:
+        for block in blocks:
+            for projection, payload in block:
+                _retry_payload(projection, payload, org, target)
     for table in sorted(_MINING):
         for ns, old in src.query(
             "SELECT DISTINCT namespace, toString(source_id) "
@@ -734,6 +769,14 @@ class _Unit:
         constants = {c: v for (t, c), v in RESET.items() if t == self.table.name}
         if self.a.source_org:
             constants["org"] = "{new_org:String}"
+            if self.table.name == "org_directory":
+                # A claim binds its org and issuer. Retain the version so the
+                # destination can reissue a fresh claim without reusing a version.
+                constants.update(
+                    owner_claim_sha256="''",
+                    owner_claim_expires_at="CAST(NULL AS Nullable(DateTime64(3)))",
+                    owner_claim_opens_at="CAST(NULL AS Nullable(DateTime64(3)))",
+                )
             if self.table.name in {"chunk_ivf", "memory_chunk_ivf", "memory_ivf"}:
                 constants["part_key"] = (
                     "toUInt32(if(band = 0, cityHash64({new_org:String}, namespace) % 64, "
@@ -768,7 +811,7 @@ class _Unit:
                 return {"from_key", "to_key"}
             if self.table.name == "audit_log":
                 return {"row_hash"}
-            if self.table.name == "memory_extraction_queue":
+            if self.table.name in {"memory_extraction_queue", "memory_projection_failures"}:
                 return {"payload"}
             if self.table.name in {"shared", "shared_versions"}:
                 return {"promoted_from"}
@@ -829,7 +872,12 @@ class _Unit:
                 # between passes of an absorb of every org it holds) is judged by its tally
                 # over this run's orgs too: the org's rows may sit in parts copied before.
                 now = self._kept(pid)
-                if now == (done[pid].rows, done[pid].checksum):
+                # A retry can update only its payload. A rename omits that field
+                # from the tally, so changed parts need a fresh copy.
+                if (
+                    now == (done[pid].rows, done[pid].checksum)
+                    and "payload" not in self.scoped_columns
+                ):
                     marked = _sealed_as(sets, done[pid].parts)
                     record(self.dst, self.a, self.table.name, pid, marked, now)
                     continue
@@ -1218,6 +1266,8 @@ def _rename_fields(table: str, row: dict[str, Any], source: str, keys: dict[str,
         if not audit.row_matches_hash({**row, "org": source}):
             raise move_ch.MoveRefused("audit_log: the source audit hash does not match")
         row["row_hash"] = audit.stored_row_hash(row)
+    elif table == "memory_projection_failures" and row["status"] != "resolved":
+        row["payload"] = _retry_payload(row["projection"], row["payload"], source, row["org"])
     elif table == "memory_extraction_queue" and row["payload"]:
         data = json.loads(row["payload"])
         if not isinstance(data, dict) or data.get("org") != source:
