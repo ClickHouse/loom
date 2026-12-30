@@ -4710,6 +4710,11 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+Private work inside a request (`diagnostics.private_work`), which counts in none of the
+request's work, sends no request id: its `log_comment` is empty, or the first word of the
+tag alone under `ch.op_named` (`<op>` for an audit page's reads and for a derived shadow's
+document heads read by address, `ch.uncounted_in_request`), it sends no `query_id` of
+Loom's (ClickHouse assigns one), and it records no span.
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.

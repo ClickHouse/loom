@@ -1504,27 +1504,28 @@ removal the writer does not hold hides. A cited set the shadow's loaded sets lac
 takes one read by id, and the scope the heads are read under checks the items of the cited
 sets alone. Those reads and those checks run as private work, with memos of their own for
 their scopes, gate checks and item loads, counted in no `ch` or `pg` part of
-`Server-Timing` or of the request's ledger row; the reads of the cited heads' columns
-send the op as their `log_comment` (`ch.uncounted_in_request`). They note nothing as
-served, no namespace its audience cut and no check a repeat of the call must pass, and
-they read copies of the request's memos (`request_work.memos_apart`), of those binding
-its principal binds, such as a delegated token's creator grants and its caller's reach of
-each label namespace (`context.request_memos_apart`), and of the login handles its reach
-reads, so no later read of the request takes an answer they read, and a hidden row there
-changes no count or note the writer is served. The scope is then built again over the sets of the cited heads
-it admits, which checks their items again, until those are the sets it was built over: at
-most one build more while the removals are read, and, under removals past
-`label_removals_max`, where the namespaces the sets read name decide which heads' removals
-the writer holds, at most one more for each cited set. So the last scope holds what a
-citation without a hidden head holds: no set read by id, and no set with items, that only
-a hidden head carries. Only the grants that admit the last build's checks leave their
-`namespace.platform_access` rows, with those of the first scope, whose checks every build
-makes (`namespace_labels.citing`): a hidden cited row leaves none. The sets the last scope
-lets in are noted for the request as a read under it notes them. The incarnations of the
-namespaces `labels` declares and of the cited items' namespaces are read in one statement,
-and one more only when a default label names a namespace outside them. The target's
-default label, whether it labels people's writes, and the grants to everyone in the org
-come from the org's cached values.
+`Server-Timing` or of the request's ledger row. The reads of the cited heads' columns run
+as private work inside a request, sending the op as their `log_comment`
+(`ch.uncounted_in_request`), and are counted outside one, in a worker pass or the CLI.
+They note nothing as served, no namespace its audience cut and no check a repeat of the
+call must pass, and they read copies of the request's memos (`request_work.memos_apart`),
+of those binding its principal binds, such as a delegated token's creator grants and its
+caller's reach of each label namespace (`context.request_memos_apart`), and of the login
+handles its reach reads, so no later read of the request takes an answer they read, and a
+hidden row there changes no count or note the writer is served. The scope is then built
+again over the sets of the cited heads it admits, which checks their items again, until
+those are the sets it was built over: at most one build more while the removals are read,
+and, under removals past `label_removals_max`, where the namespaces the sets read name
+decide which heads' removals the writer holds, at most one more for each cited set. So the
+last scope holds what a citation without a hidden head holds: no set read by id, and no
+set with items, that only a hidden head carries. Only the grants that admit the last
+build's checks leave their `namespace.platform_access` rows, with those of the first
+scope, whose checks every build makes (`namespace_labels.citing`): a hidden cited row
+leaves none. The sets the last scope lets in are noted for the request as a read under it
+notes them. The incarnations of the namespaces `labels` declares and of the cited items'
+namespaces are read in one statement, and one more only when a default label names a
+namespace outside them. The target's default label, whether it labels people's writes, and
+the grants to everyone in the org come from the org's cached values.
 
 A write whose label is empty is stored in its target, with the label's removals in
 `reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one
@@ -4024,20 +4025,19 @@ of the heads' set ids the shadow's loaded sets lack, in one primary-key statemen
 document head carries no org and a scope whose sets went unread names none, and adds each
 kept one to the pair's scope. Inside a request the read runs uncounted in it
 (`ch.uncounted_in_request`), in no `ch` or `pg` part of `Server-Timing` or the request's
-ledger row, since a head the caller is not served may carry such a set. A failed read,
-or a call that names no org, refuses the call 503 `label_state_unavailable`
-(`retry_after_s` 5) with nothing changed: a version no read
-proved unkept is neither removed in passing nor refused as kept. A head whose set the
-loaded copy holds takes no statement, and a call over many keys
-(`key_pairs`, `served_by`: `memory.import`'s key heads, the documents a source claims)
-reads all their heads' unknown sets in one statement. A Postgres working-memory
-transaction, where no statement may run, judges a set it does not know by the entries
-its head row carries (`labels.held_kept`), the entries the set was made from. So
-`on_kept_side`, which reads the set id, answers as `label_scope.holds_kept` over the
-row's own entries does, the one predicate copy, snapshot and person checks use.
-`key_pair`, `key_pairs`, `record_pair`, `document_pair`, `served_by` and the
-working-memory block pairs all go through one of these two, and a unit test fails any
-function under `server/` that calls `pair_of` without either.
+ledger row, since a head the caller is not served may carry such a set. A failed read, or
+a call that names no org, refuses the call 503 `label_state_unavailable`
+(`retry_after_s` 5) with nothing changed: a version no read proved unkept is neither
+removed in passing nor refused as kept. A head whose set the loaded copy holds takes no
+statement, and a call over many keys (`key_pairs`, `served_by`: `memory.import`'s key
+heads, the documents a source claims) reads all their heads' unknown sets in one
+statement. A Postgres working-memory transaction, where no statement may run, judges a set
+it does not know by the entries its head row carries (`labels.held_kept`), the entries the
+set was made from. So `on_kept_side`, which reads the set id, answers as
+`label_scope.holds_kept` over the row's own entries does, the one predicate copy, snapshot
+and person checks use. `key_pair`, `key_pairs`, `record_pair`, `document_pair`,
+`served_by` and the working-memory block pairs all go through one of these two, and a unit
+test fails any function under `server/` that calls `pair_of` without either.
 
 - **Serve.** A request whose person is the kept version's person is served the newer of
   that version and the shared one, under any per-item mode but `none`; a read sent with

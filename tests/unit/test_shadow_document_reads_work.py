@@ -1,9 +1,9 @@
 """A read of a document address under a target and its derived shadow, judged by the
 request's label scope after the read (`source_claims.served_document`, `served_heads`,
-`served_documents`, `documents.label_split`), counts the same work on the request
-whether the shadow holds a row the scope hides at the address or holds nothing there:
-the same ClickHouse and Postgres statements, rows and bytes, and so the same `ch` and
-`pg` parts of `Server-Timing`. A row there is read under every label, and under the
+sized or not, `served_documents`, `documents.label_split`), counts the same work on the
+request whether the shadow holds a row the scope hides at the address or holds nothing
+there: the same ClickHouse and Postgres statements, rows and bytes, and so the same `ch`
+and `pg` parts of `Server-Timing`. A row there is read under every label, and under the
 Postgres authority a head found there that is owed, unbacked or headless takes more
 statements (`documents._newest`), so inside a request the shadow's read is private work
 whose statements still name the op in `log_comment` (`ch.uncounted_in_request`); a
@@ -43,6 +43,7 @@ def _row(namespace: str, version: int, label: int = 0) -> dict[str, Any]:
         "doc_id": "11111111-1111-1111-1111-111111111111",
         "title": "Plan",
         "content": "text",
+        "content_bytes": 4,  # the text's UTF-8 bytes, as a sized read selects them
         "tags": [],
         "metadata": "{}",
         "version": version,
@@ -204,6 +205,13 @@ async def _served_heads() -> Any:
     return {u: (h["namespace"], h["version"]) for u, h in heads.items()}
 
 
+async def _sized_served_heads() -> Any:
+    """The heads a citation check and a proposal's document source read
+    (`source_claims.served_document_heads`), with the bytes of each head's text."""
+    heads = await source_claims.served_heads(ORG, NS, [URI], deleted=False, sized=True)
+    return {u: (h["namespace"], h["version"], h["content_bytes"]) for u, h in heads.items()}
+
+
 async def _served_documents() -> Any:
     heads = await source_claims.served_documents(ORG, NS, [URI])
     return {u: (h["namespace"], h["version"]) for u, h in heads.items()}
@@ -217,6 +225,7 @@ async def _label_split() -> Any:
 _READERS: dict[str, Callable[[], Awaitable[Any]]] = {
     "served_document": _served_document,
     "served_heads": _served_heads,
+    "sized_served_heads": _sized_served_heads,
     "served_documents": _served_documents,
     "label_split": _label_split,
 }
