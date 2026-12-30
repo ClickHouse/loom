@@ -253,10 +253,10 @@ def sites(
                 and not caller.names["__package__"]
                 and caller.owns(catalog, path, fn)
                 and (chain := owner.ancestry(catalog, target, name))
+                and not _exposed(path, fn.name, chain, sources, trees, changes)
             ):
                 subject.intersection_update(_parts(chain[-1]))
-                if subject and not _exposed(path, fn.name, chain, sources, trees, changes):
-                    definition = target
+                definition = target
             if subject:
                 found.append(Site(path, definition, frozenset(map(digest, subject))))
     except (SyntaxError, ValueError, OverflowError, RecursionError):

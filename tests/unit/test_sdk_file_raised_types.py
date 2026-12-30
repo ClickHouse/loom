@@ -189,6 +189,17 @@ def test_both_questions_must_concern_the_same_error(query: str) -> None:
     _check(_FILES, query, (), links=())
 
 
+@pytest.mark.parametrize("name", ["LockedKeyIndexError", "LockedKeyError"])
+def test_a_replaced_raise_can_compete_on_its_imported_name(name: str) -> None:
+    files = _FILES | {
+        "lib/deletes.py": f"from .denials import {name}\ndef forbid(): raise {name}\n",
+        "lib/denials.py": f"class {name}(IndexError): pass\n",
+    }
+    _check(files, _QUERY, (_ACTION, _TYPES), links=())
+    files["lib/patches.py"] = "from . import deletes\ndeletes.forbid = other\n"
+    _check(files, _QUERY, (), links=())
+
+
 def test_the_report_can_name_the_error_and_the_first_question_can_refer_back() -> None:
     files = {p: text.replace("KeyError", "IndexError") for p, text in _FILES.items()}
     query = (
