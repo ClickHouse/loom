@@ -178,6 +178,13 @@ async def test_an_instruction_or_competing_operation_cannot_resolve_locally(quer
         "outside the billing directories",
         "in the billing subtree",
         "under the billing subdirectory",
+        "only under 'billing'",
+        'only under "billing"',
+        "only  under billing",
+        "only under  billing",
+        "only   under  “billing”",
+        "only inside 'billing rules'",
+        "only within the 'billing' package",
     ],
 )
 async def test_an_action_cannot_set_a_location_for_a_new_candidate(scope: str) -> None:

@@ -307,7 +307,8 @@ def _location_request(question: str, observation: str) -> bool:
     # A bare name can specify a subtree. A number or noun phrase after
     # "just under" can instead describe a threshold.
     if re.search(
-        r"\b(?:only|just|solely|exclusively) (?:under|within|inside|outside|from) [a-z][\w-]*$",
+        r"\b(?:only|just|solely|exclusively)\s+(?:under|within|inside|outside|from)\s+"
+        r"""(?:['"‘“]|[^\W\d][\w.-]*$)""",
         question,
         re.I,
     ):
