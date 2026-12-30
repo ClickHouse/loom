@@ -1358,6 +1358,11 @@ A caller told not to repeat a write must not lose what follows it, so an op that
   publishes the row later repairs what the text says, and no text holds the links a call
   sent. A document written alone for its label also gets its audit row and retires the
   document it replaces under the other name, and a published draft is recorded `published`.
+  The retirement and then the effects run under the source's claim and stop 3 s before its
+  block ends: a claim that cuts them off would answer for a write that is committed. Effects
+  cut off with no link sent are left to the anchor reconcile. The retired document's
+  tombstone is a delivery of its own and can publish first, so a listing, which reads
+  ClickHouse alone, can miss the address until the new row is published.
 
 An entry written alone that fails with a 5xx answers its own error instead, since a retry
 runs the call again. `memory.bulk_set` then restates the committed entries, `memory.import`
@@ -1365,8 +1370,9 @@ leaves them `unchanged`, and `knowledge.bulk_add` leaves them `unchanged` with `
 otherwise stores them again as new revisions. A document write that fails to apply the links
 it sent answers that error too, once the rest of the call is written (the batch's audit row,
 the labelled entries, the document replaced under the other name), and a repeat applies the
-links. Until ClickHouse holds the committed rows, a repeat is refused with 409
-`head_unpublished`.
+links. The repeat does not wait for the publication: a head still owed to ClickHouse is read
+from Postgres. While a send of the first call has no answer, that call's claim on the source
+stays held, for up to 60 s, and the repeat answers 503 `source_busy`.
 
 A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
 row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The
@@ -3487,7 +3493,8 @@ ClickHouse under either authority; then:
    the head's alone), then deletes the delivery under its token. A writer stopped after
    the commit answers 503 `PUBLICATION_PENDING` once its other work is done
    ([publication](#publication)); the `knowledge_pg_delivery` worker takes the delivery
-   once its lease ran out and publishes it from the stored row, parking it after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
+   once its lease ran out and publishes it from the stored row, parking it after
+   `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);
    ClickHouse unavailable counts no attempt.
    Before its first send a pass reads the privacy removal records in state `purged` at
