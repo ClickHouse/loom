@@ -1930,20 +1930,23 @@ it, so the write stores only what such a record can carry:
   its accept records the item `refused`
   ([corrections](corrections.md#checks-at-submission)); the disclosure's preview and
   confirm are refused, a kept row's copy and a labelled row rewritten in place alike, and
-  so is a request for a kept row's publication ([disclosure](#disclosure)). A version
-  whose text does not change is written where the row is stored: a touch, a verify, an
-  unpin, an item re-point (`labels._repoint_rows`) and `governance.declassify`, which
-  rewrites such a row whose new label still names a namespace in the shadow
-  ([declassify](#declassify)). A curator draft's promotion and rewrite write a
-  `semantic` row only where the reviewer is served no live row, so they store no kind's
-  row. `memory.move` and the copies (`memory.copy_to`, `memory.cross_promote`, a copy
-  rule's run) set no flag, and store such a row there under its type and the served
-  version's label; `memory.consolidate` stores a summary under its last member's type and
-  its members' tags, in the shadow when a member is labelled; and `namespace.restore`
-  writes a snapshot's rows under the names they were stored under. Such a row pairs with
-  no record, and the key's records stay paired with its versions under the target, so a
-  redaction of the target version a record was written with purges the record even while
-  the row in the shadow states its text.
+  so is a request for a kept row's publication ([disclosure](#disclosure)). Which applies
+  turns on whether the caller reads the row. A write the caller makes to publish a row it
+  reads (a share, a disclosure, a request for its publication) is refused, since the refusal
+  tells it nothing it does not read. A maintenance write and `governance.declassify`, whose
+  caller may not read the row, rewrite it in place with its text unchanged: a touch, a
+  verify, an unpin, an item re-point (`labels._repoint_rows`), and a declassification that
+  leaves a namespace in such a row's label ([declassify](#declassify)), where a refusal
+  would tell its caller the type of a row it may not read. A curator draft's promotion and
+  rewrite write a `semantic` row only where the reviewer is served no live row, so they
+  store no kind's row. `memory.move` and the copies (`memory.copy_to`,
+  `memory.cross_promote`, a copy rule's run) set no flag, and store such a row there under
+  its type and the served version's label; `memory.consolidate` stores a summary under its
+  last member's type and its members' tags, in the shadow when a member is labelled; and
+  `namespace.restore` writes a snapshot's rows under the names they were stored under. Such
+  a row pairs with no record, and the key's records stay paired with its versions under the
+  target, so a redaction of the target version a record was written with purges the record
+  even while the row in the shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its
   default label, what the public or the whole org reaches) are stored in the target's
   summary first (`labels.record_write`) and carried by the record and its field rows.

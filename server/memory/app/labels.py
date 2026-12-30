@@ -1992,6 +1992,14 @@ KIND_ROW_SHADOW_TEXT: Final = (
     "version of the key, or save it with memory.set under a type of no kind and without the "
     "`decision` tag."
 )
+# memory.amend of such a row: it corrects a past span and keeps the current text, so the
+# way out is the current text written where a record pairs with it, then amended there.
+KIND_ROW_AMEND_TEXT: Final = (
+    KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
+    "correction memory.amend wrote of it would be stored apart too. Nothing was written. "
+    "Write the key's current text again from a call that reads none of the label and is "
+    "served no labelled version of the key, then amend that."
+)
 
 
 def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
@@ -2001,15 +2009,21 @@ def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
 
 
 def refuse_kind_row_in_shadow(
-    op: str, namespace: str, memory_type: str, tags: Collection[str]
+    op: str,
+    namespace: str,
+    memory_type: str,
+    tags: Collection[str],
+    *,
+    text: str = KIND_ROW_SHADOW_TEXT,
 ) -> None:
-    """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
-    a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
-    stored there, or memory.move or a copy (memory.copy_to, memory.cross_promote, a copy
-    rule's run), which set no `MemorySetInput._kind_row`. The refusal names none of its
-    label, which the caller may not read."""
+    """Refuse 422 `label_too_wide`, cause `record`, a revision, an amend or a restore of a
+    kind's or a decision's row stored in a derived shadow (`naming.is_shadow`): one a
+    previous build stored there, or memory.move or a copy (memory.copy_to,
+    memory.cross_promote, a copy rule's run), which set no `MemorySetInput._kind_row`, in
+    `text` (`KIND_ROW_AMEND_TEXT` for an amend). The refusal names none of its label, which
+    the caller may not read."""
     if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
-        raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
+        raise not_carried(text.replace("{op}", op), (), cause="record")
 
 
 def not_carried(text: str, names: Sequence[str], *, cause: str) -> LabelTooWideError:

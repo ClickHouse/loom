@@ -1622,9 +1622,11 @@ async def test_an_amend_of_a_kind_row_in_the_shadow_is_refused(
     """memory.amend stores a past span's text, and a copy of the head above it, where the
     key's head is stored. A decision's row, or one tagged a decision, in the shadow, where
     a previous build or memory.move stored it, is refused 422 `label_too_wide`, cause
-    `record`, naming no namespace, with nothing stored; a decision under the target and a
-    fact in the shadow are amended where they stand. Fails when the amend stores a decision
-    version in the shadow, apart from the namespace's record."""
+    `record`, naming no namespace, with nothing stored, saying to write the current text
+    again from a call that reads none of the label and amend that; a decision under the
+    target and a fact in the shadow are amended where they stand. Fails when the amend
+    stores a decision version in the shadow, apart from the namespace's record, or advises
+    memory.set, whose corrected text would replace the current belief."""
     from server.core.errors import LabelTooWideError
     from server.memory.api.models_crud import MemoryAmendInput
     from server.memory.app import amend
@@ -1674,8 +1676,14 @@ async def test_an_amend_of_a_kind_row_in_the_shadow_is_refused(
             await amend.handle_memory_amend(sent)
         extra = refused.value.extra
         assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, [])
-        assert "memory.amend" in refused.value.message
-        assert refused.value.message.endswith(_NO_KIND)
+        # What to do: the current text written again where it pairs with a record, then
+        # amended; never memory.set with the corrected text, which replaces the current one.
+        message = refused.value.message
+        assert "memory.amend" in message and "memory.set" not in message
+        assert message.endswith(
+            "Write the key's current text again from a call that reads none of the label and "
+            "is served no labelled version of the key, then amend that."
+        )
         assert (stored, store.versions) == ([], before)
         return
     out = await amend.handle_memory_amend(sent)

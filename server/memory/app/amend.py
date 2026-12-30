@@ -216,7 +216,9 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
         return _not_found(input)
     assert_own_row(head, op=_OP)
     # A kind's row stored in the shadow, apart from its typed record, takes no new text.
-    labels.refuse_kind_row_in_shadow(_OP, head.namespace, head.memory_type, head.tags)
+    labels.refuse_kind_row_in_shadow(
+        _OP, head.namespace, head.memory_type, head.tags, text=labels.KIND_ROW_AMEND_TEXT
+    )
     _lock.assert_unlocked(head, "value", op=_OP)
     _refuse_expired(head)
     check_update_precondition(input, head)

@@ -412,7 +412,8 @@ async def _with_kept_row(
     apart (`disclosure.kind_disclosure_refusal`), which `memory.publish_request` refuses.
 
     One read of the shadow's heads, then, for the heads kept for `person`, the scope, and
-    one read of the namespace's own heads for those the scope admits."""
+    one read of the namespace's own heads for those the scope admits and whose disclosure
+    is not refused, with no second read when every one is refused."""
     if not requests or namespace in await id_namespace.soft_deleted(org):
         return []
     shadow = naming.shadow_of(namespace)
