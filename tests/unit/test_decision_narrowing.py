@@ -2950,6 +2950,89 @@ async def test_a_mined_head_with_no_record_at_the_other_key_form_is_no_copy_of_t
     assert mirror.heads[after].memory_id == "m-mined"
 
 
+def _reviews_onto(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The memory ids the decision's review records are copied onto, in order."""
+    onto: list[str] = []
+
+    async def copy_reviews(*_a: Any, to_memory_id: str, **_k: Any) -> bool:
+        onto.append(to_memory_id)
+        return True
+
+    monkeypatch.setattr(dn.store, "copy_reviews", copy_reviews)
+    return onto
+
+
+@pytest.mark.parametrize("lookup", [False, True], ids=["the part's key", "the lookup's key"])
+async def test_a_head_with_no_record_at_the_parts_key_is_waited_for_never_copied_over(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch, lookup: bool
+) -> None:
+    """A decision a widening moved into the collection, whose head cites the mirror, so
+    no citation tells a mined decision from a copy of its part. At the key the part's copy
+    goes to (the key under its list origin, or the one the key lookup disambiguated, as
+    for a decision narrowed back to its own list origin), a mining of the item's copy
+    wrote its row and its record has not landed. Fails when that head is taken for a copy
+    the part starts from: the part's versions are written over the mined decision and the
+    decision's review records copied onto its id. The part waits (`busy`), writing
+    nothing; once the mined record and edge land, the part is copied beside it, or
+    refused at the lookup's key, and the mined decision is left as it is."""
+    item = f"drive/a#{SOURCE_ID}"
+    under = under_origin(KEY, item)
+    beside = disambiguated(under, item_scope(COLLECTION, MIRROR, item, item))
+    at = beside if lookup else under
+    if lookup:
+
+        async def recorded_key(*_a: Any) -> tuple[str, None]:
+            return beside, None
+
+        monkeypatch.setattr(dn, "recorded_key", recorded_key)
+    read, part = _forked("r1", "r2")
+    widened = SimpleNamespace(memory_id="m-1", version=3, tags=(), source_resource_id=_MINED)
+    read = dataclasses.replace(read, head=widened)
+    onto = _reviews_onto(monkeypatch)
+    mirror.heads[at] = SimpleNamespace(
+        memory_id="m-mined", value="served:x1", source_resource_id=_MINED
+    )
+    assert await dn._fork(CHANGE, read, part, HELD) == ("busy", "")
+    assert (mirror.records, mirror.edges, onto) == ({}, [], [])
+    assert mirror.heads[at].memory_id == "m-mined"
+    mirror.records["x1"] = _record("x1", at, 3, "We retry twice.")
+    mined_edge = dataclasses.replace(
+        _edge(item, "x1"), key=extractor_key(MIRROR, at), doc_namespace=MIRROR, memory_id="m-mined"
+    )
+    mirror.edges.append(mined_edge)
+    if lookup:
+        assert await dn._fork(CHANGE, read, part, HELD) == ("refused", "")
+        assert (list(mirror.records), onto) == (["x1"], [])
+    else:
+        assert await dn._fork(CHANGE, read, part, HELD) == ("", beside)
+        assert [r.memory_key for r in mirror.records.values()] == [under, beside, beside]
+        assert onto == ["m-copy"]
+    assert mirror.heads[at].memory_id == "m-mined" and mirror.edges[0] == mined_edge
+
+
+async def test_a_copy_whose_postgres_record_send_is_pending_is_waited_for_never_copied_again(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run copied the part whole under Postgres, its records' sends to ClickHouse still
+    pending: the key serves the copy's head and holds its edges, and ClickHouse no record.
+    Fails when the next run takes that head for a copy the part starts from and writes
+    the part's versions over it again, which leaves the key two records of each version
+    once the sends land. The part waits (`busy`), writing nothing; once the records land,
+    the copy is whole and the repeat copies only review records."""
+    read, part = _forked("r1", "r2")
+    fork_key = under_origin(KEY, f"drive/a#{SOURCE_ID}")
+    assert await dn._fork(CHANGE, read, part, HELD) == ("", fork_key)
+    sent, edges = dict(mirror.records), list(mirror.edges)
+    mirror.records.clear()
+    onto = _reviews_onto(monkeypatch)
+    assert await dn._fork(CHANGE, read, part, HELD) == ("busy", "")
+    assert (mirror.records, mirror.edges, mirror.dropped, onto) == ({}, edges, [], [])
+    mirror.records.update(sent)
+    assert await dn._fork(CHANGE, read, part, HELD) == ("", fork_key)
+    assert (mirror.records, mirror.edges, mirror.dropped) == (sent, edges, [])
+    assert onto == ["m-copy"]
+
+
 def _mined_at(mirror: _Mirror, at: str, *, edge: bool) -> None:
     """A decision the mirror mined from the item's copy at `at`, with its record, stating
     the part's first version said when it was: its row cites the copy, and its edge there

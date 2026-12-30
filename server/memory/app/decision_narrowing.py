@@ -593,24 +593,26 @@ async def _target(
     reads as well.
     While the key under the list origin holds no copy of the part, the disambiguated key
     is the part's once it holds anything, so a later run finds the copy there whatever
-    mining did to the mined decision since: withdrew it or dropped its edge."""
+    mining did to the mined decision since: withdrew it or dropped its edge. A key that
+    serves a row and holds no record is no copy (`_copy_of`), and the fork waits on it
+    (`_fork`)."""
     org, mirror = change.org, change.mirror
     # The copy of the part's item in the mirror is its own list origin.
     copy_address = change.copy_address(part.origin)
     scope = item_scope(change.collection, mirror, copy_address, copy_address)
     key, other = await _part_keys(read.memory_key, scope.list_origin)
-    # A split begun under the other key form goes on from its copy there: one that holds
-    # records, as `_copied_before` asks, never a row with none, which a mining of the
-    # item's copy there leaves until its record lands, nor a mined decision.
+    # A split begun under the other key form goes on from its copy there (`_copy_of`):
+    # never a row with no record, which a mining of the item's copy there leaves until its
+    # record lands, nor a mined decision.
     if other != key:
         earlier = await _read_target(org, mirror, other)
-        if earlier.copies and _copy_of(change, read, part, wanted, earlier):
+        if _copy_of(change, read, part, wanted, earlier):
             return earlier
     fork_key, _ = await recorded_key(org, key, scope)
     target = await _read_target(org, mirror, fork_key)
     # `recorded_key` chose the disambiguated key: a live record is there, or the
     # collection holds `key`.
-    if fork_key != key or (not target.empty and _copy_of(change, read, part, wanted, target)):
+    if fork_key != key or _copy_of(change, read, part, wanted, target):
         return target
     beside = await _read_target(org, mirror, disambiguated(key, scope))
     mined = (mirror, copy_address) in target.edges or _mined(change, read, part, target)
@@ -656,11 +658,7 @@ async def _copied_before(
     if wanted is None:
         return None
     target = await _target(change, read, part, wanted)
-    if (
-        not target.copies
-        or not _copy_of(change, read, part, wanted, target)
-        or _move_left(target, held)
-    ):
+    if not _copy_of(change, read, part, wanted, target) or _move_left(target, held):
         return None
     return target
 
@@ -690,7 +688,12 @@ async def _fork(
     at a key a decision's link names, or while those links cannot be read
     (`decision_lineage_links.key_named`), as a purge there confirmed with a holder's set
     not sent leaves one: `busy`. Nothing is written over a decision the mirror mined
-    (`_mined`): `refused`. ('', the key), or (why, '')."""
+    (`_mined`): `refused`. Nor over a row at a key that holds no record: `busy`, until the
+    record lands and the key is judged by it. A mining writes its row before its record, so
+    does a copy, and under Postgres a record whose send failed lands later, with the
+    publish loop, so nothing tells a mined decision there from a copy before then, and the
+    decision's review records would go onto that row's id. A first copy whose record write
+    failed waits the same way at every run. ('', the key), or (why, '')."""
     wanted = _wanted(part, held)
     if wanted is None:
         return "changed", ""
@@ -700,6 +703,8 @@ async def _fork(
         return "busy", ""
     if (target.copies and target.head is None) or _mined(change, read, part, target):
         return "refused", ""
+    if target.head is not None and not target.copies:
+        return "busy", ""
     if target.head is not None and _whole(part, wanted, target):
         await _copy_reviews(change, read, wanted, target.key, str(target.head.memory_id))
         return "", target.key
@@ -726,9 +731,11 @@ def _copy_of(
     change: _Change, read: _Read, part: Part, wanted: Sequence[KindRecord], target: _Target
 ) -> bool:
     """Whether `target` holds a copy of `part`, whose versions' records are `wanted`: whole
-    (`_whole`) or the start of one (`_copied`), which an empty key is, and never a decision
-    the mirror mined (`_mined`), whose texts and times may be the part's own."""
-    if _mined(change, read, part, target):
+    (`_whole`) or the start of one (`_copied`), by the records it holds, so never a key
+    that holds none, whose row may be a mining's whose record has not landed (`_fork`),
+    and never a decision the mirror mined (`_mined`), whose texts and times may be the
+    part's own."""
+    if not target.copies or _mined(change, read, part, target):
         return False
     return _whole(part, wanted, target) or _copied(wanted, target.copies) is not None
 
@@ -776,7 +783,7 @@ async def _copy_part(
     if done is None:
         return "refused"
     head = target.head
-    # A row with no record yet is a first copy cut off before its record: written over.
+    # No head: the key holds nothing (`_fork` waits on a row with no record).
     over, memory_id = ("absent", "") if head is None else (served_sha256(head), str(head.memory_id))
     ids = {rid: c.record_id for rid, c in zip(part.record_ids, target.copies, strict=False)}
     label = stored_label(row_label(read.head), None)

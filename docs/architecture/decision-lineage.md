@@ -2260,9 +2260,18 @@ reader still reads, so it is split by version rather than moved whole.
   dropped the source's edges, after it purged versions whose copies stay or stripped
   versions whose copies keep their words, is finished by the next run. A split begun at
   the other key form, before or after the mark changed, goes on from its copy there (rule
-  1101), one that holds records: a row there with none is a mining of the item's copy
-  whose record has not landed, no copy of the part. The mining of the item's copy derives
-  the same key when the copy's list names no origin, so a split run after the copies
+  1101). A repeat goes on only from a copy that holds records, at either form: a key that
+  serves a row and holds no record is never taken for one. A mining writes its row before
+  its record, a copy writes its row before its record too, and under Postgres a record
+  whose send to ClickHouse failed lands later, with the publish loop, so such a row may be
+  a mined decision or a copy whose record has not landed, and only that record tells
+  which. At the other form the part is then copied at the key the run derives. At the key
+  it copies to, the part waits (`busy`) until the record lands and the key is judged by
+  it, writing nothing over the row and copying no review record onto its id, unless the
+  row names a document of the mirror (below). A first copy whose record write failed after
+  its row, which no send lands later, keeps its part waiting the same way at every run.
+  The mining of the item's copy derives the same key when the copy's list names no
+  origin, so a split run after the copies
   retired (an owed one, below) can find there, in either form, the decision the mirror
   mined from that copy, served or retired by the cascade, which keeps its records and
   turns its edges `retired`. It is never taken for a copy of the part, whatever its texts
