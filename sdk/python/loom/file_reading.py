@@ -6,7 +6,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
-from itertools import groupby
+from itertools import groupby, product
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_options import _items, _nodes, _text
@@ -400,18 +400,38 @@ def _routine_lines(
     return {i for i in body if i not in omit}
 
 
+class _Reservation(NamedTuple):
+    size: int
+    height: int
+    required: tuple[int, ...] = ()
+
+
 def _reservations(
-    windows: list[_Window], sizes: dict[str, list[int]]
-) -> dict[str, tuple[int, int]]:
-    """Reserve the cheapest complete group or ordinary anchor for each file."""
+    windows: list[_Window], sizes: dict[str, list[int]], budget: int
+) -> dict[str, _Reservation]:
+    """Prefer a complete group when each other file can still supply a match."""
     if not any(w.required for w in windows):
         return {}
-    costs: dict[str, tuple[int, int]] = {}
+    choices: dict[str, dict[bool, _Reservation]] = defaultdict(dict)
     for w in windows:
         rows = w.required or (w.anchor,)
-        cost = _size(w.path, set(rows), sizes[w.path]), len(rows)
-        costs[w.path] = min(costs.get(w.path, cost), cost)
-    return costs
+        cost = _Reservation(_size(w.path, set(rows), sizes[w.path]), len(rows), w.required)
+        options = choices[w.path]
+        group = bool(w.required)
+        options[group] = min(options.get(group, cost), cost)
+    # One group and one ordinary anchor per file leave at most eight plans.
+    paths = sorted(choices)
+    plans = product(*(choices[p].values() for p in paths))
+    best = min(
+        (
+            plan
+            for plan in plans
+            if sum(c.size for c in plan) <= budget and sum(c.height for c in plan) <= _LINES
+        ),
+        key=lambda plan: (-sum(bool(c.required) for c in plan), sum(c.size for c in plan), plan),
+        default=(),
+    )
+    return dict(zip(paths, best, strict=True)) if best else {}
 
 
 def _plan(
@@ -442,21 +462,22 @@ def _plan(
         for w, n in freqs.items()
     }
     seen: dict[str, set[str]] = defaultdict(set)
-    floors = _reservations(windows, sizes)
+    floors = _reservations(windows, sizes, budget)
     order = list(lines)
     if floors:
-        order.sort(key=lambda p: (floors.get(p, (0, 0)), p))
+        order.sort(key=lambda p: (floors.get(p, _Reservation(0, 0)), p))
     # Reserve a turn for each file before spending the balance on new terms.
     for turn, path in enumerate([*order, None, None, None, None]):
         if path is None and (not count or space < 7):
             break
         remaining = max(1, len(lines) - turn)
         share, quota = space // remaining, count // remaining
+        reserved: tuple[int, ...] = ()
         if path is not None and floors:
             # Leave room for one read per file before including surrounding lines.
-            cost, height = floors.pop(path, (0, 0))
-            share = min(max(share, cost), space - sum(b for b, _ in floors.values()))
-            quota = min(max(quota, height), count - sum(n for _, n in floors.values()))
+            cost, height, reserved = floors.pop(path, _Reservation(0, 0))
+            share = min(max(share, cost), space - sum(c.size for c in floors.values()))
+            quota = min(max(quota, height), count - sum(c.height for c in floors.values()))
         options = [
             w
             for w in windows
@@ -468,6 +489,9 @@ def _plan(
             )
         ]
         for w in sorted(options, key=lambda w: _score(w, values, seen), reverse=True):
+            # The strongest ordinary match can be far from the substitutions.
+            if reserved and not w.required:
+                w = w._replace(lines=w.lines + reserved, required=reserved)
             extra = _fit(w, sizes[w.path], chosen[w.path], share, quota)
             if extra:
                 chosen[w.path].update(extra)
@@ -486,6 +510,9 @@ def _plan(
         p = next(iter(lines))
         if extra := _routine_lines(windows, question, lines[p], matches[p]):
             combined = chosen[p] | extra
+            for w in windows:
+                if not combined.isdisjoint(w.required):
+                    combined.update(w.required)
             if len(combined) <= _LINES and _size(p, combined, sizes[p]) - 4 <= budget:
                 chosen[p] = combined
     return tuple(r for p, numbers in chosen.items() for r in _ranges(p, numbers))

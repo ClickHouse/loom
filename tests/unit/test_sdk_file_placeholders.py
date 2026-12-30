@@ -298,15 +298,17 @@ async def test_a_top_level_binding_must_match_the_indexed_name(
         assert not hints
 
 
-@pytest.mark.parametrize("context", [0, 1500])
-def test_larger_files_can_leave_room_for_the_only_matching_pair(context: int) -> None:
+@pytest.mark.parametrize(
+    ("context", "other"), [(0, ""), (1500, ""), (1500, "def amount():\n    return 0\n")]
+)
+def test_larger_files_can_leave_room_for_the_only_matching_pair(context: int, other: str) -> None:
     notice = _SUBSTITUTIONS.replace("first", '"' + "x" * 800 + '"').replace(
         "second", '"' + "y" * 800 + '"'
     )
     pad = "NOTE = '" + "z" * 1800 + "'\n"
     call = '    describe("' + "w" * context + '")\n' if context else ""
     sources = {
-        "notice.py": notice,
+        "notice.py": notice + other,
         "collect.py": pad + "def collect(amount):\n" + call + "    return amount\n",
         "check.py": pad + "def check(value):\n" + call + "    return value\n",
     }
@@ -374,3 +376,41 @@ async def test_same_line_routines_must_enclose_the_substitutions(
         assert hints and hints[0].names == (name,) and hints[0].lines == (1,)
     else:
         assert not hints
+
+
+@pytest.mark.parametrize("space", [210, 4800])
+def test_a_distant_check_cannot_bring_back_half_a_group(
+    monkeypatch: pytest.MonkeyPatch, space: int
+) -> None:
+    lines = [
+        "function report() {",
+        '    if (active) log("$2");',
+        '    log("$5", "' + "x" * 200 + '");',
+    ]
+    lines += ['    flush("' + "x" * 280 + '");'] * 39
+    lines += ["    if (cancelled) reject(parcel.amount, negative.balance, fraud.warning);", "}"]
+    question = (
+        "How does report() use $2 and $5 when active or cancelled and reject parcel amount, "
+        "negative balance, fraud warning?"
+    )
+    monkeypatch.setattr(file_reading, "_BYTES", space)
+    found = _selected({"report.ts": "\n".join(lines)}, question)
+    assert {1, 43} <= found["report.ts"]
+    assert found["report.ts"] & {2, 3} == ({2, 3} if space == 4800 else set())
+
+
+@pytest.mark.parametrize("limit", [2, 3, 4])
+def test_keep_as_many_complete_groups_as_fit_alongside_the_other_files(
+    monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    text = (
+        'def note():\n    log("$2")\n    log("$5")\n'
+        "def run():\n    return evaluate(parcel.amount, negative.value)\n"
+    )
+    sources = {"a.py": text, "b.py": text.replace("log", "emit")}
+    monkeypatch.setattr(file_reading, "_LINES", limit)
+    for paths in permutations(sources):
+        selected = _selected({p: sources[p] for p in paths}, _QUERY)
+        assert tuple(selected) == paths
+        assert selected["a.py"] == ({2, 3} if limit >= 3 else {5})
+        assert selected["b.py"] == ({2, 3} if limit == 4 else {5})
