@@ -60,6 +60,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         }
 
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
     monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.3)
     monkeypatch.setattr(settings, "memory_search_code_changed_places", 3)
     set_request_repo(HERE)
@@ -342,6 +343,7 @@ async def test_a_named_answer_needs_a_current_head(
             raise TimeoutError
 
         patch_handler_name(monkeypatch, "guidance_heads", timeout)
+        patch_handler_name(monkeypatch, "judged_heads", timeout)
     for k in (1, 2):
         original = edit in ("tags", "reindexed") or (edit == "review" and query == key)
         if score == 0.60:
@@ -1337,6 +1339,7 @@ def _timeout_first_decision(patch: pytest.MonkeyPatch) -> None:
         return await heads(keys)
 
     patch.setattr(guidance, "guidance_heads", unresponsive)
+    patch.setattr(guidance, "judged_heads", unresponsive)
 
 
 @pytest.mark.usefixtures("pages")
@@ -3009,6 +3012,7 @@ def _path_match(
 
     monkeypatch.setattr(key_match, "_named_rows", read)
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
 
 
 @pytest.mark.usefixtures("pages")
@@ -3926,6 +3930,7 @@ async def test_a_matching_body_cannot_keep_an_old_type_or_provenance(
 
     monkeypatch.setattr(key_match, "_named_rows", read)
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
     more = {"memory_type": "semantic"} if filtered else {}
     results = await _order(query=key, top_k=1, **more)
     assert results == ([key] if changed == "tags" else ["guide"])
@@ -5061,6 +5066,7 @@ async def test_a_demoted_key_outside_the_pool_stays_below_a_clean_fact(
 
     monkeypatch.setattr(key_match, "_named_rows", read)
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
     out = await handler.handle_memory_search_op(_asked(query=key, top_k=k, demote_tags=["noise"]))
     assert _keys(out) == ["guide", key][:k]
     if k == 2:
@@ -5193,6 +5199,7 @@ async def test_facts_from_a_digest_do_not_displace_a_named_fact(
 
     monkeypatch.setattr(ch, "get_client", Store)
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
     out = await handler.handle_memory_search_op(_asked(query=key, top_k=1, search_mode="lexical"))
     assert seen == ["guide"]
     assert _keys(out) == [key]

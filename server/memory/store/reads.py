@@ -1242,8 +1242,14 @@ async def evidence_turn_rows(
     )
 
 
-async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[str, Any]]:
-    """`columns` of each key's head in ClickHouse, the identity tuple first."""
+async def _head_columns(
+    keys: Sequence[IdentityKey],
+    columns: str,
+    where: str = "",
+    params: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """`columns` of each key's head in ClickHouse, the identity tuple first; with `where`,
+    a condition bound in `params`, only a head it keeps, tested after the merge."""
     return await query_all_sliced(
         _default_client(),
         f"""
@@ -1252,17 +1258,57 @@ async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[
         FROM loom.memory FINAL
         PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
                  IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+        {f"WHERE {where}" if where else ""}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
-        {"keys": sorted(set(keys))},
+        {**(params or {}), "keys": sorted(set(keys))},
         "keys",
     )
 
 
+async def _served_heads(
+    keys: Sequence[IdentityKey], columns: tuple[str, ...]
+) -> dict[IdentityKey, dict[str, Any]]:
+    """`columns` of each head of `keys` the request may read, by identity key: those the
+    request's label condition keeps over the targets of the keys' namespaces, a derived
+    shadow's read through its target (`naming.target_of`), on `loom.memory`'s rules (the
+    sets read on the request's own rows alone included) and with no version an open
+    publication request lets in (`label_scope.without_requested`), which no read beside
+    the rows an answer serves reads. One statement for each org the keys name."""
+    out: dict[IdentityKey, dict[str, Any]] = {}
+    for org, of_org in groupby(sorted(set(keys)), key=itemgetter(0)):
+        part = list(of_org)
+        held = await label_scope.scope(org, sorted({target_of(k[1]) for k in part}))
+        label = label_scope.without_requested(held)
+        if pg.enabled():
+            out |= await pg_memory.guidance_heads_in(part, columns, label)
+            continue
+        params: dict[str, Any] = {}
+        where = label_scope.namespaces_sql(label, params, table="loom.memory")
+        rows = await _head_columns(part, ", ".join(columns), where, params)
+        out |= {identity_key(r): r for r in rows}
+    return out
+
+
 async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
-    """Current guidance metadata. The heads Postgres serves also carry the procedure
-    lifecycle fields; from ClickHouse a reader that decides a procedure's guidance reads
-    them apart (`procedure_fields`)."""
+    """Current guidance metadata of the heads of `keys` the request may read
+    (`_served_heads`): a reader that found its rows under the request's label condition
+    reads their heads under it too, so a version written since under a set the request
+    does not read lends no field, and its key answers as one with no head, in the same
+    statement. The heads Postgres serves also carry the procedure lifecycle fields; from
+    ClickHouse a reader that decides a procedure's guidance reads them apart
+    (`procedure_fields`). A reader that tests each head's label columns itself reads
+    `judged_heads`."""
+    if not keys:
+        return {}
+    return await _served_heads(keys, _GUIDANCE_COLUMNS)
+
+
+async def judged_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+    """`guidance_heads` of every head of `keys`, whatever the request may read: for a
+    reader that tests each head's label columns itself (`label_scope.admits`) and serves
+    none the test leaves out, as a parked search page's label test does
+    (`guidance._label_denied`)."""
     if not keys:
         return {}
     if pg.enabled():
@@ -1296,15 +1342,12 @@ _DATE_COLUMNS = ("valid_at", "created_at")
 async def row_dates(
     keys: Sequence[IdentityKey],
 ) -> dict[IdentityKey, tuple[datetime | None, datetime | None]]:
-    """Each head's (valid_at, created_at) by identity key, read as `guidance_heads` reads
-    the head; a key with no row is absent."""
+    """Each head's (valid_at, created_at) by identity key, of the heads `guidance_heads`
+    reads; a key with no head the request may read is absent."""
     if not keys:
         return {}
-    if pg.enabled():
-        heads = await pg_memory.guidance_heads(keys, _DATE_COLUMNS)
-        return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
-    rows = await _head_columns(keys, ", ".join(_DATE_COLUMNS))
-    return {identity_key(r): (r["valid_at"], r["created_at"]) for r in rows}
+    heads = await _served_heads(keys, _DATE_COLUMNS)
+    return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
 
 
 async def clickhouse_head_versions(

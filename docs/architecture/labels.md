@@ -2136,6 +2136,27 @@ the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
 (`past_time._HEAD_BY_KEY`, and `pg_memory.served_key_heads` under the Postgres
 authority), so `memory.changes` lists and counts the key once.
 
+A read that adds a served row's trust, review or date fields from its key's current head
+reads that head under the request's condition (`reads.guidance_heads` and
+`reads.row_dates`, `pg_memory.guidance_heads_in` under the Postgres authority): over the
+targets of the stored namespaces of the rows, a shadow's read through its target, on the
+rules of `loom.memory` (the sets read on the request's own rows alone included) and with no
+version an open publication request lets in. A key holds one head in a shadow, so a version
+written there under a set the request does not read replaces the version that was served.
+That version lends the row no origin, confirmation, attestation, review state, stage,
+writer or date: the key answers as one with no head, with the same fields, in the same
+statement. `memory.timeline` and `memory.related` read their decisions' trust fields this
+way, and so does every decision trust read that lacks the head's columns, a search hit's
+and a `context.pack` section's among them. Search reads its guidance, review and taken-up
+checks and its date window this way too, and a fresh search drops a hit whose head it
+cannot read, as it drops one whose head is gone. The other readers of those heads read them
+under the condition as well: the marker check of `memory.instructions_sync`, the decisions
+a links read resolves as ends, and the head check of `memory.for_file` under the Postgres
+authority. A parked search page tests each row on its head under the reading caller's
+condition, so its label test reads every head and judges each with `admits`
+(`reads.judged_heads`): a row whose head the condition leaves out is withheld and not
+served.
+
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
 reference such as `memory:<target>/<key>`, a name in text the server composed, a key of a

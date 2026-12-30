@@ -2651,6 +2651,7 @@ def test_a_hit_whose_leg_noted_nothing_takes_the_hash_its_head_confirms(
         return {key: head | {"version": 9, "content_sha256": SHA} for key in keys}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     search = MemorySearchInput(org="o", namespace="n", query="q")
 
     async def handler(_input: ContextPackInput) -> ContextPackOutput:
@@ -2703,6 +2704,7 @@ def test_a_later_page_pairs_a_whole_body_with_the_hash_of_its_own_revision(
         return await heads(keys)  # type: ignore[arg-type]
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(guidance, "shared_guidance_heads", copy_heads)
     hit = _fact_hit("k", version=7)
     hit._row_identity = (agent, "-", "-")

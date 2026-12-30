@@ -3744,12 +3744,35 @@ _GUIDANCE_HEADS = (
 async def guidance_heads(
     keys: Sequence[IdentityKey], columns: tuple[str, ...]
 ) -> dict[IdentityKey, dict[str, Any]]:
-    """Current-head evidence and procedure lifecycle fields for authorized exact identities:
-    only a procedure's row is opened, so `columns` may hold no sealed field."""
+    """Current-head evidence and procedure lifecycle fields for authorized exact identities,
+    whatever the request may read (`reads.judged_heads`): only a procedure's row is opened,
+    so `columns` may hold no sealed field."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
-    rows = await pg.fetch(_GUIDANCE_HEADS, *_key_arrays(keys))
+    return _guidance_evidence(await pg.fetch(_GUIDANCE_HEADS, *_key_arrays(keys)), columns)
+
+
+async def guidance_heads_in(
+    keys: Sequence[IdentityKey], columns: tuple[str, ...], label: LabelScope
+) -> dict[IdentityKey, dict[str, Any]]:
+    """`guidance_heads` of the heads `label`'s condition keeps (`label_scope.pg_namespaces`,
+    on `loom.memory`'s rules): a reader that found its rows under that scope reads their
+    heads under it too."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    args: list[Any] = [*_key_arrays(keys)]
+    where = label_scope.pg_namespaces(
+        label, label_scope.binder(args), alias="c", table="loom.memory"
+    )
+    return _guidance_evidence(await pg.fetch(f"{_GUIDANCE_HEADS}WHERE {where}", *args), columns)
+
+
+def _guidance_evidence(
+    rows: Sequence[Mapping[str, Any]], columns: tuple[str, ...]
+) -> dict[IdentityKey, dict[str, Any]]:
+    """`columns` and the procedure fields of each head `_GUIDANCE_HEADS` read."""
     evidence = {}
     for row in rows:
         if row["procedural"]:
