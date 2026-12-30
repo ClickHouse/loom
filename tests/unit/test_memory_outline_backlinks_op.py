@@ -272,7 +272,56 @@ async def test_backlinks_reads_the_six_inverse_sources(
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
-    assert "argMax(tombstoned_at, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
+    assert "argMax(tombstoned_at IS NOT NULL, created_at)" in ev_sql and "NOT deleted" in ev_sql
+
+
+class _LinksOnLocal(_RoutedCH):
+    """Runs the reads of `loom.memory_belief_sources` on clickhouse-local after `setup`;
+    every other read answers no row."""
+
+    def __init__(self, *setup: str) -> None:
+        super().__init__({})
+        self.local = LocalCH(*setup)
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        if "loom.memory_belief_sources" in sql:
+            self.calls.append((sql, dict(params or {})))
+            return await self.local.query_all(sql, params)
+        return await super().query_all(sql, params)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_outline_sources", "link_ends_asked")
+@pytest.mark.parametrize("relinked", [True, False], ids=["relinked", "deleted"])
+async def test_backlinks_counts_a_link_by_its_newest_row(
+    monkeypatch: pytest.MonkeyPatch, relinked: bool
+) -> None:
+    """The link's two rows, each in its own part, merges stopped: a link written again after
+    its tombstone counts, and one tombstoned after it was written does not. An aggregate
+    skips a NULL argument, so the count takes `tombstoned_at IS NOT NULL` of the newest
+    row. Fails under `relinked` while it takes the newest tombstone for the newest row."""
+    rows = [("2026-01-01 08:00:00", "'2026-01-01 08:00:00'"), ("2026-01-02 08:00:00", "NULL")]
+    if not relinked:
+        rows = [("2026-01-01 08:00:00", "NULL"), ("2026-01-02 08:00:00", "'2026-01-02 08:00:00'")]
+    ch = _LinksOnLocal(
+        ddl("memory_belief_sources"),
+        "SYSTEM STOP MERGES loom.memory_belief_sources",
+        *(
+            "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id,"
+            " evidence_id, created_at, tombstoned_at) VALUES ('o', 'n', 'user_pref',"
+            " '00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000e1',"
+            f" '{created}', {tomb})"
+            for created, tomb in rows
+        ),
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    out = await cur.handle_memory_backlinks(
+        MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="user_pref", limit=5)
+    )
+    assert out.evidence_count == int(relinked)
 
 
 @needs_clickhouse

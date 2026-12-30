@@ -374,6 +374,16 @@ which reads without it ([the fact leg's head test](#the-fact-legs-head-test)):
   to the alias and silently matches nothing. `tests/unit/test_sql_alias_shadow.py` fails
   the build on this pattern.
 
+A read that takes a key's newest version with `argMax` instead of `FINAL`, as the link and
+turn reads of `memory_belief_sources` and `memory_evidence` do, tests deletion with
+`argMax(tombstoned_at IS NOT NULL, version)` or `argMax(tuple(tombstoned_at), version).1`,
+never `argMax(tombstoned_at, version)`. An aggregate skips a `NULL` argument, so the bare
+column answers the key's newest tombstone rather than its newest row's value: a link
+written again after its tombstone, as a failed link's retry or a summary written again
+over the same sources writes it, would read as deleted until a merge keeps the live row
+alone. `tests/unit/test_link_tombstone_reads.py` fails on a statement that aggregates the
+bare column.
+
 A read of several memory keys (`memory.bulk_get` and every caller of
 `get_many_by_keys`) locates the heads under `FINAL` and fetches them by
 `(memory_id, version)` without it, which is two statements and not one snapshot. A key

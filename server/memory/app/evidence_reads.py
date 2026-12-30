@@ -130,14 +130,17 @@ async def _belief_links(
         "k": input.memory_key,
         "mid": memory_id,
     }
+    # argMax skips NULLs: take it over the flag, or a link written again after its
+    # tombstone reads as deleted until a merge.
     links: list[dict[str, Any]] = await ch.query_all(
         "SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type, "
         "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
-        "min(created_at) AS first_seen, argMax(tombstoned_at, created_at) AS tomb_latest "
+        "min(created_at) AS first_seen, "
+        "argMax(tombstoned_at IS NOT NULL, created_at) AS deleted "
         "FROM loom.memory_belief_sources "
         "WHERE org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String} "
         "AND memory_id = {mid:UUID} "
-        "GROUP BY evidence_id HAVING tomb_latest IS NULL "
+        "GROUP BY evidence_id HAVING NOT deleted "
         "ORDER BY first_seen, evidence_id LIMIT 1000",
         params,
     )
