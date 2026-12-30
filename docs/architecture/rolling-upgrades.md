@@ -28573,10 +28573,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1112. **A labelled document write removes a hidden document under the other name of its
-      address under its own claim, before its row, and stores nothing when it cannot**
+      address under its own claim, before its row, and stores no row when it cannot**
       (no migration, no setting, no wire field; no stored row changes shape;
-      `writes._labelled`, `writes._claim_rows`, `writes._seen_under_claim`,
-      `writes._head_after_removing_unserved`, `writes._write_labelled`). A
+      `writes._labelled`, `writes._other_name_held`, `writes._claim_rows`,
+      `writes._seen_under_claim`, `writes._head_after_removing_unserved`,
+      `writes._write_labelled`). A
       `knowledge.upsert`, or a `knowledge.bulk_add` entry written alone, that publishes a
       revision under one name of an address, the target or its derived shadow, replaces
       the live document under the other name. N-1 removes that document once the
@@ -28587,18 +28588,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       is no kept version, under a write that is not kept, N removes under the write's own
       claim before the row, as it removes a hidden head under the name the write lands
       in, and under that claim it reads the other name's address for every write that is
-      not kept, whatever either name holds. N refuses such a write 422 `row_key_held`
-      before it embeds when a hold of the target covers that document, by its address or
-      its source tags. Under the claim it refuses the write, storing nothing, when the
+      not kept, whatever either name holds. When a hold of the target covers the document
+      under the other name, by its address or its source tags, N refuses a write that
+      would remove it before it embeds: 422 `row_key_held` for one the caller is not
+      served, and 423 for one it is served, where N-1 publishes the write and leaves the
+      held document beside it. A write that
+      answers without removing anything, `unchanged`, a guarded `conflict` or a draft,
+      answers as on N-1. Under the claim N refuses the write, storing no row, when the
       removal is refused: 422 `row_key_held` for a hold in the holds read under the claim
-      or placed since, 503 `HOLDS_UNREADABLE` for holds the store cannot read, and 409,
-      or a `conflict` for a write that sends `expected_revision`, for a head moved since
-      the claim's read or one ClickHouse does not hold. While both serve, a write that
-      N-1 stores beside a hidden document under the other name that it could not remove,
-      a held one among them, N refuses; a document N-1 left that way stays until a later
-      write or delete of the address removes it. Both builds claim a source by its
-      target's name, so N's removal under the write's claim and N-1's second claim never
-      run at once. A rollback needs no step, and no operator step is needed.
+      or placed since, 503 `HOLDS_UNREADABLE` for holds the store cannot read, and 409 for
+      a head moved since the claim's read or one ClickHouse does not hold, a `conflict`
+      instead for a write that sends `expected_revision` when that head is under the name
+      it lands in. A removal is not undone: a write over hidden documents under both names
+      whose second removal is refused, or whose row then fails to store, leaves the first
+      removed, and under a hold its retry is refused before the claim, so the first stays
+      removed while the hold stands. While both serve, a write that N-1 stores beside a
+      hidden document under the other name that it could not remove, a held one among
+      them, N refuses; a document N-1 left that way stays until a later write or delete
+      of the address removes it. Both builds claim a source by its target's name, so N's
+      removal under the write's claim and N-1's second claim never run at once. A
+      rollback needs no step, and no operator step is needed.
       `tests/unit/test_label_one_document.py` checks N's side; the mixed-version gate
       does not check this rule.
 

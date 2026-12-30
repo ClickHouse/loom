@@ -756,6 +756,40 @@ def _covers(held: HeldSet, doc: DocumentRow) -> bool:
     return bool(held.covers(source_names_of(doc.tags), doc.source_uri))
 
 
+def _held_refusal(doc: DocumentRow) -> LegalHoldError:
+    """423: a hold of its target keeps `doc`, which a call would remove, worded as a
+    delete of a held document is refused to a caller who reads no hold."""
+    return LegalHoldError(
+        "A namespace admin has preserved this document, so it can't be deleted or moved now.",
+        namespace=naming.target_of(doc.namespace),
+        source_uri=doc.source_uri,
+        held=[doc.source_uri],
+        held_count=1,
+    )
+
+
+async def _other_name_held(body: KnowledgeAddInput) -> None:
+    """Refuse a labelled write of `body` that would remove a live document under the other
+    name of its address that a hold of its target covers (`_covers`): one its caller is
+    not served (`KnowledgeUpsertInput._unserved_elsewhere`) 422 `row_key_held`, the answer
+    over every version at the address the caller does not read, and one it is served
+    (`_replaced`) 423, as `knowledge.delete` refuses the delete of a held document.
+    `prepare_text` runs it once the write is past the steps that answer without removing
+    anything (`unchanged`, a guarded `conflict`, a draft) and before it embeds. Decided
+    from the holds the request read before (`_target_holds`), so it sends no statement;
+    under the claim the holds read again decide (`_head_after_removing_unserved`,
+    `_supersede_other_name`)."""
+    hidden = getattr(body, "_unserved_elsewhere", ())
+    served = getattr(body, "_replaced", ())
+    if not hidden and not served:
+        return
+    held = await _target_holds(body.org, naming.target_of(body.namespace))
+    if any(_covers(held, doc) for doc in hidden):
+        raise _row_key_held()
+    if kept := next((doc for doc in served if _covers(held, doc)), None):
+        raise _held_refusal(kept)
+
+
 # The held sets of the targets of a request's labelled writes, by (org, target).
 _TARGET_HOLDS = "knowledge.writes.target_holds"
 
@@ -776,12 +810,12 @@ async def _target_holds(org: str, target: str) -> HeldSet:
     Every labelled write reads it before it decides over the documents at its address,
     whatever they are, so what a hold on a document the caller is not served decides is
     decided from this set, after the statements a write at an empty address sends
-    (`_labelled`, `_holds_kept`): knowledge.upsert reads it beside the documents at its
-    address, and knowledge.bulk_add before its entries written alone run side by side, so
-    the call reads it once. A write that reaches its commit reads the holds again under
-    the claim (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the write's own hold
-    check, when the holds cannot be read, more active holds than this build takes
-    included: every labelled write answers it then."""
+    (`_labelled`, `_holds_kept`, `_other_name_held`): knowledge.upsert reads it beside the
+    documents at its address, and knowledge.bulk_add before its entries written alone run
+    side by side, so the call reads it once. A write that reaches its commit reads the
+    holds again under the claim (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the
+    write's own hold check, when the holds cannot be read, more active holds than this
+    build takes included: every labelled write answers it then."""
     known: dict[tuple[str, str], HeldSet] = request_work.memo(_TARGET_HOLDS)
     if (org, target) not in known:
         with _unread_holds_refuse():
@@ -1664,7 +1698,8 @@ async def prepare_text(
     write the document already holds or whose `expected_revision` is not live
     (`write_outcome.Settled`, nothing embedded), refuses a write over a head ClickHouse
     does not hold, which a guarded one answers as a `conflict` (`_settle_left_out`),
-    refuses a row the store cannot hold,
+    refuses a labelled write that would remove a held document under the other name of
+    its address (`_other_name_held`), refuses a row the store cannot hold,
     text a required regression suite holds (409 `CHECKS_REQUIRED`) and a source past the
     org's documents limit, then stores the original's new bytes (inside `commit_guard`)
     and chunks and embeds the text, its windows snapped to the turns of `turn_map`, or of
@@ -1713,6 +1748,8 @@ async def prepare_text(
         )
     if left_out := await _settle_left_out(body, committed, read, prior):
         return left_out
+    # Only a write that goes on to remove the other name's document is refused for its hold.
+    await _other_name_held(body)
     # Refused or held before anything is written, the original's bytes included.
     admission = await _storable_and_admitted(body, plan.author)
     await org_quota.refuse(body.org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
@@ -2052,7 +2089,7 @@ async def _head_after_removing_unserved(
     chunks (`_remove_unserved`). Returns the row the write goes above: `head`, or when
     `head` was removed, the address under `ns` re-read as an own write, the tombstone or
     what an erasure of the document since left (the erasure took it, its marks and edges
-    with it). A removal that cannot finish refuses the write, which stores nothing: a row
+    with it). A removal that cannot finish refuses the write, which stores no row: a row
     above a document that stays would leave that document's open marks and edges under
     it, served to readers who cannot read the document, and one beside the other name's
     would leave the address two current documents, the hidden one served to its readers
@@ -2063,19 +2100,46 @@ async def _head_after_removing_unserved(
     address the caller does not read and the write may not land on or remove. Holds the
     store cannot read are 503 HOLDS_UNREADABLE as the write's own hold check words it,
     and a head moved since the claim's read, or one ClickHouse does not hold, HeadMoved
-    (409) as raised."""
+    (409) as raised, `_OtherNameMoved` under the other name (`_remove_landed_over`). The
+    removals are not undone: one refused after `head` went leaves `head` removed, and so
+    does a failure storing the row once both went (`commit_text`). Under a hold the
+    retry is refused before its claim (`_other_name_held`), so the removed `head` stays
+    gone while the hold stands."""
     if any(_covers(held, doc) for doc in unserved):
         raise _row_key_held()
     # not served: the row a write's version and revision go above; the write serves no text
     with own_write_reads(), _unread_holds_refuse():
-        try:
-            for doc in unserved:
-                await _remove_unserved(org, doc, held=held)
-        except LegalHoldError:
-            raise _row_key_held() from None
+        for doc in unserved:
+            await _remove_landed_over(org, ns, doc, held)
         if head is None or not any(doc is head for doc in unserved):
             return head
         return await documents_repo.get_one(org, ns, uri, include_superseded=True)
+
+
+class _OtherNameMoved(HeadMoved):
+    """HeadMoved (409) met removing the other name's document under a write's claim
+    (`_remove_landed_over`), with the message and fields it was raised with
+    (`head_unpublished` included): a guarded write answers it so too, since its `conflict`
+    would name the head under the name it lands in, which did not move and may be at the
+    revision the caller sent (`commit_text`)."""
+
+    def __init__(self, moved: HeadMoved) -> None:
+        super().__init__(moved.source_uri, moved.message, **moved.extra)
+
+
+async def _remove_landed_over(org: str, ns: str, doc: DocumentRow, held: HeldSet) -> None:
+    """`_remove_unserved` of `doc` under `held`, for a write that lands in `ns`
+    (`_head_after_removing_unserved`): a hold the store's tombstone check meets is 422
+    `row_key_held`, and a head that moved under the other name than `ns`, or that
+    ClickHouse does not hold there, `_OtherNameMoved`."""
+    try:
+        await _remove_unserved(org, doc, held=held)
+    except LegalHoldError:
+        raise _row_key_held() from None
+    except HeadMoved as e:
+        if doc.namespace == ns:
+            raise
+        raise _OtherNameMoved(e) from e
 
 
 def _rules_changed(namespace: str) -> OverloadedError:
@@ -2127,9 +2191,11 @@ async def commit_text(
     whatever it holds (the claim covers both names), unless the write or that document is
     kept. A write with a scope reads the target's holds again under the claim, whatever
     the address holds (`_holds_under_claim`): the hold checks over such a head and the
-    removals decide from them. A removal that cannot finish stores nothing
-    (`_head_after_removing_unserved`): a hold keeping the document refuses the write 422
-    `row_key_held`, and a head moved since is answered as one the commit meets. A head
+    removals decide from them. A removal that cannot finish stores no row, and what went
+    before it stays removed (`_head_after_removing_unserved`): a hold keeping the document
+    refuses the write 422 `row_key_held`, and a head moved since under the name the write
+    lands in is answered as one the commit meets, one under the other name 409 whether or
+    not the write is guarded (`_OtherNameMoved`). A head
     stored since the address was read that the write's read would have refused
     (`labels.over_other_side`) is never removed or rewritten in passing: a person's kept
     version the request is not served, a shared version under a kept write, the caller's
@@ -2182,8 +2248,9 @@ async def commit_text(
         assert holds is not None  # read above under the label scope that found them
         try:
             head = await _head_after_removing_unserved(org, ns, uri, head, unserved, holds)
-        except HeadMoved:  # the write stored nothing: answered as `_store_text`'s below
-            if body.expected_revision is None:
+        except HeadMoved as moved:  # no row stored: answered as `_store_text`'s below
+            # A conflict names the head under `ns`, which a move under the other name left.
+            if body.expected_revision is None or isinstance(moved, _OtherNameMoved):
                 raise
             return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
         over = documents_repo.version_of(head)
@@ -2735,34 +2802,37 @@ async def _labelled(
     refused as a write over it is, but a kept write removes none and no write removes a
     kept document (`Pair.others`), and a write that would land on the other side of the
     address under its own name is refused (`labels.refuse_over_other_side`), as is one
-    that would remove a live document the caller is not served that a hold keeps, under
-    either name, decided from the target's holds, which every write reads first
-    (`_target_holds`), so it sends the statements a write at an empty address sends; a
-    label that names a namespace addresses the body to the target's derived shadow
-    (`_apart`, which refuses `replaces`), and the label's columns go on the body
-    (`_label_columns`), with the documents judged here (`_replaced`): the write stores no
-    weaker class than a copied class one of them names for the same text, and text one of
-    them holds under no class Loom knows stays copied (`_stored_class`). They are read
-    before the address's claim, so a write under the other name between that read and the
-    claim is not among them and its class sets no floor."""
+    over a live document under that name that the caller is not served and a hold keeps,
+    decided from the target's holds, which every write reads first (`_target_holds`), so
+    it sends the statements a write at an empty address sends; a label that names a
+    namespace addresses the body to the target's derived shadow (`_apart`, which refuses
+    `replaces`), and the label's columns go on the body (`_label_columns`), with the
+    documents judged here (`_replaced`): the write stores no weaker class than a copied
+    class one of them names for the same text, and text one of them holds under no class
+    Loom knows stays copied (`_stored_class`). They are read before the address's claim,
+    so a write under the other name between that read and the claim is not among them and
+    its class sets no floor. The documents under the other name that the write removes
+    and the caller is not served go on the body too (`_unserved_elsewhere`): a hold on
+    one of those, or on one judged here, refuses the write only once it would remove it
+    (`_other_name_held`, from `prepare_text`)."""
     stamp = authorship(input)
     if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
         stamp["user_id"] = person
         label = write_labels.stored_under(label, person)
     store_in = write_labels.store_namespace(input.namespace, label)
     held = await _target_holds(input.org, naming.target_of(store_in))
-    # A kept document leaves the shared one as it was, and no document removes a kept one.
     head = next((d for d in pair.live if d.namespace == store_in), None)
-    elsewhere = pair.others(store_in, kept=write_labels.is_kept(label))
-    hidden = [d for d in (head, *elsewhere) if d is not None and not pair.admitted((d,))]
-    if any(_covers(held, d) for d in hidden):
+    if head is not None and not pair.admitted((head,)) and _covers(held, head):
         raise _row_key_held()
     write_labels.refuse_over_other_side(pair, head, label, document=True)
+    # A kept document leaves the shared one as it was, and no document removes a kept one.
+    elsewhere = pair.others(store_in, kept=write_labels.is_kept(label))
     served = pair.admitted(elsewhere)
     await _judge_removed(input.org, served, ctx.op.name)
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()
     body._label_columns = write_labels.label_columns(label)
     body._replaced = served
+    body._unserved_elsewhere = tuple(d for d in elsewhere if not pair.admitted((d,)))
     return _Labelled(body, label, store_in, stamp if person else None, served)
 
 
@@ -2826,7 +2896,10 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     under the claim). A document under the name the write lands in that the caller is not
     served is written over as none, and one under the other name goes, both under the
     write's claim before its row (`commit_text`). The target's legal holds are read beside
-    the address's documents (`_target_holds`), whatever the address holds."""
+    the address's documents (`_target_holds`), whatever the address holds; a hold on a
+    document under the other name refuses only a write that goes on to remove it
+    (`_other_name_held`): 423 for one the caller is served, 422 `row_key_held` for one it
+    is not."""
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
@@ -3356,13 +3429,7 @@ async def _remove_document(
         except HoldsUnreadable as e:
             raise HoldsUnreadableError(unreadable_message("delete")) from e
     if _covers(held, doc):
-        raise LegalHoldError(
-            "A namespace admin has preserved this document, so it can't be deleted or moved now.",
-            namespace=target,
-            source_uri=doc.source_uri,
-            held=[doc.source_uri],
-            held_count=1,
-        )
+        raise _held_refusal(doc)
     active = await knowledge_repo.count_active_for_doc(org, doc.namespace, doc.source_uri)
     address = KnowledgeDeleteInput(org=org, namespace=target, source_uri=doc.source_uri)
     try:

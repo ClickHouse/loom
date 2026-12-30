@@ -426,6 +426,10 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     # write stores no weaker class than one of them holds for the same text
     # (`writes._stored_class`). Never on the wire.
     _replaced: tuple[Any, ...] = PrivateAttr(default=())
+    # The live documents at the write's address, under the other name, that it removes and
+    # its caller is not served (`writes._labelled`): a hold on one refuses the write once
+    # it would remove it (`writes._other_name_held`). Never on the wire.
+    _unserved_elsewhere: tuple[Any, ...] = PrivateAttr(default=())
 
 
 class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):

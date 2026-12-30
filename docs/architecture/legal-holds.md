@@ -84,7 +84,11 @@ claims the source and again under the claim. A `knowledge.upsert`, or a
 `knowledge.bulk_add` entry written alone, checks a document its caller isn't served
 against the target's holds, which it reads before it claims the address whatever the
 address holds, and reads again under the claim once it reaches its commit
-([one current version per key](labels.md#one-current-version-per-key)). An ingest job
+([one current version per key](labels.md#one-current-version-per-key)). Such a write that
+would remove a held document under the other name of its address, the namespace or its
+derived shadow, is refused before it embeds: 423 when its caller is served that document,
+as a delete of it is, and 422 `row_key_held` when it isn't. One that removes nothing, an
+`unchanged` write, a guarded `conflict` or a draft, isn't refused for it. An ingest job
 whose publish would drop the tag fails with `error_code` `legal_hold`, worded for any
 reader of the job's status.
 
