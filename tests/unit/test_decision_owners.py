@@ -120,8 +120,8 @@ ROWS = [
     _row("restated", [_owner("person:cy")], agent="recorder", said="2026-01-02 00:00:00"),
     _row("elsewhere", [_owner(ANN[1])], namespace="m", said="2026-01-02 00:00:00"),
     # Rows of the namespace's derived shadow under a label set the request reads, one of
-    # them for the writer and key of a row of the namespace: no correction sets the owner
-    # of a decision stored there, so neither counts.
+    # them for the writer and key of a row of the namespace: decision.review corrects no
+    # decision stored there, so neither counts.
     _row("derived", [_owner(ANN[0])], namespace="n~derived", label_set=7),
     _row("open-1", [_owner(ANN[0])], namespace="n~derived", label_set=7),
     _row("other-org", [_owner(ANN[0])], org="p"),

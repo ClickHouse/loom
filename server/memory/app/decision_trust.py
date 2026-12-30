@@ -44,7 +44,7 @@ from pydantic import BaseModel
 
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
-from server.core import request_work
+from server.core import label_scope, request_work
 from server.core.datetimes import as_aware_utc
 from server.core.naming import is_mirror_name, is_shadow, target_of
 from server.core.principals import HUMAN_PREFIX
@@ -1677,9 +1677,9 @@ async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
     decision (`decision_schema.outcome_open`) whose owner's account was deactivated or
     removed: a row carrying an owner tag of a departed person's key, as the queue's
     `owner_inactive` kind lists it. A row stored in its namespace's derived shadow is never
-    one: only a correction sets a new owner, which its rewrite refuses
-    (`RowFacts.stored_apart`). The directory is read only when an open row carries an
-    owner tag; a read that fails answers none, named in `degraded`."""
+    one, since decision.review corrects no decision stored there (`RowFacts.stored_apart`).
+    The directory is read only when an open row carries an owner tag; a read that fails
+    answers none, named in `degraded`."""
     owned: dict[str, set[str]] = {}
     for r in rows:
         if is_shadow(str(_field(r, "namespace") or "")):
@@ -1861,7 +1861,9 @@ async def _apply_reviews(
     read leaves the decision unconfirmed and offering nothing, and names itself in
     `degraded`, never read as a fact; a mined decision whose document's facts went unread
     or whose pending re-derivation rows did (`rederiving` None), or a read of the caller's
-    roles or spellings that failed, offers nothing too."""
+    roles or spellings that failed, offers nothing too. A person's kept version of a
+    decision offers nothing and refuses nothing: decision.review acts on the shared
+    version, as the review queue serves it, never on a kept one."""
     for r in decisions:
         mid = str(_field(r, "memory_id"))
         t = out.get(mid)
@@ -1891,9 +1893,11 @@ async def _apply_reviews(
                 for rec in records
             ]
         mined = t.origin in MINED_ORIGINS
+        kept = label_scope.holds_kept(_field(r, "input_namespaces") or ())
         if (
             row_docs is not None
             and reviews.roles_read
+            and not kept
             and (not mined or (mid in row_docs and rederiving is not None))
         ):
             _offer(

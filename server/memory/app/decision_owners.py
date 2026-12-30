@@ -205,12 +205,12 @@ async def owners_inactive(
     its bound and counted one the caller reviews, which makes each count a floor too; a
     caller it counted none for is not told that more are open. The decisions are read under
     the request's label condition, so the kind's read is each caller's own, and no row of
-    the namespace's derived shadow counts, since no correction sets its owner
-    (`store.open_owned_sql`). A writer of the namespace counts its own decisions; every
-    caller counts the per-item decisions of the collection's live mirror they review
-    (`decision_review_rights.inactive_owned`), so a person who took part in a private
-    item's decision is listed its owner with read access, the caller's spellings read only
-    when there is such a mirror. A directory read that fails fails the kind."""
+    the namespace's derived shadow counts, since decision.review corrects no decision
+    stored there (`store.open_owned_sql`). A writer of the namespace counts its own
+    decisions; every caller counts the per-item decisions of the collection's live mirror
+    they review (`decision_review_rights.inactive_owned`), so a person who took part in a
+    private item's decision is listed its owner with read access, the caller's spellings
+    read only when there is such a mirror. A directory read that fails fails the kind."""
     from server.memory.app import decision_review_rights  # it imports this module
     from server.memory.app.decision_trust import caller_ids
     from server.memory.app.provenance import deciding_actor

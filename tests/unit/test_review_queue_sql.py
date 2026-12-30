@@ -10,7 +10,7 @@ A defect these fail on: a page that keeps or drops such a decision by the propos
 edge, so `has_check_flags` and `participant_mine` judge a source the served row never
 shows. A version stated again lists a row of the namespace's derived shadow the request's
 label condition admits, as the worklist counts it; an owner who left never lists one,
-since only a correction sets a new owner and a decision stored there is never rewritten.
+since decision.review corrects no decision stored there.
 Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
@@ -207,9 +207,9 @@ def test_each_row_of_an_identity_live_under_both_names_is_listed_at_its_own_time
 def test_a_decision_row_in_the_shadow_never_waits_for_a_new_owner() -> None:
     """A decision whose owner left, stored in the shadow under a set the request reads.
     Fails when the owner_inactive arm, whose predicate the worklist count shares
-    (`open_owned_sql`), lists the shadow's row: only a correction sets a new owner, and
-    decision.review refuses one of a decision stored there, so the row would wait for an
-    action no reviewer can take. The row of the namespace is listed."""
+    (`open_owned_sql`), lists the shadow's row: decision.review corrects no decision
+    stored there, so the row would wait for an action no reviewer can take. The row of the
+    namespace is listed."""
     assert _shadow_page("owner_inactive", READS) == []
     assert _shadow_page("owner_inactive", READS, BOTH_NAMES) == [
         (_id(31), "2026-01-02 00:00:00.000", ["owner_inactive"])

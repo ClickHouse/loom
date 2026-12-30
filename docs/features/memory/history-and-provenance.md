@@ -1030,7 +1030,9 @@ or `roles_unread` in `degraded`. A decision a labelled write stored in the names
 derived shadow offers neither `correct` nor `accept`, and no refusal of either, and its
 `review_kinds` never name `owner_inactive`: `decision.review` rewrites a decision only
 beside its record in the namespace itself, so a correction or an accept of it answers 404
-with nothing written. The actions are decided on the source that speaks for the
+with nothing written. A person's own kept version of a decision, which `memory.get` serves
+them when it is newer than the shared one, offers and refuses no action: `decision.review`
+acts on the shared version. The actions are decided on the source that speaks for the
 decision, so a failed read of a later document its quote names offers none and names
 `decision_trust: item_facts_unread`.
 

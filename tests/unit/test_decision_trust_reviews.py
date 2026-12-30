@@ -984,36 +984,79 @@ async def test_an_owner_who_left_is_named_to_a_writer_alone(reads, ana, monkeypa
     assert asked == [ORG]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stored", ["team", naming.shadow_of("team")], ids=["namespace", "shadow"])
-async def test_a_decision_stored_in_the_shadow_offers_no_rewrite(reads, ana, monkeypatch, stored):
-    """A writer reads a decision with a pending revision kept under the namespace and an
-    owner whose account left. Stored in the namespace's derived shadow by a labelled write,
-    it fails when the read offers or refuses correct or accept, which decision.review
-    refuses for want of a live record, or names owner_inactive, which only a correction
-    settles; or when the caller's grants are read on the shadow, which opens to no token,
-    so the namespace's writer is refused every action."""
+SHADOW = naming.shadow_of("team")
+# The actions a decision with a pending revision shows a writer, or refuses a reader below
+# writer, by where its row is stored: in the shadow, no correction and no accept.
+SHOWN = {
+    "team": ["confirm", "correct", "reject", "accept", "decline"],
+    SHADOW: ["confirm", "reject", "decline"],
+}
+
+
+def _shadow_reads(monkeypatch: pytest.MonkeyPatch, *, writes: bool) -> None:
+    """The caller writes the namespace (`writes`) or reads it below writer; a derived
+    shadow opens to no token. The owner tag `decision:owner:k1` names a person who left."""
     from server.memory.app import decision_owners
 
     async def inactive_keys(org):
         return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
 
     async def row_reach(org, ns, role):
-        return not naming.is_reserved_name(ns)  # a derived shadow opens to no token
+        return writes and not naming.is_reserved_name(ns)
 
     monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
     monkeypatch.setattr(decision_trust, "row_reach", row_reach)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writes", [True, False], ids=["writer", "reader"])
+@pytest.mark.parametrize("stored", ["team", SHADOW], ids=["namespace", "shadow"])
+async def test_a_decision_stored_in_the_shadow_offers_no_rewrite(
+    reads, ana, monkeypatch, stored, writes
+):
+    """A decision with a pending revision kept under the namespace and an owner whose
+    account left, read by a writer of the namespace or a reader below writer. Stored in
+    the namespace's derived shadow by a labelled write, it fails when the read offers
+    correct or accept, which decision.review refuses for want of a live record, or names
+    either among a reader's refusals; when it names owner_inactive, since decision.review
+    corrects no decision stored there; or when the caller's grants are read on the shadow,
+    which opens to no token, so the namespace's writer is refused every action."""
+    _shadow_reads(monkeypatch, writes=writes)
     row = _decision(tags=["decision:owner:k1"])
     reads.active = [_active(row, {"outcome": "Ship on Monday"})]
     reads.pending = {row["memory_key"]: [_proposal(row)]}
     t = await _one({**row, "namespace": stored}, with_actions=True)
-    if stored == "team":
-        assert t.review_actions == ["confirm", "correct", "reject", "accept", "decline"]
-        assert t.review_kinds == ["proposed_revision", "owner_inactive"]
+    shown = SHOWN[stored]
+    if writes:
+        assert (t.review_actions, t.review_refusals) == (shown, {})
     else:
-        assert t.review_actions == ["confirm", "reject", "decline"]
-        assert t.review_kinds == ["proposed_revision"]
-    assert t.review_refusals == {}
+        assert t.review_actions == []
+        assert t.review_refusals == dict.fromkeys(shown, "writer_required")
+    assert list(t.review_refusal_text or {}) == list(t.review_refusals or {})
+    owner_left = writes and stored == "team"
+    assert t.review_kinds == ["proposed_revision", *(["owner_inactive"] if owner_left else [])]
+
+
+@pytest.mark.asyncio
+async def test_a_persons_kept_version_of_a_decision_offers_and_refuses_no_action(
+    reads, ana, monkeypatch
+):
+    """memory.get serves Ana her kept version of a decision when it is newer than the
+    shared one: stored in the shadow, its label holding her kept entry. Fails when the
+    read offers or refuses her any review action on it: decision.review acts on the
+    shared version and checks the hash she sends against the shared version's, so each
+    hashed action would answer 409 on every try, and her review would never land on the
+    row the read served."""
+    _shadow_reads(monkeypatch, writes=True)
+    row = _decision()
+    reads.active = [_active(row, {"outcome": "Ship on Monday"})]
+    reads.pending = {row["memory_key"]: [_proposal(row)]}
+    shared = await _one({**row, "namespace": SHADOW}, with_actions=True)
+    assert shared.review_actions == SHOWN[SHADOW]
+    kept = {**row, "namespace": SHADOW, "input_namespaces": [label_scope.kept_entry("ana")]}
+    t = await _one(kept, with_actions=True)
+    assert (t.review_actions, t.review_refusals, t.review_refusal_text) == ([], {}, {})
+    assert (t.caller_participant, t.caller_review) == (False, "")
 
 
 @pytest.mark.asyncio
