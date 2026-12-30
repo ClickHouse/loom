@@ -11,22 +11,12 @@ import binascii
 import hashlib
 import json
 import logging
+import math
 import time
 import uuid
 from collections import Counter
-from collections.abc import (
-    Awaitable,
-    Callable,
-    Collection,
-    Iterable,
-    Mapping,
-    Sequence,
-)
-from contextlib import (
-    AbstractAsyncContextManager,
-    AbstractContextManager,
-    nullcontext,
-)
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import islice
@@ -2226,7 +2216,7 @@ async def _after_text_commit(
 ) -> AnchorOutcome:
     """All that follows a text write's stored row under the claim, each step `_beside` the
     refusal of a write not yet published: the document such a write replaces under the
-    other name goes first, since no repeat of the write retires it, then
+    other name goes first, since a repeat answered `unchanged` does not retire it, then
     `_after_text_row_in`, then the effects of the row, decided over `seen`."""
     await _retire_beside(p.body, unpublished)
     await _beside(unpublished, _after_text_row_in(p, doc_row, turn_map, head))
@@ -3765,6 +3755,8 @@ class _Edit:
     # The call's `hidden_visible`, planned over `live`: set only once the edit's row is
     # stored (published or still owed).
     shown: hidden_visible.VisibleEdit | None = None
+    # When (monotonic) the source's claim ends that a send without an answer keeps held.
+    held_until: float | None = None
 
 
 async def _shown_plan(
@@ -3976,6 +3968,7 @@ async def _edit_under_claim(
     head. An edit not yet published raises its refusal with the edit
     (`pg_lease.answered`), and with the failure of the `replaces` or the `confirm` it sent
     (`_beside`)."""
+    held_until = time.monotonic() + source_claims.SOURCE_CLAIM_S
     org, ns, uri = input.org, input.namespace, input.source_uri
     scope = await label_scope.scope(org, [ns])
     heads = await source_claims.heads_under_claim(org, existing.namespace, {uri: existing})
@@ -4055,10 +4048,20 @@ async def _edit_under_claim(
         links=links,
     )
     anchors = await _beside(pending, document_effects.after_publish(ctx), _linked([ctx]))
-    edit = _Edit(
-        live, edited, changed, version, pending, anchors=anchors, confirmed=confirmed, shown=shown
+    return answered(
+        _Edit(
+            live,
+            edited,
+            changed,
+            version,
+            pending,
+            anchors=anchors,
+            confirmed=confirmed,
+            shown=shown,
+            held_until=held_until if rmt_carry.unanswered_claim_writes() else None,
+        ),
+        pending,
     )
-    return answered(edit, pending)
 
 
 async def _audit_edit(
@@ -4126,7 +4129,17 @@ async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> Knowledg
     chunk's context (embedded and lexically scored) is current: over the version the edit
     left, so a write of the source since refuses it, under the name the document is stored
     under, the namespace or its derived shadow. Outside the edit's claim: the upsert takes
-    its own."""
+    its own, so an edit whose claim a send without an answer keeps held answers 503 with
+    the time left of it, and a repeat reindexes."""
+    if edit.held_until is not None:
+        left = max(1, math.ceil(edit.held_until - time.monotonic()))
+        raise OverloadedError(
+            "the metadata was committed; its reindex did not run because a write of the edit"
+            " that has no answer yet holds the source: call knowledge.update_metadata with"
+            f" reindex=true again in {left} s",
+            retry_after_s=left,
+            reason="source_busy",
+        )
     upsert_in = KnowledgeUpsertInput(
         org=input.org,
         namespace=edit.live.namespace,

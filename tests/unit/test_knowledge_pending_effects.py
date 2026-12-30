@@ -375,6 +375,47 @@ async def test_a_metadata_edit_whose_effects_are_cut_at_a_send_answers_pending(
         await _edit(title="New")
 
 
+async def test_a_pending_edit_whose_claim_is_kept_answers_when_to_send_reindex_again(
+    pending: _Kept,
+    effects: Effects,
+    claims: FakeLeases,
+    world: World,
+    edits: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the reindex waits for the claim the edit's own unanswered send keeps, and
+    the call answers that nothing was written."""
+    claims.real_ttl_s = source_claims.SOURCE_CLAIM_S
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", UPSERT)
+
+    async def unanswered(*_: Any, **__: Any) -> None:
+        for claim in rmt_carry._claim_writes.get():
+            claim.pending.add("the document row")
+        raise PublicationPending
+
+    monkeypatch.setattr(kh, "_store_edit", unanswered)
+    with pytest.raises(errors.OverloadedError, match="the metadata was committed") as e:
+        await _edit(title="New", reindex=True)
+    assert "reindex=true again" in str(e.value)
+    assert 50 <= e.value.extra["retry_after_s"] <= 60
+    assert (e.value.extra["reason"], len(claims.takes)) == ("source_busy", 1)
+
+
+async def test_a_pending_edit_that_gave_its_claim_up_reindexes(
+    world: World, edits: Any, effects: Effects, claims: FakeLeases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when every edit not yet published leaves its reindex to a repeat."""
+    claims.real_ttl_s = source_claims.SOURCE_CLAIM_S
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    monkeypatch.setattr(kh, "_store_edit", AsyncMock(side_effect=PublicationPending()))
+    with pytest.raises(PublicationPending):
+        await _edit(title="New", reindex=True)
+    assert len(edits.reindexed) == 1
+
+
 @pytest.mark.parametrize("links", [False, True])
 def test_a_batch_whose_effects_are_cut_at_a_send_writes_the_rest_of_the_call(
     pending: _Kept,

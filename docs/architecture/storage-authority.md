@@ -1364,12 +1364,13 @@ A caller told not to repeat a write must not lose what follows it, so an op that
   audit rows are written after the claim.
 - The retirement is tried once. The older document stays live when the commit and its
   publication used up the claim's time, when the cut comes before the tombstone is
-  committed, and on any error of the retirement, which is logged. A repeat of the write
-  answers `unchanged` and does not retire it: it goes with the next labelled write that
-  stores a new revision at the address, or with a delete, and until then a read answers the
-  newer of the two that its caller is served. A tombstone that is committed is a delivery of its own and
-  can publish before the new row, so a listing, which reads ClickHouse alone, can miss the
-  address until that row is published.
+  committed, and on any error of the retirement, which is logged. A repeat that sends
+  `expected_revision`, `derived_from` or `replaces` answers `unchanged` and does not retire
+  it; one that sends none of them stores a new revision, and retires it. The older document
+  goes with the next labelled write that stores a revision at the address, or with a delete,
+  and until then a read answers the newer of the two that its caller is served. A tombstone
+  that is committed is a delivery of its own and can publish before the new row, so a
+  listing, which reads ClickHouse alone, can miss the address until that row is published.
 
 An entry written alone that fails with a 5xx answers its own error instead, since a retry
 runs the call again. `memory.bulk_set` then restates the committed entries, `memory.import`
@@ -1381,6 +1382,8 @@ under the other name), and a repeat applies them. An edit that sent `reindex` to
 reindex to that repeat. The repeat does not wait for the publication: a head still owed to
 ClickHouse is read from Postgres. While a send of the first call has no answer, that call's
 claim on the source stays held, for up to 60 s, and the repeat answers 503 `source_busy`.
+So does an edit with `reindex` whose links and `confirm` applied: its metadata is committed,
+its reindex needs that claim, and the answer says to send `reindex` again and when.
 
 A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
 row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The
