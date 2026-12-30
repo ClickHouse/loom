@@ -1390,7 +1390,13 @@ export function CuratorPanel() {
           );
     const next = action ?? target ?? document.getElementById("curator-report");
     next?.focus({ preventScroll: true });
-    next?.scrollIntoView?.({ block: key === undefined ? "start" : "nearest" });
+    if (key === undefined) {
+      (target ?? next)?.scrollIntoView?.({ block: "start" });
+      // Keep the focused action visible even when the introduction fills the screen.
+      action?.scrollIntoView?.({ block: "nearest" });
+    } else {
+      next?.scrollIntoView?.({ block: "nearest" });
+    }
   }, [view, status]);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
