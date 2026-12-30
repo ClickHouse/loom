@@ -1856,6 +1856,23 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
     return scope.kept.get(shadow, frozenset()).intersection(scope.shadows.get(shadow, ()))
 
 
+def kept_unread(scope: LabelScope, target: str) -> frozenset[int]:
+    """The kept sets of `target`'s shadow (`LabelScope.kept`) that a read of `target` under
+    the request's mode (`request_mode`), on a table that names no writer, does not read, as
+    `namespaces_sql` renders it there: other people's own versions of the target's keys,
+    beside the shared versions this reader reads. A read at a past time leaves their
+    versions out before it groups a key's versions, so they decide nothing for this reader
+    (`memory.store.past_time`). A kept set the loader did not reach (a shadow read short, a
+    set stored since the copy was loaded) is not among them: its version stays among the
+    key's versions and is judged as any hidden version is."""
+    shadow = naming.shadow_of(target)
+    kept = scope.kept.get(shadow, frozenset())
+    if not kept:
+        return frozenset()
+    mode = _render(scope, Rows.ADMITTED, "", "").mode
+    return kept.difference(i for s in _readable_shadows(scope, [target], mode) for i in s.ids)
+
+
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
 # condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`);
 # `/*newest_label*/` for the label columns of an argMax read's newest version (by `version`,

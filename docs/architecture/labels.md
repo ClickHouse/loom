@@ -1064,7 +1064,19 @@ The other labelled tables follow the same placement:
   history serves none of its versions. A read at a bound reads a key's versions by the
   names alone, with their label columns, and judges the version at the bound
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
-  so another identity's version answers. The change feed judges the two versions a change
+  so another identity's version answers. Another person's kept version is no version of
+  the key for a reader who does not read its set: the version, bounds and reduction
+  statements of `memory.get`, `memory.list`, `memory.history` and `memory.search` at a
+  past time leave out the rows of the shadow's kept sets the request does not read
+  (`label_scope.kept_unread`, `past_time.unkept_and`) before they group a key's versions.
+  Such a reader is answered, with the same statements, as from a namespace that never held
+  the kept version: it is no head, delete, bound or `high` version of the key. Its holder
+  reads the newer of it and the shared version. Every other hidden version stays among
+  the key's versions, hides the key where it decides and labels it `high` when it is. A
+  kept set the loader did not reach (a shadow read short, a set stored since the copy was
+  loaded) is not left out, and its version is judged as any hidden one is. A request whose
+  shadow holds no kept set it does not read sends the statements it sent without the
+  term. The change feed judges the two versions a change
   compares and counts only the versions the condition admits. The upstream ladder ends a
   key's list above its first hidden version, which then reads as cut, and selects and
   judges the label columns only while the condition reads them. Under the Postgres
@@ -3775,7 +3787,10 @@ function under `server/` that calls `pair_of` without either.
   were read short, it reads every key the shadow holds.
   `memory.search` ranks each stored version by its own text, so a person whose kept
   version and the shared one both match a query can get a hit for each: picking one would
-  take a keyed read of every hit's versions on each search.
+  take a keyed read of every hit's versions on each search. At a past time, a reader who
+  does not read the kept set reads the key's other versions alone: the kept version is
+  left out of its versions, its bounds and the keys a list or a search names ([reading
+  labelled rows](#reading-labelled-rows)).
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.
