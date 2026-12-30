@@ -7,15 +7,23 @@ from __future__ import annotations
 import math
 import time
 from collections import Counter, defaultdict
-from collections.abc import Collection, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Collection,
+    Container,
+    Coroutine,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from itertools import batched
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
 
 from server.core import ch_params
 from server.core.ch import class_timeout_s
-from server.core.diagnostics import private_work
 from server.core.repo_base import _CHClient
+from server.insights.app import audit_pages
 from server.knowledge.store import document_facets
 from server.knowledge.store import item_links as store
 from server.observability import degradations
@@ -218,9 +226,10 @@ async def mention_ends(
     per item, with none admitted), between PAGE_ROWS_MIN and PAGE_ROWS_MAX rows. An item
     `admit` refuses, such as a mirrored copy whose access list leaves the reader out, takes
     no place: the list and the flag are those of a read where it does not exist. Each
-    page's statement and check run as private work, so the pages an item refused costs
-    count in no part of the request's work, its ledger row or its cost; only its time
-    grows."""
+    page's statement and check run unseen (`audit_pages.unseen`), so the pages an item
+    refused costs count in no part of the request's work, its ledger row or its cost; only
+    its time grows, and a check that could not verify its refusal still marks the answer
+    the server's."""
     out: dict[MentionEnd, None] = {}
     admitted: dict[tuple[str, str], bool] = {}
     page, after, read = limit, None, 0
@@ -228,9 +237,11 @@ async def mention_ends(
     while targets := admit.targets():
         if after is not None and not _in_time(deadline):
             return None
-        with private_work():
-            rows = await store.mention_ends(org, keys, targets, limit=page, after=after)
-            await _check(admit, rows, admitted)
+        rows = await audit_pages.unseen(
+            _checked(
+                store.mention_ends(org, keys, targets, limit=page, after=after), admit, admitted
+            )
+        )
         read += len(rows)
         out |= dict.fromkeys(e for e in _ends(rows) if admitted[(e.namespace, e.owner_uri)])
         if len(out) >= limit or len(rows) < page:
@@ -238,6 +249,17 @@ async def mention_ends(
         page, after = _page_rows(limit - len(out), read, len(out)), rows[-1]
     ends = list(out)[:limit]
     return ends, len(ends) >= limit
+
+
+async def _checked(
+    page: Coroutine[Any, Any, list[store.MentionRow]],
+    admit: Admit,
+    admitted: dict[tuple[str, str], bool],
+) -> list[store.MentionRow]:
+    """The rows `page` reads, each of their items checked once (`_check`)."""
+    rows = await page
+    await _check(admit, rows, admitted)
+    return rows
 
 
 def _page_rows(wanting: int, read: int, admitted: int) -> int:
@@ -287,8 +309,7 @@ async def mention_examples(
     mention is read only to its bound; a key none of whose rows `admit` admits and whose
     rows go on reads on past its last row, PAGE_ROWS_MIN rows the first page past them and
     twice the page before each page after, up to EXAMPLE_PAGE_MAX, so an item `admit`
-    refuses takes no key's place. Its pages run as private work, as `mention_ends`'
-    do."""
+    refuses takes no key's place. Its pages run unseen, as `mention_ends`' do."""
     out: dict[int, MentionEnd] = {}
     admitted: dict[tuple[str, str], bool] = {}
     after: dict[int, store.MentionRow] = {}
@@ -298,9 +319,13 @@ async def mention_examples(
         if after and not _in_time(deadline):
             return out, False
         per_key = next(pages)
-        with private_work():
-            rows = await store.mention_examples(org, pending, targets, per_key=per_key, after=after)
-            await _check(admit, rows, admitted)
+        rows = await audit_pages.unseen(
+            _checked(
+                store.mention_examples(org, pending, targets, per_key=per_key, after=after),
+                admit,
+                admitted,
+            )
+        )
         # The arms of one statement may send their rows in any order.
         by_key: dict[int, list[store.MentionRow]] = defaultdict(list)
         for r in sorted(rows, key=lambda r: r.place):

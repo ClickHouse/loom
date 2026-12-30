@@ -698,9 +698,11 @@ could not be read, a later page reads no mirror, where the rule then admits no c
 rule refuses, such as a mirrored copy whose access list leaves the caller out, takes no place: the
 answer is the one a read where it does not exist gives. A read whose first page holds no refused
 or repeated link costs one statement; each later page costs one more, beside the head reads and
-access checks of its items. Each page's statement and check run as private work, so the pages a
-refused link costs count in no part of the request's work, its ledger row or its cost; only its
-time grows. The pages run within the time one caller-shaped read may run
+access checks of its items. Each page's statement and check run as private work, the op named in
+their `log_comment` and their records logged once the page ends (`audit_pages.unseen`), so the
+pages a refused link costs count in no part of the request's work, its ledger row or its cost;
+only its time grows. A check that refused an item because a read it needed failed still marks
+the answer the server's. The pages run within the time one caller-shaped read may run
 (`ch_caller_shaped_max_execution_s`): a read whose next page would start past it leaves the
 preview unread, `re_resolved` and `re_resolved_total` null, and notes
 `identity: mention_preview_unread` in `degraded`. The commit and revoke of an entity address read
@@ -715,7 +717,8 @@ read 1,001 or more. Each mentioning item it read that the caller may read is not
 record of the caller's reads with its label columns, as is the item `entity.suggestions` shows a
 name-only end by ([labels](labels.md#recording-the-labelled-rows-a-run-read)).
 `re_resolved_capped` is set when the read holds 1,001 links the caller may read, so more may
-follow; a link it may not read moves neither the count nor the flag. The preview counts nothing
+follow, and is false when `re_resolved` is null; a link it may not read moves neither the count
+nor the flag. The preview counts nothing
 in `loom.entity.resolution`, which counts served links. A revoke opens the pair's suggestion again
 only while no other decision holds the pair, so a stale revoke of a decision another one replaced
 leaves the suggestion settled.

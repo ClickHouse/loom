@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from server.auth.fail_closed import answered_unverified
+from server.auth.fail_closed import answered_unverified, note_answered_unverified
 from server.core import namespace_write_marks, request_work
 from server.core.datetimes import as_aware_utc
 from server.core.diagnostics import codes_only
@@ -598,29 +598,58 @@ async def test_a_dry_run_whose_pages_run_past_one_read_s_time_answers_its_previe
         assert degradations.current() == ["identity: mention_preview_unread"]
 
 
-async def test_a_commit_and_a_revoke_past_the_preview_s_time_write_and_answer_it_unread(
-    desk: Desk, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when an admin cannot commit or revoke a decision on an address many items
-    the admin may not read mention, or when the answer reads as whole: the preview's read
-    runs out of time, the write it does not decide lands, and `degraded` names the
-    preview unread."""
+def _bare(v: Any) -> Any:
+    """`v` with its versions and times left out."""
+    if isinstance(v, dict):
+        return {k: _bare(x) for k, x in v.items() if k != "version" and not isinstance(x, datetime)}
+    if isinstance(v, list | tuple):
+        return [_bare(x) for x in v]
+    return v
+
+
+async def _decided_writes(desk: Desk, monkeypatch: pytest.MonkeyPatch, *, slow: bool) -> Any:
+    """A commit, then its revoke, of `same` on an address seven items mention, one of which
+    the admin may not read, with each page of the preview's read past one read's time when
+    `slow`: per write, its steps, what it answered, the `degraded` notes and what it wrote,
+    its versions and times aside."""
     monkeypatch.setattr(entity_address_decide, "MENTIONS_READ", 5)
     desk.suggest(PAY, BILLING)
     desk.mention(PAY, *(f"kb://docs/{i}.md" for i in range(7)))
     desk.hidden.add("kb://docs/0.md")
-    _slow_pages(monkeypatch, "mention_ends")
-    with degradations.scoped():
-        made = await entity_decide.handle_entity_decide(_commit())
-        assert desk.steps == STEPS
-        assert (made.applied, made.re_resolved, made.re_resolved_total) == (True, None, None)
-        assert degradations.current() == ["identity: mention_preview_unread"]
-    desk.steps = []
-    with degradations.scoped():
-        revoked = await entity_decide.handle_entity_decide(_commit("revoke"))
-        assert desk.steps == ["audit", "mark", "pair:same", "alias", "pair:open"]
-        assert (revoked.applied, revoked.re_resolved) == (True, None)
-        assert degradations.current() == ["identity: mention_preview_unread"]
+    if slow:
+        _slow_pages(monkeypatch, "mention_ends")
+    out = []
+    for decision in ("same", "revoke"):
+        desk.steps, desk.inserted, desk.audits, desk.alias_writes = [], [], [], []
+        with degradations.scoped():
+            got = await entity_decide.handle_entity_decide(_commit(decision))
+            notes = degradations.current()
+        written = _bare([desk.inserted, desk.audits, desk.alias_writes])
+        out.append((desk.steps, got.applied, got.re_resolved_total, notes, written))
+    return out
+
+
+async def test_a_commit_and_a_revoke_past_the_preview_s_time_write_and_answer_it_unread(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin cannot commit or revoke a decision on an address many items
+    the admin may not read mention, when what either writes differs from the write whose
+    preview was read, or when the answer reads as whole: the preview's read runs out of
+    time, the write it does not decide lands as it does when read, and `degraded` names
+    the preview unread."""
+    read = await _decided_writes(desk, monkeypatch, slow=False)
+    world = World(monkeypatch)
+    world.records.append(_record(NS, "billing"))
+    past = await _decided_writes(Desk(world, monkeypatch), monkeypatch, slow=True)
+    revoke_steps = ["audit", "mark", "pair:same", "alias", "pair:open"]
+    assert [r[:4] for r in read] == [(STEPS, True, 4, []), (revoke_steps, True, 4, [])]
+    unread = ["identity: mention_preview_unread"]
+    assert [r[:4] for r in past] == [
+        (STEPS, True, None, unread),
+        (revoke_steps, True, None, unread),
+    ]
+    assert [r[4] for r in past] == [r[4] for r in read]
+    assert all(r[4][0] and r[4][1] and r[4][2] for r in read)
 
 
 class _Check:
@@ -678,26 +707,58 @@ async def test_the_mention_reads_run_their_statements_and_checks_as_private_work
     assert len(check.private) > 2 and all(check.private)
 
 
+class _Unverified(_Check):
+    """A check whose reads failed: it refuses every item, as one it could not verify."""
+
+    async def __call__(self, owners: Any) -> set[tuple[str, str]]:
+        note_answered_unverified()
+        return set()
+
+
+@pytest.mark.parametrize("read", ["mention_ends", "mention_examples"])
+async def test_a_check_that_refused_on_a_failed_read_marks_the_request(
+    monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """Fails when the private work a page runs as drops the mark of a check that refused
+    an item because a read it needed failed: the answer it left the item out of is the
+    server's, as for any check that could not verify (`note_answered_unverified`)."""
+    rows = _rows(7, 3)
+
+    async def mention_ends(*_: Any, limit: int, after: Any = None) -> Any:
+        return _past(rows, after)[:limit]
+
+    async def mention_examples(*_: Any, per_key: int, after: Any = None) -> Any:
+        return _past(rows, (after or {}).get(7))[:per_key]
+
+    monkeypatch.setattr(link_store, "mention_ends", mention_ends)
+    monkeypatch.setattr(link_store, "mention_examples", mention_examples)
+    with request_work.bind(request_work.RequestWork()):
+        if read == "mention_ends":
+            got: Any = await entity_link_reads.mention_ends(ORG, [7], _Unverified(), limit=5)
+            assert got == ([], False)
+        else:
+            got = await entity_link_reads.mention_examples(ORG, [7], _Unverified())
+            assert got == ({}, True)
+        assert answered_unverified()
+
+
 async def test_an_example_read_past_its_time_answers_the_keys_it_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when an example read's pages past items the caller may not read have no
     bound: a key still reading when a page would start past the time one read may run
     is left out, and the read says it did not end."""
-    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", 1.0)
-    now = [0.0]
     sent: list[list[int]] = []
-    monkeypatch.setattr(entity_link_reads, "_clock", lambda: now[0])
     rows = {7: _rows(7, 500), 8: _rows(8, 2)}
 
     async def mention_examples(
         org: str, keys: list[int], targets: list[str], *, per_key: int, after: Any = None
     ) -> list[link_store.MentionRow]:
-        now[0] += 2.0  # each page takes longer than one read may run
         sent.append(sorted(keys))
         return [r for k in keys for r in _past(rows[k], (after or {}).get(k))[:per_key]]
 
     monkeypatch.setattr(link_store, "mention_examples", mention_examples)
+    _slow_pages(monkeypatch, "mention_examples")
     check = _Check(("docs", "kb://docs/8-1.md"))
     got = await entity_link_reads.mention_examples(ORG, [7, 8], check)
     assert got == ({8: entity_link_reads.MentionEnd("docs", "kb://docs/8-1.md", 8)}, False)

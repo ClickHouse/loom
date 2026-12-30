@@ -63,7 +63,6 @@ from server.memory.domain.worklist import ENTITY_SUGGESTION, Caller
 from server.memory.store import entity_pairs
 from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
-from server.settings import settings
 from server.transport import gates
 from tests.unit import item_link_rows
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -80,6 +79,7 @@ from tests.unit.test_entity_decide_addresses import (
     Desk,
     _commit,
     _input,
+    _slow_pages,
 )
 from tests.unit.test_entity_read import T0, World, _record
 
@@ -717,16 +717,7 @@ async def test_a_page_whose_example_read_runs_past_its_time_answers_the_rest(
     """Fails when a name-only end whose example read runs out of time refuses the page,
     which no `limit` then gets past: the end shows no example, `degraded` says so, and
     the page answers its pair and the cursor past it."""
-    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", 1.0)
-    now = [0.0]
-    monkeypatch.setattr(entity_link_reads, "_clock", lambda: now[0])
-    read = link_store.mention_examples
-
-    async def slow(*args: Any, **kw: Any) -> Any:
-        now[0] += 2.0  # each page takes longer than one read may run
-        return await read(*args, **kw)
-
-    monkeypatch.setattr(link_store, "mention_examples", slow)
+    _slow_pages(monkeypatch, "mention_examples")
     mentions = [f"entity:service/m{i}" for i in range(2)]
     for m in mentions:
         await shelf.suggest(m, BILLING)
@@ -741,6 +732,36 @@ async def test_a_page_whose_example_read_runs_past_its_time_answers_the_rest(
     assert (pair.right, view.example_item, view.example_namespace) == (mentions[0], None, None)
     rest = await shelf.page(limit=1, cursor=first.next_cursor)
     assert [p.right for p in rest.pairs] == mentions[1:]
+
+
+async def test_a_history_page_whose_example_read_runs_past_its_time_answers_the_rest(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the first page of an address's history to an admin refuses, or reads as
+    whole, when a suggested pair's name-only end runs its example read out of time: the
+    end shows no example, `degraded` says so, and the page answers its decisions and
+    suggestions."""
+    made = "00000000-0000-4000-8000-000000000021"
+    await shelf.decide("entity:service/n0", BILLING, made)
+    await shelf.suggest(PAY, BILLING)
+    uris = [f"kb://docs/{i}.md" for i in range(5)]
+    shelf.desk.mention(PAY, *uris)
+    shelf.desk.hidden.update(uris[:3])
+    _slow_pages(monkeypatch, "mention_examples")
+    with degradations.scoped():
+        got = await entity_history.handle_entity_history(
+            EntityHistoryInput(org=ORG, namespace=NS, entity=BILLING, limit=5)
+        )
+        assert degradations.current() == ["identity: mention_examples_unread"]
+    assert [d.decision_id for d in got.address_decisions or []] == [made]
+    [pair] = got.address_suggestions or []
+    view = pair.right_view if pair.right == PAY else pair.left_view
+    assert (pair.state, view.end, view.example_item, view.example_namespace) == (
+        "open",
+        "mention",
+        None,
+        None,
+    )
 
 
 async def test_a_decision_finds_its_pair_however_many_pairs_name_its_record(

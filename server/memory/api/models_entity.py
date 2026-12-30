@@ -309,8 +309,9 @@ class EntityDecideOutput(AudienceEcho):
     # `different`) and the names of that type when their types differ; null when they
     # agree, when it joins none, on a repeat, or when named in `preview_incomplete`.
     type_conflict: Annotated[dict[str, list[str]] | None, CONTENT] = None
-    # The preview counts not answered: the slice ended before them, their read failed, or
-    # it passed its cap; each named field is null.
+    # The name preview's counts not answered: the slice ended before them, their read
+    # failed, or it passed its cap; each named field is null. An address preview's unread
+    # mentions are named in `degraded`, not here.
     preview_incomplete: list[PreviewCount] = Field(default_factory=list)
     # What to read before committing: names that look like different identifiers, a name
     # with no stored rows, two entity types, or clusters too large to read whole; with
@@ -337,8 +338,9 @@ class EntityDecideOutput(AudienceEcho):
     # the decision resolves differently, so a lower bound when there are that many; null
     # with `re_resolved`.
     re_resolved_total: int | None = None
-    # True when the caller can read 1,001 mention links or more: more may follow. A link
-    # the caller cannot read moves neither it nor the total.
+    # True when the caller can read 1,001 mention links or more: more may follow; false
+    # when `re_resolved` is null. A link the caller cannot read moves neither it nor the
+    # total.
     re_resolved_capped: bool = False
 
 
