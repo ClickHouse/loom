@@ -99,16 +99,20 @@ async def leaves_out(org: str, name: str) -> bool:
 
 
 async def refuse_unverified(org: str, namespace: str) -> None:
-    """503 `label_state_unavailable` while the caller's scope of `namespace` is
-    `removals_unverified`: the removals could not be read, or the gate check that holds a
-    lapsed entry could not verify. Such a scope hides rows the caller may read, so an
-    applied rollback would tombstone a key whose version then is one of them where a
-    healthy read sets it back. Decided by the removal summary alone, never by rows. A scope
-    past `label_removals_max` hides every row that carries a removal too, but no read
+    """503 `label_state_unavailable` while the caller's scope of `namespace` was read short
+    by a failure a read again may clear: `removals_unverified` (the removals could not be
+    read, or the gate check that holds a lapsed entry could not verify), `shadows_unread`
+    (the shadow's label sets, or the grant of a namespace one names, could not be read) or
+    `items_unchecked` (a set that carries items was refused unchecked). Such a scope hides
+    rows the caller may read, so an applied rollback would tombstone a key whose version
+    then is one of them where a healthy read sets it back. Decided by the removal summary
+    and its grants and the label sets alone, never by rows. A scope past a bound, past
+    `label_removals_max` or `items_past_bound`, hides such rows too, but no read again
     clears it, so that rollback runs by the rows the scope admits."""
-    if (await reads_scope(org, namespace)).removals_unverified:
+    scope = await reads_scope(org, namespace)
+    if scope.removals_unverified or scope.shadows_unread or scope.items_unchecked:
         raise namespace_labels.LabelStateUnavailable(
-            "The namespace's removal entries could not be read; nothing was rolled back."
+            "The label state of the namespace could not be read whole; nothing was rolled back."
         )
 
 
@@ -744,12 +748,12 @@ async def _remove(
     ch: Any,
 ) -> None:
     """Each key of `part` is tombstoned (`apply_rollback`), with its `stub` embedding row
-    when it is embedded, written with `exact` (`_write`): a key born after `as_of`, and of a
-    name whose rows the caller may not read whole (`leaves_out`) also one that goes out of
-    the caller's reads or, in the pass, one whose version then is a delete the caller reads.
-    Of such a name, a head other than the one the plan read is left, as one gone already: it
-    may carry a label or a removal the caller does not read, which the tombstone would carry
-    too."""
+    when it is embedded: a key born after `as_of`, and of a name whose rows the caller may
+    not read whole (`leaves_out`) also one that goes out of the caller's reads or, in the
+    pass, one whose version then is a delete the caller reads. Of such a name, a head other
+    than the one the plan read is left, as one gone already: it may carry a label or a
+    removal the caller does not read, which the tombstone would carry too. The batch is
+    written with `exact` (`_write`)."""
     from server.memory.domain.memory_types import is_embedded
 
     leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)

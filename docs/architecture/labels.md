@@ -2518,14 +2518,16 @@ changes no count, name, statement the request counts, audit row the caller is se
 write of the call. A caller who reads the namespace whole plans it by every row.
 
 An applied rollback answers 503 `label_state_unavailable` (`retry_after_s` 5) before it
-plans while the caller's scope is `removals_unverified`: the removals could not be read,
-or the gate check that holds a lapsed entry could not verify
-(`namespace_rollback.refuse_unverified`). Such a scope hides rows the caller may read, so
-the call would tombstone a key whose version then is one of them where a healthy read sets
-it back. The refusal follows the removal summary alone, never the rows. A dry run answers
-by the rows the scope admits. A scope past `label_removals_max` hides every row that
-carries a removal too, but no read clears it: that rollback runs, by the rows the scope
-admits.
+plans while the caller's scope was read short by a failure a read again may clear
+(`namespace_rollback.refuse_unverified`): `removals_unverified` (the removals could not be
+read, or the gate check that holds a lapsed entry could not verify), `shadows_unread` (the
+shadow's label sets, or the grant of a namespace one names, could not be read) or
+`items_unchecked` (a set that carries items was refused unchecked). Such a scope hides rows
+the caller may read, so the call would tombstone a key whose version then is one of them
+where a healthy read sets it back. The refusal follows the removal summary and its grants
+and the label sets, never the rows. A dry run answers by the rows the scope admits. A
+scope past a bound, past `label_removals_max` or `items_past_bound`, hides such rows too,
+but no read again clears it: that rollback runs, by the rows the scope admits.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 of the shadow and of the namespace where a removal hides rows, the namespace's first, are

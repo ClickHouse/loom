@@ -2,7 +2,8 @@
 the unit tests of its label rules: `World` holds their history and heads behind the
 rollback's reads and writes, `seeded_world` seeds one, `rollback` runs the call and waits
 for the pass it leaves, `answer`, `audit` and `served` reduce what it answered and audited,
-and `Applied` plays `apply_rollback` over a shadow's heads and versions."""
+and `ApplyWorld` plays `apply_rollback` over the heads and versions of one name, the
+namespace or its shadow."""
 
 from __future__ import annotations
 
@@ -545,9 +546,10 @@ def pass_done() -> Any:
     )
 
 
-class Applied:
-    """`apply_rollback` over a shadow's heads and versions as the store reads them, with
-    the rows it inserts and the pattern hits it counts."""
+class ApplyWorld:
+    """`apply_rollback` over the heads and versions of one name, the namespace or its
+    shadow, as the store reads them, with the rows it inserts and the pattern hits it
+    counts. `apply` applies a plan of the shadow."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace

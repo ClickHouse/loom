@@ -31,11 +31,12 @@ from tests.unit._rollback_world import (
     PREFIX,
     SHADOW,
     THEIRS,
-    Applied,
+    ApplyWorld,
     World,
     answer,
     audit,
     memory_row,
+    pass_done,
     rollback,
     seeded_world,
     served,
@@ -130,28 +131,46 @@ async def test_a_row_of_the_namespace_a_removal_hides_changes_nothing_the_call_r
     assert _REMOVED not in str(seen[1][0])
 
 
-# The removals could not be read, or the gate that holds a lapsed entry could not verify.
-_UNREAD = label_scope.LabelScope(
-    targets=(NS,), shadows={SHADOW: (1,)}, summary_unread=True, removals_unverified=True
-)
-_UNVERIFIED = label_scope.LabelScope(
-    targets=(NS,), shadows={SHADOW: (1,)}, unheld={NS: (_ENTRY,)}, removals_unverified=True
-)
-# The org holds more removals than one read takes (`label_removals_max`).
-_PAST_BOUND = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, summary_unread=True)
+def _short(**flags: Any) -> label_scope.LabelScope:
+    """The scope of a caller who does not hold the removal, read short as `flags` say."""
+    return label_scope.LabelScope(
+        targets=(NS,), shadows={SHADOW: (1,)}, unheld={NS: (_ENTRY,)}, **flags
+    )
 
 
-@pytest.mark.parametrize(
-    "scope", [_UNREAD, _UNVERIFIED], ids=["removals-unread", "gate-unverified"]
-)
-async def test_an_applied_rollback_answers_503_while_the_removals_are_unverified(
+# Read short by a failure a read again may clear: the removals unread, the gate that holds a
+# lapsed entry unverified, the shadow's label sets unread, a set's items unchecked.
+_CLEARED_BY_A_READ = [
+    pytest.param(
+        label_scope.LabelScope(
+            targets=(NS,), shadows={SHADOW: (1,)}, summary_unread=True, removals_unverified=True
+        ),
+        id="removals-unread",
+    ),
+    pytest.param(_short(removals_unverified=True), id="gate-unverified"),
+    pytest.param(_short(shadows_unread=True), id="shadows-unread"),
+    pytest.param(_short(items_unchecked=True), id="items-unchecked"),
+]
+# Read short past a bound no read again clears: more removals than one read takes
+# (`label_removals_max`), more items than one read checks.
+_PAST_A_BOUND = [
+    pytest.param(
+        label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, summary_unread=True),
+        id="removals-past-bound",
+    ),
+    pytest.param(_short(items_past_bound=True), id="items-past-bound"),
+]
+
+
+@pytest.mark.parametrize("scope", _CLEARED_BY_A_READ)
+async def test_an_applied_rollback_answers_503_while_the_label_state_is_read_short(
     monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
 ) -> None:
-    """A caller whose scope could not verify the removals, in a namespace with a key whose
-    rows carry a removal entry and in one without it. Fails when an applied rollback writes
-    anything, audits anything or spawns a pass, answers other than 503
-    `label_state_unavailable`, or when its answer or the reads the request counts depend on
-    that key, or when a dry run does not answer, the same in both namespaces."""
+    """A caller whose scope was read short by a failure a read again may clear, in a
+    namespace with a key whose rows carry a removal entry and in one without it. Fails
+    when an applied rollback reads, writes or audits anything or spawns a pass before it
+    answers, answers other than 503 `label_state_unavailable`, or answers otherwise in the
+    two namespaces, or when a dry run does not answer, the same in both."""
     from server.auth.namespace_labels import LabelStateUnavailable
 
     seen = []
@@ -161,12 +180,14 @@ async def test_an_applied_rollback_answers_503_while_the_removals_are_unverified
             _removed(world)
         with pytest.raises(LabelStateUnavailable) as refused:
             await rollback(dry_run=False)
+        assert world.reads == []
+        await pass_done()
         assert (world.applied, world.audited, world.leased) == ([], [], [])
-        refusal = (refused.value.status_code, refused.value.to_detail(), world.counted())
+        refusal = (refused.value.status_code, refused.value.to_detail())
         planned = await rollback(dry_run=True)
         seen.append((refusal, answer(planned)))
     assert seen[0] == seen[1]
-    (status, detail, _), _ = seen[0]
+    (status, detail), _ = seen[0]
     assert (status, detail["reason"], detail["retry_after_s"]) == (
         503,
         "label_state_unavailable",
@@ -174,17 +195,18 @@ async def test_an_applied_rollback_answers_503_while_the_removals_are_unverified
     )
 
 
-async def test_a_scope_past_the_removals_bound_rolls_back_by_the_rows_it_admits(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("scope", _PAST_A_BOUND)
+async def test_a_scope_past_a_bound_rolls_back_by_the_rows_it_admits(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
 ) -> None:
-    """A caller whose scope hides every row that carries a removal because the org holds
-    more removals than one read takes, which no read again clears. Fails when the applied
-    rollback is refused, or when its answer, the audit rows the caller is served, the reads
-    the request counts or the keys the call writes differ with a key whose rows carry a
-    removal; the pass still writes that key after the answer."""
+    """A caller whose scope hides rows it may read because the org holds more removals,
+    or the sets more items, than one read takes, which no read again clears. Fails when
+    the applied rollback is refused, or when its answer, the audit rows the caller is
+    served, the reads the request counts or the keys the call writes differ with a key
+    whose rows carry a removal; the pass still writes that key after the answer."""
     seen = []
     for hidden in (False, True):
-        world = seeded_world(monkeypatch, hidden=False, scope=_PAST_BOUND)
+        world = seeded_world(monkeypatch, hidden=False, scope=scope)
         if hidden:
             _removed(world)
         out = await rollback(dry_run=False)
@@ -378,7 +400,7 @@ async def test_the_calls_writes_of_the_namespace_leave_a_head_written_since_the_
     (`request_work.row_labels`) take that head's removal, when the answer does not count
     those keys as gone already, or when any of it depends on whether that head carries the
     removal."""
-    world = Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_HIDES))
     plan = svc.RollbackPlan()
     for key, action, head in (
@@ -443,7 +465,7 @@ async def test_a_namespace_head_written_between_the_applys_read_and_its_write_is
     caller or ends the apply rather than the batch reading its heads again, which leaves
     that key, or when the key is not counted as written since: as for the shadow, nothing
     the call writes or counts may depend on what that head carries."""
-    world = Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_HIDES))
     then = 200 if action == "reinstate" else 0
     plan = svc.RollbackPlan()
@@ -527,7 +549,7 @@ async def test_a_namespace_batch_is_read_again_only_for_a_head_moved_before_it_l
     reach the caller as 503 `ADMISSION_CONTENDED`."""
     from server.settings import settings
 
-    world = Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_HIDES))
     then = 200 if action == "reinstate" else 0
     plan = svc.RollbackPlan()

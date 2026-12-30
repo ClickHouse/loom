@@ -32,24 +32,26 @@ from server.memory.app import namespace_rollback as memory_rollback
 from server.memory.domain import rollback as svc
 from server.memory.domain.delete_marks import set_aside_trace
 from server.memory.domain.record_kinds import SET_ASIDE_TAGS
-from tests.unit._rollback_world import GONE as _GONE
-from tests.unit._rollback_world import HIDDEN as _HIDDEN
-from tests.unit._rollback_world import MINE as _MINE
-from tests.unit._rollback_world import NS as _NS
-from tests.unit._rollback_world import PREFIX as _PREFIX
-from tests.unit._rollback_world import READS_MINE as _READS_MINE
-from tests.unit._rollback_world import SHADOW as _SHADOW
-from tests.unit._rollback_world import THEIRS as _THEIRS
-from tests.unit._rollback_world import Applied as _Applied
-from tests.unit._rollback_world import World as _World
-from tests.unit._rollback_world import answer as _answer
-from tests.unit._rollback_world import audit as _audit
-from tests.unit._rollback_world import memory_row as _row
-from tests.unit._rollback_world import pass_done as _pass_done
-from tests.unit._rollback_world import rollback as _rollback
-from tests.unit._rollback_world import rollback_input as _input
-from tests.unit._rollback_world import seeded_world as _world
-from tests.unit._rollback_world import served as _served
+from tests.unit._rollback_world import (
+    GONE,
+    HIDDEN,
+    MINE,
+    NS,
+    PREFIX,
+    READS_MINE,
+    SHADOW,
+    THEIRS,
+    ApplyWorld,
+    World,
+    answer,
+    audit,
+    memory_row,
+    pass_done,
+    rollback,
+    rollback_input,
+    seeded_world,
+    served,
+)
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -58,14 +60,14 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 # A third label set of the caller's.
 _OTHER = (3, ("user:owner#other",))
-_READS_BOTH = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1, 2)})
-_READS_MINE_AND_OTHER = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1, 3)})
+_READS_BOTH = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1, 2)})
+_READS_MINE_AND_OTHER = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1, 3)})
 # The pattern check itself, which the module's fixture replaces.
 _FIND_MATCH = blacklist_guard.find_match
 
 _CALLS = [
     pytest.param({}, id="every-key"),
-    pytest.param({"memory_keys": [_HIDDEN]}, id="the-hidden-key-named"),
+    pytest.param({"memory_keys": [HIDDEN]}, id="the-hidden-key-named"),
     pytest.param({"max_keys": 2}, id="bound-of-two"),
 ]
 
@@ -83,14 +85,14 @@ async def test_a_row_the_caller_does_not_read_changes_nothing_the_call_reports(
     changed."""
     seen = []
     for hidden in (False, True):
-        world = _world(monkeypatch, hidden=hidden)
-        out = await _rollback(dry_run=dry_run, **over)
-        seen.append((_answer(out), _audit(await _served(world.audited)), world.counted()))
+        world = seeded_world(monkeypatch, hidden=hidden)
+        out = await rollback(dry_run=dry_run, **over)
+        seen.append((answer(out), audit(await served(world.audited)), world.counted()))
     assert seen[0] == seen[1]
-    answer, _, _ = seen[1]
-    assert _HIDDEN not in str(answer)
+    told, _, _ = seen[1]
+    assert HIDDEN not in str(told)
     if over == {"max_keys": 2}:
-        assert (answer["reinstate"], answer["remove"], answer["truncated"]) == (2, 0, True)
+        assert (told["reinstate"], told["remove"], told["truncated"]) == (2, 0, True)
 
 
 @pytest.mark.parametrize("over", _CALLS)
@@ -102,15 +104,15 @@ async def test_a_held_row_the_caller_does_not_read_holds_nothing_it_is_told(
     request counts differ with it."""
     seen = []
     for hidden in (False, True):
-        world = _world(monkeypatch, hidden=hidden)
+        world = seeded_world(monkeypatch, hidden=hidden)
         world.required = True
-        out = await _rollback(dry_run=True, **over)
+        out = await rollback(dry_run=True, **over)
         refused: Any = None
         try:
-            await _rollback(dry_run=False, **over)
+            await rollback(dry_run=False, **over)
         except ChecksRequiredError as e:
             refused = (e.message, e.extra)
-        seen.append((_answer(out), refused, world.counted(), world.applied))
+        seen.append((answer(out), refused, world.counted(), world.applied))
     assert seen[0] == seen[1]
     # Held, the hidden row is not written either.
     assert seen[1][3] == []
@@ -120,10 +122,10 @@ async def test_a_caller_who_reads_the_row_has_it_counted_and_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the row is left out for a caller whose label scope admits it."""
-    _world(monkeypatch, hidden=True, scope=_READS_BOTH)
-    out = await _rollback(dry_run=True)
+    seeded_world(monkeypatch, hidden=True, scope=_READS_BOTH)
+    out = await rollback(dry_run=True)
     assert (out.reinstate, out.remove) == (3, 1)
-    assert _HIDDEN in [m["memory_key"] for m in out.sample]
+    assert HIDDEN in [m["memory_key"] for m in out.sample]
 
 
 async def test_the_row_the_caller_does_not_read_is_rolled_back_after_the_answer(
@@ -133,21 +135,21 @@ async def test_the_row_the_caller_does_not_read_is_rolled_back_after_the_answer(
     shadow's own history, once it answered, as work the request does not count. Fails
     when it is left, applied with the caller's keys or before the answer, applied by a
     dry run, or read as counted work."""
-    world = _world(monkeypatch, hidden=True)
-    await _rollback(dry_run=True)
+    world = seeded_world(monkeypatch, hidden=True)
+    await rollback(dry_run=True)
     assert world.applied == []
 
-    out = await handler.handle_namespace_rollback(_input(dry_run=False))
+    out = await handler.handle_namespace_rollback(rollback_input(dry_run=False))
     caller = [
-        (_NS, [f"{_PREFIX}plain"], True),
-        (_SHADOW, [f"{_PREFIX}mine", f"{_PREFIX}new"], True),
+        (NS, [f"{PREFIX}plain"], True),
+        (SHADOW, [f"{PREFIX}mine", f"{PREFIX}new"], True),
     ]
     assert world.applied == caller
-    await _rollback(dry_run=True)
-    assert world.applied == [*caller, (_SHADOW, [_HIDDEN], False)]
-    assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} then"
+    await rollback(dry_run=True)
+    assert world.applied == [*caller, (SHADOW, [HIDDEN], False)]
+    assert world.heads[SHADOW, HIDDEN].value == f"{HIDDEN} then"
     assert (out.reinstate, out.remove) == (2, 1)
-    assert [a["reinstate"] for a in await _served(world.audited)] == [2]
+    assert [a["reinstate"] for a in await served(world.audited)] == [2]
     # Every read of the shadow's rows the request does not count names its op.
     assert world.named and all(world.named)
 
@@ -158,11 +160,11 @@ async def test_a_rollback_of_the_hidden_row_alone_leaves_no_audit_row_the_caller
     """Fails when an applied rollback whose only change is a row the caller does not read
     answers otherwise than one that changes nothing, or leaves an audit row the caller is
     served."""
-    world = _world(monkeypatch, hidden=True)
-    out = await _rollback(dry_run=False, memory_keys=[_HIDDEN])
+    world = seeded_world(monkeypatch, hidden=True)
+    out = await rollback(dry_run=False, memory_keys=[HIDDEN])
     assert (out.reinstate, out.remove, out.applied_at) == (0, 0, None)
-    assert await _served(world.audited) == []
-    assert world.applied == [(_SHADOW, [_HIDDEN], False)]
+    assert await served(world.audited) == []
+    assert world.applied == [(SHADOW, [HIDDEN], False)]
 
 
 async def test_a_hidden_row_a_check_refuses_is_left_and_tells_nothing(
@@ -175,24 +177,24 @@ async def test_a_hidden_row_a_check_refuses_is_left_and_tells_nothing(
     reads the blacklist reads."""
     from server.memory.app import blacklist_guard
 
-    world = _world(monkeypatch, hidden=True)
+    world = seeded_world(monkeypatch, hidden=True)
     world.required = True
-    world.heads.pop((_NS, f"{_PREFIX}plain"))
-    world.heads.pop((_SHADOW, f"{_PREFIX}mine"))
-    out = await _rollback(dry_run=False)
+    world.heads.pop((NS, f"{PREFIX}plain"))
+    world.heads.pop((SHADOW, f"{PREFIX}mine"))
+    out = await rollback(dry_run=False)
     assert (out.reinstate, out.remove, out.held_total) == (0, 1, 0)
-    assert world.applied == [(_SHADOW, [f"{_PREFIX}new"], True)]
+    assert world.applied == [(SHADOW, [f"{PREFIX}new"], True)]
 
     world.required, world.applied = False, []
-    world.heads[_SHADOW, f"{_PREFIX}new"] = _row(_SHADOW, f"{_PREFIX}new", 301, "again", _MINE)
-    hit = blacklist_guard.BlacklistPattern("p-1", "o", _NS, "k then", "substring", "org", "no")
+    world.heads[SHADOW, f"{PREFIX}new"] = memory_row(SHADOW, f"{PREFIX}new", 301, "again", MINE)
+    hit = blacklist_guard.BlacklistPattern("p-1", "o", NS, "k then", "substring", "org", "no")
     matched = AsyncMock(side_effect=lambda **kw: hit if "k then" in kw["value"] else None)
     note_hit = AsyncMock()
     monkeypatch.setattr(blacklist_guard, "find_match", matched)
     monkeypatch.setattr(blacklist_guard, "note_hit", note_hit)
-    out = await _rollback(dry_run=False)
+    out = await rollback(dry_run=False)
     assert (out.reinstate, out.remove) == (0, 1)
-    assert world.applied == [(_SHADOW, [f"{_PREFIX}new"], True)]
+    assert world.applied == [(SHADOW, [f"{PREFIX}new"], True)]
     assert matched.await_count and not note_hit.await_count
     monkeypatch.setattr(blacklist_guard, "find_match", AsyncMock(return_value=None))
 
@@ -200,11 +202,11 @@ async def test_a_hidden_row_a_check_refuses_is_left_and_tells_nothing(
         raise ConnectionError("no replica answered")
 
     monkeypatch.setattr(memory_rollback, "apply_rollback", _fails)
-    world.heads.pop((_SHADOW, f"{_PREFIX}new"))
+    world.heads.pop((SHADOW, f"{PREFIX}new"))
     audited = list(world.audited)
-    out = await _rollback(dry_run=False)
+    out = await rollback(dry_run=False)
     assert (out.reinstate, out.remove, out.applied_at, world.audited) == (0, 0, None, audited)
-    assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} now"
+    assert world.heads[SHADOW, HIDDEN].value == f"{HIDDEN} now"
 
 
 async def test_the_earliest_version_is_read_from_the_rows_the_caller_reads(
@@ -216,11 +218,11 @@ async def test_the_earliest_version_is_read_from_the_rows_the_caller_reads(
     takes the shadow's rows by its name too."""
     seen = []
     for hidden in (False, True):
-        world = _World(monkeypatch, _READS_MINE)
+        world = World(monkeypatch, READS_MINE)
         if hidden:
-            world.changed(_SHADOW, _HIDDEN, _THEIRS)
+            world.changed(SHADOW, HIDDEN, THEIRS)
         with pytest.raises(ValidationError) as refused:
-            await _rollback(dry_run=True)
+            await rollback(dry_run=True)
         seen.append((str(refused.value), world.counted()))
     assert seen[0] == seen[1]
     assert "has no version history to roll back to" in seen[0][0]
@@ -228,20 +230,20 @@ async def test_the_earliest_version_is_read_from_the_rows_the_caller_reads(
     seen.clear()
     as_of = datetime.now(UTC) - timedelta(days=1)
     for hidden in (False, True):
-        world = _World(monkeypatch, _READS_MINE)
-        world.changed(_SHADOW, f"{_PREFIX}mine", _MINE)
+        world = World(monkeypatch, READS_MINE)
+        world.changed(SHADOW, f"{PREFIX}mine", MINE)
         # Every version of the caller's row is after the instant; the hidden row's
         # first is before it.
         later = record_bound_ns(as_of) + 1_000
-        world.at[_SHADOW, f"{_PREFIX}mine"] = _row(_SHADOW, f"{_PREFIX}mine", later, "x", _MINE)
-        world.heads[_SHADOW, f"{_PREFIX}mine"] = _row(
-            _SHADOW, f"{_PREFIX}mine", later + 1, "y", _MINE
+        world.at[SHADOW, f"{PREFIX}mine"] = memory_row(SHADOW, f"{PREFIX}mine", later, "x", MINE)
+        world.heads[SHADOW, f"{PREFIX}mine"] = memory_row(
+            SHADOW, f"{PREFIX}mine", later + 1, "y", MINE
         )
         if hidden:
-            world.changed(_SHADOW, _HIDDEN, _THEIRS)
+            world.changed(SHADOW, HIDDEN, THEIRS)
         with pytest.raises(ValidationError) as refused:
             await handler.handle_namespace_rollback(
-                NamespaceRollbackInput(org="o", namespace=_NS, as_of=as_of)
+                NamespaceRollbackInput(org="o", namespace=NS, as_of=as_of)
             )
         seen.append((str(refused.value), world.counted()))
     assert seen[0] == seen[1]
@@ -260,18 +262,18 @@ async def test_a_key_the_caller_reads_one_row_of_counts_as_it_sees_it_change(
     caller reads afterwards is not what the dry run said, or when a version the caller
     does not read is written over a head it reads: the second is the call's to tombstone
     under its head's label, the third is left, and the pass writes the first alone."""
-    world = _World(monkeypatch, _READS_MINE)
-    back, away, deleted = f"{_PREFIX}back", f"{_PREFIX}away", f"{_PREFIX}deleted"
-    world.changed(_SHADOW, back, _MINE, now=_THEIRS)
-    world.changed(_SHADOW, away, _THEIRS, now=_MINE)
-    world.changed(_SHADOW, deleted, _THEIRS, now=_MINE)
-    world.heads[_SHADOW, deleted] = world.heads[_SHADOW, deleted].model_copy(
-        update={"tombstoned_at": _GONE}
+    world = World(monkeypatch, READS_MINE)
+    back, away, deleted = f"{PREFIX}back", f"{PREFIX}away", f"{PREFIX}deleted"
+    world.changed(SHADOW, back, MINE, now=THEIRS)
+    world.changed(SHADOW, away, THEIRS, now=MINE)
+    world.changed(SHADOW, deleted, THEIRS, now=MINE)
+    world.heads[SHADOW, deleted] = world.heads[SHADOW, deleted].model_copy(
+        update={"tombstoned_at": GONE}
     )
     before = {k: world.shown(k) for k in (back, away, deleted)}
     assert before == {back: None, away: f"{away} now", deleted: None}
 
-    planned = await _rollback(dry_run=True)
+    planned = await rollback(dry_run=True)
     assert (planned.reinstate, planned.remove, planned.skipped_already_gone) == (1, 1, 1)
     assert {m["memory_key"]: m for m in planned.sample} == {
         back: {
@@ -289,16 +291,16 @@ async def test_a_key_the_caller_reads_one_row_of_counts_as_it_sees_it_change(
             "version_to": 0,
         },
     }
-    applied = await _rollback(dry_run=False)
-    assert _answer(applied) == _answer(planned) | {"dry_run": False, "applied": True}
+    applied = await rollback(dry_run=False)
+    assert answer(applied) == answer(planned) | {"dry_run": False, "applied": True}
     caller, written = world.audited
     assert (caller["reinstate"], caller["remove"]) == (1, 1)
     assert (written["reinstate"], written["remove"], written["apart"]) == (1, 0, True)
-    assert world.applied == [(_SHADOW, [away], True), (_SHADOW, [back], False)]
+    assert world.applied == [(SHADOW, [away], True), (SHADOW, [back], False)]
     after = {k: world.shown(k) for k in (back, away, deleted)}
     assert after == {back: f"{back} then", away: None, deleted: None}
     for key in (away, deleted):
-        head = world.heads[_SHADOW, key]
+        head = world.heads[SHADOW, key]
         assert (head.value, head.label_set_id, bool(head.tombstoned_at)) == (f"{key} now", 1, True)
 
 
@@ -310,13 +312,13 @@ async def test_a_rollback_sent_again_goes_on_past_the_keys_it_returned(
     returned, so `truncated` never clears and the keys past the first two are never
     written, or when the pass does not write every key kept for the other person at the
     first call."""
-    world = _World(monkeypatch, _READS_MINE)
+    world = World(monkeypatch, READS_MINE)
     for i in range(5):
-        world.changed(_SHADOW, f"{_PREFIX}mine{i}", _MINE)
-        world.changed(_SHADOW, f"{_PREFIX}theirs{i}", _THEIRS)
+        world.changed(SHADOW, f"{PREFIX}mine{i}", MINE)
+        world.changed(SHADOW, f"{PREFIX}theirs{i}", THEIRS)
     answers, hidden = [], []
     for _ in range(4):
-        out = await _rollback(dry_run=False, max_keys=2)
+        out = await rollback(dry_run=False, max_keys=2)
         answers.append((out.reinstate, out.truncated))
         hidden.append(sum(len(keys) for ns, keys, counted in world.applied if not counted))
         world.applied = []
@@ -332,19 +334,19 @@ async def test_the_pass_goes_past_the_keys_it_leaves_to_the_last_key(
     more, and the pass reads two keys a page. Fails when the pass stops at a bound of
     `max_keys` or at the keys it leaves, so a rollback sent again plans the same held keys
     and never writes the others."""
-    world = _World(monkeypatch, _READS_MINE)
-    world.changed(_NS, "e/plain")
+    world = World(monkeypatch, READS_MINE)
+    world.changed(NS, "e/plain")
     world.required, world.covered = True, "held/"
     for i in range(2):
-        world.changed(_SHADOW, f"held/{i}", _THEIRS)
-    theirs = [f"{_PREFIX}theirs{i}" for i in range(3)]
+        world.changed(SHADOW, f"held/{i}", THEIRS)
+    theirs = [f"{PREFIX}theirs{i}" for i in range(3)]
     for key in theirs:
-        world.changed(_SHADOW, key, _THEIRS)
+        world.changed(SHADOW, key, THEIRS)
     monkeypatch.setattr(memory_rollback, "_PAGE", 2, raising=False)
-    out = await _rollback(dry_run=False, max_keys=1)
+    out = await rollback(dry_run=False, max_keys=1)
     assert (out.reinstate, out.remove, out.truncated) == (1, 0, False)
-    assert [keys for ns, keys, _ in world.applied if ns == _SHADOW] == [theirs[:2], theirs[2:]]
-    assert [world.heads[_SHADOW, k].value for k in ("held/0", *theirs)] == [
+    assert [keys for ns, keys, _ in world.applied if ns == SHADOW] == [theirs[:2], theirs[2:]]
+    assert [world.heads[SHADOW, k].value for k in ("held/0", *theirs)] == [
         "held/0 now",
         *(f"{k} then" for k in theirs),
     ]
@@ -356,7 +358,7 @@ async def test_a_shutdown_waits_for_the_pass_then_stops_it_and_says_so(
     """Fails when the shutdown drain does not wait for a pass, or leaves one running past
     its wait without a log that names the namespace and the instant and says that the
     next rollback to that instant finishes it."""
-    world = _world(monkeypatch, hidden=True)
+    world = seeded_world(monkeypatch, hidden=True)
     release = asyncio.Event()
     reads = store.rollback_change_rows
 
@@ -366,13 +368,13 @@ async def test_a_shutdown_waits_for_the_pass_then_stops_it_and_says_so(
         return await reads(*a, terms=terms, **k)
 
     monkeypatch.setattr(store, "rollback_change_rows", _held)
-    asked = _input(dry_run=False)
+    asked = rollback_input(dry_run=False)
     await handler.handle_namespace_rollback(asked)
     with caplog.at_level(logging.WARNING, logger=memory_rollback.__name__):
         assert await memory_rollback.drain_passes(timeout_s=0.01) == 1
-    assert f"namespace.rollback of o/{_NS} to {asked.as_of.isoformat()} stopped" in caplog.text
+    assert f"namespace.rollback of o/{NS} to {asked.as_of.isoformat()} stopped" in caplog.text
     assert "the next rollback of the namespace to that instant" in caplog.text
-    assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} now"
+    assert world.heads[SHADOW, HIDDEN].value == f"{HIDDEN} now"
     assert await memory_rollback.drain_passes(timeout_s=1.0) == 0
 
     caplog.clear()
@@ -381,7 +383,7 @@ async def test_a_shutdown_waits_for_the_pass_then_stops_it_and_says_so(
     with caplog.at_level(logging.WARNING, logger=memory_rollback.__name__):
         assert await memory_rollback.drain_passes(timeout_s=5.0) == 1
     assert "stopped at shutdown" not in caplog.text
-    assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} then"
+    assert world.heads[SHADOW, HIDDEN].value == f"{HIDDEN} then"
 
 
 async def test_a_pass_a_shutdown_stops_after_a_page_is_audited_as_not_completed(
@@ -390,11 +392,11 @@ async def test_a_pass_a_shutdown_stops_after_a_page_is_audited_as_not_completed(
     """Two keys kept for another person and a page of one key: the first page lands, and
     the read of the second waits until the shutdown drain stops the pass. Fails when the
     pass's audit row says it completed, or does not count the key the first page wrote."""
-    world = _World(monkeypatch, _READS_MINE)
-    world.changed(_NS, "e/plain")
-    theirs = [f"{_PREFIX}theirs{i}" for i in range(2)]
+    world = World(monkeypatch, READS_MINE)
+    world.changed(NS, "e/plain")
+    theirs = [f"{PREFIX}theirs{i}" for i in range(2)]
     for key in theirs:
-        world.changed(_SHADOW, key, _THEIRS)
+        world.changed(SHADOW, key, THEIRS)
     monkeypatch.setattr(memory_rollback, "_PAGE", 1)
     reads = store.rollback_change_rows
     second, never = asyncio.Event(), asyncio.Event()
@@ -406,12 +408,12 @@ async def test_a_pass_a_shutdown_stops_after_a_page_is_audited_as_not_completed(
         return await reads(*a, page=page, **k)
 
     monkeypatch.setattr(store, "rollback_change_rows", _second_page_waits)
-    await handler.handle_namespace_rollback(_input(dry_run=False))
+    await handler.handle_namespace_rollback(rollback_input(dry_run=False))
     await asyncio.wait_for(second.wait(), timeout=5)
     assert await memory_rollback.drain_passes(timeout_s=0.01) == 1
     written = [a for a in world.audited if a.get("apart")]
     assert [(a["reinstate"], a["completed"]) for a in written] == [(1, False)]
-    assert [world.heads[_SHADOW, k].value for k in theirs] == [
+    assert [world.heads[SHADOW, k].value for k in theirs] == [
         f"{theirs[0]} then",
         f"{theirs[1]} now",
     ]
@@ -423,14 +425,14 @@ async def test_a_long_pass_checks_each_value_by_its_own_regex_budget(
     """Six keys kept for another person, and a regex whose work budget holds three of
     their values. Fails when the pass spends the request's budget, so the keys past it read
     as too long to check and are left without a word."""
-    world = _World(monkeypatch, _READS_MINE)
-    world.changed(_NS, "e/plain")
-    theirs = [f"{_PREFIX}theirs{i}" for i in range(6)]
+    world = World(monkeypatch, READS_MINE)
+    world.changed(NS, "e/plain")
+    theirs = [f"{PREFIX}theirs{i}" for i in range(6)]
     for key in theirs:
-        world.changed(_SHADOW, key, _THEIRS)
+        world.changed(SHADOW, key, THEIRS)
     regex = blacklist_guard.compile_regex(r"\bssn\b")
     pattern = blacklist_guard.BlacklistPattern(
-        "r", "o", _NS, r"\bssn\b", "regex", "namespace", "", regex
+        "r", "o", NS, r"\bssn\b", "regex", "namespace", "", regex
     )
     monkeypatch.setattr(blacklist_guard, "find_match", _FIND_MATCH)
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock(return_value=None))
@@ -438,8 +440,8 @@ async def test_a_long_pass_checks_each_value_by_its_own_regex_budget(
     size = len(f"{theirs[0]} then".encode())
     monkeypatch.setattr(blacklist_guard, "REGEX_WORK_BUDGET", 3 * size * regex.programsize)
     blacklist_guard.begin_request_budget()
-    await _rollback(dry_run=False)
-    assert [world.heads[_SHADOW, k].value for k in theirs] == [f"{k} then" for k in theirs]
+    await rollback(dry_run=False)
+    assert [world.heads[SHADOW, k].value for k in theirs] == [f"{k} then" for k in theirs]
 
 
 async def test_keys_no_plan_writes_take_no_place_in_the_bound(
@@ -449,12 +451,12 @@ async def test_keys_no_plan_writes_take_no_place_in_the_bound(
     the shadow the caller reads, under a bound of two. Fails when the namespace's settled
     keys use up the bound the shadow's read shares, so `truncated` asks for a call that
     finds the same key."""
-    world = _World(monkeypatch, _READS_MINE)
+    world = World(monkeypatch, READS_MINE)
     for key in ("a/gone", "b/gone"):
-        world.changed(_NS, key, born=True)
-        world.heads[_NS, key] = world.heads[_NS, key].model_copy(update={"tombstoned_at": _GONE})
-    world.changed(_SHADOW, f"{_PREFIX}mine", _MINE)
-    out = await _rollback(dry_run=True, max_keys=2)
+        world.changed(NS, key, born=True)
+        world.heads[NS, key] = world.heads[NS, key].model_copy(update={"tombstoned_at": GONE})
+    world.changed(SHADOW, f"{PREFIX}mine", MINE)
+    out = await rollback(dry_run=True, max_keys=2)
     assert (out.reinstate, out.skipped_already_gone, out.truncated) == (1, 2, False)
 
 
@@ -463,12 +465,12 @@ async def test_protected_keys_take_no_place_in_the_bound(monkeypatch: pytest.Mon
     shadow the caller reads, under a bound of two. Fails when the protected keys use up the
     bound the shadow's read shares, so the caller's key is left past it and `truncated`
     asks for a call that finds the same keys."""
-    world = _World(monkeypatch, _READS_MINE)
+    world = World(monkeypatch, READS_MINE)
     for key in ("a/pinned", "b/pinned"):
-        world.changed(_NS, key)
-        world.protected.add((_NS, key))
-    world.changed(_SHADOW, f"{_PREFIX}mine", _MINE)
-    out = await _rollback(dry_run=True, max_keys=2)
+        world.changed(NS, key)
+        world.protected.add((NS, key))
+    world.changed(SHADOW, f"{PREFIX}mine", MINE)
+    out = await rollback(dry_run=True, max_keys=2)
     assert (out.reinstate, out.skipped_protected, out.truncated) == (1, 2, False)
 
 
@@ -480,16 +482,16 @@ async def test_keys_the_caller_reads_one_row_of_are_counted_past_the_bound(
     take a place in the bound, so `truncated` asks for another call, or when those past the
     bound, which the pass writes, are counted neither in the answer nor in the audit row the
     caller is served."""
-    world = _World(monkeypatch, _READS_MINE)
-    world.changed(_SHADOW, f"{_PREFIX}mine", _MINE)
-    back = [f"{_PREFIX}back{i}" for i in range(3)]
+    world = World(monkeypatch, READS_MINE)
+    world.changed(SHADOW, f"{PREFIX}mine", MINE)
+    back = [f"{PREFIX}back{i}" for i in range(3)]
     for key in back:
-        world.changed(_SHADOW, key, _MINE, now=_THEIRS)
-    planned = await _rollback(dry_run=True, max_keys=1)
+        world.changed(SHADOW, key, MINE, now=THEIRS)
+    planned = await rollback(dry_run=True, max_keys=1)
     assert (planned.reinstate, planned.truncated) == (4, False)
-    out = await _rollback(dry_run=False, max_keys=1)
-    assert _answer(out) == _answer(planned) | {"dry_run": False, "applied": True}
-    assert [a["reinstate"] for a in await _served(world.audited)] == [4]
+    out = await rollback(dry_run=False, max_keys=1)
+    assert answer(out) == answer(planned) | {"dry_run": False, "applied": True}
+    assert [a["reinstate"] for a in await served(world.audited)] == [4]
     assert [world.shown(k) for k in back] == [f"{k} then" for k in back]
 
 
@@ -501,21 +503,21 @@ async def test_keys_the_pass_leaves_take_no_place_in_the_bound_and_are_audited_a
     twice. Fails when they set `truncated` on every call, when the pass writes them, or when
     its audit row does not count them as left or is served to the caller, who does not read
     their heads."""
-    world = _World(monkeypatch, _READS_MINE)
-    world.changed(_SHADOW, f"{_PREFIX}mine", _MINE)
+    world = World(monkeypatch, READS_MINE)
+    world.changed(SHADOW, f"{PREFIX}mine", MINE)
     world.required, world.covered = True, "held/"
     held = ["held/0", "held/1"]
     for key in held:
-        world.changed(_SHADOW, key, _MINE, now=_THEIRS)
+        world.changed(SHADOW, key, MINE, now=THEIRS)
     answers = []
     for _ in range(2):
-        out = await _rollback(dry_run=False, max_keys=1)
+        out = await rollback(dry_run=False, max_keys=1)
         answers.append((out.reinstate, out.truncated))
     assert answers == [(3, False), (2, False)]
-    assert [world.heads[_SHADOW, k].value for k in held] == [f"{k} now" for k in held]
+    assert [world.heads[SHADOW, k].value for k in held] == [f"{k} now" for k in held]
     written = [(a["reinstate"], a["left"]) for a in world.audited if a.get("apart")]
     assert written == [(0, 2), (0, 2)]
-    assert [a["reinstate"] for a in await _served(world.audited)] == [3, 2]
+    assert [a["reinstate"] for a in await served(world.audited)] == [3, 2]
 
 
 async def test_a_delete_the_caller_reads_over_a_version_it_does_not_is_gone_already(
@@ -527,22 +529,22 @@ async def test_a_delete_the_caller_reads_over_a_version_it_does_not_is_gone_alre
     `skipped_already_gone`, or not settled, so it takes a place in the bound and sets
     `truncated`. Fails too when the pass writes that version over the delete the caller
     reads, which would drop the key from its history where the first stays listed."""
-    key = f"{_PREFIX}deleted"
+    key = f"{PREFIX}deleted"
     seen = []
     for hidden in (False, True):
-        world = _World(monkeypatch, _READS_MINE)
-        world.changed(_SHADOW, f"{_PREFIX}mine", _MINE)
-        world.changed(_SHADOW, key, _THEIRS, born=not hidden, now=_MINE)
-        world.heads[_SHADOW, key] = world.heads[_SHADOW, key].model_copy(
-            update={"tombstoned_at": _GONE}
+        world = World(monkeypatch, READS_MINE)
+        world.changed(SHADOW, f"{PREFIX}mine", MINE)
+        world.changed(SHADOW, key, THEIRS, born=not hidden, now=MINE)
+        world.heads[SHADOW, key] = world.heads[SHADOW, key].model_copy(
+            update={"tombstoned_at": GONE}
         )
-        answers = [_answer(await _rollback(dry_run=True, **over)) for over in ({}, {"max_keys": 1})]
-        applied = await _rollback(dry_run=False)
-        seen.append((answers, _answer(applied), _audit(await _served(world.audited))))
+        answers = [answer(await rollback(dry_run=True, **over)) for over in ({}, {"max_keys": 1})]
+        applied = await rollback(dry_run=False)
+        seen.append((answers, answer(applied), audit(await served(world.audited))))
         assert (applied.reinstate, applied.skipped_already_gone, applied.truncated) == (1, 1, False)
-        assert (world.heads[_SHADOW, key].value, world.applied[-1][1]) == (
+        assert (world.heads[SHADOW, key].value, world.applied[-1][1]) == (
             f"{key} now",
-            [f"{_PREFIX}mine"],
+            [f"{PREFIX}mine"],
         )
     assert seen[0] == seen[1]
     assert [a["truncated"] for a in seen[1][0]] == [False, False]
@@ -553,14 +555,14 @@ async def test_a_write_after_the_answer_to_a_hidden_key_is_not_rolled_back(
 ) -> None:
     """A key kept for another person is written once the rollback answered, before its
     pass runs. Fails when the pass writes the version as of the instant over that write."""
-    world = _world(monkeypatch, hidden=True)
-    await handler.handle_namespace_rollback(_input(dry_run=False))
+    world = seeded_world(monkeypatch, hidden=True)
+    await handler.handle_namespace_rollback(rollback_input(dry_run=False))
     since = record_bound_ns(datetime.now(UTC)) + 1
-    world.heads[_SHADOW, _HIDDEN] = world.heads[_SHADOW, _HIDDEN].model_copy(
+    world.heads[SHADOW, HIDDEN] = world.heads[SHADOW, HIDDEN].model_copy(
         update={"version": since, "value": "written since"}
     )
-    await _pass_done()
-    assert world.heads[_SHADOW, _HIDDEN].value == "written since"
+    await pass_done()
+    assert world.heads[SHADOW, HIDDEN].value == "written since"
 
 
 @pytest.mark.parametrize("write", ["tombstone-by-id", "supersede"])
@@ -574,11 +576,11 @@ async def test_a_head_deleted_after_the_call_by_a_write_that_keeps_its_stamp_is_
     instant over that delete: no stamp tells such a write from an earlier rollback's."""
     from server.memory.store.lifecycle import superseded_behind
 
-    world = _world(monkeypatch, hidden=True)
+    world = seeded_world(monkeypatch, hidden=True)
     stamped = datetime.now(UTC) - timedelta(hours=1)
-    head = world.heads[_SHADOW, _HIDDEN].model_copy(update={"updated_at": stamped})
-    world.heads[_SHADOW, _HIDDEN] = head
-    await handler.handle_namespace_rollback(_input(dry_run=False))
+    head = world.heads[SHADOW, HIDDEN].model_copy(update={"updated_at": stamped})
+    world.heads[SHADOW, HIDDEN] = head
+    await handler.handle_namespace_rollback(rollback_input(dry_run=False))
     gone = datetime.now(UTC)
     over = (
         {"status": "tombstoned", "tombstoned_at": gone, "expires_at": None}
@@ -586,9 +588,9 @@ async def test_a_head_deleted_after_the_call_by_a_write_that_keeps_its_stamp_is_
         else superseded_behind(_ID, gone)
     )
     deleted = head.model_copy(update={"version": record_bound_ns(gone) + 1, **over})
-    world.heads[_SHADOW, _HIDDEN] = deleted
-    await _pass_done()
-    left = world.heads[_SHADOW, _HIDDEN]
+    world.heads[SHADOW, HIDDEN] = deleted
+    await pass_done()
+    left = world.heads[SHADOW, HIDDEN]
     assert (left.value, left.status, left.version) == (
         deleted.value,
         over["status"],
@@ -610,17 +612,17 @@ async def test_a_dry_run_counts_no_byte_of_the_hidden_head_of_a_key_it_samples(
 
     counted = []
     for size in (10, 10_000):
-        world = _World(monkeypatch, _READS_MINE)
-        world.changed(_SHADOW, "a/x", _MINE, now=_THEIRS)
-        hidden = world.heads[_SHADOW, "a/x"].model_copy(update={"value": "x" * size})
-        world.heads[_SHADOW, "a/x"] = hidden
+        world = World(monkeypatch, READS_MINE)
+        world.changed(SHADOW, "a/x", MINE, now=THEIRS)
+        hidden = world.heads[SHADOW, "a/x"].model_copy(update={"value": "x" * size})
+        world.heads[SHADOW, "a/x"] = hidden
         try:
             work = request_work.begin()
-            out = await _rollback(dry_run=True)
+            out = await rollback(dry_run=True)
             counted.append((request_work_columns(work), request_work.store_parts_withheld()))
         finally:
             request_work._current.set(None)
-        assert [m["memory_key"] for m in _answer(out)["sample"]] == ["a/x"]
+        assert [m["memory_key"] for m in answer(out)["sample"]] == ["a/x"]
     assert counted[0] == counted[1]
 
 
@@ -630,16 +632,16 @@ async def test_the_pass_audits_what_it_wrote_under_labels_only_their_readers_are
     """Fails when the pass leaves no audit row of what it wrote, or one the caller, who
     does not read the row kept for another person, is served, or one a reader of both
     rows is not."""
-    world = _world(monkeypatch, hidden=True)
-    await _rollback(dry_run=False)
+    world = seeded_world(monkeypatch, hidden=True)
+    await rollback(dry_run=False)
     caller, written = world.audited
     assert (written["reinstate"], written["remove"], written["apart"]) == (1, 0, True)
     assert (written["left"], written["completed"]) == (0, True)
-    theirs = {"namespace": _SHADOW, "input_namespaces": list(_THEIRS[1]), "label_set_id": 2}
+    theirs = {"namespace": SHADOW, "input_namespaces": list(THEIRS[1]), "label_set_id": 2}
     assert [{k: e[k] for k in theirs} for e in written[audit_label.FIELD]] == [theirs]
-    assert await _served(world.audited) == [caller]
+    assert await served(world.audited) == [caller]
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_READS_BOTH))
-    assert await _served(world.audited) == [caller, written]
+    assert await served(world.audited) == [caller, written]
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -667,17 +669,17 @@ async def test_a_key_that_goes_out_of_the_callers_reads_answers_as_one_created_s
     over: dict[str, Any] = {"memory_keys": keys} | ({"max_keys": max_keys} if max_keys else {})
     seen = []
     for one_row in (False, True):
-        world = _World(monkeypatch, _READS_MINE)
+        world = World(monkeypatch, READS_MINE)
         if one_row:
-            world.changed(_SHADOW, "a/x", _THEIRS, now=_MINE)
+            world.changed(SHADOW, "a/x", THEIRS, now=MINE)
         else:
-            world.changed(_SHADOW, "a/x", _MINE, born=True)
-        world.changed(_SHADOW, "b/y", _MINE, born=True)
+            world.changed(SHADOW, "a/x", MINE, born=True)
+        world.changed(SHADOW, "b/y", MINE, born=True)
         caplog.clear()
         try:
             work = request_work.begin()
             with caplog.at_level(logging.INFO):
-                out = await _rollback(dry_run=dry_run, **over)
+                out = await rollback(dry_run=dry_run, **over)
             withheld = request_work.store_parts_withheld()
             ledger = (
                 request_work_columns(work),
@@ -691,15 +693,15 @@ async def test_a_key_that_goes_out_of_the_callers_reads_answers_as_one_created_s
             for r in caplog.records
             if "namespace.rollback" in r.getMessage()
         ]
-        audited = _audit(await _served(world.audited))
-        own = _audit([r for r in world.audited if not r.get("apart")])
+        audited = audit(await served(world.audited))
+        own = audit([r for r in world.audited if not r.get("apart")])
         shown = [world.shown(k) for k in keys]
-        seen.append((_answer(out), audited, own, world.counted(), shown, withheld, ledger, logged))
+        seen.append((answer(out), audited, own, world.counted(), shown, withheld, ledger, logged))
     assert seen[0] == seen[1]
-    answer, _, own, _, shown, withheld, ledger, logged = seen[1]
+    told, _, own, _, shown, withheld, ledger, logged = seen[1]
     assert withheld is not dry_run
-    sample = [m["memory_key"] for m in answer["sample"]]
-    assert (answer["remove"], answer["truncated"], sample) == (
+    sample = [m["memory_key"] for m in told["sample"]]
+    assert (told["remove"], told["truncated"], sample) == (
         (1, True, ["a/x"]) if max_keys else (2, False, keys)
     )
     if dry_run:
@@ -709,12 +711,12 @@ async def test_a_key_that_goes_out_of_the_callers_reads_answers_as_one_created_s
     # Every statement column left out, the arguments withheld, and the call's audit row
     # served only to a reader of the caller's set, which `a/x`'s row carries.
     assert ledger == ({}, True, True)
-    mine = {"namespace": _SHADOW, "label_set_id": 1, "input_namespaces": list(_MINE[1])}
+    mine = {"namespace": SHADOW, "label_set_id": 1, "input_namespaces": list(MINE[1])}
     assert [[{k: e[k] for k in mine} for e in r[audit_label.FIELD]] for r in own] == [[mine]]
     assert logged == [
         (
             handler.__name__,
-            f"namespace.rollback applied org=o ns=n reinstate=0 remove={answer['remove']}",
+            f"namespace.rollback applied org=o ns=n reinstate=0 remove={told['remove']}",
         )
     ]
 
@@ -732,15 +734,15 @@ async def test_the_rows_a_rollback_writes_serve_a_key_out_of_the_callers_reads_a
     version of `a/x` there is."""
     seen = []
     for one_row in (False, True):
-        world = _World(monkeypatch, _READS_MINE)
+        world = World(monkeypatch, READS_MINE)
         if one_row:
-            world.changed(_SHADOW, "a/x", _THEIRS, now=_MINE)
+            world.changed(SHADOW, "a/x", THEIRS, now=MINE)
         else:
-            world.changed(_SHADOW, "a/x", _MINE, born=True)
-        before = world.listed("a/x", _READS_MINE)
-        out = await _rollback(dry_run=False)
-        after = world.listed("a/x", _READS_MINE)
-        seen.append((_answer(out), before, after, await world.revisions(_READS_MINE)))
+            world.changed(SHADOW, "a/x", MINE, born=True)
+        before = world.listed("a/x", READS_MINE)
+        out = await rollback(dry_run=False)
+        after = world.listed("a/x", READS_MINE)
+        seen.append((answer(out), before, after, await world.revisions(READS_MINE)))
     assert seen[0] == seen[1]
     _, before, after, revisions = seen[1]
     assert (before, after) == ([("a/x now", False)], [("a/x now", True), ("a/x now", False)])
@@ -761,15 +763,15 @@ async def test_an_admin_who_reads_the_version_then_returns_the_key_with_a_named_
     not answered the key coming into its reads, when its pass does not write that version
     back over the tombstone as the head it reads, or when a reader of both sets is not
     listed every version of `a/x` there is."""
-    world = _World(monkeypatch, _READS_MINE)
-    world.changed(_SHADOW, "a/x", _THEIRS, now=_MINE)
-    first = await _rollback(dry_run=False)
+    world = World(monkeypatch, READS_MINE)
+    world.changed(SHADOW, "a/x", THEIRS, now=MINE)
+    first = await rollback(dry_run=False)
     assert (first.reinstate, first.remove, world.shown("a/x")) == (0, 1, None)
-    theirs = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (2,)})
+    theirs = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (2,)})
     assert world.listed("a/x", theirs) == []
     world.scope = theirs
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=theirs))
-    out = await _rollback(dry_run=False, memory_keys=["a/x"])
+    out = await rollback(dry_run=False, memory_keys=["a/x"])
     assert (out.reinstate, out.remove, world.shown("a/x")) == (1, 0, "a/x then")
     assert world.listed("a/x", theirs) == [("a/x then", False), ("a/x then", False)]
     assert world.listed("a/x", _READS_BOTH) == [
@@ -788,16 +790,16 @@ async def test_a_hidden_head_over_a_delete_the_caller_reads_then_changes_nothing
     pass's write changes what `memory.history` lists the caller of `a/x` or serves it a
     `memory.revision` row, which would tell it that a head it does not read stood there,
     or when a reader of that head is not listed the key's delete."""
-    world = _World(monkeypatch, _READS_MINE)
-    world.changed(_SHADOW, f"{_PREFIX}mine", _MINE)
-    world.changed(_SHADOW, "a/x", _MINE, now=_THEIRS)
-    world.at[_SHADOW, "a/x"] = world.at[_SHADOW, "a/x"].model_copy(update={"tombstoned_at": _GONE})
-    before = world.listed("a/x", _READS_MINE)
-    out = await _rollback(dry_run=False)
+    world = World(monkeypatch, READS_MINE)
+    world.changed(SHADOW, f"{PREFIX}mine", MINE)
+    world.changed(SHADOW, "a/x", MINE, now=THEIRS)
+    world.at[SHADOW, "a/x"] = world.at[SHADOW, "a/x"].model_copy(update={"tombstoned_at": GONE})
+    before = world.listed("a/x", READS_MINE)
+    out = await rollback(dry_run=False)
     assert (out.reinstate, out.remove, out.skipped_already_gone) == (1, 0, 0)
-    assert world.listed("a/x", _READS_MINE) == before == []
-    assert [r["memory_key"] for r in await world.revisions(_READS_MINE)] == [f"{_PREFIX}mine"]
-    theirs = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (2,)})
+    assert world.listed("a/x", READS_MINE) == before == []
+    assert [r["memory_key"] for r in await world.revisions(READS_MINE)] == [f"{PREFIX}mine"]
+    theirs = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (2,)})
     assert world.listed("a/x", theirs) == [("a/x now", True), ("a/x now", False)]
 
 
@@ -814,20 +816,20 @@ async def test_a_named_key_that_comes_into_the_callers_reads_past_the_bound_labe
     keys = ["a/x", "c/z"]
     stored = []
     for max_keys in (1, None):
-        world = _World(monkeypatch, _READS_MINE_AND_OTHER)
-        world.changed(_SHADOW, "a/x", _MINE, born=True)
-        world.changed(_SHADOW, "c/z", _OTHER, now=_THEIRS)
+        world = World(monkeypatch, _READS_MINE_AND_OTHER)
+        world.changed(SHADOW, "a/x", MINE, born=True)
+        world.changed(SHADOW, "c/z", _OTHER, now=THEIRS)
         over = {"max_keys": max_keys} if max_keys else {}
         try:
             request_work.begin()
-            out = await _rollback(dry_run=False, memory_keys=keys, **over)
+            out = await rollback(dry_run=False, memory_keys=keys, **over)
         finally:
             request_work._current.set(None)
         assert (out.reinstate, out.remove, out.truncated) == (1, 1, False)
         (own,) = [r for r in world.audited if not r.get("apart")]
         stored.append(sorted(own[audit_label.FIELD], key=lambda e: e["label_set_id"]))
     assert stored[0] == stored[1]
-    assert [(e["namespace"], e["label_set_id"]) for e in stored[1]] == [(_SHADOW, 1), (_SHADOW, 3)]
+    assert [(e["namespace"], e["label_set_id"]) for e in stored[1]] == [(SHADOW, 1), (SHADOW, 3)]
 
 
 @pytest.mark.parametrize(
@@ -841,15 +843,15 @@ async def test_the_labels_of_named_keys_are_read_only_on_an_apply_that_leaves_so
     of a third set it reads. Fails when the labels of named keys that come into the
     caller's reads are read on a dry run, on a call that names no key, or on one whose
     bound leaves no such key past it."""
-    world = _World(monkeypatch, _READS_MINE_AND_OTHER)
-    world.changed(_SHADOW, "a/x", _MINE, born=True)
-    world.changed(_SHADOW, "c/z", _OTHER, now=_THEIRS)
+    world = World(monkeypatch, _READS_MINE_AND_OTHER)
+    world.changed(SHADOW, "a/x", MINE, born=True)
+    world.changed(SHADOW, "c/z", _OTHER, now=THEIRS)
     over: dict[str, Any] = {
         "dry-run": {"dry_run": True, "memory_keys": ["a/x", "c/z"], "max_keys": 1},
         "no-names": {"dry_run": False, "max_keys": 1},
         "none-past-the-bound": {"dry_run": False, "memory_keys": ["a/x", "c/z"]},
     }[case]
-    out = await _rollback(**over)
+    out = await rollback(**over)
     assert (out.reinstate, out.remove) == (1, 1)
     assert [what for what, _, _ in world.reads if what == "labels"] == []
 
@@ -860,11 +862,11 @@ async def test_the_labels_of_named_keys_are_read_once_on_an_apply_that_leaves_so
     """The world of the case above, applied with both keys named and a bound of one, which
     leaves `c/z` past it. Fails when the labels of the named keys that come into the
     caller's reads are not read, or are read more than once."""
-    world = _World(monkeypatch, _READS_MINE_AND_OTHER)
-    world.changed(_SHADOW, "a/x", _MINE, born=True)
-    world.changed(_SHADOW, "c/z", _OTHER, now=_THEIRS)
-    await _rollback(dry_run=False, memory_keys=["a/x", "c/z"], max_keys=1)
-    assert [(what, ns) for what, ns, _ in world.reads if what == "labels"] == [("labels", _SHADOW)]
+    world = World(monkeypatch, _READS_MINE_AND_OTHER)
+    world.changed(SHADOW, "a/x", MINE, born=True)
+    world.changed(SHADOW, "c/z", _OTHER, now=THEIRS)
+    await rollback(dry_run=False, memory_keys=["a/x", "c/z"], max_keys=1)
+    assert [(what, ns) for what, ns, _ in world.reads if what == "labels"] == [("labels", SHADOW)]
 
 
 async def test_the_callers_apply_logs_nothing_of_its_own(
@@ -873,9 +875,9 @@ async def test_the_callers_apply_logs_nothing_of_its_own(
     """The caller's apply of a plan of the shadow, one key written. Fails when it logs a
     line of its own: written per name, its counts would tell whether the shadow holds a key
     the pass writes after the answer. The call logs once, with the counts it answers."""
-    world = _Applied(monkeypatch)
-    world.versions["k", 200] = _row(_SHADOW, "k", 200, "k then", _MINE)
-    world.heads["k"] = _row(_SHADOW, "k", 300, "k now", _MINE)
+    world = ApplyWorld(monkeypatch)
+    world.versions["k", 200] = memory_row(SHADOW, "k", 200, "k then", MINE)
+    world.heads["k"] = memory_row(SHADOW, "k", 300, "k now", MINE)
     plan = svc.RollbackPlan(
         reinstate=[svc.RollbackAction("a", "-", "-", "k", "reinstate", 300, 200)]
     )
@@ -898,23 +900,23 @@ async def test_a_key_that_goes_out_of_the_callers_reads_past_the_bound_is_left_u
     keys = ["b/y", "c/z"]
     seen = []
     for one_row in (False, True):
-        world = _World(monkeypatch, _READS_MINE)
-        world.changed(_SHADOW, "b/y", _MINE, born=True)
+        world = World(monkeypatch, READS_MINE)
+        world.changed(SHADOW, "b/y", MINE, born=True)
         if one_row:
-            world.changed(_SHADOW, "c/z", _THEIRS, now=_MINE)
+            world.changed(SHADOW, "c/z", THEIRS, now=MINE)
         else:
-            world.changed(_SHADOW, "c/z", _MINE, born=True)
+            world.changed(SHADOW, "c/z", MINE, born=True)
         calls = []
         for _ in range(2):
-            out = await _rollback(dry_run=False, max_keys=1)
-            calls.append((_answer(out), [world.shown(k) for k in keys]))
-        seen.append((calls, _audit(await _served(world.audited))))
+            out = await rollback(dry_run=False, max_keys=1)
+            calls.append((answer(out), [world.shown(k) for k in keys]))
+        seen.append((calls, audit(await served(world.audited))))
     assert seen[0] == seen[1]
     (first, after_first), (second, after_second) = seen[1][0]
     assert (first["remove"], first["truncated"], after_first) == (1, True, [None, "c/z now"])
     assert (second["remove"], second["truncated"], after_second) == (1, False, [None, None])
     # The second call tombstoned `c/z` under its head's label once it counted it.
-    head = world.heads[_SHADOW, "c/z"]
+    head = world.heads[SHADOW, "c/z"]
     assert (head.value, head.label_set_id, bool(head.tombstoned_at)) == ("c/z now", 1, True)
 
 
@@ -925,16 +927,16 @@ async def test_the_namespace_filling_the_bound_leaves_the_keys_that_come_back_co
     back into the caller's reads. Fails when the shadow's read, left no place, counts none
     of them, so neither the answer nor the audit row the caller is served counts the keys
     the pass writes, and no later call counts them either."""
-    world = _World(monkeypatch, _READS_MINE)
-    world.changed(_NS, "e/plain")
-    back = [f"{_PREFIX}back{i}" for i in range(2)]
+    world = World(monkeypatch, READS_MINE)
+    world.changed(NS, "e/plain")
+    back = [f"{PREFIX}back{i}" for i in range(2)]
     for key in back:
-        world.changed(_SHADOW, key, _MINE, now=_THEIRS)
-    planned = await _rollback(dry_run=True, max_keys=1)
+        world.changed(SHADOW, key, MINE, now=THEIRS)
+    planned = await rollback(dry_run=True, max_keys=1)
     assert (planned.reinstate, planned.truncated) == (3, False)
-    out = await _rollback(dry_run=False, max_keys=1)
-    assert _answer(out) == _answer(planned) | {"dry_run": False, "applied": True}
-    assert [a["reinstate"] for a in await _served(world.audited)] == [3]
+    out = await rollback(dry_run=False, max_keys=1)
+    assert answer(out) == answer(planned) | {"dry_run": False, "applied": True}
+    assert [a["reinstate"] for a in await served(world.audited)] == [3]
     assert [world.shown(k) for k in back] == [f"{k} then" for k in back]
 
 
@@ -943,19 +945,19 @@ async def test_one_pass_of_a_namespace_runs_at_a_time(monkeypatch: pytest.Monkey
     the second pass reads before the first ended, so resends of a rollback pile up passes
     over the whole shadow, or when the lease that keeps them apart, on every replica, is
     not the namespace's."""
-    world = _world(monkeypatch, hidden=True)
+    world = seeded_world(monkeypatch, hidden=True)
     release, started = _hold_first_pass(monkeypatch)
-    await handler.handle_namespace_rollback(_input(dry_run=False))
-    await handler.handle_namespace_rollback(_input(dry_run=False))
+    await handler.handle_namespace_rollback(rollback_input(dry_run=False))
+    await handler.handle_namespace_rollback(rollback_input(dry_run=False))
     for _ in range(20):
         await asyncio.sleep(0)
     assert started == [0]
     release.set()
-    await _pass_done()
+    await pass_done()
     assert started == [0, 1]
     name = 'namespace-rollback-pass:["o", "n"]'
     assert world.leased == [name, name]
-    assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} then"
+    assert world.heads[SHADOW, HIDDEN].value == f"{HIDDEN} then"
 
 
 def _hold_first_pass(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, list[int]]:
@@ -990,9 +992,9 @@ async def test_two_rollbacks_whose_passes_meet(monkeypatch: pytest.MonkeyPatch, 
     leaves them as it leaves every head written since its call: fails when that pass
     writes over them, or when the later rollback sent again once the earlier pass ended
     does not return them to the later instant."""
-    world = _World(monkeypatch, _READS_MINE)
+    world = World(monkeypatch, READS_MINE)
     # A key of the namespace, so the history holds a version the caller reads.
-    world.changed(_NS, "e/plain")
+    world.changed(NS, "e/plain")
     start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
     t1, t2 = start, start + timedelta(minutes=10)
 
@@ -1000,14 +1002,14 @@ async def test_two_rollbacks_whose_passes_meet(monkeypatch: pytest.MonkeyPatch, 
         return record_bound_ns(at - timedelta(minutes=1))
 
     for key in ("h/both", "h/kept"):
-        world.history[_SHADOW, key] = [
-            _row(_SHADOW, key, version(t), f"{key[2:]} t{i}", _THEIRS)
+        world.history[SHADOW, key] = [
+            memory_row(SHADOW, key, version(t), f"{key[2:]} t{i}", THEIRS)
             for i, t in ((1, t1), (2, t2))
         ]
-    world.heads[_SHADOW, "h/both"] = _row(
-        _SHADOW, "h/both", version(t2 + timedelta(minutes=2)), "both now", _THEIRS
+    world.heads[SHADOW, "h/both"] = memory_row(
+        SHADOW, "h/both", version(t2 + timedelta(minutes=2)), "both now", THEIRS
     )
-    world.heads[_SHADOW, "h/kept"] = world.history[_SHADOW, "h/kept"][-1]
+    world.heads[SHADOW, "h/kept"] = world.history[SHADOW, "h/kept"][-1]
     made = start + timedelta(minutes=30)
     calls = [(t1, made), (t2, made + timedelta(seconds=2))]
     if first == "later":
@@ -1024,7 +1026,7 @@ async def test_two_rollbacks_whose_passes_meet(monkeypatch: pytest.MonkeyPatch, 
     for as_of, at in calls:
         clock.append(at)
         await handler.handle_namespace_rollback(
-            NamespaceRollbackInput(org="o", namespace=_NS, as_of=as_of, dry_run=False)
+            NamespaceRollbackInput(org="o", namespace=NS, as_of=as_of, dry_run=False)
         )
         for _ in range(20):
             await asyncio.sleep(0)
@@ -1032,18 +1034,18 @@ async def test_two_rollbacks_whose_passes_meet(monkeypatch: pytest.MonkeyPatch, 
     # The held pass writes once both calls answered.
     world.clock = made + timedelta(seconds=3)
     release.set()
-    await _pass_done()
+    await pass_done()
 
     def stand() -> list[Any]:
-        return [world.heads[_SHADOW, k].value for k in ("h/both", "h/kept")]
+        return [world.heads[SHADOW, k].value for k in ("h/both", "h/kept")]
 
-    passes = [keys for ns, keys, counted in world.applied if ns == _SHADOW and not counted]
+    passes = [keys for ns, keys, counted in world.applied if ns == SHADOW and not counted]
     if first == "later":
         assert (stand(), passes) == (["both t2", "kept t2"], [["h/both"]])
         return
     assert (stand(), passes) == (["both t1", "kept t1"], [["h/both", "h/kept"]])
     clock.append(made + timedelta(seconds=10))
-    await _rollback(as_of=t2, dry_run=False)
+    await rollback(as_of=t2, dry_run=False)
     assert stand() == ["both t2", "kept t2"]
 
 
@@ -1054,20 +1056,22 @@ class _Calls:
     read until `release`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.world = world = _World(monkeypatch, _READS_MINE)
+        self.world = world = World(monkeypatch, READS_MINE)
         # A key of the namespace, so the history holds a version the caller reads.
-        world.changed(_NS, "e/plain")
+        world.changed(NS, "e/plain")
         start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
         self.t1, self.t2 = start, start + timedelta(minutes=10)
         self.made = start + timedelta(minutes=30)
         self.keys = ["h/1", "h/2", "h/3"]
         for key in self.keys:
-            world.history[_SHADOW, key] = [
-                _row(_SHADOW, key, record_bound_ns(t - timedelta(minutes=1)), f"{key} {i}", _THEIRS)
+            world.history[SHADOW, key] = [
+                memory_row(
+                    SHADOW, key, record_bound_ns(t - timedelta(minutes=1)), f"{key} {i}", THEIRS
+                )
                 for i, t in (("t1", self.t1), ("t2", self.t2))
             ]
-            world.heads[_SHADOW, key] = _row(
-                _SHADOW, key, record_bound_ns(self.t2 + timedelta(minutes=2)), "now", _THEIRS
+            world.heads[SHADOW, key] = memory_row(
+                SHADOW, key, record_bound_ns(self.t2 + timedelta(minutes=2)), "now", THEIRS
             )
         self.clock: list[datetime] = []
         clock = self.clock
@@ -1084,12 +1088,12 @@ class _Calls:
     async def send(self, as_of: datetime, at: datetime, **over: Any) -> None:
         """A rollback to `as_of` made at `at`, answered, its pass spawned."""
         self.clock.append(at)
-        await handler.handle_namespace_rollback(_input(as_of=as_of, dry_run=False, **over))
+        await handler.handle_namespace_rollback(rollback_input(as_of=as_of, dry_run=False, **over))
         for _ in range(20):
             await asyncio.sleep(0)
 
     def stand(self) -> list[str]:
-        return [str(self.world.heads[_SHADOW, k].value) for k in self.keys]
+        return [str(self.world.heads[SHADOW, k].value) for k in self.keys]
 
 
 async def test_an_earlier_pass_stops_at_the_next_page_once_a_later_pass_is_spawned(
@@ -1107,10 +1111,10 @@ async def test_an_earlier_pass_stops_at_the_next_page_once_a_later_pass_is_spawn
     # The held pass writes once both calls answered.
     calls.world.clock = calls.made + timedelta(seconds=3)
     calls.release.set()
-    await _pass_done()
+    await pass_done()
     assert calls.stand() == ["h/1 t1", "h/2 t2", "h/3 t2"]
     await calls.send(calls.t2, calls.made + timedelta(seconds=10))
-    await _pass_done()
+    await pass_done()
     assert calls.stand() == ["h/1 t2", "h/2 t2", "h/3 t2"]
 
 
@@ -1130,10 +1134,10 @@ async def test_a_rollback_sent_again_while_an_earlier_pass_runs_is_left_one_page
     assert calls.started == [0]
     calls.world.clock = calls.made + timedelta(seconds=4)
     calls.release.set()
-    await _pass_done()
+    await pass_done()
     assert calls.stand() == ["h/1 t1", "h/2 t2", "h/3 t2"]
     # Each page one key: the earlier pass's one page, and the resend's two.
-    written = [keys for ns, keys, counted in calls.world.applied if ns == _SHADOW and not counted]
+    written = [keys for ns, keys, counted in calls.world.applied if ns == SHADOW and not counted]
     assert written == [["h/1"], ["h/2"], ["h/3"]]
 
 
@@ -1150,7 +1154,7 @@ async def test_an_earlier_pass_a_later_pass_stops_audits_it_as_not_completed_and
         await calls.send(calls.t2, calls.made + timedelta(seconds=2))
         calls.world.clock = calls.made + timedelta(seconds=3)
         calls.release.set()
-        await _pass_done()
+        await pass_done()
     written = [a for a in calls.world.audited if a.get("apart")]
     assert sorted((a["reinstate"], a["completed"]) for a in written) == [(1, False), (2, True)]
     stopped = "stopped: the pass of a later rollback of the whole namespace was spawned"
@@ -1171,10 +1175,10 @@ async def test_a_later_rollback_of_named_keys_stops_no_earlier_pass(
     await calls.send(calls.t2, calls.made + timedelta(seconds=2), memory_keys=["h/1"])
     calls.world.clock = calls.made + timedelta(seconds=3)
     calls.release.set()
-    await _pass_done()
+    await pass_done()
     assert calls.stand() == ["h/1 t1", "h/2 t1", "h/3 t1"]
     await calls.send(calls.t2, calls.made + timedelta(seconds=10), memory_keys=["h/1"])
-    await _pass_done()
+    await pass_done()
     assert calls.stand() == ["h/1 t2", "h/2 t1", "h/3 t1"]
 
 
@@ -1202,9 +1206,9 @@ async def test_a_take_whose_wait_ends_on_an_earlier_live_mark_takes_again(
         return object()
 
     monkeypatch.setattr(leases, "take", _take)
-    assert await memory_rollback._newest("o", _NS, late) is True
+    assert await memory_rollback._newest("o", NS, late) is True
     assert mark["holder"].split(" ")[0] == str(late)
-    assert await memory_rollback._newest("o", _NS, middle) is False
+    assert await memory_rollback._newest("o", NS, middle) is False
 
 
 async def test_a_take_whose_wait_ends_on_no_mark_takes_again(
@@ -1226,9 +1230,9 @@ async def test_a_take_whose_wait_ends_on_no_mark_takes_again(
         return object()
 
     monkeypatch.setattr(leases, "take", _take)
-    assert await memory_rollback._newest("o", _NS, 300) is True
+    assert await memory_rollback._newest("o", NS, 300) is True
     assert mark["holder"].split(" ")[0] == "300"
-    assert await memory_rollback._newest("o", _NS, 200) is False
+    assert await memory_rollback._newest("o", NS, 200) is False
 
 
 async def test_a_take_whose_wait_ends_on_its_own_calls_mark_counts_as_taken(
@@ -1247,7 +1251,7 @@ async def test_a_take_whose_wait_ends_on_its_own_calls_mark_counts_as_taken(
         raise leases.LeaseBusy(name, holder)
 
     monkeypatch.setattr(leases, "take", _take)
-    assert await memory_rollback._newest("o", _NS, 300) is True
+    assert await memory_rollback._newest("o", NS, 300) is True
     assert len(takes) == 1
 
 
@@ -1259,16 +1263,16 @@ async def test_a_pass_of_named_keys_a_later_whole_calls_pass_came_before_writes_
     left it. Fails when the earlier call's pass, spawned after the later call's took the
     mark, writes `h/1` back to `t1`, or does not log once that it wrote nothing."""
     calls = _Calls(monkeypatch)
-    calls.world.heads[_SHADOW, "h/1"] = calls.world.history[_SHADOW, "h/1"][-1]
+    calls.world.heads[SHADOW, "h/1"] = calls.world.history[SHADOW, "h/1"][-1]
     await calls.send(calls.t2, calls.made + timedelta(seconds=2))
     calls.world.clock = calls.made + timedelta(seconds=3)
     calls.release.set()
-    await _pass_done()
+    await pass_done()
     with caplog.at_level(logging.INFO, logger=memory_rollback.__name__):
         await calls.send(calls.t1, calls.made, memory_keys=["h/1"])
-        await _pass_done()
+        await pass_done()
     assert calls.stand() == ["h/1 t2", "h/2 t2", "h/3 t2"]
-    written = [keys for ns, keys, counted in calls.world.applied if ns == _SHADOW and not counted]
+    written = [keys for ns, keys, counted in calls.world.applied if ns == SHADOW and not counted]
     assert written == [["h/2"], ["h/3"]]
     nothing = "wrote nothing: the pass of a later rollback of the whole namespace"
     assert caplog.text.count(nothing) == 1
@@ -1282,7 +1286,7 @@ async def test_a_mark_read_the_store_does_not_answer_is_asked_again_and_one_refu
     store did not answer, so the key kept for another person stays unwritten, or asks
     again without logging each failure; or when it asks a refused read again, which fails
     alike and would hold the namespace's pass lease for as long as it asks."""
-    world = _world(monkeypatch, hidden=True)
+    world = seeded_world(monkeypatch, hidden=True)
     monkeypatch.setattr(memory_rollback, "_RETRY_S", (0.0, 0.0))
     reads: list[str] = []
     down = [RuntimeError("connection reset"), RuntimeError("connection reset")]
@@ -1295,11 +1299,11 @@ async def test_a_mark_read_the_store_does_not_answer_is_asked_again_and_one_refu
 
     monkeypatch.setattr(leases, "holder_row", _down_twice)
     with caplog.at_level(logging.WARNING, logger=memory_rollback.__name__):
-        await _rollback(dry_run=False)
-    assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} then"
+        await rollback(dry_run=False)
+    assert world.heads[SHADOW, HIDDEN].value == f"{HIDDEN} then"
     assert (len(reads), caplog.text.count("asked again in")) == (3, 2)
 
-    refused = _world(monkeypatch, hidden=True)
+    refused = seeded_world(monkeypatch, hidden=True)
     reads.clear()
 
     async def _refused(name: str, **_k: object) -> leases.HolderRow | None:
@@ -1309,10 +1313,10 @@ async def test_a_mark_read_the_store_does_not_answer_is_asked_again_and_one_refu
     monkeypatch.setattr(leases, "holder_row", _refused)
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger=memory_rollback.__name__):
-        await handler.handle_namespace_rollback(_input(dry_run=False))
+        await handler.handle_namespace_rollback(rollback_input(dry_run=False))
         # Asked again, a refused read would hold the pass, and its lease, for good.
-        await asyncio.wait_for(_pass_done(), timeout=5)
-    assert refused.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} now"
+        await asyncio.wait_for(pass_done(), timeout=5)
+    assert refused.heads[SHADOW, HIDDEN].value == f"{HIDDEN} now"
     assert (len(reads), caplog.text.count("asked again in")) == (1, 0)
     assert "left keys of o/n as they were" in caplog.text
 
@@ -1323,7 +1327,7 @@ async def test_a_pass_the_lease_store_does_not_answer_asks_again(
     """The lease store does not answer the pass's first take. Fails when the pass ends
     there, so the key kept for another person stays unwritten and nothing says so, or when
     it asks again without logging the failure."""
-    world = _world(monkeypatch, hidden=True)
+    world = seeded_world(monkeypatch, hidden=True)
     monkeypatch.setattr(memory_rollback, "_RETRY_S", (0.0, 0.0))
     lease = leases.cluster_lease
     down = [leases.LeaseUnavailable("the lease store did not answer")]
@@ -1337,8 +1341,8 @@ async def test_a_pass_the_lease_store_does_not_answer_asks_again(
 
     monkeypatch.setattr(leases, "cluster_lease", _down_once)
     with caplog.at_level(logging.WARNING, logger=memory_rollback.__name__):
-        await _rollback(dry_run=False)
-    assert world.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} then"
+        await rollback(dry_run=False)
+    assert world.heads[SHADOW, HIDDEN].value == f"{HIDDEN} then"
     assert "the lease store did not answer, asked again" in caplog.text
 
 
@@ -1348,11 +1352,11 @@ async def test_a_pass_over_named_keys_reads_them_a_range_at_a_time(
     """Five named keys kept for another person, and pages of two heads. Fails when a page of
     the pass over named keys has no end, so each page reads every named row past its start
     again, or when a key is left."""
-    world = _World(monkeypatch, _READS_MINE)
-    world.changed(_NS, "e/plain")
+    world = World(monkeypatch, READS_MINE)
+    world.changed(NS, "e/plain")
     keys = [f"h/{i}" for i in range(5)]
     for key in keys:
-        world.changed(_SHADOW, key, _THEIRS)
+        world.changed(SHADOW, key, THEIRS)
     monkeypatch.setattr(memory_rollback, "_PAGE", 2)
     reads = store.rollback_change_rows
     pages: list[svc.Page] = []
@@ -1363,9 +1367,9 @@ async def test_a_pass_over_named_keys_reads_them_a_range_at_a_time(
         return await reads(*a, page=page, **k)
 
     monkeypatch.setattr(store, "rollback_change_rows", _paged)
-    await _rollback(dry_run=False, memory_keys=keys)
+    await rollback(dry_run=False, memory_keys=keys)
     assert [None if p.upto is None else p.upto[-1] for p in pages] == ["h/1", "h/3", None]
-    assert [world.heads[_SHADOW, k].value for k in keys] == [f"{k} then" for k in keys]
+    assert [world.heads[SHADOW, k].value for k in keys] == [f"{k} then" for k in keys]
 
 
 async def test_the_pass_writes_a_key_only_over_the_head_it_planned_from(
@@ -1377,21 +1381,21 @@ async def test_the_pass_writes_a_key_only_over_the_head_it_planned_from(
     than the one its plan read, when the swept key's match counts a hit, refuses or stops
     the batch, is not counted as left, when the labels it wrote and wrote over are not kept
     for its audit row, or when it logs how many keys it wrote."""
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     plan = svc.RollbackPlan()
     for key, head, then in (
-        ("kept", 300, _MINE),
-        ("moved", 301, _MINE),
-        ("swept", 300, _MINE),
+        ("kept", 300, MINE),
+        ("moved", 301, MINE),
+        ("swept", 300, MINE),
     ):
         value = "refused text" if key == "swept" else f"{key} then"
-        world.versions[key, 200] = _row(_SHADOW, key, 200, value, then)
-        world.heads[key] = _row(_SHADOW, key, head, f"{key} now", _THEIRS)
+        world.versions[key, 200] = memory_row(SHADOW, key, 200, value, then)
+        world.heads[key] = memory_row(SHADOW, key, head, f"{key} now", THEIRS)
         plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
     world.heads["swept"] = world.heads["swept"].model_copy(
-        update={"tombstoned_at": _GONE, "expire_reason": "blacklist.sweep:p-1"}
+        update={"tombstoned_at": GONE, "expire_reason": "blacklist.sweep:p-1"}
     )
-    world.heads["born"] = _row(_SHADOW, "born", 301, "born since", _THEIRS)
+    world.heads["born"] = memory_row(SHADOW, "born", 301, "born since", THEIRS)
     plan.remove.append(svc.RollbackAction("a", "-", "-", "born", "remove", 300, 0))
     with caplog.at_level(logging.INFO, logger=memory_rollback.__name__):
         applied = await world.apply(plan)
@@ -1415,11 +1419,11 @@ async def test_the_calls_removes_of_the_shadow_leave_a_head_written_since_the_pl
     the answer does not count them as gone already."""
     from server.identity.api.models import NamespaceRollbackOutput
 
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     plan = svc.RollbackPlan()
     for key, head in (("born", 301), ("out", 301), ("kept", 300)):
-        label = _THEIRS if head == 301 else _MINE
-        world.heads[key] = _row(_SHADOW, key, head, f"{key} now", label)
+        label = THEIRS if head == 301 else MINE
+        world.heads[key] = memory_row(SHADOW, key, head, f"{key} now", label)
         plan.remove.append(svc.RollbackAction("a", "-", "-", key, "remove", 300, 0))
     try:
         request_work.begin()
@@ -1440,7 +1444,7 @@ async def test_the_calls_removes_of_the_shadow_leave_a_head_written_since_the_pl
 
 
 # The label of a head written since the plan: one the caller does not read, and its own.
-_SINCE = pytest.mark.parametrize("since", [_THEIRS, _MINE], ids=["theirs", "mine"])
+_SINCE = pytest.mark.parametrize("since", [THEIRS, MINE], ids=["theirs", "mine"])
 
 
 @_SINCE
@@ -1455,12 +1459,12 @@ async def test_the_calls_reinstates_of_the_shadow_leave_a_head_written_since_the
     it as gone already, or when any of it depends on that head's label."""
     from server.identity.api.models import NamespaceRollbackOutput
 
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     plan = svc.RollbackPlan()
     for key, head in (("moved", 301), ("kept", 300)):
         label = since if head == 301 else _OTHER
-        world.versions[key, 200] = _row(_SHADOW, key, 200, f"{key} then", _OTHER)
-        world.heads[key] = _row(_SHADOW, key, head, f"{key} now", label)
+        world.versions[key, 200] = memory_row(SHADOW, key, 200, f"{key} then", _OTHER)
+        world.heads[key] = memory_row(SHADOW, key, head, f"{key} now", label)
         plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
     try:
         request_work.begin()
@@ -1491,7 +1495,7 @@ async def test_the_checks_before_the_writes_do_not_judge_a_shadow_key_by_a_head_
     Fails when the suite's hold, the blacklist and the deletion checks judge the first,
     whose head the apply leaves, or when the refusal counts it as a row the caller does not
     read."""
-    world = _World(monkeypatch, _READS_MINE)
+    world = World(monkeypatch, READS_MINE)
     world.required = True
     checked_rows: list[str] = []
 
@@ -1506,17 +1510,17 @@ async def test_the_checks_before_the_writes_do_not_judge_a_shadow_key_by_a_head_
     monkeypatch.setattr(blacklist_guard, "enforce_rows", _enforce)
     monkeypatch.setattr(memory_rollback.refusals, "without_forgotten", _not_forgotten)
     plan = svc.RollbackPlan()
-    for key, head in ((f"{_PREFIX}moved", 301), (f"{_PREFIX}kept", 300)):
-        world.at[_SHADOW, key] = _row(_SHADOW, key, 200, f"{key} then", _MINE)
-        label = since if head == 301 else _MINE
-        world.heads[_SHADOW, key] = _row(_SHADOW, key, head, f"{key} now", label)
+    for key, head in ((f"{PREFIX}moved", 301), (f"{PREFIX}kept", 300)):
+        world.at[SHADOW, key] = memory_row(SHADOW, key, 200, f"{key} then", MINE)
+        label = since if head == 301 else MINE
+        world.heads[SHADOW, key] = memory_row(SHADOW, key, head, f"{key} now", label)
         plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
-    held = await memory_rollback.held_by_suite("o", _SHADOW, plan, ch=object())
-    assert [h.memory_key for h in held] == [f"{_PREFIX}kept"]
+    held = await memory_rollback.held_by_suite("o", SHADOW, plan, ch=object())
+    assert [h.memory_key for h in held] == [f"{PREFIX}kept"]
     checked = await memory_rollback.refuse_before_writes(
-        "o", [(_NS, svc.RollbackPlan()), (_SHADOW, plan)], applied_at=datetime(2026, 2, 1), ch=None
+        "o", [(NS, svc.RollbackPlan()), (SHADOW, plan)], applied_at=datetime(2026, 2, 1), ch=None
     )
-    assert checked_rows == [f"{_PREFIX}kept", f"{_PREFIX}kept"]
+    assert checked_rows == [f"{PREFIX}kept", f"{PREFIX}kept"]
     assert checked.unread == frozenset()
 
 
@@ -1529,7 +1533,7 @@ async def test_an_answer_names_no_shadow_key_whose_head_was_written_since_the_pl
     head written since the plan, under a label the caller does not read or under its own,
     and each with the head the plan read. Fails when either key written since is named, so
     whether it is depends on that head's label."""
-    world = _World(monkeypatch, _READS_MINE)
+    world = World(monkeypatch, READS_MINE)
     actions = []
     for key, action, head in (
         ("back/moved", "reinstate", 301),
@@ -1539,11 +1543,11 @@ async def test_an_answer_names_no_shadow_key_whose_head_was_written_since_the_pl
     ):
         then = 200 if action == "reinstate" else 0
         if then:
-            world.at[_SHADOW, key] = _row(_SHADOW, key, then, f"{key} then", _MINE)
-        label = since if head == 301 else _MINE
-        world.heads[_SHADOW, key] = _row(_SHADOW, key, head, f"{key} now", label)
+            world.at[SHADOW, key] = memory_row(SHADOW, key, then, f"{key} then", MINE)
+        label = since if head == 301 else MINE
+        world.heads[SHADOW, key] = memory_row(SHADOW, key, head, f"{key} now", label)
         actions.append(svc.RollbackAction("a", "-", "-", key, action, 300, then))
-    named = await memory_rollback.readable("o", _SHADOW, actions, ch=object())
+    named = await memory_rollback.readable("o", SHADOW, actions, ch=object())
     assert [a.memory_key for a in named] == ["back/kept", "gone/kept"]
 
 
@@ -1555,24 +1559,24 @@ async def test_a_suite_hold_reads_the_shadow_as_private_work(
     namespace's. Fails when a read of the shadow's versions, heads or suite results counts
     in the request's statements, or runs without the op's name, or when the namespace's
     reads stop counting."""
-    world = _World(monkeypatch, _READS_MINE)
+    world = World(monkeypatch, READS_MINE)
     world.required = True
-    plans = {name: svc.RollbackPlan() for name in (_NS, _SHADOW)}
+    plans = {name: svc.RollbackPlan() for name in (NS, SHADOW)}
     for name, key, head in (
-        (_SHADOW, f"{_PREFIX}moved", 301),
-        (_SHADOW, f"{_PREFIX}kept", 300),
-        (_NS, f"{_PREFIX}own", 300),
+        (SHADOW, f"{PREFIX}moved", 301),
+        (SHADOW, f"{PREFIX}kept", 300),
+        (NS, f"{PREFIX}own", 300),
     ):
-        label = None if name == _NS else _MINE
-        world.at[name, key] = _row(name, key, 200, f"{key} then", label)
-        label = _THEIRS if head == 301 else label
-        world.heads[name, key] = _row(name, key, head, f"{key} now", label)
+        label = None if name == NS else MINE
+        world.at[name, key] = memory_row(name, key, 200, f"{key} then", label)
+        label = THEIRS if head == 301 else label
+        world.heads[name, key] = memory_row(name, key, head, f"{key} now", label)
         plans[name].reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
     for name, plan in plans.items():
         held = await memory_rollback.held_by_suite("o", name, plan, ch=object())
         assert len(held) == 1
-    assert [what for what, ns in world.counted() if ns == _SHADOW] == []
-    assert {what for what, ns in world.counted() if ns == _NS} >= {"versions", "heads"}
+    assert [what for what, ns in world.counted() if ns == SHADOW] == []
+    assert {what for what, ns in world.counted() if ns == NS} >= {"versions", "heads"}
     assert world.named and all(world.named)
 
 
@@ -1585,7 +1589,7 @@ async def test_the_pass_leaves_uncounted_a_key_whose_head_was_written_since_its_
     or under its own, and a key whose head is the one the page read. Fails when the checks
     leave the first, which the apply leaves as written since, counting it under `left` or
     keeping its labels for the pass's audit row, or when they do not leave the second."""
-    world = _World(monkeypatch, _READS_MINE)
+    world = World(monkeypatch, READS_MINE)
     world.required = True
 
     async def _not_forgotten(ch: object, items: list, rows: list) -> tuple[list, list]:
@@ -1593,16 +1597,16 @@ async def test_the_pass_leaves_uncounted_a_key_whose_head_was_written_since_its_
 
     monkeypatch.setattr(memory_rollback.refusals, "without_forgotten", _not_forgotten)
     plan = svc.RollbackPlan()
-    for key, head in ((f"{_PREFIX}moved", 301), (f"{_PREFIX}kept", 300)):
-        world.at[_SHADOW, key] = _row(_SHADOW, key, 200, f"{key} then", _OTHER)
+    for key, head in ((f"{PREFIX}moved", 301), (f"{PREFIX}kept", 300)):
+        world.at[SHADOW, key] = memory_row(SHADOW, key, 200, f"{key} then", _OTHER)
         label = since if head == 301 else _OTHER
-        world.heads[_SHADOW, key] = _row(_SHADOW, key, head, f"{key} now", label)
+        world.heads[SHADOW, key] = memory_row(SHADOW, key, head, f"{key} now", label)
         plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
     applied = memory_rollback.Applied(labels=[])
     unrefused, _ = await memory_rollback._unrefused(
-        "o", _SHADOW, plan, applied_at=datetime(2026, 2, 1), applied=applied, ch=object()
+        "o", SHADOW, plan, applied_at=datetime(2026, 2, 1), applied=applied, ch=object()
     )
-    assert [a.memory_key for a in unrefused] == [f"{_PREFIX}moved"]
+    assert [a.memory_key for a in unrefused] == [f"{PREFIX}moved"]
     assert applied.left == 1
     assert [e["label_set_id"] for e in applied.labels or []] == [3]
 
@@ -1613,8 +1617,8 @@ def _two_keys(world: Any, action: str) -> Any:
     plan = svc.RollbackPlan()
     moves = plan.reinstate if action == "reinstate" else plan.remove
     for key in ("raced", "later"):
-        world.versions[key, 200] = _row(_SHADOW, key, 200, f"{key} then", _MINE)
-        world.heads[key] = _row(_SHADOW, key, 300, f"{key} now", _MINE)
+        world.versions[key, 200] = memory_row(SHADOW, key, 200, f"{key} then", MINE)
+        world.heads[key] = memory_row(SHADOW, key, 300, f"{key} now", MINE)
         moves.append(svc.RollbackAction("a", "-", "-", key, action, 300, 200))
     return plan
 
@@ -1631,7 +1635,7 @@ async def test_a_shadow_head_written_between_the_applys_read_and_its_write_is_le
     ClickHouse writes over that head, when the batch or the batches after it fail rather
     than reading the heads again, which leaves that key, or when the key is not counted as
     written since."""
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     monkeypatch.setattr(memory_rollback, "_INSERT_BATCH", 1)
     plan = _two_keys(world, action)
     read = store.memory_rows_by_identity_keys
@@ -1639,7 +1643,7 @@ async def test_a_shadow_head_written_between_the_applys_read_and_its_write_is_le
     async def _raced(keys: list, **k: object) -> dict:
         # The batch's read, then a write of the key before the write's fenced check.
         found = await read(keys, **k)
-        world.heads["raced"] = _row(_SHADOW, "raced", 301, "raced since", since)
+        world.heads["raced"] = memory_row(SHADOW, "raced", 301, "raced since", since)
         return found
 
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _raced)
@@ -1661,15 +1665,15 @@ async def test_a_delete_the_commit_refuses_a_live_copy_over_is_left_after_a_seco
     since while the other key is written."""
     from server.memory.store.pg_memory import SourceDeletedError
 
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     plan = _two_keys(world, "reinstate")
     commits: list[list[str]] = []
 
     async def _commit(rows: list, read: list, *, landed: Any, on_commit: Any, **_k: object) -> int:
         commits.append([r["memory_key"] for r in rows])
         if len(commits) == 1:
-            gone = _row(_SHADOW, "raced", 301, "raced now", _MINE)
-            world.heads["raced"] = gone.model_copy(update={"tombstoned_at": _GONE})
+            gone = memory_row(SHADOW, "raced", 301, "raced now", MINE)
+            world.heads["raced"] = gone.model_copy(update={"tombstoned_at": GONE})
             raise SourceDeletedError("the memory was deleted while it was read")
         world.inserted.extend(rows)
         on_commit()
@@ -1697,7 +1701,7 @@ async def test_an_admission_refusal_over_a_head_written_since_reads_the_batch_ag
     caller."""
     from server.core.errors import AuthInsufficientError
 
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     plan = _two_keys(world, "reinstate")
     commits: list[list[str]] = []
     error = (
@@ -1710,7 +1714,7 @@ async def test_an_admission_refusal_over_a_head_written_since_reads_the_batch_ag
         commits.append([r["memory_key"] for r in rows])
         if len(commits) == 1:
             if moved == "moved":
-                world.heads["raced"] = _row(_SHADOW, "raced", 301, "raced other", _THEIRS)
+                world.heads["raced"] = memory_row(SHADOW, "raced", 301, "raced other", THEIRS)
             elif moved == "erased":
                 del world.heads["raced"]
             raise error
@@ -1741,7 +1745,7 @@ async def test_a_refusal_raised_once_the_batch_landed_is_not_read_again(
     or when the refusal does not reach the caller."""
     from server.memory.store import pg_memory
 
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     plan = _two_keys(world, "reinstate")
     commits: list[list[str]] = []
     error = (
@@ -1752,7 +1756,7 @@ async def test_a_refusal_raised_once_the_batch_landed_is_not_read_again(
 
     async def _commit(rows: list, read: list, *, on_commit: Any, **_k: object) -> int:
         commits.append([r["memory_key"] for r in rows])
-        world.heads["raced"] = _row(_SHADOW, "raced", 301, "raced other", _THEIRS)
+        world.heads["raced"] = memory_row(SHADOW, "raced", 301, "raced other", THEIRS)
         on_commit()
         raise error
 
@@ -1775,7 +1779,7 @@ async def test_a_batch_refused_at_every_round_answers_503(
     from server.memory.store import pg_memory
     from server.settings import settings
 
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     plan = _two_keys(world, "reinstate")
     commits: list[list[str]] = []
 
@@ -1801,7 +1805,7 @@ async def test_the_namespaces_own_batches_write_without_the_exact_check(
     """The apply of a key to reinstate in the namespace and in its shadow. Fails when the
     namespace's batch is written with the exact head check, which only the shadow's take,
     or the shadow's without it."""
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     commit = store.insert_versions_over_heads
     exact: dict[str, bool] = {}
 
@@ -1810,9 +1814,11 @@ async def test_the_namespaces_own_batches_write_without_the_exact_check(
         return await commit(rows, read, **k)
 
     monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
-    for name in (_NS, _SHADOW):
-        world.versions["k", 200] = _row(name, "k", 200, "k then", None if name == _NS else _MINE)
-        world.heads["k"] = _row(name, "k", 300, "k now", None if name == _NS else _MINE)
+    for name in (NS, SHADOW):
+        world.versions["k", 200] = memory_row(
+            name, "k", 200, "k then", None if name == NS else MINE
+        )
+        world.heads["k"] = memory_row(name, "k", 300, "k now", None if name == NS else MINE)
         plan = svc.RollbackPlan(
             reinstate=[svc.RollbackAction("a", "-", "-", "k", "reinstate", 300, 200)]
         )
@@ -1825,8 +1831,8 @@ async def test_the_namespaces_own_batches_write_without_the_exact_check(
             applied=memory_rollback.Applied(),
             checked=memory_rollback.Checked({}, 0),
         )
-    assert exact == {_NS: False, _SHADOW: True}
-    assert [r["namespace"] for r in world.inserted] == [_NS, _SHADOW]
+    assert exact == {NS: False, SHADOW: True}
+    assert [r["namespace"] for r in world.inserted] == [NS, SHADOW]
 
 
 async def test_the_pass_audits_a_key_protected_since_its_read_under_its_labels(
@@ -1837,13 +1843,15 @@ async def test_the_pass_audits_a_key_protected_since_its_read_under_its_labels(
     to remove. Fails when it writes either, does not count them as protected, or leaves out
     of the labels its audit row carries those of the rows and heads it kept, so a reader who
     does not read them is served a count of protected keys under them."""
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     plan = svc.RollbackPlan()
-    for key, head in (("kept", _THEIRS), ("pinned", (3, ("user:third#kept",)))):
-        world.versions[key, 200] = _row(_SHADOW, key, 200, f"{key} then", _MINE)
-        world.heads[key] = _row(_SHADOW, key, 300, f"{key} now", head)
+    for key, head in (("kept", THEIRS), ("pinned", (3, ("user:third#kept",)))):
+        world.versions[key, 200] = memory_row(SHADOW, key, 200, f"{key} then", MINE)
+        world.heads[key] = memory_row(SHADOW, key, 300, f"{key} now", head)
         plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
-    world.heads["born_pinned"] = _row(_SHADOW, "born_pinned", 300, "born", (4, ("user:x#kept",)))
+    world.heads["born_pinned"] = memory_row(
+        SHADOW, "born_pinned", 300, "born", (4, ("user:x#kept",))
+    )
     plan.remove.append(svc.RollbackAction("a", "-", "-", "born_pinned", "remove", 300, 0))
 
     async def _skipper(org: str, namespace: str, action: str, **_k: object) -> Any:
@@ -1865,15 +1873,15 @@ async def test_a_batch_a_commit_refused_counts_the_keys_it_leaves_once(
     run of the batch."""
     from server.memory.domain.protection import MemoryProtectedError
 
-    world = _Applied(monkeypatch)
+    world = ApplyWorld(monkeypatch)
     plan = svc.RollbackPlan()
     for key in ("kept", "swept"):
         value = "refused text" if key == "swept" else f"{key} then"
-        world.versions[key, 200] = _row(_SHADOW, key, 200, value, _MINE)
-        world.heads[key] = _row(_SHADOW, key, 300, f"{key} now", _THEIRS)
+        world.versions[key, 200] = memory_row(SHADOW, key, 200, value, MINE)
+        world.heads[key] = memory_row(SHADOW, key, 300, f"{key} now", THEIRS)
         plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
     world.heads["swept"] = world.heads["swept"].model_copy(
-        update={"tombstoned_at": _GONE, "expire_reason": "blacklist.sweep:p-1"}
+        update={"tombstoned_at": GONE, "expire_reason": "blacklist.sweep:p-1"}
     )
     write = memory_rollback._write
     runs: list[int] = []
@@ -1933,7 +1941,7 @@ def _memory_rows(table: str, rows: Iterable[tuple[Any, ...]]) -> str:
 async def _terms(monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> Any:
     """The terms `namespace_rollback.change_rows` renders for a caller of `scope`."""
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
-    return await memory_rollback.label_terms("o", _SHADOW)
+    return await memory_rollback.label_terms("o", SHADOW)
 
 
 @needs_clickhouse
@@ -1955,35 +1963,35 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
     pinned = {**now, "pinned": 1, "pinned_by": "human:p"}
     gone = {**now, "tombstoned_at": "2026-01-02 00:00:00"}
     history = [
-        (_SHADOW, "a/theirs", 100, _THEIRS),
-        (_SHADOW, "b/mine", 100, _MINE),
+        (SHADOW, "a/theirs", 100, THEIRS),
+        (SHADOW, "b/mine", 100, MINE),
         # Kept for the caller then, for another person now: it comes back.
-        (_SHADOW, "c/kept_since", 100, _MINE),
+        (SHADOW, "c/kept_since", 100, MINE),
         # Kept for another person then, the caller's now: it goes away.
-        (_SHADOW, "d/shared_since", 100, _THEIRS),
-        (_SHADOW, "h/returned", 100, _MINE),
+        (SHADOW, "d/shared_since", 100, THEIRS),
+        (SHADOW, "h/returned", 100, MINE),
         # The caller's row now is a delete over a version it does not read: gone already.
-        (_SHADOW, "j/deleted_since", 100, _THEIRS),
-        (_SHADOW, "k/pinned_since", 100, _MINE),
+        (SHADOW, "j/deleted_since", 100, THEIRS),
+        (SHADOW, "k/pinned_since", 100, MINE),
         # Kept for another person then, the caller's now, and no one holds it: it goes away.
-        (_SHADOW, "l/shared_since", 100, _THEIRS),
-        (_NS, "e/plain", 100, _PLAIN),
+        (SHADOW, "l/shared_since", 100, THEIRS),
+        (NS, "e/plain", 100, _PLAIN),
     ]
     heads = [
-        (_SHADOW, "a/theirs", 300, _THEIRS, now),
-        (_SHADOW, "b/mine", 300, _MINE, now),
-        (_SHADOW, "c/kept_since", 300, _THEIRS, pinned),
-        (_SHADOW, "d/shared_since", 300, _MINE, pinned),
-        (_SHADOW, "f/born_mine", 300, _MINE, now),
-        (_SHADOW, "g/born_theirs", 300, _THEIRS, now),
+        (SHADOW, "a/theirs", 300, THEIRS, now),
+        (SHADOW, "b/mine", 300, MINE, now),
+        (SHADOW, "c/kept_since", 300, THEIRS, pinned),
+        (SHADOW, "d/shared_since", 300, MINE, pinned),
+        (SHADOW, "f/born_mine", 300, MINE, now),
+        (SHADOW, "g/born_theirs", 300, THEIRS, now),
         # Returned to its version then by an earlier rollback.
-        (_SHADOW, "h/returned", 400, _MINE),
-        (_SHADOW, "i/born_gone", 300, _MINE, gone),
-        (_SHADOW, "j/deleted_since", 300, _MINE, gone),
+        (SHADOW, "h/returned", 400, MINE),
+        (SHADOW, "i/born_gone", 300, MINE, gone),
+        (SHADOW, "j/deleted_since", 300, MINE, gone),
         # Its text is the same: only the pin changed.
-        (_SHADOW, "k/pinned_since", 300, _MINE, {"pinned": 1, "pinned_by": "human:p"}),
-        (_SHADOW, "l/shared_since", 300, _MINE, now),
-        (_NS, "e/plain", 300, _PLAIN, now),
+        (SHADOW, "k/pinned_since", 300, MINE, {"pinned": 1, "pinned_by": "human:p"}),
+        (SHADOW, "l/shared_since", 300, MINE, now),
+        (NS, "e/plain", 300, _PLAIN, now),
     ]
     ch = LocalCH(
         ddl("memory"),
@@ -1995,7 +2003,7 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
     async def rows(scope: Any, *, unread: bool = False, **kw: Any) -> list[dict[str, Any]]:
         terms = await _terms(monkeypatch, scope)
         return await store.rollback_change_rows(
-            "o", _SHADOW, 200, terms=terms.others() if unread else terms, ch=ch, **kw
+            "o", SHADOW, 200, terms=terms.others() if unread else terms, ch=ch, **kw
         )
 
     async def read(scope: Any, **kw: Any) -> list[tuple[Any, ...]]:
@@ -2004,7 +2012,7 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
             for r in await rows(scope, **kw)
         ]
 
-    assert await read(_READS_MINE, keep_protected=True) == [
+    assert await read(READS_MINE, keep_protected=True) == [
         ("b/mine", 1, 1, 0, 0),
         ("f/born_mine", 1, 0, 0, 0),
         ("l/shared_since", 1, 0, 0, 0),
@@ -2016,7 +2024,7 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
     ]
     # The pass's keys, in key order, a protected head among them: none whose head the
     # caller reads, whether or not it reads the version then.
-    assert await read(_READS_MINE, unread=True, keep_protected=True, page=svc.Page()) == [
+    assert await read(READS_MINE, unread=True, keep_protected=True, page=svc.Page()) == [
         ("a/theirs", 0, 0, 0, 0),
         ("c/kept_since", 0, 1, 1, 0),
         ("g/born_theirs", 0, 0, 0, 0),
@@ -2027,12 +2035,12 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
     # a bound of two. Past a bound of three, the key that comes back into its reads leaves
     # nothing that takes a place, and it is counted on each row, those within a bound that
     # leaves it out too.
-    assert [r[0] for r in await read(_READS_MINE, limit=1)] == ["b/mine", "d/shared_since"]
-    bounded = await rows(_READS_MINE, limit=2, keep_protected=True)
+    assert [r[0] for r in await read(READS_MINE, limit=1)] == ["b/mine", "d/shared_since"]
+    bounded = await rows(READS_MINE, limit=2, keep_protected=True)
     assert [r["memory_key"] for r in bounded] == ["b/mine", "f/born_mine", "l/shared_since"]
     assert memory_rollback.left_past(bounded, 2)
     assert {(r["one_row"], r["seen_reinstate"]) for r in bounded} == {(0, 1)}
-    bounded = await rows(_READS_MINE, limit=3, keep_protected=True)
+    bounded = await rows(READS_MINE, limit=3, keep_protected=True)
     assert [r["memory_key"] for r in bounded][3:] == ["c/kept_since"]
     assert not memory_rollback.left_past(bounded, 3)
     assert [r[0] for r in await read(_READS_BOTH)] == [
@@ -2047,7 +2055,7 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
         "l/shared_since",
         "i/born_gone",
     ]
-    assert await read(label_scope.LabelScope(targets=(_NS,))) == []
+    assert await read(label_scope.LabelScope(targets=(NS,))) == []
 
 
 @needs_clickhouse
@@ -2064,21 +2072,21 @@ async def test_the_labels_read_of_named_keys_holds_those_that_come_into_the_call
     other person's or the one it does not name."""
     now = {"content_sha256": "now"}
     history = [
-        (_SHADOW, "b/mine", 100, _MINE),
-        (_SHADOW, "c/kept_since", 100, _MINE),
-        (_SHADOW, "d/other_since", 100, _OTHER),
-        (_SHADOW, "e/theirs", 100, _THEIRS),
-        (_SHADOW, "f/unnamed", 100, _MINE),
-        (_SHADOW, "g/shared_since", 100, _THEIRS),
+        (SHADOW, "b/mine", 100, MINE),
+        (SHADOW, "c/kept_since", 100, MINE),
+        (SHADOW, "d/other_since", 100, _OTHER),
+        (SHADOW, "e/theirs", 100, THEIRS),
+        (SHADOW, "f/unnamed", 100, MINE),
+        (SHADOW, "g/shared_since", 100, THEIRS),
     ]
     heads = [
-        (_SHADOW, "a/born_mine", 300, _MINE, now),
-        (_SHADOW, "b/mine", 300, _MINE, now),
-        (_SHADOW, "c/kept_since", 300, _THEIRS, now),
-        (_SHADOW, "d/other_since", 300, _THEIRS, now),
-        (_SHADOW, "e/theirs", 300, _THEIRS, now),
-        (_SHADOW, "f/unnamed", 300, _THEIRS, now),
-        (_SHADOW, "g/shared_since", 300, _MINE, now),
+        (SHADOW, "a/born_mine", 300, MINE, now),
+        (SHADOW, "b/mine", 300, MINE, now),
+        (SHADOW, "c/kept_since", 300, THEIRS, now),
+        (SHADOW, "d/other_since", 300, THEIRS, now),
+        (SHADOW, "e/theirs", 300, THEIRS, now),
+        (SHADOW, "f/unnamed", 300, THEIRS, now),
+        (SHADOW, "g/shared_since", 300, MINE, now),
     ]
     ch = LocalCH(
         ddl("memory"),
@@ -2096,18 +2104,18 @@ async def test_the_labels_read_of_named_keys_holds_those_that_come_into_the_call
         "g/shared_since",
     ]
     bounded = await store.rollback_change_rows(
-        "o", _SHADOW, 200, limit=1, terms=terms, memory_keys=named, ch=ch
+        "o", SHADOW, 200, limit=1, terms=terms, memory_keys=named, ch=ch
     )
     assert [r["memory_key"] for r in bounded] == ["a/born_mine", "b/mine"]
     assert {r["seen_reinstate"] for r in bounded} == {2}
     labels = await store.rollback_incoming_labels(
-        "o", _SHADOW, 200, memory_keys=named, terms=terms, ch=ch
+        "o", SHADOW, 200, memory_keys=named, terms=terms, ch=ch
     )
     assert [
         (r["memory_key"], r["label_set_id"], list(r["reach_removed"]), list(r["input_namespaces"]))
         for r in labels
     ] == [
-        ("c/kept_since", _MINE[0], [], list(_MINE[1])),
+        ("c/kept_since", MINE[0], [], list(MINE[1])),
         ("d/other_since", _OTHER[0], [], list(_OTHER[1])),
     ]
 
@@ -2122,10 +2130,10 @@ async def test_the_change_read_sent_again_reads_on_past_the_keys_returned(
     version then over their head, as a reinstatement does, above the instant. Fails when a
     pass reads a key an earlier one returned, so the read never says it holds every key
     and the keys past the first two are never read."""
-    ns = _SHADOW if labelled else _NS
-    history = [(ns, f"m{i}", 100, _MINE if labelled else _PLAIN) for i in range(5)]
+    ns = SHADOW if labelled else NS
+    history = [(ns, f"m{i}", 100, MINE if labelled else _PLAIN) for i in range(5)]
     if labelled:
-        history += [(ns, f"t{i}", 100, _THEIRS) for i in range(5)]
+        history += [(ns, f"t{i}", 100, THEIRS) for i in range(5)]
     then = {key: (label, {"content_sha256": "then"}) for _, key, _, label in history}
     heads = [(ns, key, 300, label, {"content_sha256": "now"}) for ns, key, _, label in history]
     ch = LocalCH(
@@ -2134,7 +2142,7 @@ async def test_the_change_read_sent_again_reads_on_past_the_keys_returned(
         _memory_rows("memory_versions", [(*h, then[h[1]][1]) for h in history] + heads),
         _memory_rows("memory", heads),
     )
-    terms = await _terms(monkeypatch, _READS_MINE) if labelled else None
+    terms = await _terms(monkeypatch, READS_MINE) if labelled else None
     passes: list[tuple[list[str], bool]] = []
     version = 400
     for _ in range(4):
@@ -2164,7 +2172,7 @@ async def test_the_pass_reads_each_range_of_heads_once_past_the_keys_it_leaves(
     rest; or when the first page leaves out the key that sorts first."""
     monkeypatch.setattr(memory_rollback, "_PAGE", 2)
     keys = ("", "m0", "t0", "t0z", "t1", "t2", "t3", "t4")
-    history = [(_SHADOW, key, 100, _MINE if key == "m0" else _THEIRS) for key in keys]
+    history = [(SHADOW, key, 100, MINE if key == "m0" else THEIRS) for key in keys]
     heads = [
         (ns, key, 300, label, {"content_sha256": "now"})
         for ns, key, _, label in history
@@ -2180,21 +2188,21 @@ async def test_the_pass_reads_each_range_of_heads_once_past_the_keys_it_leaves(
     )
     # Written inside the second range once its end was read.
     late = [
-        (_SHADOW, "t0a", 100, _THEIRS),
-        (_SHADOW, "t0a", 300, _THEIRS, {"content_sha256": "now"}),
+        (SHADOW, "t0a", 100, THEIRS),
+        (SHADOW, "t0a", 300, THEIRS, {"content_sha256": "now"}),
     ]
-    others = (await _terms(monkeypatch, _READS_MINE)).others()
+    others = (await _terms(monkeypatch, READS_MINE)).others()
     pages: list[list[tuple[str, str]]] = []
     page: svc.Page | None = svc.Page()
     while page is not None:
-        page = replace(page, upto=await memory_rollback._page_end("o", _SHADOW, page, None, ch))
+        page = replace(page, upto=await memory_rollback._page_end("o", SHADOW, page, None, ch))
         if len(pages) == 1:
             ch.setup += [
                 _memory_rows("memory_versions", late),
                 _memory_rows("memory", late[1:]),
             ]
         rows = await store.rollback_change_rows(
-            "o", _SHADOW, 200, limit=2, terms=others, page=page, ch=ch
+            "o", SHADOW, 200, limit=2, terms=others, page=page, ch=ch
         )
         pages.append([(r["agent"], r["memory_key"]) for r in rows[:2]])
         page = memory_rollback._next_page(page, rows)
@@ -2219,8 +2227,8 @@ async def test_a_row_of_a_set_read_on_the_callers_own_rows_is_read_when_it_wrote
     version, or when another writer's is."""
     own = (3, ("user:owner#kept",))
     rows = [
-        (_SHADOW, "a/written_by_me", 100, own, {"actor": "human:me"}),
-        (_SHADOW, "b/written_by_them", 90, own, {"actor": "human:them"}),
+        (SHADOW, "a/written_by_me", 100, own, {"actor": "human:me"}),
+        (SHADOW, "b/written_by_them", 90, own, {"actor": "human:them"}),
     ]
     heads = [(ns, k, 300, label, {**x, "content_sha256": "now"}) for ns, k, _, label, x in rows]
     ch = LocalCH(
@@ -2230,14 +2238,14 @@ async def test_a_row_of_a_set_read_on_the_callers_own_rows_is_read_when_it_wrote
         _memory_rows("memory", heads),
     )
     scope = label_scope.LabelScope(
-        targets=(_NS,), own_only={_SHADOW: frozenset({3})}, own_actor="human:me"
+        targets=(NS,), own_only={SHADOW: frozenset({3})}, own_actor="human:me"
     )
     terms = await _terms(monkeypatch, scope)
-    mine = await store.rollback_change_rows("o", _SHADOW, 200, terms=terms, ch=ch)
-    others = await store.rollback_change_rows("o", _SHADOW, 200, terms=terms.others(), ch=ch)
+    mine = await store.rollback_change_rows("o", SHADOW, 200, terms=terms, ch=ch)
+    others = await store.rollback_change_rows("o", SHADOW, 200, terms=terms.others(), ch=ch)
     assert [r["memory_key"] for r in mine] == ["a/written_by_me"]
     assert [r["memory_key"] for r in others] == ["b/written_by_them"]
-    assert await store.earliest_readable_version("o", _SHADOW, ch=ch) == 100
+    assert await store.earliest_readable_version("o", SHADOW, ch=ch) == 100
 
 
 @needs_clickhouse
@@ -2253,21 +2261,19 @@ async def test_the_earliest_version_judges_each_shadow_version_by_its_own_label(
         _memory_rows(
             "memory_versions",
             [
-                (_SHADOW, "a/theirs", 5, _THEIRS),
-                (_SHADOW, "b/mine", 9, _MINE),
-                (_SHADOW, "b/mine", 12, _THEIRS),
-                (_NS, "e/plain", 11, _PLAIN),
+                (SHADOW, "a/theirs", 5, THEIRS),
+                (SHADOW, "b/mine", 9, MINE),
+                (SHADOW, "b/mine", 12, THEIRS),
+                (NS, "e/plain", 11, _PLAIN),
             ],
         ),
     )
     now = datetime.now(UTC)
-    none = label_scope.LabelScope(targets=(_NS,))
-    for scope, readable, oldest in ((_READS_MINE, 9, 9), (_READS_BOTH, 5, 5), (none, 0, 11)):
+    none = label_scope.LabelScope(targets=(NS,))
+    for scope, readable, oldest in ((READS_MINE, 9, 9), (_READS_BOTH, 5, 5), (none, 0, 11)):
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
-        assert await store.earliest_readable_version("o", _SHADOW, ch=ch) == readable
-        found = await memory_rollback.earliest_version(
-            "o", _NS, retention_days=None, now=now, ch=ch
-        )
+        assert await store.earliest_readable_version("o", SHADOW, ch=ch) == readable
+        found = await memory_rollback.earliest_version("o", NS, retention_days=None, now=now, ch=ch)
         assert found == oldest
 
 
@@ -2304,14 +2310,14 @@ async def test_a_head_a_reinstatement_wrote_holds_its_version_then(tmp_path: Pat
     key, or still finds it once the row `_reinstate_row` builds is written over the head,
     so a rollback sent again plans it every time."""
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
-    then = _row(_NS, "a/raw", 100, "then")
-    head = _row(_NS, "a/raw", 300, "now").model_copy(update={"content_sha256": "now"})
+    then = memory_row(NS, "a/raw", 100, "then")
+    head = memory_row(NS, "a/raw", 300, "now").model_copy(update={"content_sha256": "now"})
     await ch.insert("loom.memory_versions", [_stored(then, **_RAW), _stored(head)])
     await ch.insert("loom.memory", [_stored(head)])
-    assert [r["memory_key"] for r in await store.rollback_change_rows("o", _NS, 200, ch=ch)] == [
+    assert [r["memory_key"] for r in await store.rollback_change_rows("o", NS, 200, ch=ch)] == [
         "a/raw"
     ]
-    (was,) = await store.fetch_version_rows("o", _NS, [("a/raw", 100)], ch=ch)
+    (was,) = await store.fetch_version_rows("o", NS, [("a/raw", 100)], ch=ch)
     row = memory_rollback._reinstate_row(was, head, datetime(2026, 2, 1))
     assert (row["pinned_by"], row["requires_review"], row["capture_demote_days"]) == (
         "human:p",
@@ -2320,7 +2326,7 @@ async def test_a_head_a_reinstatement_wrote_holds_its_version_then(tmp_path: Pat
     )
     await ch.insert("loom.memory_versions", [_stored(was, **row)])
     await ch.insert("loom.memory", [_stored(was, **row)])
-    assert await store.rollback_change_rows("o", _NS, 200, ch=ch) == []
+    assert await store.rollback_change_rows("o", NS, 200, ch=ch) == []
 
 
 @needs_clickhouse
@@ -2336,20 +2342,20 @@ async def test_a_decision_reinstated_over_another_set_aside_state_holds_its_vers
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
     aside = {"tags": [SET_ASIDE_TAGS[0]], "source_trace": set_aside_trace("run:1")}
     taken_up = {"tags": [], "source_trace": "run:1"}
-    then = _row(_NS, "a/decision", 100, "chosen").model_copy(
+    then = memory_row(NS, "a/decision", 100, "chosen").model_copy(
         update={"memory_type": "decision", **(aside if aside_then else taken_up)}
     )
     head = then.model_copy(update={"version": 300, **(taken_up if aside_then else aside)})
     await ch.insert("loom.memory_versions", [_stored(then), _stored(head)])
     await ch.insert("loom.memory", [_stored(head)])
-    found = await store.rollback_change_rows("o", _NS, 200, ch=ch)
+    found = await store.rollback_change_rows("o", NS, 200, ch=ch)
     assert [r["memory_key"] for r in found] == ["a/decision"]
-    (was,) = await store.fetch_version_rows("o", _NS, [("a/decision", 100)], ch=ch)
+    (was,) = await store.fetch_version_rows("o", NS, [("a/decision", 100)], ch=ch)
     row = memory_rollback._reinstate_row(was, head, datetime(2026, 2, 1))
     assert row["source_trace"] == set_aside_trace("run:1")
     await ch.insert("loom.memory_versions", [_stored(was, **row)])
     await ch.insert("loom.memory", [_stored(was, **row)])
-    assert await store.rollback_change_rows("o", _NS, 200, ch=ch) == []
+    assert await store.rollback_change_rows("o", NS, 200, ch=ch) == []
 
 
 @needs_clickhouse
@@ -2375,9 +2381,9 @@ async def test_a_head_that_differs_from_its_version_then_in_one_column_changed(
     builder writes again on a carried version. Fails when the change read takes the two
     for the same, so the rollback leaves the column as it is now."""
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
-    was = _stored(_row(_NS, "a/one", 100, "same"), **then)
-    head = _stored(_row(_NS, "a/one", 300, "same"), **now)
+    was = _stored(memory_row(NS, "a/one", 100, "same"), **then)
+    head = _stored(memory_row(NS, "a/one", 300, "same"), **now)
     await ch.insert("loom.memory_versions", [was, head])
     await ch.insert("loom.memory", [head])
-    rows = await store.rollback_change_rows("o", _NS, 200, ch=ch)
+    rows = await store.rollback_change_rows("o", NS, 200, ch=ch)
     assert [r["memory_key"] for r in rows] == ["a/one"]
