@@ -556,8 +556,8 @@ def served_open_rows(
     shadows: Sequence[str],
     params: dict[str, Any],
     *,
-    within: str,
-    prefix: str = "so",
+    prefix: str,
+    within: str = "",
     org: str = "org",
 ) -> str:
     """' AND …' keeping an open row of one of the derived shadows `shadows` only when its
@@ -568,28 +568,24 @@ def served_open_rows(
     carried through or raised from another text's parse, and one whose episode lost its
     stored versions hold the section and parts of a version the head's readers may not
     read, and their episodes are withheld or carry that version's label. `within`, a term
-    over the episodes' key columns, bounds the episodes read; `org` names the parameter
-    of the org. The values are bound in `params` under `prefix`."""
+    over the episodes' key columns, bounds the episodes read; with none they are read by
+    point ranges of the episode key at the shadows' open rows, so a term over a whole
+    namespace reads the episodes of its open set, however long its history. `org` names
+    the parameter of the org; the values are bound in `params` under `prefix`."""
     if not shadows:
         return ""
     params[f"{prefix}_sh"] = sorted(shadows)
     names = label_scope.namespaces_sql(scope, params, prefix=prefix, shadows_only=True)
+    within = within or (
+        "(namespace, source_uri, cause, mark_id) IN (SELECT namespace, source_uri, cause,"
+        f" mark_id FROM {OPEN} FINAL WHERE org = {{{org}:String}}"
+        f" AND namespace IN {{{prefix}_sh:Array(String)}} AND tombstoned_at IS NULL)"
+    )
     return (
         f" AND (namespace NOT IN {{{prefix}_sh:Array(String)}}"
         " OR (namespace, source_uri, cause, mark_id) IN ("
         f"SELECT namespace, source_uri, cause, mark_id FROM {EPISODES} FINAL"
         f" WHERE org = {{{org}:String}} AND {within} AND {names} AND withheld = 0))"
-    )
-
-
-def _open_keys(prefix: str, org: str) -> str:
-    """The episodes of the open rows of the shadows `served_open_rows` bound under
-    `prefix`: point ranges of the episodes' key, so a term over a whole namespace reads
-    the episodes of its open set, however long its history."""
-    return (
-        "(namespace, source_uri, cause, mark_id) IN (SELECT namespace, source_uri, cause,"
-        f" mark_id FROM {OPEN} FINAL WHERE org = {{{org}:String}}"
-        f" AND namespace IN {{{prefix}_sh:Array(String)}} AND tombstoned_at IS NULL)"
     )
 
 
@@ -609,7 +605,7 @@ async def open_reads(
     if shadows := sorted({ns for ns, _ in wanted if naming.is_shadow(ns)}):
         scope = await label_scope.scope(org, [naming.target_of(ns) for ns in shadows])
         within = "(namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
-        admitted = served_open_rows(scope, shadows, params, within=within)
+        admitted = served_open_rows(scope, shadows, params, prefix="so", within=within)
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -886,7 +882,7 @@ async def stale_page(
     marked = _repo_term(params, repo_id) + _cause_term(params, cause)
     marked += prefixes_sql(params, uri_prefixes, contains=uri_contains)
     shadows = label_scope.reads_shadows(scope, scope.targets or ())
-    marked += served_open_rows(scope, shadows, params, within=_open_keys("so", "org"))
+    marked += served_open_rows(scope, shadows, params, prefix="so")
     where = marked + excluded_sql(params, documents_term)
     names = label_scope.key_sql(scope, params)
     if not scope.plain and documents_term is None:
@@ -942,10 +938,7 @@ def open_documents_term(
         params["om_org"], params["om_ns"] = org, names
         narrowed = _repo_term(params, repo_id, prefix="om_")
         narrowed += _cause_term(params, cause, prefix="om_")
-        within = _open_keys("om_so", "om_org")
-        narrowed += served_open_rows(
-            scope, shadows, params, within=within, prefix="om_so", org="om_org"
-        )
+        narrowed += served_open_rows(scope, shadows, params, prefix="om_so", org="om_org")
         return (
             f"(namespace, source_uri) IN (SELECT namespace, source_uri FROM {OPEN} FINAL"
             " WHERE org = {om_org:String} AND namespace IN {om_ns:Array(String)}"

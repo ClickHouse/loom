@@ -11,11 +11,15 @@ plain `live` on `knowledge.get` or `knowledge.inspect` while its part stays open
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import label_scope, naming
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_marks, link_targets, links_read, marks_read
 from server.knowledge.app.links_read import PageLinks, ServedLinks
@@ -28,8 +32,9 @@ from server.knowledge.domain.sections import DOCUMENT_KEY
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store import document_links, document_marks, documents
 from server.knowledge.store.document_links import LinkRow
-from server.knowledge.store.document_marks import OpenRead
+from server.knowledge.store.document_marks import DocIdentity, DocRow, EpisodeLabel, OpenRead
 from server.knowledge.store.documents import PageDocument
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG, NS, SECRET = "acme", "docs", "secret-hr"
 PAGE = (NS, "kb/summary.md")
@@ -207,13 +212,66 @@ async def test_a_source_back_to_the_text_used_reads_returned_while_its_part_is_o
     async def of_documents(org: str, docs: Any, **_: Any) -> list[LinkRow]:
         return [back]
 
-    async def open_of_documents(org: str, docs: Any) -> dict[Any, list[Mark]]:
+    async def open_reads(org: str, docs: Any) -> dict[Any, list[OpenRead]]:
         assert docs == [PAGE]
-        return {PAGE: [returned]}
+        return {PAGE: [OpenRead(returned, "returned", False, False)]}
 
     monkeypatch.setattr(document_links, "of_documents", of_documents)
-    monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
+    monkeypatch.setattr(document_marks, "open_reads", open_reads)
     assert await links_read.derived_from(ORG, [PAGE]) == {PAGE: [src]}
+
+
+SHADOW_PAGE = (naming.shadow_of(NS), PAGE[1])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("label", "state"),
+    [
+        pytest.param(EpisodeLabel((7, ()), withheld=False), ("returned", 3, 5), id="read"),
+        pytest.param(EpisodeLabel((7, ()), withheld=True), ("live", 3, 0), id="withheld"),
+        pytest.param(EpisodeLabel((9, ()), withheld=False), ("live", 3, 0), id="other_set"),
+    ],
+)
+async def test_a_shadow_pages_source_takes_the_state_of_an_open_part_only_its_reader_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    label: EpisodeLabel,
+    state: tuple[str, int, int],
+) -> None:
+    """A page stored in a derived shadow, read under set 7, with a live edge to a source
+    whose open source part says `returned`: the part's episode carries set 7, is withheld
+    (a document of another label left the mark at the address, or it was carried while
+    another text's parse was in force), or carries set 9. Inspect's sources
+    (`derived_from`, over the real open marks' read) take the part's state and revisions
+    in the first case alone, and the edge's plain state otherwise, as `knowledge.get`
+    serves it. Fails when the open marks are read with no episode term, which serves
+    another document's part state and revisions to the readers of the head."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW_PAGE[0]: (7,)})
+
+    ch = KeptCH(tmp_path, ddl("document_open_marks"), ddl("document_marks"))
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(document_marks, "_default_client", lambda: ch)
+    revised = _source_mark((_edge("e1", OPEN_SRC), TargetHead(4, "h4", "-", False)))
+    was_revised = _edge("e1", OPEN_SRC, state="revised", target_revision_now=4)
+    returned = _source_mark((was_revised, TargetHead(5, "h3", "-", False)), over=revised)
+    held = replace(
+        returned, namespace=SHADOW_PAGE[0], mark_id="00000000-0000-4000-8000-0000000000a1"
+    )
+    row = DocRow(ORG, DocIdentity("-", "-", "-"), "human:dana", {}, 1, label)
+    await document_marks.insert(document_marks.EPISODES, [document_marks.mark_row(held, row)])
+    await document_marks.insert(document_marks.OPEN, [document_marks.open_row(held, row)])
+    back = _edge("e1", OPEN_SRC, SHADOW_PAGE, state="live", target_revision_now=5)
+
+    async def of_documents(org: str, docs: Any, **_: Any) -> list[LinkRow]:
+        return [back]
+
+    monkeypatch.setattr(document_links, "of_documents", of_documents)
+    (src,) = (await links_read.derived_from(ORG, [SHADOW_PAGE]))[SHADOW_PAGE]
+    assert (src.state, src.revision, src.revision_now) == state
 
 
 def _dependants(target: tuple[str, str], n: int, namespace: str = NS) -> list[LinkRow]:

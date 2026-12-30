@@ -28,7 +28,9 @@ from server.knowledge.api.models_anchors import AnchorOut
 from server.knowledge.app import anchor_views, document_rules, list_living, marks_read
 from server.knowledge.app import inspect as ki
 from server.knowledge.app.inspect_living import document_living
+from server.knowledge.app.links_read import PageLinks, ServedLinks, ServedSource
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
+from server.knowledge.domain.document_links import TargetHead
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.store import document_marks
 from server.knowledge.store import documents as documents_repo
@@ -42,6 +44,7 @@ from tests.unit.test_knowledge_inspect import (
     _shadow_sets,
     _stored,
 )
+from tests.unit.test_links_read import OPEN_SRC, _edge, _source_mark
 from tests.unit.test_marks_read import _check, _mark, _read
 
 SHADOW, URI = naming.shadow_of("ns"), "docs/k.md"
@@ -281,6 +284,50 @@ async def test_a_document_moved_back_takes_the_shadows_episodes_and_none_of_its_
     assert all(KEPT not in docs for docs, _ended in edges.reads)
     served = sorted(m.mark_id for m in doc.stale_history or [])
     assert served == sorted(["m-old-ns", "m-open-ns", f"m-old-{SHADOW}"])
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_documents_source_takes_no_state_from_an_open_part_its_reader_cannot_read(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled document's live edge to a source, under an open source mark at the shadow
+    address whose episode the caller's condition does not admit: another document left it
+    there, and its part says `returned`. The open marks' read for the page's sources
+    (`open_reads`, whose episode term is run on clickhouse-local in `test_links_read.py`)
+    serves no such mark, so the listing and the report of the one document serve the
+    source in the edge's plain state, as `knowledge.get` does. Fails when the sources read
+    the address's open marks with no episode term (`open_of_documents`), which serves the
+    other document's part state and revisions."""
+    _shadow_sets(monkeypatch)
+    reads = _Sections(stubs, monkeypatch)
+    revised = _source_mark((_edge("e1", OPEN_SRC), TargetHead(4, "h4", "-", False)))
+    was_revised = _edge("e1", OPEN_SRC, state="revised", target_revision_now=4)
+    left = replace(
+        _source_mark((was_revised, TargetHead(5, "h3", "-", False)), over=revised),
+        namespace=SHADOW,
+        source_uri=URI,
+    )
+    source = ServedSource(True, "live", *OPEN_SRC, OPEN_SRC[1], "Refunds", 3, 0)
+    stubs.answers["page_links"] = PageLinks({KEPT: [_live_edge(KEPT, 0)]})
+    stubs.answers["serve"] = ServedLinks({"e1": source}, {KEPT: ("e1",)})
+
+    async def open_reads(org: str, docs: Any) -> Any:
+        return {}
+
+    async def open_of_documents(org: str, docs: Any) -> Any:
+        return {KEPT: [left]}
+
+    monkeypatch.setattr(document_marks, "open_reads", open_reads)
+    monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
+    stubs.answers["stored_names"] = [_stored(SHADOW, URI, label=7)]
+    stubs.answers["newest_documents"] = [_row(SHADOW, 6, label=7)]
+    stubs.answers["document_chunks"] = []
+    reads.one = [_row(SHADOW, 6, label=7)]
+    (listed,) = (await ki.handle_knowledge_inspect(_inp())).listed
+    (one,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
+    for doc in (listed, one):
+        sources = doc.derived_from or []
+        assert [(s.state, s.revision, s.revision_now) for s in sources] == [("live", 3, 0)]
 
 
 # The shadow address in turn: the caller's kept document (an episode closed when another

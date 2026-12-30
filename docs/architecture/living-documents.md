@@ -1391,15 +1391,17 @@ pass is cut, which no later pass repairs: the anchor no longer moves.
 reads only: an agent without a note is refused (`note_required`), each address resolves
 to one section of the live revision's keyed sections (the current parse record's, else
 the text keyed from the record), each `seen_commit` must be 7 to 40 hex characters, then
-the document's open code marks are read. The caller must read every code namespace of
-the open parts of the marks named (`authz.row_reach`, viewer): a section anchored in two
-repositories needs both. A refusal is 403 `cannot_read_change` naming no repository, and
-a part whose repository is unknown answers the same; a grant that could not be read is 503.
-An entry whose mark's latest commit does not start with its `seen_commit` makes the plan a
-conflict: nothing of the call is written, its metadata edit included, the entries that
-would have cleared answer `skipped`, and the answer's `note` names the newer commit
-(`confirm_moved_on`). Otherwise each named mark's open parts close `confirmed` with the
-note, and each anchor row of those parts gets a new version
+the document's open code marks are read, those its page serves
+(`document_marks.open_reads`): at a derived shadow address one whose episode the caller's
+label condition does not admit answers `not_open` and stays open. The caller must read
+every code namespace of the open parts of the marks named (`authz.row_reach`, viewer): a
+section anchored in two repositories needs both. A refusal is 403 `cannot_read_change`
+naming no repository, and a part whose repository is unknown answers the same; a grant
+that could not be read is 503. An entry whose mark's latest commit does not start with its
+`seen_commit` makes the plan a conflict: nothing of the call is written, its metadata edit
+included, the entries that would have cleared answer `skipped`, and the answer's `note`
+names the newer commit (`confirm_moved_on`). Otherwise each named mark's open parts close
+`confirmed` with the note, and each anchor row of those parts gets a new version
 (`marks_confirm.settled_anchor`): one whose code moved, changed or returned is anchored
 where the code is now (`anchored_*` and the baseline hashes from the checked columns, the
 baseline commit cleared, state `fresh`), one whose code is `missing` or `unresolved` is

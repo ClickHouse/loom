@@ -513,14 +513,65 @@ async def test_a_stale_list_counts_a_shadows_open_mark_only_with_its_episode(
     d = ("docs", "doc://d.md", T0 + timedelta(days=2), 1)
     assert await page(document_marks.STALE_START) == [d, a]
     assert await page((False, d[2], d[0], d[1])) == [a]
-    term = await list_living.Selection(stale=True).exclude("acme", ["docs"], lambda params: "")
+    # A document filter reads the documents' label condition in place of the page's own
+    # read of it; the episode term holds all the same.
+    addresses = {(SHADOW, u) for u in ("doc://a.md", "doc://b.md", "doc://c.md")}
+    term = documents_repo.addresses_term("listed", addresses | {d[:2]})
+    keys = await document_marks.stale_page(
+        "acme",
+        ["docs"],
+        repo_id="",
+        after=document_marks.STALE_START,
+        limit=10,
+        documents_term=term,
+        ch=ch,
+    )
+    assert [(k.namespace, k.source_uri, k.since, k.marks) for k in keys] == [d, a]
+    stale = await list_living.Selection(stale=True).exclude("acme", ["docs"], lambda params: "")
     params: dict[str, Any] = {}
     rows = await ch.query_all(
         "SELECT namespace, source_uri FROM loom.documents FINAL"
-        f" WHERE org = 'acme' AND {term(params)} ORDER BY source_uri",
+        f" WHERE org = 'acme' AND {stale(params)} ORDER BY source_uri",
         params,
     )
     assert [(r["namespace"], r["source_uri"]) for r in rows] == [a[:2], d[:2]]
+
+
+async def test_a_capped_shadows_open_marks_are_judged_by_their_episodes_label_sets(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow whose label sets the loader read short (`capped`) is judged in SQL: its
+    term reads `loom.label_sets` in a subquery, here nested in the episodes' subquery.
+    mark 1's episode carries a set every entry of which the reader holds, mark 2's one of
+    an entry it does not. A page's open marks (`open_reads`) and the stale page keep mark
+    1 alone. Fails when the nested label read does not run, or admits the other set."""
+    held, other = ["docs#0"], ["fin#0"]
+    read, unread = (label_scope.label_identity(e, 0) for e in (held, other))
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        admit = label_scope.AdmitContext(frozenset(held))
+        return LabelScope(targets=targets, capped=frozenset({SHADOW}), org=org, admit=admit)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch.create(ddl("label_sets"))
+    await ch.execute(
+        "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces) VALUES"
+        f" ('acme', '{SHADOW}', {read}, {held!r}), ('acme', '{SHADOW}', {unread}, {other!r})"
+    )
+    await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+        f" label_set_id, input_namespaces) VALUES ('acme', '{SHADOW}', 'doc://a.md', 'a', 1,"
+        f" {read}, {held!r})"
+    )
+    for n, label in ((1, read), (2, unread)):
+        await _mark(ch, n, "doc://a.md", namespace=SHADOW, section=f"s{n}")
+        await _episode(ch, n, label=label, open=True)
+    page = await document_marks.open_reads("acme", [(SHADOW, "doc://a.md")], ch=ch)
+    assert [r.mark.mark_id for r in page[(SHADOW, "doc://a.md")]] == [MARK.format(1)]
+    keys = await document_marks.stale_page(
+        "acme", ["docs"], repo_id="", after=document_marks.STALE_START, limit=10, ch=ch
+    )
+    assert [(k.source_uri, k.marks) for k in keys] == [("doc://a.md", 1)]
 
 
 def _open_mark(section: str, at: datetime) -> marks.Mark:
