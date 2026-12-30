@@ -3042,15 +3042,16 @@ expiry anonymized it (its memory versions at or below the key's newest anonymize
 version with no text has a sentence that quotes none. The walk's nodes count against
 `MAX_CHAIN_NODES` (200) a direction; the leg's room on each side is 200 less the nodes
 both walks placed, and the leg sets `cut` when it stops at it or a node holds a decision
-link past those its read kept, read once past them (`holds_more`, every such node's read
-side by side), never for a read that held every link of its node. The answer notes each
+link past those its read kept, read past them in one read for every such node of the side
+(`holds_more`), never for a read that held every link of its node. The answer notes each
 other namespace it serves rows from for the run's record, and each link a side keeps
 notes the row of each item asserting it that is no decision, with the label columns its
 head read selected ([labels](labels.md#recording-the-labelled-rows-a-run-read)), so a
 write drawn from the chain carries a labelled document's label set. A cut side tells that
 links exist past those it serves, so it notes those rows of every link it read and of
-each link a read past a node found. A failed read of the leg serves the walk
-alone and is named `memory.chain: decision_links_unread`.
+each link found past a node's read, with the row of each such link's other end that is
+no decision. A failed read of the leg serves the walk alone and is named
+`memory.chain: decision_links_unread`.
 `decision_history.current_across` names the version said latest among the ends a reader
 reads, reading each decision end's active record for its current version's stamp.
 

@@ -32,7 +32,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple
 
-from server.core.background import gather_or_cancel
 from server.core.ch import decision_reads, plain_reads, query_step_tag
 from server.core.datetimes import as_aware_utc
 from server.core.instances import fleet_at_cached
@@ -562,12 +561,13 @@ async def _walk(
     first end it reaches; with none it is left out. A version is reached only from the one
     that replaces it, so that end is one no other node reached first. The side is cut
     where an end finds no room or a node holds a decision link past those its read kept
-    (`item_links_read.holds_more`, its probes read side by side), never for a read that
+    (`item_links_read.holds_more`, one read for every such node), never for a read that
     held every one. Each link kept notes the row of each item asserting it that is no
     decision (`_asserting_items`) on the run's record of the reader's reads, so a write
     drawn from the chain carries a labelled row's label set. A cut side tells that links
     exist past those it serves: it notes those rows of every link it read and of each
-    link a probe found."""
+    link found past a node's read, and the row of each such link's end that is no
+    decision (`_counted_rows`)."""
     direction = _LINK_DIRECTION[side]
     pairs = [(relation, direction) for relation in CHAIN_RELATIONS]
     terms = item_links_read.authority_terms(scope, "strong")
@@ -617,7 +617,7 @@ async def _walk(
                 bounded.append((ref, links))
             for link in links.links:
                 rows = _asserting_items(links, link)
-                read_rows += rows
+                read_rows += _counted_rows(links, link)
                 end = links.resolved.get(link.link)
                 other = None if end is None else _node_of(end)
                 if end is None or other is None:
@@ -645,28 +645,25 @@ async def _walk(
     # A bounded read keeps one link more than it wants, which may be every one its node
     # holds: the chain is cut where one more lies past them.
     if not cut and bounded:
-        past = await gather_or_cancel(
-            *(
-                item_links_read.holds_more(
-                    scope,
-                    ref,
-                    nl,
-                    pairs,
-                    terms,
-                    hub_degree=hub_degree,
-                    skip=(),
-                    direction=direction,
-                )
-                for ref, nl in bounded
-            )
+        more = await item_links_read.holds_more(
+            scope, bounded, pairs, terms, hub_degree=hub_degree, skip=(), direction=direction
         )
-        more = [nl for nl in past if nl is not None]
         cut = bool(more)
-        read_rows += (r for nl in more for link in nl.links for r in _asserting_items(nl, link))
+        read_rows += (r for nl in more.values() for x in nl.links for r in _counted_rows(nl, x))
     shown = {*starts, *placed}
     kept = {k: x for k, x in found.items() if x.from_node in shown and x.to_node in shown}
     item_links_read.note_served(read_rows if cut else (r for k in kept for r in drawn[k]))
     return DecisionChain(sorted(placed.values(), key=_placed_order), list(kept.values()), cut)
+
+
+def _counted_rows(nl: NodeLinks, link: LogicalLink) -> tuple[item_links_read.ServedRow, ...]:
+    """The rows a cut side notes for `link`, read from a node that `nl` read: those of the
+    items asserting it that are no decision (`_asserting_items`), and its other end's
+    where that end is no decision, such as a document a link toward it names, as a links
+    answer notes what its counts draw on (`item_links_read.counted_rows`)."""
+    end = nl.resolved.get(link.link)
+    row = None if end is None or _node_of(end) is not None else end.row
+    return (*_asserting_items(nl, link), *((row,) if row is not None else ()))
 
 
 def _asserting_items(nl: NodeLinks, link: LogicalLink) -> tuple[item_links_read.ServedRow, ...]:

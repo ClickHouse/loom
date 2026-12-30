@@ -21,6 +21,7 @@ from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_links import ExpandLinks
 from server.knowledge.app import item_links_read, link_targets
 from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.domain.item_links import LinkPosition
 from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_address_decide, entity_suggestions, run_reads
 from server.memory.app.entity_read import Resolution
@@ -423,7 +424,8 @@ async def test_a_read_past_a_bounded_read_finds_more_only_in_a_visible_new_link(
     """`holds_more` over real reads: the seed links F by two address forms, the first
     sorting first and the second last, with three links between; a read of three keeps
     F, B, C and D. Fails when the read past D finds more in F's later form alone, or in a
-    row of a set the reader lacks; a link X asserts there is more."""
+    row of a set the reader lacks; a link X asserts there is more. Fails too when two
+    nodes read past in one read do not each start at their own last link."""
     monkeypatch.setattr(settings, "knowledge_links_hub_degree", 2)
     first, item, later = "kb/f0", "docs/f0.md", "docs/f2.md"
     between = sorted((f"docs/f{i}.md" for i in (3, 8, 35)), key=lambda u: key(ORG, u))
@@ -441,9 +443,10 @@ async def test_a_read_past_a_bounded_read_finds_more_only_in_a_visible_new_link(
     async def more() -> item_links_read.NodeLinks | None:
         got = await item_links_read.node_links(scope, [seed], [], terms, 3, hub_degree=2, skip=())
         assert got[seed].last_key == ("references", 1, key(ORG, between[-1]))
-        return await item_links_read.holds_more(
-            scope, seed, got[seed], [], terms, hub_degree=2, skip=()
+        past = await item_links_read.holds_more(
+            scope, [(seed, got[seed])], [], terms, hub_degree=2, skip=()
         )
+        return past.get(seed)
 
     assert await more() is None
     world.doc(later)
@@ -452,6 +455,23 @@ async def test_a_read_past_a_bounded_read_finds_more_only_in_a_visible_new_link(
     world.link(X, SEED, later, ns=SHADOW)
     found = await more()
     assert found is not None and later in [x.other_address for x in found.links]
+
+    # Two nodes read past in one read, each from its own last link.
+    for uri in ("docs/q1.md", "docs/q2.md", "docs/q3.md"):
+        world.doc(uri)
+        world.link(Q, Q, uri)
+    q = item_links_read.SeedRef("pub", Q, Q, "pub", (key(ORG, Q),))
+    reads = await item_links_read.node_links(scope, [seed, q], [], terms, 1, hub_degree=2, skip=())
+    world.pages.clear()
+    both = await item_links_read.holds_more(
+        scope, list(reads.items()), [], terms, hub_degree=2, skip=()
+    )
+    assert set(both) == {seed, q}
+    assert world.pages[0].after == {
+        s.keys[0]: LinkPosition(2, 0, *last)
+        for s in (seed, q)
+        if (last := reads[s].last_key) is not None
+    }
 
 
 async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(

@@ -1278,7 +1278,7 @@ async def node_links(
     hub_degree: int,
     skip: Sequence[str],
     direction: Literal["out", "in", "both"] = "both",
-    after: LinkKey | None = None,
+    after: Mapping[SeedRef, LinkKey] | None = None,
     at: datetime | None = None,
     valid_at: datetime | None = None,
     ends: Literal["resolved", "stored"] = "resolved",
@@ -1295,9 +1295,10 @@ async def node_links(
     other end resolved from the items asserting it alone, so no link is served or dropped
     by the size of a page. An address names one item: among a seed's links kept, the
     first live one a link toward it finds in key order, else the first deleted one
-    (`_one_item_per_address`). From the start the links come in `hub_order`; past
-    `after`, the last link a read before kept (`NodeLinks.last_key`), in key order. With
-    `at`, the rows live then, with `valid_at` the links that hold then (`store.end_rows`).
+    (`_one_item_per_address`). From the start the links come in `hub_order`; past the
+    seed's position in `after`, the last link a read before kept (`NodeLinks.last_key`),
+    in key order. With `at`, the rows live then, with `valid_at` the links that hold then
+    (`store.end_rows`).
     `ends="stored"` keeps the owner check, the authority rule and `collapse`, resolves no
     other end and leaves checking it to the caller: each link's `other_address` is its
     end as stored, and `resolved` is empty. No row stored under a relation `skip` names
@@ -1308,9 +1309,10 @@ async def node_links(
     owner_namespaces = scope.owner_namespaces()
     seed_of = {k: s for s in reversed(seeds) for k in s.keys}
     reads = [_Read(s, [k for k in s.keys if seed_of[k] is s]) for s in seeds]
-    if after is not None:
-        for read in reads:
-            read.pos = dict.fromkeys(read.unended, LinkPosition(2, 0, *after))
+    past = after or {}
+    for read in reads:
+        if (start := past.get(read.seed)) is not None:
+            read.pos = dict.fromkeys(read.unended, LinkPosition(2, 0, *start))
     # The seeds were read, so their own rows need no check; a caller that serves one keeps
     # its proof.
     readable: dict[Address, Admitted | None] = {_at(s): None for s in seeds}
@@ -1362,7 +1364,10 @@ async def node_links(
             read.resolved |= {r.link: found[(i, r.link)] for r in kept}
             read.links = merge_forms(read.parts, read.nodes)
         pending = [read for read in pending if read.unended and len(read.links) <= want]
-    return {read.seed: _served(read, want, after, readable, owner_rows, stored) for read in reads}
+    return {
+        read.seed: _served(read, want, past.get(read.seed), readable, owner_rows, stored)
+        for read in reads
+    }
 
 
 def _ends(rows: Sequence[EndRow], seed: SeedRef) -> dict[LinkKey, EndRef]:
@@ -1482,8 +1487,7 @@ def _served(
 
 async def holds_more(
     scope: LinkScope,
-    seed: SeedRef,
-    read: NodeLinks,
+    reads: Sequence[tuple[SeedRef, NodeLinks]],
     pairs: Sequence[tuple[str, str]],
     terms: AuthorityTerms,
     *,
@@ -1492,35 +1496,39 @@ async def holds_more(
     direction: Literal["out", "in", "both"] = "both",
     at: datetime | None = None,
     valid_at: datetime | None = None,
-) -> NodeLinks | None:
-    """The read past the links `read` kept, when the node of `seed`, whose `node_links`
-    read of resolved ends with the same arguments is `read`, holds a link the reader may
-    read there that is no address form of a kept one (`merge_forms`); None when it holds
-    none, or `read` is not bounded. A bounded read keeps `want + 1` links whether or not
-    more follow, so a caller that tells the reader more exist asks this first, and notes
-    the rows of the links it returns, whose existence its answer then tells. One read
-    past the last link kept, of one link more than it kept, since the forms past it of
-    each kept link join into one."""
-    if read.last_key is None:
-        return None
-    kept = {_joined_by(read, link) for link in read.links}
-    past = (
-        await node_links(
-            scope,
-            [seed],
-            pairs,
-            terms,
-            len(kept),
-            hub_degree=hub_degree,
-            skip=skip,
-            direction=direction,
-            after=read.last_key,
-            at=at,
-            valid_at=valid_at,
-        )
-    )[seed]
-    more = past.degree_bounded or any(_joined_by(past, x) not in kept for x in past.links)
-    return past if more else None
+) -> dict[SeedRef, NodeLinks]:
+    """The read past the links each read of `reads` kept, by seed, for each node holding a
+    link the reader may read there that is no address form of a kept one (`merge_forms`);
+    a node that holds none, or whose read is not bounded, is left out. `reads` pairs each
+    seed with its `node_links` read of resolved ends with the same arguments. A bounded
+    read keeps `want + 1` links whether or not more follow, so a caller that tells the
+    reader more exist asks this first, and notes the rows of the links it answers, whose
+    existence its answer then tells. One `node_links` call for every seed, each past the
+    last link its read kept, of one link more than the most links a read kept: the forms
+    of a node's kept links there join into one link each, so they are no more than it
+    kept."""
+    bounded = {seed: nl for seed, nl in reads if nl.last_key is not None}
+    if not bounded:
+        return {}
+    kept = {seed: {_joined_by(nl, x) for x in nl.links} for seed, nl in bounded.items()}
+    past = await node_links(
+        scope,
+        list(bounded),
+        pairs,
+        terms,
+        max(len(k) for k in kept.values()),
+        hub_degree=hub_degree,
+        skip=skip,
+        direction=direction,
+        after={seed: nl.last_key for seed, nl in bounded.items() if nl.last_key is not None},
+        at=at,
+        valid_at=valid_at,
+    )
+    return {
+        seed: nl
+        for seed, nl in past.items()
+        if nl.degree_bounded or any(_joined_by(nl, x) not in kept[seed] for x in nl.links)
+    }
 
 
 def _joined_by(nl: NodeLinks, link: LogicalLink) -> tuple[str, str, str]:
@@ -1701,8 +1709,11 @@ class LinkWalk:
         (`served_rows`), those each node listed counts in its state, degree and cut
         (`_Served.rows`, `counted_rows`) and those each derived link's path draws on. A
         write drawn from the answer then carries the label of each labelled item it
-        serves or counts."""
-        held = [*self.rows, *(r for s in self.served[:n] for r in s.rows)]
+        serves or counts. The derived rules' node budget counts every node the walk
+        served (`links_derived.add`), so with them the rows of every link served are
+        noted, those a reply budget leaves out included."""
+        listed = self.served if self.derived is not None else self.served[:n]
+        held = [*self.rows, *(r for s in listed for r in s.rows)]
         if self.derived is not None:
             held += self.derived.rows
         note_served(held)
@@ -2161,7 +2172,7 @@ class _Walk:
         self.terms = authority_terms(self.scope, self.req.authority)
 
     async def read(
-        self, refs: Sequence[SeedRef], want: int, after: LinkKey | None = None
+        self, refs: Sequence[SeedRef], want: int, after: Mapping[SeedRef, LinkKey] | None = None
     ) -> dict[SeedRef, NodeLinks]:
         if not refs:
             return {}
@@ -2425,7 +2436,7 @@ class _Walk:
             gathered = read.links  # its degree counts them all
         else:  # up to the hub degree, as an expansion reads: a shorter tail is counted
             want = max(self.req.limit or self.lim.max_nodes, self.lim.hub_degree)
-            nl = (await self.read([seed], want, after.link))[seed]
+            nl = (await self.read([seed], want, {seed: after.link}))[seed]
             gathered = nl.links
         page, stop = _page(nl.links, nl.resolved, self.req.limit, self.lim.max_nodes)
         last: LinkPosition | None = None

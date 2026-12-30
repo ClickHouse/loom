@@ -20,7 +20,8 @@ returns first. The derived links join the read's graph whole (`LinkWalk.derived`
 graph the reply budget cuts leaves out stored links, and its answer retains the proof of
 each mirrored copy a derived path rests on and notes each row it draws on for the run's
 record of its reads (`LinkWalk.note`). A rule that warns of a bound or a hub tells that
-links exist past those it serves, so it notes every row its reads gathered too. A paged
+links exist past those it serves, and a rule whose items a later wave's budget counts
+changes what that wave serves, so each notes every row its reads gathered too. A paged
 links read walks the rules on its first page alone: a page read with `links.cursor`
 carries no derived link.
 """
@@ -175,14 +176,18 @@ async def evaluate(
     """The derived links of `rules` from the item the read served, under the reader's
     scope and `authority` rule (`seeded`): rules in waves of RULES_AT_ONCE, each wave
     sharing `nodes_left` evenly and handing back what its rules did not use. A walk that
-    fails stops the others of its wave before its error escapes."""
+    fails stops the others of its wave before its error escapes. Beside the rows each
+    rule's paths draw on, the rows every link its reads gathered draws on (`_walk`) are
+    noted for a rule that warns, and for each rule of a wave a later wave follows, whose
+    share counts the items that rule charged."""
     terms = authority_terms(seeded.scope, authority)
     out = DerivedGraph()
     shown: set[tuple[str, str]] = set()
-    for wave in batched(rules, RULES_AT_ONCE):
+    waves = list(batched(rules, RULES_AT_ONCE))
+    for i, wave in enumerate(waves, start=1):
         share = max(nodes_left, 0) // len(wave)
         done = await gather_or_cancel(*(_walk(seeded, r, terms, share) for r in wave))
-        for r, used in done:
+        for r, used, counted in done:
             out.edges += r.edges
             out.nodes += [n for n in r.nodes if (n.namespace, n.address) not in shown]
             shown.update((n.namespace, n.address) for n in r.nodes)
@@ -190,6 +195,8 @@ async def evaluate(
             out.cut = out.cut or r.cut
             out.proofs += r.proofs
             out.rows += r.rows
+            if r.warnings or i < len(waves):
+                out.rows += counted
             nodes_left -= used
     return out
 
@@ -248,22 +255,23 @@ class _Walk:
 
 async def _walk(
     seeded: Seeded, rule: DerivedRule, terms: AuthorityTerms, nodes_left: int
-) -> tuple[DerivedGraph, int]:
-    """One rule's derived links from the item read, and the budget it used: one of
-    `nodes_left` per distinct item it reaches. A rule over a relation that is no longer
-    an accepted stored relation reads nothing. A step from more items than a links read
-    starts from (knowledge_links_traverse_max_seeds), or past the node budget, stops the
-    walk and cuts it; past the first step an item with more than
-    knowledge_links_hub_degree links is a hub that no path continues through, which
-    warns but cuts nothing. Each (end, path) keeps the first path that reached it, the
-    shortest, preferring one of strong links alone at the same length."""
+) -> tuple[DerivedGraph, int, tuple[ServedRow, ...]]:
+    """One rule's derived links from the item read, the budget it used, one of
+    `nodes_left` per distinct item it reaches, and the rows every link its reads gathered
+    draws on (`_Walk.counted`). A rule over a relation that is no longer an accepted
+    stored relation reads nothing. A step from more items than a links read starts from
+    (knowledge_links_traverse_max_seeds), or past the node budget, stops the walk and
+    cuts it; past the first step an item with more than knowledge_links_hub_degree links
+    is a hub that no path continues through, which warns but cuts nothing. Each (end,
+    path) keeps the first path that reached it, the shortest, preferring one of strong
+    links alone at the same length."""
     started = time.perf_counter()
     seed = seeded.seed
     retired = next((s.relation for s in rule.path if not _stored(seeded.ix, s.relation)), None)
     if retired is not None:
         metrics.record_derived_evaluation("relation_retired")
         warning = DerivedWarning(rule=rule.name, reason="relation_retired", relation=retired)
-        return DerivedGraph(warnings=[warning]), 0
+        return DerivedGraph(warnings=[warning]), 0, ()
     end_at = derived_rules.end_steps(rule)
     start = Resolved(seed.address, seed.namespace, seed.shown_namespace, seed.source_uri, "live")
     walk = _Walk(
@@ -284,8 +292,6 @@ async def _walk(
                 walk.ends.setdefault(stored, found)
     out = await _answer(seeded.scope.org, seed, rule, walk.ends)
     out.warnings = [DerivedWarning(rule=rule.name, reason=r) for r in walk.reasons]
-    if walk.reasons:  # a bound or a hub tells of links the answer does not serve
-        out.rows += tuple(walk.counted)
     # A hub leaves out the paths through one item; the node and seed bounds stop the walk.
     out.cut = bool(walk.reasons.keys() - {"hub"})
     metrics.record_link_read(
@@ -294,7 +300,7 @@ async def _walk(
         rule=label_cap.capped("derived_rule", rule.name),
     )
     metrics.record_derived_evaluation("cut" if out.cut else "ok")
-    return out, len(walk.seen)
+    return out, len(walk.seen), tuple(walk.counted)
 
 
 async def _step(
@@ -352,10 +358,9 @@ async def _step(
     # item holds: the budget stops the walk where one more lies past them.
     if i == 0 and "nodes" not in walk.reasons:
         seed = walk.seed
-        past = await holds_more(
+        found = await holds_more(
             seeded.scope,
-            seed,
-            got[seed],
+            [(seed, got[seed])],
             [(step.relation, step.direction)],
             terms,
             hub_degree=hub_degree,
@@ -363,7 +368,7 @@ async def _step(
             at=seeded.at,
             valid_at=seeded.valid_at,
         )
-        if past is not None:
+        if (past := found.get(seed)) is not None:
             walk.reasons["nodes"] = None
             walk.counted += counted_rows(seed, past, past.links)
     return reached

@@ -409,9 +409,10 @@ async def test_a_form_or_a_hidden_row_past_the_item_read_spends_no_budget(
     world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The item read keeps one link more than the budget left: one to the item's first
-    address form, and one to a deleted document no path continues through. Fails when a link past them that is a
-    later address form of a kept one, or a row of a set the reader lacks, says the budget
-    stopped the walk: neither is a link the answer leaves out."""
+    address form, and one to a deleted document no path continues through. Fails when a
+    link past them that is a later address form of a kept one, or a row of a set the
+    reader lacks, says the budget stopped the walk: neither is a link the answer leaves
+    out."""
     shadow = naming.shadow_of("pub")
     first, item, gone, hidden_end = "kb/f0", "docs/f0.md", "docs/f8.md", "docs/f35.md"
     assert key(ORG, first) < key(ORG, gone) < key(ORG, hidden_end) < key(ORG, item)
@@ -435,6 +436,74 @@ async def test_a_form_or_a_hidden_row_past_the_item_read_spends_no_budget(
     world.link("docs/hidden.md", SEED, hidden_end, ns=shadow)
 
     assert await derived.get(relations=["touches"]) == graph
+
+
+async def test_the_items_a_rule_charges_are_noted_when_a_later_wave_counts_them(
+    world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rule of the first wave that charges an item and warns of nothing notes
+    no row of it: the second wave's share counts that item, so a labelled document the
+    first rule reaches leaves the last rule one node short, and it drops an edge a reader
+    without that set is served. A write drawn from the answer would carry no label of
+    that document."""
+    shadow = naming.shadow_of("pub")
+    labelled = "docs/labelled.md"
+    world.shadows[shadow] = (7,)
+    world.doc(labelled, ns=shadow, label_set_id=7)
+    world.link(SEED, SEED, labelled)  # it is a member of nothing: no path ends there
+    issues = [f"docs/more-{i}.md" for i in range(6)]
+    for uri in issues:
+        world.doc(uri)
+        world.link(SEED, SEED, uri, relation="fixes")
+    # Four rules in the first wave, two nodes each; the last alone in the second.
+    first = [rule("a1", Step("references", "out"), MEMBER_OF)]
+    first += [rule(f"a{i}", MEMBER_OF) for i in (2, 3, 4)]
+    derived.defs = [*first, rule("b5", FIXES)]
+    names = ["a1", "a2", "a3", "a4", "b5"]
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 9)
+
+    with request_work.collect_served() as served:
+        graph = await derived.get(relations=names)
+
+    assert len(edges(graph)) == 7  # one of the eight issues left out
+    assert graph["derived_warnings"] == [{"rule": "b5", "reason": "nodes", "relation": ""}]
+    assert served.label_sets == {(shadow, 7)}
+    world.shadows[shadow] = ()
+    unlabelled = await derived.get(relations=names)
+    assert len(edges(unlabelled)) == 8 and unlabelled["derived_warnings"] == []
+
+
+async def test_every_served_link_the_rules_budget_counts_is_noted_past_a_reply_budget(
+    world: LinkWorld, derived: Derived
+) -> None:
+    """Fails when the rows of a served link the reply budget leaves out are not noted
+    though the derived rules' node budget counted its node: at hop 2 a labelled document
+    asserts the second issue's link to a note, and the answer's room keeps the first link
+    and the derived edge alone, so neither the second issue nor the note is listed. A
+    write drawn from the answer would carry no label of that document, whose link left
+    the rules one node fewer."""
+    shadow = naming.shadow_of("pub")
+    labelled, note = "docs/labelled.md", "docs/note.md"
+    world.shadows[shadow] = (7,)
+    world.doc(labelled, ns=shadow, label_set_id=7)
+    world.doc(note)
+    world.link(labelled, ISSUE_2, note, ns=shadow)
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+    links = {"derived": True, "depth": 2}
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links=links)
+    walk = await links_derived.add(
+        inp, await item_links_read.read_links(inp, world.seed_row(SEED), call={})
+    )
+    room = item_links_read.Room(2, lambda graph: len(graph.edges), "reply_budget")
+
+    with request_work.collect_served() as served:
+        graph = item_links_read.answer_graph(walk, room).model_dump(mode="json")
+
+    assert [(e["relation"], e["to"]) for e in graph["edges"]] == [
+        ("fixes", ISSUE_1),
+        ("owned_by", TEAM),
+    ]
+    assert served.label_sets == {(shadow, 7)}
 
 
 async def test_a_step_past_the_frontier_bound_stops_the_walk(
