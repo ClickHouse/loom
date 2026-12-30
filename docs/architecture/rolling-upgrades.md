@@ -29015,15 +29015,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       per-item key, and N's is `K~<16hex>`. A widened decision narrowed back to its own
       list origin derives its own key, which the collection holds, so N copies a part of
       it at that key with a `~s` suffix and moves it whole under its own key. Whatever the
-      gate, N goes on from a copy begun at either form (at the form the gate does not
-      name, only from one that holds records), never from a decision the mirror mined
-      there from the item's copy, which names a document of the mirror by its edge or its
-      row's citation (`decision_narrowing._mined`; N-1 judges by texts and times alone;
-      for a decision a widening moved into the collection, whose head cites the mirror,
-      the citation tells nothing, and one with no edge yet is judged by texts and times),
-      and from a move where it began
-      while no other decision holds that key, by its rows or its live or kept edges: at
-      the decision's own key, beside the part's key, or under it
+      gate, N goes on from a copy begun at either form, judged by the records there
+      alone, never from a decision the mirror mined there from the item's copy, which
+      names a document of the mirror by its edge or its row's citation
+      (`decision_narrowing._mined`; N-1 judges by texts and times alone; for a decision
+      a widening moved into the collection, whose head cites the mirror, the citation
+      tells nothing, and one with no edge yet is judged by texts and times). N takes a
+      copy that holds records, at either form, before a row no record states, and such a
+      row at the form the gate names before one at the other. Where the key serves a row
+      whose text no record ClickHouse holds there states, N writes that version again
+      over it only when the row states the version the copy writes next, the key holds a
+      record or the collection's decision does not cite the mirror, and, under Postgres,
+      no record the authority holds there states it (`decision_narrowing._waits`); a
+      copy that holds a record of each of the part's versions writes none, and takes its
+      review records and edges whatever its head states. Otherwise N writes nothing and
+      leaves the decision `unrecorded`, owed and tried again at each run of the split, and
+      counted as `narrowed_unrecorded` in the retirement worker's status row, which N-1
+      neither writes nor reads. The exceptions are such a row that names a document
+      of the mirror at the part's key, beside which N copies the part at once, and a row
+      under any memory id the collection's key has held, which a move stopped before its
+      records leaves; nor does N move a decision whole beside a row it waits on at its
+      keeping part's key. N-1 takes a row with no record for its own first copy cut off
+      before its record, and a row one version past the key's records for its copy cut
+      off after them: it writes the part's versions over it and copies the decision's
+      review records onto its id. So while an N-1 process narrows, a mined decision
+      whose record has not landed may still take a part's copy and its review records, a
+      copy whose record send is pending may be copied twice, and a row that states none
+      of the part's versions may be written over. Whatever the gate, N goes on from a
+      move where it began while no other decision holds that key, by its rows or its
+      live or kept edges: at the decision's own key, beside the part's key, or under it
       (`decision_narrowing._keeper_key`). A move at a key another decision took since goes
       where a new move goes: to the decision's own key before the gate, else under the
       part's key while it is free, else beside it. N moves no decision beside another
