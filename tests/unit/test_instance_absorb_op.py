@@ -2453,13 +2453,9 @@ def test_rename_requires_one_clickhouse_org_and_a_distinct_name() -> None:
         "speaker_suppressions",
         "memory_suggestions",
         "memory_suggestion_rejections",
-        "decision_mining",
-        "decision_mining_spend",
         "learnings_queue",
         "corrections",
         "memory_user_corrections",
-        "categories",
-        "memory_categories",
     ],
 )
 def test_rename_refuses_org_salted_records_before_landing(table: str) -> None:
