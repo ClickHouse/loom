@@ -1968,9 +1968,11 @@ held where the saga listed it and a wait row of the erasure names it, `waiting` 
 the purge reads the holds before it purges there, the census counts what it holds of the
 person, and the retitling of rule notes reads the title of its head. A held write where
 the person only attends, or only a title names them, writes its wait row too, with no
-turn counted. A sync write reads the holds of where its document lives, a mirrored
-source's in its mirror: from its gate, or once per turn for a turn the gate does not
-serve. Holds that cannot be read fail a write an entry hits, so nothing is stored
+turn counted. A sync write an entry hits reads the holds of where its document lives, a
+mirrored source's in its mirror, at that write, whatever its turn's gate read, as does an
+archive import's read of the text that write would store (`discussion_writes.as_stored`):
+one keyed statement at sequential consistency for each, after one registry read in a
+mirror. Holds that cannot be read fail a write an entry hits, so nothing is stored
 without turns a hold may keep. A held copy in an included mirror, which holds no entry,
 waits on the entry of the namespace it mirrors, and that entry's decision reach names the
 included mirrors as the saga's does. On release the runner

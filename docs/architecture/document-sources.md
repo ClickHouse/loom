@@ -6309,6 +6309,8 @@ purge calls and before it writes a thread without its messages past retention
 ([older versions and originals](legal-holds.md#older-versions-and-originals)). A token
 that lost `reactions:read` while an opt-out reaction is set ends the turn
 `credential_invalid` before any read, since every listing would then answer no reaction.
+A write a [keep-out entry](speaker-erasure.md#legal-holds-and-release) hits also reads
+the legal holds, at that write.
 
 Each listed thread parent is admitted in one order before anything is fetched:
 
