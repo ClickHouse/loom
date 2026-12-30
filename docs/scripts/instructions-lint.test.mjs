@@ -132,6 +132,45 @@ test("a branch that contains a slash is requested whole before a shorter prefix"
   assert.deepEqual(trees, ["https://api.github.com/repos/acme/widgets/git/trees/release%2F1.2?recursive=1"]);
 });
 
+test("a tree reply that cannot be read is an error, and an abort is not a result", async () => {
+  const unread = await checkRepository("acme/widgets", {
+    fetch: async (url) => {
+      const href = String(url);
+      if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => {
+          throw new SyntaxError("not json");
+        },
+      };
+    },
+  });
+  assert.equal(unread.ok, false);
+  assert.equal(unread.kind, "github");
+
+  const controller = new AbortController();
+  await assert.rejects(
+    checkRepository("acme/widgets", {
+      signal: controller.signal,
+      fetch: async (url) => {
+        const href = String(url);
+        if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => {
+            controller.abort();
+            throw new Error("aborted");
+          },
+        };
+      },
+    }),
+  );
+});
+
 test("a missing slash branch is not replaced by a shorter branch", async () => {
   const result = await checkRepository("https://github.com/acme/widgets/tree/release/1.2", {
     fetch: async (url) => {

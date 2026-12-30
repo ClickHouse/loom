@@ -516,7 +516,8 @@ async function githubJson(fetchImpl, url, signal) {
   let body = null;
   try {
     body = await sent.response.json();
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     body = null;
   }
   if (!sent.response.ok) {
@@ -527,6 +528,9 @@ async function githubJson(fetchImpl, url, signal) {
       status: sent.response.status,
       message: githubMessage || `GitHub returned HTTP ${sent.response.status}.`,
     };
+  }
+  if (body == null || typeof body !== "object") {
+    return { ok: false, kind: "github", message: "GitHub's reply could not be read. Try again." };
   }
   return { ok: true, body };
 }
