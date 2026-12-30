@@ -2141,9 +2141,12 @@ columns, so a row of a set the caller reads on its own rows alone
 (`LabelScope.own_only`) is admitted where it wrote it. The `max_keys` bound, `truncated`,
 the plan and the protected count are of those keys, a head the caller does not read is
 never marked protected, and a key the caller does not see change takes no place in the
-bound. A key of which the caller reads one row comes after the keys it reads whole, and
-a key no plan writes, protected or settled, takes no place in the bound the namespace and
-its shadow share. The oldest version that bounds `as_of` is the oldest of the namespace's
+bound. A key of which the caller reads one row takes none either, since whether it is
+written depends on the row the caller does not read: it comes after the keys the caller
+reads whole, and the same statement counts every such key under `reinstate` or `remove`
+(`seen_reinstate`, `seen_remove`), those past the bound too, so `truncated` asks for
+another call only for keys the caller reads whole. A key no plan writes, protected or
+settled, takes no place in the bound the namespace and its shadow share either. The oldest version that bounds `as_of` is the oldest of the namespace's
 own versions, read by its name alone, and of the shadow's versions the scope admits, each
 judged by its own label (`store.earliest_readable_version`). The reads that judge the
 shadow's rows pass over rows the caller does not read, so they run as private work under
@@ -2173,16 +2176,19 @@ alone, as a worker checks it, since no request waits on the pass. A page that fa
 logged and left, and the next page goes on; a failed read ends the pass. None of it
 refuses or fails the call. A shutdown waits a few seconds for the passes still running
 (`namespace_rollback.drain_passes`), then stops each one and logs its namespace and
-instant: the next rollback of the namespace to that instant writes the keys it left.
+instant: the next rollback of the namespace to that instant writes the keys it left. No
+log of the pass counts the keys it wrote.
 
 The audit row of the call counts the keys the caller sees change, so a rollback whose
 only changes are keys it does not see change writes no audit row of the call. The pass
-audits what
-it wrote on a `namespace.rollback` row of its own, with `apart: true`, its counts and
-`completed`, under the label of each row it wrote and of each head it wrote over
-(`audit_label.FIELD`). Each key it writes has a row the caller does not read among those,
-so `audit_label.served` withholds the row from the caller and serves it only to a reader
-who reads every one of them. The pass's writes are noted for no audit row of the request
+audits what it wrote and what its checks left on a `namespace.rollback` row of its own,
+with `apart: true`, its counts, `left` (the keys a suite's hold, a pattern's match or a
+deletion's refusal left as they were) and `completed` (false when a page failed or a
+shutdown stopped the pass), under the label of each row it wrote or left and of each head
+it wrote over or left (`audit_label.FIELD`). A pass that wrote and left nothing writes no
+row. Each key it writes or leaves has a row the caller does not read among those, so
+`audit_label.served` withholds the row from the caller and serves it only to a reader who
+reads every one of them. The pass's writes are noted for no audit row of the request
 (`audit_label.unnoted`). Under Postgres each revision it writes also leaves a
 `memory.revision` audit row, labelled as the revision is and carrying the request's id,
 as every rollback write does.

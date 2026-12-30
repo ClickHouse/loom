@@ -954,6 +954,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         5,
         terms=terms.others() if c["vector"] else terms,
         keep_protected=bool(c["user_id"]),
+        in_key_order=bool(c["vector"]),
         after=("a", "-", "-", "k1") if c["vector"] else None,
         **window,
         ch=ch,

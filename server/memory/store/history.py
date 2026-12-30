@@ -626,8 +626,17 @@ _SEEN_KEY = (
 # The keys with a row the caller does not read (`LabelTerms.others`), which the rollback
 # writes apart: a key of which it reads one row is one of these too.
 _UNSEEN_ROW = "(version_now != 0 AND NOT seen_now OR version_at != 0 AND NOT seen_at)"
-# A key of which the caller reads one row, which comes after the keys it reads whole.
-_ONE_ROW_SEEN = "toUInt8(version_now != 0 AND version_at != 0 AND seen_now != seen_at)"
+# A key of which the caller reads one row (`one_row`), which comes after the keys it reads
+# whole and takes no place in the bound: whether the pass writes it depends on the row the
+# caller does not read. Every such key is counted by the move the caller sees: back into its
+# reads (`seen_reinstate`), or out of them (`seen_remove`), but for a delete or a protected
+# head.
+_ONE_ROW = (
+    ", toUInt8(version_now != 0 AND version_at != 0 AND seen_now != seen_at) AS one_row,"
+    " sum(toUInt8(one_row AND seen_at)) OVER () AS seen_reinstate,"
+    " sum(toUInt8(one_row AND seen_now AND NOT settled AND NOT protected_now)) OVER ()"
+    " AS seen_remove"
+)
 # A key no plan writes: no head, or a delete over no version then. For the caller, a delete
 # over a version it does not read too.
 _SETTLED = "toUInt8(version_now = 0 OR version_at = 0 AND tombstoned_now)"
@@ -703,6 +712,7 @@ async def rollback_change_rows(
     now_s: int = 0,
     keep_protected: bool = False,
     terms: LabelTerms | None = None,
+    in_key_order: bool = False,
     after: tuple[str, str, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -731,13 +741,16 @@ async def rollback_change_rows(
     (`LabelTerms`), each with whether it reads the head (`seen_now`) and the
     version then (`seen_at`), so the bound and the count of protected keys are of
     those keys alone, and a head it does not read is never marked protected; a key
-    of which it reads one row comes after those it reads whole, and one whose head
-    it reads is a delete over a version it does not read is settled. With
-    `terms.unread`, the keys with a row the caller does not read.
+    of which it reads one row (`one_row`) comes after those it reads whole, and is
+    counted on each row by the move the caller sees (`seen_reinstate`,
+    `seen_remove`); one whose head it reads is a delete over a version it does not
+    read is settled. With `terms.unread`, the keys with a row the caller does not
+    read.
 
-    `after`, a key (agent, user_id, session_id, memory_key): only the keys past it,
-    in the table's key order, protected and settled keys among the rest, so a pass
-    that pages with the last key it read goes past the keys it leaves."""
+    `in_key_order`: every key in the table's key order, protected and settled keys
+    among the rest, and with `after`, a key (agent, user_id, session_id,
+    memory_key), only the keys past it, so a pass that pages with the last key it
+    read goes past the keys it leaves."""
     ch = ch or _default_client()
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {
@@ -768,13 +781,12 @@ async def rollback_change_rows(
         seen = _SEEN.format(head=terms.head, version=terms.version)
         reach = f" AND {_UNSEEN_ROW if terms.unread else _SEEN_KEY}"
         if not terms.unread:
-            shown, settled = " AND seen_now", _SETTLED_SEEN
+            shown, settled, seen = " AND seen_now", _SETTLED_SEEN, seen + _ONE_ROW
             order = (
-                f"greatest(protected_now, settled), {_ONE_ROW_SEEN},"
-                " memory_key, agent, user_id, session_id"
+                "greatest(protected_now, settled), one_row, memory_key, agent, user_id, session_id"
             )
         params |= terms.params
-    if after is not None:
+    if in_key_order:
         order = "agent, user_id, session_id, memory_key"
     kept = retained = ""
     if retention_days:

@@ -674,9 +674,9 @@ and, to find one caller's removals, on `actor`.
 | `blacklist.add` with `sweep`                                                         | `blacklist.add`         | the pattern's length, and no key                                                                     |
 | Another op that deletes (`memory.move`, `memory.dedup_resolve`, `conflicts.resolve`) | the op name             | the naming fields of its input                                                                       |
 
-A `namespace.rollback` that writes keys with a row its caller does not read leaves a
-second row for them once it has answered, with `apart: true`, which only a reader of every
-row it wrote and wrote over is served
+A `namespace.rollback` that writes or leaves keys with a row its caller does not read
+leaves a second row for them once it has answered, with `apart: true`, which only a reader
+of every row it wrote or left and every row under them is served
 ([rolling a namespace back](#rolling-a-namespace-back-namespacerollback)).
 
 A request to forget writes one row for each key it removed. `memory.set_from_messages`
@@ -1320,8 +1320,10 @@ version it was written over, and the rollback's audit row names who rolled back
   of which it reads one row counts as what it sees: under `reinstate` when it reads the
   version at `as_of` and not the live row, and under `remove` when it reads the live row
   and not that version, with `version_from` or `version_to` 0 in `sample` in place of the
-  version it does not read. The key is still written by the shadow's history, so the
-  caller then reads what the dry run said.
+  version it does not read. Every such key is counted and none takes a place in
+  `max_keys` or sets `truncated`, since whether it is written depends on the row the caller
+  does not read. The key is still written by the shadow's history, so the caller then
+  reads what the dry run said.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does
   not read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone` and takes no place in `max_keys`.
@@ -1338,10 +1340,11 @@ version it was written over, and the rollback's audit row names who rolled back
   only a person may change is left as it is, and so is a batch whose write fails; the
   call answers and audits the same, and a key of which the caller reads one row is
   counted as planned. These writes leave an audit row of their own, with `apart: true`,
-  that carries the label of every row written and written over, so only a reader who
-  reads all of them is served it. A server that shuts down while they run stops them
-  after a few seconds and logs the namespace and the instant: send the same rollback
-  again to write the keys left. A key whose rows the caller stops reading between the
+  that counts the keys written and those a check `left`, says whether every key was read
+  (`completed`), and carries the label of every row written or left and every row under
+  them, so only a reader who reads all of them is served it. A server that shuts down
+  while they run stops them after a few seconds and logs the namespace and the instant:
+  send the same rollback again to write the keys left. A key whose rows the caller stops reading between the
   plan and the answer is counted and not named, in `sample`, `held` or a refusal.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a

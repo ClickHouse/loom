@@ -56,6 +56,10 @@ class RollbackPlan:
     # same keys' moves by their history, in the same order, which are written apart.
     seen: list[RollbackAction] = field(default_factory=list)
     apart: list[RollbackAction] = field(default_factory=list)
+    # How many such keys come into the caller's reads and go out of them, every one the
+    # read counted, those past its bound too (`seen` names those it returned).
+    seen_reinstate: int = 0
+    seen_remove: int = 0
     # Keys whose versions exist at T but that have no head row now: the row
     # was hard-deleted (erasure) — a rollback must not resurrect it.
     skipped_no_head: int = 0
@@ -71,10 +75,11 @@ class RollbackPlan:
         return len(self.reinstate) + len(self.remove)
 
     def shown(self, action: str) -> int:
-        """The keys the caller sees take `action`: those whose rows it reads, and those of
-        which it reads one row (`seen`)."""
-        moves = self.reinstate if action == "reinstate" else self.remove
-        return len(moves) + sum(a.action == action for a in self.seen)
+        """The keys the caller sees take `action`: those whose rows it reads, and every one
+        of which it reads one row (`seen_reinstate`, `seen_remove`)."""
+        if action == "reinstate":
+            return len(self.reinstate) + self.seen_reinstate
+        return len(self.remove) + self.seen_remove
 
 
 def plan_rollback(rows: list[dict[str, Any]]) -> RollbackPlan:
@@ -90,10 +95,17 @@ def plan_rollback(rows: list[dict[str, Any]]) -> RollbackPlan:
                        the version then; a key with both rows of which it reads one is
                        one it sees come into its reads or go out of them (`seen`), or,
                        its head a delete, one gone already
+      seen_reinstate, seen_remove  how many keys of which the caller reads one row
+                       come into its reads and go out of them, on every row
     Rows where the two versions agree are already filtered by the query but
     are tolerated here.
     """
-    plan = RollbackPlan(skipped_protected=int(rows[0].get("protected") or 0) if rows else 0)
+    first = rows[0] if rows else {}
+    plan = RollbackPlan(
+        skipped_protected=int(first.get("protected") or 0),
+        seen_reinstate=int(first.get("seen_reinstate") or 0),
+        seen_remove=int(first.get("seen_remove") or 0),
+    )
     for r in rows:
         if r.get("protected_now"):
             continue
