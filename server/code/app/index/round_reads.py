@@ -266,10 +266,10 @@ class RoundReads:
         await self.flush()
 
     async def flush(self) -> None:
-        """Write the buffered rows, one INSERT per table in first-write order;
-        returns once every earlier flush is durable too. An INSERT that raises ends the
-        flush: its rows and the tables behind it are dropped and counted in `unwritten`,
-        and the error is kept for `check_landed`."""
+        """Write the buffered rows, one INSERT per table in first-write order; returns once
+        every earlier flush is durable too. An INSERT that raises ends the flush: its rows
+        and the tables behind it are dropped and counted in `unwritten`, and the error is
+        kept for `check_landed`."""
         async with self._flush_lock:
             pending, self._pending = self._pending, {}
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
@@ -292,9 +292,9 @@ class RoundReads:
                 self.flushes += 1
 
     def check_landed(self) -> None:
-        """Raise the error of a flush that dropped rows of the round. An owner calls it
-        once the round's last flush is done: a step that swallows its own failures also
-        swallows a flush it started, which can hold rows of any file of the round."""
+        """Raise the error of a flush that dropped rows of the round. An owner calls it once
+        the round's last flush is done: a step that swallows its own failures also swallows
+        a flush it started, which can hold rows of any file of the round."""
         if self._dropped is not None:
             raise self._dropped
 

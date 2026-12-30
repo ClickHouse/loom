@@ -507,8 +507,8 @@ async def test_a_retire_whose_round_lost_rows_to_a_write_its_guard_step_swallowe
     """The round's buffer reaches its cap on the path's caller-guard tombstone, so that
     insert writes the buffer, and the edge tombstones do not land. The guard step logs the
     error as its own and the retire goes on. Fails when the round tombstones the file row
-    anyway: the edge row stays live with no file row, and no later snapshot finds the
-    path to retire it. The batch waits instead, and its next pass retires what is left."""
+    anyway: the edge row stays live with no file row, and no later snapshot finds the path
+    to retire it. The batch waits instead, and its next pass retires what is left."""
     kept = _file("src/keep.py", "k", commit=A)
     assert await _apply(env, _ship(env, 1, [kit.store_record(), kept], commit_sha=A)) == "applied"
     monkeypatch.setattr(settings, "code_ingest_round_write_rows", 4)  # chunk to guard rows

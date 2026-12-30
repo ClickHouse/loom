@@ -313,9 +313,9 @@ async def test_a_round_names_the_error_of_a_write_a_step_swallowed() -> None:
 @pytest.mark.asyncio
 async def test_a_dependents_batch_whose_round_lost_a_write_fails() -> None:
     """b.py's re-extraction needs the buffer written, and that write, which holds a.py's
-    edge rows too, does not land. b.py is one failed path and the batch goes on. Fails
-    when the batch counts a.py re-derived anyway: its edges are never written. The batch
-    raises instead, and its caller keeps the paths queued or owed."""
+    edge rows too, does not land. b.py is one failed path and the batch goes on. Fails when
+    the batch counts a.py re-derived anyway: its edges are never written. The batch raises
+    instead, and its caller keeps the paths queued or owed."""
     from server.code.app.index import dependents
 
     async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> bytes:

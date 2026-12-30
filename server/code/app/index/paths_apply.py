@@ -471,11 +471,10 @@ async def _retire_path(reads: Any, run: _Run, path: str, files: list[dict[str, A
 
 
 async def _retire_files(run: _Run, files: list[dict[str, Any]]) -> None:
-    """Write the file rows' tombstones of the paths a round retired, once every other
-    row of the round has landed (`RoundReads.check_landed`): a path's file row is the
-    last row the apply retires (the invariant at `_retire_unlisted`). A round that fails
-    before this leaves the file rows live, and the paths to be found and retired
-    again."""
+    """Write the file rows' tombstones of the paths a round retired, once every other row of
+    the round has landed (`RoundReads.check_landed`): a path's file row is the last row the
+    apply retires (the invariant at `_retire_unlisted`). A round that fails before this
+    leaves the file rows live, and the paths to be found and retired again."""
     if files:
         await run.repo.insert_rows("code_files", files)
 
