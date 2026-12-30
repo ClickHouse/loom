@@ -45,7 +45,7 @@ _TABLES = (
     "agent_events",
     "agent_events_private",
 )
-# The person's account, a sign-in's whose contact email is verified, and her alias.
+# The person's account, whose contact email her sign-in verified, and her alias.
 _PERSON = (
     "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)"
     " VALUES ('acme', 'home-ana', 'ana', 'ana@example.com')",
