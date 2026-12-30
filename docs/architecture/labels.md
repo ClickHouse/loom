@@ -2914,14 +2914,19 @@ namespace into the mirror, which the lists leave out by `live_only`.
 the caller is served the key by the same rule, in the judgment a page's stored keys take,
 made before the receipts are read (`run._runs_served`): a receipt is filed under the
 namespace its read named, and the rows at the key may be labelled at the read or since. A
-key the caller is not served lists no run and no `cut`, so the runs, `total`, `coverage`
-and `degraded` are those of a key no run read. The judgment follows the request's one wait
-for Postgres, which a memory `served_key` takes whatever the fields, and runs within what is
-left of the judged budget; a failed wait, a judgment past its time or a key read past its
-ceiling lists no run and names `stored_keys_unread`. The receipt read runs only for a key
-served, as private work, so whether it runs and what it reads reach neither
-`Server-Timing`, the request's statement count nor its ledger row. A document's source URI
-and a skill's name are read without the judgment.
+document's source URI and a skill's name take the judgment `run.reliance` gives them
+(`run_as_served.item_served`): a document while a head the caller's label scope admits is
+stored at its address, under the target or its derived shadow, and a skill while the scope
+hides no act on it. An item the caller is not served lists no run and no `cut`, so the
+runs, `total`, `coverage` and `degraded` are those of one no run read. The judgment of a
+memory key or a document follows the request's one wait for Postgres, which it takes
+whatever the fields, and every judgment runs within what is left of the judged budget; a
+failed wait, a judgment past its time or a key read past its ceiling lists no run, names
+`stored_keys_unread` and lists an `access_unchecked` gap in `coverage`, as a memory key
+does while the caller's labels may hide a row. The receipt read runs only for an item
+served, and the judgment of a document or a skill always, as private work, so whether they
+run and what they read reach neither `Server-Timing`, the request's statement count nor its
+ledger row.
 `run.complete` leaves the hidden recalled keys out of its `recalled` count, which it counts
 under a narrowed request too, as it names no key. A client's close counts before it writes
 anything, so a count that fails writes nothing and its retry starts clean; a close the

@@ -551,6 +551,20 @@ class ServedPassages:
     stored_in: dict[tuple[str, int], str]
 
 
+async def documents_served(org: str, namespace: str, uris: list[str]) -> set[str]:
+    """Of `uris`, the documents of the namespace the request is served, judged as
+    `passages_as_served` judges each document whose passages it reads: an address a read
+    of the namespace does not withhold (`copy_freshness.served`) with a head the request is
+    served under the namespace or its derived shadow, a deleted one included
+    (`source_claims.served_heads`). One with none, hidden by the label condition or never
+    stored, is not served. Under the Postgres authority the read starts once ClickHouse
+    holds what the namespace committed, or answers 503 PROJECTION_BEHIND."""
+    served = await copy_freshness.served(org, namespace, uris)
+    async with pg_validation.published_reads(org, [namespace]):
+        with sequential_reads(), query_tag("knowledge.past_time.as_served"):
+            return set(await source_claims.served_heads(org, namespace, served, own_write=False))
+
+
 async def passages_as_served(
     org: str, namespace: str, named: dict[str, list[tuple[int, int]]]
 ) -> ServedPassages:

@@ -1622,10 +1622,13 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
     # `ungraded` / `graded` / a verdict (`pass`, `fail`);
     # "" = every run.
     grade: Literal["", "ungraded", "graded", "pass", "fail"] = ""
-    # Only the runs whose read receipts name this item: a memory key, a document's
-    # source URI or a skill's name, by `served_kind`. "" is no filter. A run opened
-    # inside an MCP session is found through its session's run. A memory key at which
-    # you do not read every row lists no run, as one no run read.
+    # Only the runs whose read receipts name this item, a memory key, a document's source
+    # URI or a skill's name by `served_kind`, while you are served the item. "" is no
+    # filter. A memory key is served while a row is stored at it and you read every such
+    # row, and none is while your labels may hide any row of the namespace; a document or
+    # a skill while you read it. One you are not served lists no run, as one no run read;
+    # one whose judgment did not run lists none either, with an `access_unchecked` gap in
+    # `coverage`. A run opened inside an MCP session is found through its session's run.
     served_key: str = Field(default="", max_length=2048)
     # What `served_key` names; default `memory`.
     served_kind: Literal["memory", "document", "skill"] = "memory"
@@ -1641,10 +1644,11 @@ class RunListOutput(HoldsPrivateNotes, AudienceEcho):
     # keys a page answer empty with `stored_keys_unread` in `degraded`. Those lists hold
     # only keys whose every row you read, judged in one read for the page within the op's
     # budget, after one wait for ClickHouse under the Postgres authority, which fails with
-    # Postgres down or busy as with ClickHouse behind.
+    # Postgres down or busy as with ClickHouse behind. A `served_key` not judged in time
+    # or after a failed wait lists no run, with the same note.
     runs: list[RunRow]
     # How many runs match the filters; null on a full page after the first.
     total: int | None = None
-    # With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs.
-    # Null without it.
+    # With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs and an
+    # `access_unchecked` gap when the item was not judged. Null without it.
     coverage: Coverage | None = None

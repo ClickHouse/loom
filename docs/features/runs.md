@@ -1881,15 +1881,25 @@ name (`skill`). The page's other filters apply, the newest 1,000 such runs are r
 the answer carries a `coverage` block. A run opened in an MCP session is listed by the
 session's run when the reads were filed under it.
 
-A memory key names no row, so it takes the rule of the keys a run's row stores
+A receipt is filed under the namespace its read named, and what is stored at the item may
+be hidden from you, so the item is judged before its receipts are read. A memory key names
+no row, so it takes the rule of the keys a run's row stores
 ([labelled rows](#served-is-not-used)): runs are listed only while a row, live or deleted,
-is stored at the key and every such row is one you read, and for no key while your labels
-may hide a row of the namespace. A key you are not served lists no run, with the same
-`total`, `coverage` and `degraded` as a key no run read. The key is judged before its receipts are read, after the request's wait for
-Postgres and within what is left of the op's latency budget (at least 100 ms); when the wait
-fails or the judgment does not end in time, no run is listed and `degraded` names
-`stored_keys_unread`. A document's source URI and a skill's name are listed by their
-receipts alone.
+is stored at the key and every such row is one you read. So a key the namespace read only
+as a shared copy or a governed definition, whose row is stored in another namespace, lists
+no run there. A document or a skill is judged as `run.reliance` judges it: a document
+while you are served a head stored at its address, under the namespace or its derived
+shadow, a deleted one included; a skill while you read every act on it, and below writer
+only while it serves a revision. An item you are not served lists no run, with the same
+`total`, `coverage` and `degraded` as one no run read.
+
+The judgment runs within what is left of the op's latency budget (at least 100 ms), and for
+a memory key or a document after the request's wait for Postgres; a skill's waits for
+nothing. When the wait fails, the judgment does not end in time or a memory key's label read
+answers more rows than its ceiling, no run is listed, `degraded` names `stored_keys_unread`
+and `coverage` lists an `access_unchecked` gap. So it does for a memory key while your
+labels may hide a row of the namespace, with no note. The same Postgres failure after the
+wait, at the read of the shadow's label sets, fails the request with a 503 instead.
 
 ```bash
 loom history run --served-key <memory_key> --namespace <namespace>
@@ -3203,8 +3213,8 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   of the newest ingestions the run read, and a revision whose passages all fall past
   them answers `match: "none"`.
 - `run.list` with `served_key` reads the newest 1,000 runs that were served the item,
-  those served in the same second in the order of their ids. A memory key's receipts are
-  read only once you are served the key.
+  those served in the same second in the order of their ids. An item's receipts are read
+  only once you are served the item.
 - `run.revision_runs` lists at most 50 revisions a call, reads a window of 30 days by
   default and at most `retention_read_receipts_days`, and reads at most 512 served
   pairs of version and content of the item, the newest first. It takes at most 100

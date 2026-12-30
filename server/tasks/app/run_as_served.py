@@ -517,6 +517,23 @@ async def _skills(org: str, namespace: str, items: Sequence[Reliance], content: 
         )
 
 
+async def item_served(org: str, namespace: str, kind: str, key: str) -> bool:
+    """Whether the request is served the document or the skill of the namespace `key`
+    names, as run.reliance judges an item whose receipts it reads the content of: a
+    document while a head the request is served is stored at its address
+    (`past_time.documents_served`, the judgment `_documents` reads under), a skill while a
+    read of its revisions at a past time serves it (`revisions_as_served`, that of
+    `_skills`). One no row holds, or one the request's labels or roles do not read, is not
+    served."""
+    if kind == DOCUMENT:
+        from server.knowledge.app import past_time
+
+        return key in await past_time.documents_served(org, namespace, [key])
+    from server.identity.app.skills import revisions_as_served
+
+    return key in await revisions_as_served(org, namespace, {key: []})
+
+
 # The kind of the coverage block each kind of item is counted under.
 _COVERAGE_KIND: dict[str, Kind] = {MEMORY: "memory", DOCUMENT: "documents", SKILL: "skills"}
 
@@ -622,14 +639,18 @@ def reliance_coverage(
     )
 
 
-def served_runs_coverage(namespace: str, *, cut: bool) -> Coverage:
-    """The block of a `run.list` by served item: receipts at `identified`, and `cut`
-    when the item's receipts name more runs than the list keeps."""
+def served_runs_coverage(namespace: str, *, cut: bool, unchecked: bool = False) -> Coverage:
+    """The block of a `run.list` by served item: receipts at `identified`, `cut` when the
+    item's receipts name more runs than the list keeps, and `access_unchecked` when
+    whether the caller is served the item was not judged, so no receipt was read."""
+    gaps = [Gap(kind="receipts", reason="cut")] if cut else []
+    if unchecked:
+        gaps.append(Gap(kind="receipts", reason="access_unchecked"))
     return build_coverage(
         _now_instants(),
         namespace=namespace,
         kinds=[_RECEIPTS],
-        gaps=[Gap(kind="receipts", reason="cut")] if cut else [],
+        gaps=gaps,
         todays=["access"],
         retention_days=None,
     )

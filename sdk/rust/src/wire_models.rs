@@ -6141,6 +6141,8 @@ pub enum GapReason {
     BelowPrecision,
     #[serde(rename = "todays")]
     Todays,
+    #[serde(rename = "access_unchecked")]
+    AccessUnchecked,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
