@@ -12,8 +12,8 @@ answer; a read by key serves the committed head at once. A key's next value also
 right after its row, a stub of its search document over the replaced value's
 (`_document_stub`), and its graph work runs beside the answer, in flight for every process
 from before it (`_revision_graph_beside`). A key whose head under the row's name the caller
-is not served is a new key to the request: the stub over that head's document is the
-step's first insert, as private work (`_cover_hidden_head`).
+is not served is a new key to the request: the stub over that head's document is sent by
+the step beside its embed, as private work (`_cover_hidden_head`).
 
 After the answer (`after_write.schedule`, step `loom-set-verdict`) the write embeds the row,
 writes its search document, then reaches its verdict and lands it on the row while the row
@@ -143,7 +143,7 @@ def answers_before_verdict(w: _SetWrite) -> bool:
     """Whether an embedded write answers once its row is in: stored in the namespace it
     names (not a labelled write's shadow), no `relations`, under Postgres a new key as the
     caller sees it (no version of it served, `_SetWrite.existing`) that answers at its
-    commit (not over a profile section, `_answers_at_commit`), not pinned, not a proposal,
+    commit (not of a profile section, `_answers_at_commit`), not pinned, not a proposal,
     no precondition, a value its excerpt holds whole (no chunks), no ask for the verdict
     (`wait_for_verdict`, a dry run), and fewer than `memory_set_verdict_steps_max` writes
     admitted on this process (`_admitted`). Under Postgres a live head the caller is not
@@ -313,26 +313,28 @@ def _document_stub(w: _SetWrite, model: str) -> dict[str, Any] | None:
 
 async def _cover_hidden_head(w: _SetWrite, ch: Any, model: str) -> None:
     """The stub of the row's search document over the document of the head it replaces
-    (`_document_stub`) when that is a head the caller is not served, as the step's first
-    insert, before the embed: once the row is in, the head's document would serve its
-    readers the replaced value until the step's document. Under Postgres the stub goes in
-    once the lanes published the row (a search's gap leaves the row's delivery out from
-    then, since its writer inserts its document); a write served a live version waits for
-    its verdict there (`answers_before_verdict`). It is private work, the wait for the
-    publication included (`set_commit._insert_stub`), and not the request's: a write at a
-    new key, which has no such stub, sends the same statements and answers as soon. The
-    replaced value serves the head's readers between the row and the stub, and, when the
-    stub is not sent, until the step's document, or under Postgres the lanes' stub once
-    the commit is `pg_memory.STAGE_MISS_AFTER_S` old."""
+    (`_document_stub`) when that is a head the caller is not served: once the row is in,
+    the head's document would serve its readers the replaced value until the step's
+    document. The step runs it beside the embed, so it lands before the step's document
+    and its time hides under the provider call. Under Postgres the stub goes in once the
+    lanes published the row (a search's gap leaves the row's delivery out from then, since
+    its writer inserts its document); a write served a live version waits for its verdict
+    there (`answers_before_verdict`). It is private work, the wait for the publication
+    included, and not the request's: a write at a new key, which has no such stub, sends
+    the same statements and answers as soon. Its `degraded` note stays off every answer,
+    and its log lines are logged once it ends. The replaced value serves the head's
+    readers between the row and the stub, and, when the stub is not sent, until the
+    step's document, or under Postgres the lanes' stub once the commit is
+    `pg_memory.STAGE_MISS_AFTER_S` old."""
     if w.existing is w.head:  # served, or none: the request covered it
         return
     stub = _document_stub(w, model)
     if stub is None:
         return
-    if pg.enabled():
-        with private_work():
+    with degradations.scoped(), private_work(logs_after=True):
+        if pg.enabled():
             await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
-    await _insert_stub(stub, ch, hidden=True)
+        await _insert_stub(stub, ch)
 
 
 def _head_document_serves(w: _SetWrite) -> bool:
@@ -367,8 +369,11 @@ async def judge_after_answer(
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
-        await _cover_hidden_head(w, ch, embedder.model_name)
-        await _set_embed(w, embedder)
+        # Together: a stub over a hidden head's document takes no time a new key's step
+        # does not, and lands before the step's document.
+        await after_write.await_followups(
+            [_cover_hidden_head(w, ch, embedder.model_name), _set_embed(w, embedder)]
+        )
         if pg.enabled():
             # Until its document is in, a commit on this process measures the row by this
             # vector and clears it when it is far.

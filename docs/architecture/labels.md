@@ -4191,9 +4191,10 @@ tombstoned one included.
   `pending` at its commit, as at a new key, where a served version would make it wait. The
   hidden version under the name the row lands in still gets the stub that keeps its search
   document from serving its readers the replaced value: the step after the answer sends it
-  first, before it embeds the row (under the Postgres authority once the lanes published
-  the row), as private work, so the request sends and counts what a write at a new key
-  does and no `degraded` note names a stub that failed
+  beside the row's embed, while the provider computes the vectors, and before the row's
+  document (under the Postgres authority once the lanes published the row), as private
+  work, so the request sends and counts what a write at a new key does and no `degraded`
+  note names a stub that failed
   ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 - **Protect.** Where only people change what a person pinned or verified, a write is judged
   against the protected version of its key under either name, hidden or served, since it

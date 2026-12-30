@@ -71,6 +71,9 @@ def _tables(ch: Any) -> list[str]:
 
 async def _steps_ran() -> None:
     await after_write.drain(timeout_s=2.0)
+    # A step that ended before the drain leaves it nothing to wait for, so it returns at
+    # once, before that step's done callbacks (its admission's release) ran.
+    await asyncio.sleep(0)
 
 
 def _heads(monkeypatch, ch: Any, *stored: MemoryRow) -> None:
