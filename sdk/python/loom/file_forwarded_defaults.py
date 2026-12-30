@@ -6,6 +6,7 @@ import ast
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
+from enum import Enum
 from functools import cache, partial
 from itertools import islice
 from typing import TYPE_CHECKING, NamedTuple
@@ -37,10 +38,24 @@ class _Runtime(NamedTuple):
     def live(self) -> bool:
         return not self.choices or self.source is not None
 
+    @property
+    def may_be_object(self) -> bool:
+        return self.live and (
+            not self.choices or any(isinstance(item, _OtherValue) for item in self.choices)
+        )
 
-# Truth and singleton identity distinguish five cases. Zero and one stand
-# for all other falsey and truthy values, never for equality comparisons.
-_IDENTITY_INPUTS = (None, False, True, 0, 1)
+
+class _OtherValue(Enum):
+    """A short circuit can return a non-singleton with known truth but unknown equality."""
+
+    FALSEY = False
+    TRUTHY = True
+
+    def __bool__(self) -> bool:
+        return self is _OtherValue.TRUTHY
+
+
+_IDENTITY_INPUTS = (None, False, True, _OtherValue.FALSEY, _OtherValue.TRUTHY)
 _TRUTH_OUTCOMES = tuple(bool(item) for item in _IDENTITY_INPUTS)
 _MAX_BRANCH_OUTCOMES = 8
 
@@ -153,6 +168,8 @@ def _bind(fn: _Function, value: ast.expr | None) -> dict[str, ast.expr]:
 
 def _compare(left: object, operator: ast.cmpop, right: object) -> bool | None:
     if isinstance(operator, (ast.Eq, ast.NotEq)):
+        if isinstance(left, _OtherValue) or isinstance(right, _OtherValue):
+            return None
         return (left == right) != isinstance(operator, ast.NotEq)
     if isinstance(operator, (ast.Is, ast.IsNot)) and (
         left is None or right is None or isinstance(left, bool) or isinstance(right, bool)
@@ -317,7 +334,7 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
         case ast.Name(name):
             return isinstance(runtime := known.get(name), _Runtime) and runtime.live
         case ast.Attribute(ast.Name(name), _) | ast.Call(ast.Attribute(ast.Name(name), _), [], []):
-            return _unrestricted(known.get(name))
+            return isinstance(owner := known.get(name), _Runtime) and owner.may_be_object
         case ast.Call(ast.Name() | ast.Attribute(ast.Name(), _), args, []):
             return bool(args) and all(_runtime_read(arg, known, depth + 1) for arg in args)
         case ast.Subscript(ast.Call() as call, ast.Constant()):
@@ -331,7 +348,7 @@ def _input(value: ast.expr, known: Mapping[str, object]) -> _Runtime:
         return bound
     if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
         owner = known.get(value.value.id)
-        if isinstance(owner, _Runtime) and not owner.choices:
+        if isinstance(owner, _Runtime) and owner.may_be_object:
             return _Runtime((), (owner.source, value.attr))
     return _Runtime((), value)
 
@@ -410,9 +427,8 @@ def _short_circuit(value: ast.BoolOp, known: Mapping[str, object], depth: int) -
         elif bool(operand) is decisive or part is value.values[-1]:
             if not live:
                 return operand
-            if not live.choices:
-                return value if bool(operand) is decisive else _Runtime((), value)
-            selected = tuple(item if bool(item) is decisive else operand for item in live.choices)
+            inputs = live.choices or _IDENTITY_INPUTS
+            selected = tuple(item if bool(item) is decisive else operand for item in inputs)
             return _Runtime(selected, live.source)
     return value
 
@@ -434,28 +450,37 @@ def _branch_value(
     """Keep a bounded set of branch outcomes, distinguishing literals by type."""
     if _same_value(left, right):
         return left
+    shared = selector is not None and all(
+        not isinstance(v, _Runtime) or v.source == selector.source for v in (left, right)
+    )
     for value in (left, right):
-        if not isinstance(value, (_Runtime, bool)) and (
-            not _same_value(value, entry) or isinstance(value, ast.expr)
+        if isinstance(value, ast.expr) or not (
+            isinstance(value, (_Runtime, bool))
+            or _same_value(value, entry)
+            or (shared and value is None)
         ):
             return test
+
+    # A test and its aliases choose the same input in the same position.
+    if selector and shared:
+        choices = []
+        for index, truth in enumerate(selector.choices):
+            value = left if truth else right
+            if isinstance(value, _Runtime):
+                inputs = value.choices or _IDENTITY_INPUTS
+                if len(inputs) != len(selector.choices):
+                    return test
+                value = inputs[index]
+            choices.append(value)
+        if all(_same_value(item, choices[0]) for item in choices):
+            return choices[0]
+        return _Runtime(tuple(choices), selector.source)
+
     if _unrestricted(left) or _unrestricted(right):
         other = right if _unrestricted(left) else left
         if isinstance(other, _Runtime) or _same_value(other, entry):
             return _Runtime((), joined.setdefault((left, right), object()))
         return test
-
-    # A test and its aliases choose the same input in the same position.
-    if selector and all(
-        not isinstance(v, _Runtime) or v.source == selector.source for v in (left, right)
-    ):
-        choices = []
-        for index, truth in enumerate(selector.choices):
-            value = left if truth else right
-            choices.append(value.choices[index] if isinstance(value, _Runtime) else value)
-        if all(_same_value(item, choices[0]) for item in choices):
-            return choices[0]
-        return _Runtime(tuple(choices), selector.source)
 
     # Number outcomes in first-use order. Complementary assignments share
     # the same choice positions with opposite values.
@@ -502,19 +527,22 @@ def _blocked(
                 and (result := _truth(value, known)) is not None
             ):
                 known[name] = result
-            elif (kind := _runtime_expression(value, known)) or (
+            elif isinstance(value, ast.BoolOp):
+                selected = _short_circuit(value, known, 0)
                 # A lookup may supply a data value before a named fallback is read.
-                isinstance(value, ast.BoolOp)
-                and isinstance(value.op, ast.Or)
-                and len(value.values) == 2
-                and isinstance(value.values[0], (ast.Call, ast.Subscript))
-                and isinstance(value.values[1], ast.Name)
-                and _runtime_read(value.values[0], known)
-                and (value.values[1].id not in known or _runtime_read(value.values[1], known))
-            ):
-                known[name] = kind or _Runtime((), value)
+                if (
+                    selected is value
+                    and isinstance(value.op, ast.Or)
+                    and len(value.values) == 2
+                    and isinstance(value.values[0], (ast.Call, ast.Subscript))
+                    and isinstance(value.values[1], ast.Name)
+                    and _runtime_read(value.values[0], known)
+                    and (value.values[1].id not in known or _runtime_read(value.values[1], known))
+                ):
+                    selected = _Runtime((), value)
+                known[name] = selected
             else:
-                known[name] = value
+                known[name] = _runtime_expression(value, known) or value
         if not isinstance(step, ast.If):
             continue
         choice = _truth(step.test, known)

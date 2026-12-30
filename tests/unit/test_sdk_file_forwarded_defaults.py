@@ -1783,6 +1783,8 @@ def test_an_unsupported_default_cannot_prove_an_exit_is_open(
         ("False", "strict or order.active", "enabled", _PAIR),
         ("0", "strict and order.active", "enabled is not False", ()),
         ("1", "strict or order.active", "enabled is not True", ()),
+        ("0", "strict and order.active", "enabled is False", _PAIR),
+        ("1", "strict or order.active", "enabled is True", _PAIR),
         ("False", "order.active if strict else False", "not enabled", ()),
         ("False", "strict if order.active else False", "not enabled", ()),
         ("False", "(strict and order.active) == True", "not enabled", ()),
@@ -1798,6 +1800,12 @@ def test_an_unsupported_default_cannot_prove_an_exit_is_open(
         ("False", "order.active", "enabled is not None", _PAIR),
         ("False", "order.active == 1", "enabled is not None", _PAIR),
         ("False", "not order.active or None", "enabled is not None", _PAIR),
+        ("False", "order.active or strict", "enabled is not None", ()),
+        ("True", "order.active and strict", "enabled is not None", _PAIR),
+        ("0", "order.active or strict", "enabled is not False", ()),
+        ("1", "order.active and strict", "enabled is not True", ()),
+        ("False", "order.active or strict", "enabled != 2", _PAIR),
+        ("True", "order.active and strict", "enabled != 2", _PAIR),
     ],
 )
 def test_an_assigned_condition_can_block_the_call_despite_a_runtime_operand(
@@ -1808,6 +1816,32 @@ def test_an_assigned_condition_can_block_the_call_despite_a_runtime_operand(
     )
     source = _SOURCE.replace(flag, f"{flag}, strict={default}").replace(
         point, f"enabled = {assignment}\n    if {condition}: raise RuntimeError\n    {point}"
+    )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+@pytest.mark.parametrize(
+    "default,setup,test,expected",
+    [
+        ("False", "enabled = not order.active", "order.active or strict", ()),
+        ("True", "enabled = not order.active", "order.active and strict", ()),
+        ("False", "enabled = not (order.active or strict)", "order.active", ()),
+        ("True", "enabled = not (order.active and strict)", "order.active", ()),
+        ("0", "enabled = not not (order.active or strict)", "not order.active", ()),
+        ("1", "alias = order.active and strict\n    enabled = not alias", "order.active", ()),
+        ("False", "enabled = not order.active", "order.reversed or strict", _PAIR),
+    ],
+)
+def test_a_short_circuit_can_preserve_the_truth_of_an_input(
+    wrapper: bool, default: str, setup: str, test: str, expected: tuple[str, ...]
+) -> None:
+    flag, point = (
+        ("verify=True", "return ship_order") if wrapper else ("verify=False", "if verify:")
+    )
+    source = _SOURCE.replace(flag, f"{flag}, strict={default}").replace(
+        point,
+        f"{setup}\n    if {test}: enabled = True\n    if enabled: raise RuntimeError\n    {point}",
     )
     _check_bindings(source, expected=expected)
 
@@ -1988,6 +2022,16 @@ def test_a_large_set_of_branch_results_cannot_prove_an_exit_is_open(
     [
         ("enabled = order.active\n    if order.reversed: enabled = not enabled", "enabled", _PAIR),
         ("enabled = order.active\n    if not enabled: enabled = True", "enabled", ()),
+        ("enabled = order.active\n    if order.active: enabled = not enabled", "not enabled", ()),
+        ("enabled = order.active\n    if order.active: enabled = True", "enabled", _PAIR),
+        ("enabled = order.active\n    if order.active: enabled = None", "enabled", _PAIR),
+        (
+            "enabled = order.active is not None\n    "
+            "if order.active is not False: enabled = order.active is not False\n    "
+            "if order.active is True: enabled = enabled and True",
+            "enabled is None",
+            _PAIR,
+        ),
         (
             "flag = order.active\n    enabled = not flag\n    flag = order.reversed\n    "
             "if flag: enabled = not enabled",
@@ -2288,6 +2332,15 @@ def test_a_global_cannot_supply_a_forwarded_parameter_used_for_an_exit(alias: st
         .replace("if verify:", "if not enabled: raise RuntimeError\n    if verify:")
     )
     _check_bindings(source + "\nENABLED = False\nclass settings:\n    enabled = False\n")
+
+
+@pytest.mark.parametrize("test", ["item.valid()", "item.active"])
+def test_a_lookup_can_supply_an_object_before_a_literal_fallback(test: str) -> None:
+    source = _SOURCE.replace("verify=True", "reference, verify=True").replace(
+        "return ship_order",
+        f"item = lookup(reference) or None\n    if not {test}: raise RuntimeError\n    return ship_order",
+    )
+    _check_bindings(source, expected=_PAIR)
 
 
 @pytest.mark.parametrize(
