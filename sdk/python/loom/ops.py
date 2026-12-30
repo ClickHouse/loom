@@ -39703,6 +39703,7 @@ class MemoryGetByIdInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    include_review_text: NotRequired[bool]
     with_entity_types: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -39720,6 +39721,7 @@ class MemoryGetByIdBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    include_review_text: NotRequired[bool]
     with_entity_types: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -39773,6 +39775,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     found: Required[bool]
     coverage: NotRequired[Optional["Coverage"]]
     status: NotRequired[Optional[str]]
+    review_text: NotRequired[Optional["DecisionReviewText"]]
     memory_id: NotRequired[str]
     namespace: NotRequired[str]
     access: NotRequired[str]
@@ -39820,6 +39823,14 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     caller_review: NotRequired[Optional[Literal["", "confirm", "correct", "reject"]]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     entity_types: NotRequired[Optional[dict[str, str]]]
+
+
+class DecisionReviewText(TypedDict, total=False):
+    "The current text a reviewer can correct. The row already carries its people."
+
+    outcome: Required[str]
+    reasoning: Required[str]
+    alternatives: Required[list[str]]
 
 
 class MemoryHealthInput(TypedDict, total=False):

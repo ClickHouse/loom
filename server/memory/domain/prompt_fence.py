@@ -525,6 +525,7 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions": _DECISION_TEXT,
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
+    "review_text": frozenset({"outcome", "reasoning", "alternatives"}),
     "rows": frozenset(
         {
             "scenario",

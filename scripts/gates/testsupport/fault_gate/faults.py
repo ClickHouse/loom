@@ -7,7 +7,9 @@ deployment, which answers for its profile.
 from __future__ import annotations
 
 import asyncio
+import functools
 import itertools
+import json
 import os
 import random
 import signal
@@ -36,6 +38,8 @@ from scripts.gates.testsupport.fault_gate.workload import (
     TIMEOUT_S,
     Workload,
 )
+from server.cli.journal_replay import PG_JOURNAL_RESTORED
+from server.cli.restore_report import text_path
 from server.core.errors import error_class
 from server.erasure.store import org_deletions
 
@@ -291,10 +295,24 @@ class Runner:
             raise GateError("F1b: the promoted node has no replay point")
 
     async def reconcile(self) -> None:
+        """The dry run, then the apply. The deployment keeps its governance journal in the
+        Postgres that failed over, so a reconcile that passed says it cannot show which
+        removals the failover lost, and exits 3. The oracle judges the removals itself, but
+        for a deleted key a later write set again. Any other reason fails the run."""
         start = time.monotonic()
-        args = ("reconcile", "--restored", "postgres", "--point", self.point)
-        await self.blocking(lambda: self.d.loom(*args, timeout=900))
-        await self.blocking(lambda: self.d.loom(*args, "--apply", timeout=900))
+        for mode, flags in (("dry-run", ()), ("apply", ("--apply",))):
+            report = self.d.out / f"reconcile-{mode}.json"
+            for old in (report, text_path(report)):
+                old.unlink(missing_ok=True)  # an earlier run's, which the command refuses
+            args = ("--restored", "postgres", "--point", self.point, "--report", str(report))
+            await self.blocking(
+                functools.partial(
+                    self.d.loom, "reconcile", *args, *flags, timeout=900, passes=(0, 3)
+                )
+            )
+            reasons = json.loads(report.read_text())["recovery_target_reasons"]
+            if other := [r for r in reasons if r != PG_JOURNAL_RESTORED]:
+                raise GateError(f"F1b: the reconcile's {mode} missed the recovery target: {other}")
         self.fact("reconcile_s", round(time.monotonic() - start, 1))
 
     async def start_loom(self) -> None:
@@ -980,8 +998,6 @@ def write_artifact(path: Path, runner: Runner) -> None:
     """The report, with each fault's stop times and each erasure request a server answered with
     an error of its own: the gate sends one again, since its saga may exist, so nothing else
     would show it."""
-    import json
-
     ledger = runner.wl.ledger
     failed = [a for a in ledger.other if a.get("failed")]
     report = {
