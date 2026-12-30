@@ -52,6 +52,7 @@ For the full 10-tool breakdown, see [Best memory tools for coding agents in 2026
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
+  "dateModified": "2026-12-17",
   "mainEntity": [
     {
       "@type": "Question",

@@ -694,6 +694,17 @@ def mirror_uri_suffix(source_id: str) -> str:
     return f"#{source_id}"
 
 
+# A source id (a UUID, lower-cased as the registry writes it) after the `#` of a copy.
+_SOURCE_SUFFIX_RE = re.compile(r"#([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")
+
+
+def mirror_source_id(address: str) -> str:
+    """The source id `address` ends in (`mirror_uri_suffix`), as each copy a mirror stores
+    does; '' for any other address."""
+    found = _SOURCE_SUFFIX_RE.search(address.strip())
+    return found.group(1) if found else ""
+
+
 def same_address_copies(source_uris: Iterable[str], registrations: Iterable[str]) -> list[str]:
     """The copies (`mirror_uri`) the sources `registrations` keep of the items stored at
     `source_uris`, each a mirrored copy's `source_uri`, other than `source_uris`
@@ -3091,6 +3102,7 @@ __all__ = [
     "max_items",
     "mining_enabled_option",
     "mirror_capable",
+    "mirror_source_id",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",
