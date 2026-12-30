@@ -4082,7 +4082,7 @@ through `guidance_heads`, which reads Postgres heads there.
   labelled memory and reads a shadow's refs apart from its namespace's. Its sync judges
   no stored ref, by read scope or by label, so every ref of the namespace's own name
   counts for whoever calls. It reads and hides by the name a ref is stored under, so its
-  refs do not follow a moved key ([rule 1097](rolling-upgrades.md#the-rules)).
+  refs do not follow a moved key ([rule 1098](rolling-upgrades.md#the-rules)).
 
 ## Scoped memories
 

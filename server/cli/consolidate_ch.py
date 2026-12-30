@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import Any, Literal
 
-from server.cli import absorb_objects, move_ch
+from server.cli import absorb_objects, consolidate_people, move_ch
 from server.cli.move_ch import Endpoint, Table
 from server.core import absorbs_here, ch, ch_errors, ch_params
 from server.core.ch_names import SCHEMA, TELEMETRY
@@ -57,8 +57,7 @@ NOT_CARRIED: Mapping[str, str] = {
     # (`consolidate_pg.LEFT_BEHIND`): the same id can be another org's here.
     "content_term_stats": "the term statistics of the source's content shards, under its org ids",
     "content_org_lists": "the org lists of the source's content shards, under its org ids",
-    # `entity_pairs` is copied: keyed by org and address, it holds admins' decisions, and
-    # no erasure step reads a decided pair's person keys, which stay under the source's key.
+    # Entity pairs hold admins' decisions. A rename also translates their person keys.
 }
 # Keyed by name across the deployment: a source bot is copied only under a name this
 # deployment does not hold, and never one that wields platform_admin, which spans every org.
@@ -364,6 +363,7 @@ class Absorb:
     # out the same source bots.
     held: list[str] = field(default_factory=list)
     source_org: str = ""  # a single org landing under another name in orgs
+    people: consolidate_people.People = field(default_factory=consolidate_people.People, repr=False)
 
     @property
     def there(self) -> list[str]:
@@ -801,6 +801,8 @@ class _Unit:
     def scoped_columns(self) -> set[str]:
         """Fields whose contents refer to the original org."""
         if self.a.source_org:
+            if self.table.name in consolidate_people.COLUMNS:
+                return set(consolidate_people.COLUMNS[self.table.name])
             if self.table.name in {"categories", "memory_categories"}:
                 return {"category_id"}
             if self.table.name in _MINING:
@@ -877,6 +879,7 @@ class _Unit:
                 if (
                     now == (done[pid].rows, done[pid].checksum)
                     and "payload" not in self.scoped_columns
+                    and not (self.a.source_org and self.table.name in consolidate_people.COLUMNS)
                 ):
                     marked = _sealed_as(sets, done[pid].parts)
                     record(self.dst, self.a, self.table.name, pid, marked, now)
@@ -1225,6 +1228,7 @@ class _Unit:
                                 raise move_ch.MoveRefused("categories changed during the copy")
                             row["category_id"] = new
                         else:
+                            self.a.people.translate(table, row)
                             _rename_fields(table, row, self.a.source_org, keys)
                     if rows:
                         self.dst.insert(

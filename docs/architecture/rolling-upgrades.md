@@ -8332,30 +8332,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      operation that checks several namespaces at once gives the count of the refused
      namespaces when they cannot be listed together, where N-1 lists them; N's
      `UNKNOWN_FIELD` gives the count of the fields a record's schema does not declare
-     the same way, where N-1 writes the list as `repr` does. N's code or tracker index
-     refusal over MCP writes the token's subject quoted, N-1 bare; N's
-     `memory.record.write` and `knowledge.links.confirm` refusals of the relation a
-     record schema's `link` names write the schema quoted, N-1 bare; N's `SCHEMA_ACTIVE`
-     writes its namespace quoted, N-1 bare. `IDENTITY_INCOMPLETE`, `RATE_LIMITED`,
-     `UNKNOWN_BRANCH`, the refusal of branches that could not be checked, the record
-     refusals that name a schema or a field a caller chose (`SCHEMA_NOT_FOUND`,
-     `UNKNOWN_FIELD`, `MISSING_REQUIRED_FIELD`, `MISSING_IDENTITY_FIELD`,
-     `BAD_FIELD_NAME`) and the transports' own errors that quote a name the caller sent
-     read the same on both builds for a name that can be listed, holds no quote mark and
-     no character that renders as nothing, and whose quoted form is within the bound; N
-     writes a name that holds one by the same rule, and `(name not shown)` for one that
-     cannot be listed or whose quoted form is past the bound. N quotes the value
-     `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and `CONSTRAINT_VIOLATION` refuse in at most
-     500 characters, a longer one cut and ending in `…`, where N-1 quotes it whole.
-     Codes, statuses and fields are the same on both builds, except for a name that
-     cannot be listed: N's index refusal has no `namespace` field, N's `UNKNOWN_BRANCH`
-     has an empty `branch` and N's `UNKNOWN_FIELD` has no `fields` when the undeclared
-     names cannot be listed together; and except for an argument name that can be listed
-     and whose quoted form is past the bound: N's nesting refusal has no `field`. A
-     client reads the code and the fields, never the words. The ledger row's error text
-     is built from the text each build answers, within the same 200 characters, so the
-     same refused call can read differently on the two builds. No fleet gate, and a
-     rollback leaves nothing behind. `tests/unit/test_refusal_scope_names.py` and
+     the same way, where N-1 writes the list as `repr` does. N's `ENUM_VIOLATION` lists
+     the values of a field's enumeration, and N's `profile_schema.set` refusal the
+     keywords it does not support, by the same rule, or gives their count, where N-1
+     writes each list whole as `repr` does. N's code or tracker index refusal over MCP
+     writes the token's subject quoted, N-1 bare; N's `memory.record.write` and
+     `knowledge.links.confirm` refusals of the relation a record schema's `link` names
+     write the schema quoted, N-1 bare; N's `SCHEMA_ACTIVE` writes its namespace quoted,
+     N-1 bare; N's `memory_schema.register` and `memory_schema.propose` refusals of a
+     schema's `link` write the field or the relation it names quoted, N-1 bare; N's
+     refusals of `hypothesis.record`, `requirement.record`, `experiment.record` and
+     `memory.set_aside` that name a memory key write it, and the type of the row it
+     holds, quoted, N-1 bare. `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`,
+     the refusal of branches that could not be checked, the record refusals that name a
+     schema or a field a caller chose (`SCHEMA_NOT_FOUND`, `UNKNOWN_FIELD`,
+     `MISSING_REQUIRED_FIELD`, `MISSING_IDENTITY_FIELD`, `BAD_FIELD_NAME`), the
+     `NOT_FOUND` of `memory.set_aside` and `memory.chain` for a key with no live row,
+     the `profile_schema.set` refusal of a property's name and the transports' own
+     errors that quote a name the caller sent read the same on both builds for a name
+     that can be listed, holds no quote mark and no character that renders as nothing,
+     and whose quoted form is within the bound; N writes a name that holds one by the
+     same rule, and `(name not shown)` for one that cannot be listed or whose quoted
+     form is past the bound. N quotes the value `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and
+     `CONSTRAINT_VIOLATION` refuse, and the `type` its `profile_schema.set` refuses, in
+     at most 500 characters, a longer one cut and ending in `…`, where N-1 quotes it
+     whole. Codes, statuses and fields are the same on both builds, except for a name
+     that cannot be listed: N's index refusal has no `namespace` field, N's
+     `UNKNOWN_BRANCH` has an empty `branch` and N's `UNKNOWN_FIELD` has no `fields` when
+     the undeclared names cannot be listed together; and except for an argument name
+     that can be listed and whose quoted form is past the bound: N's nesting refusal has
+     no `field`. A client reads the code and the fields, never the words. The ledger
+     row's error text is built from the text each build answers, within the same 200
+     characters, so the same refused call can read differently on the two builds. No
+     fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_refusal_scope_names.py` and
      `tests/unit/test_handler_refusal_names.py` check N's answers;
      `tests/unit/test_arg_feedback.py`, `tests/unit/test_http_validation_guess.py` and
      `tests/unit/test_argument_nesting_bound.py` check the three texts that name an
@@ -8363,8 +8373,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_record_identity.py`, `tests/unit/test_record_schemas_pg.py`,
      `tests/unit/test_memory_schema_propose.py`,
      `tests/unit/test_record_constraints.py`, `tests/unit/test_memory_record_query.py`,
-     `tests/unit/test_findings_write.py` and `tests/unit/test_findings_confirm.py` check
-     the record refusals. The mixed-version gate does not check this rule.
+     `tests/unit/test_findings_write.py`, `tests/unit/test_findings_confirm.py`,
+     `tests/unit/test_findings_domain.py` and `tests/unit/test_memory_schema_link.py`
+     check the record refusals; `tests/unit/test_kind_records.py`,
+     `tests/unit/test_set_aside.py` and `tests/unit/test_profile_schema.py` check those
+     of the kind records and of the profile schema. The mixed-version gate does not
+     check this rule.
 
 406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
      value of `memory_embeddings.conflict_checked_at`): N never judges an event
@@ -27994,7 +28008,69 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1097. **A labelled memory's instruction-file refs are its namespace's, stored under the
+1097. **A citation check, an outline and a proposal's document source read a labelled
+      document where `knowledge.get` serves it, and a proposal or a correction item for
+      the whole namespace may not cite a document of one user the writer is served from
+      the derived shadow** (no migration, no wire field, no stored form;
+      `citations.served_revision_heads`, `citations.first_unshared`,
+      `handle_knowledge_outline`, `proposal_sources._documents`). N reads each address
+      under the namespace and, when the request's label scope may read a row there, its
+      derived shadow, and keeps the newest head the scope admits
+      (`source_claims.served_document`, `served_document_heads`), so a labelled document
+      stored in the shadow is `found` or `not_in_cited_revision` in
+      `knowledge.citations.check`, resolves in a draft check, is outlined by
+      `knowledge.outline` and is a `readable` source of a proposal for a reader whose
+      labels admit it. N-1 reads the namespace alone and answers the same document
+      `missing`, `found: false` or `unavailable`. For a person whose kept version in the
+      shadow is newer than the shared document under the namespace, N-1 outlines the
+      shared document where N outlines the kept version. A shadow document the scope
+      leaves out answers as an absent one on both builds. Under the Postgres authority N
+      confirms a published head whose version ClickHouse does not hold, as after a restore
+      of ClickHouse before the reconcile, and answers from ClickHouse's row as
+      `knowledge.get` does: N-1's citation check answers the head's revision, and N-1's
+      proposal source answers such a head `readable` where N answers `unavailable` when
+      ClickHouse holds no row of the document. N's citation check and a proposal's
+      document source note each document row they serve on the run's record with its label
+      columns, beside the reply's own rows: a reply that also reads a memory (a draft's
+      memory citation, a correction plan's target, the target an accept reads again)
+      records the document's set whatever it notes and in whatever order, one that notes
+      no row of its own still records every set its label scopes admit, and the record
+      names the document's namespace, so a citation of an unlabelled document of a
+      namespace the call does not address is recorded there. N-1 notes none: its record of
+      a reply that noted a memory row takes the noted memory rows alone, and it leaves out
+      the namespace of a cited unlabelled document the call does not address. The outline
+      notes no row on either build, so its record takes every set its label scopes admit.
+      N refuses a proposal or a correction item every reader of the namespace reads, with
+      422 `citation_not_shared`, when it cites a live document of one user that the writer
+      reads under the namespace, or one under the shadow that is the head the writer is
+      served; a one-user head the writer does not read or is not served answers as no
+      document, and the citation is checked against the document the writer is served. N-1
+      refuses any live document of one user under the namespace and none under the shadow.
+      On N-1 the check answers a citation of a document in the shadow `missing`, or
+      `superseded` where a shared document stays under the namespace beside a kept version
+      (revisions number once per source across both names); on N it answers `missing` for
+      a one-user head the writer does not read at an address that serves the writer
+      nothing else. Either answer stores the citation as a missed reference of a proposal
+      (`citations.cite`) and refuses a correction item with 422 `citation_unchecked`
+      (`correction_plan._references`). A correction plan N stored with a citation of a
+      document in the derived shadow keeps a token N-1 checks against the namespace alone:
+      N-1 answers it `missing`, which its plan read serves naming no document, or
+      `superseded` where a shared document stays under the namespace beside a kept
+      version, which it serves naming the document (`citation_pointer.read_head`), and
+      either way a reviewer's `knowledge.corrections.apply` that reaches N-1 stores the
+      plan `stale` and refuses with 412 (`corrections_apply._accept`), after which the
+      author opens a new attempt. After a rollback every open plan that cites such a
+      document goes stale on its next accept, and N-1 refuses the new attempt's citation
+      of that document with 422 `citation_unchecked`, so until N serves again its author
+      can submit it only without that citation; the rest needs no step, as both builds
+      read the rows each build writes. `tests/unit/test_citation_check.py`,
+      `tests/unit/test_citation_check_text.py`, `tests/unit/test_knowledge_outline.py`,
+      `tests/unit/test_proposal_sources.py`, `tests/unit/test_correction_plan.py`,
+      `tests/unit/test_proposal_citations_write.py` and
+      `tests/unit/test_run_reads_record.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1098. **A labelled memory's instruction-file refs are its namespace's, stored under the
       name its key had when first synced and read where the key lives now** (no migration;
       no wire field added or removed; no stored row changes shape). A ref copies its
       memory's identity when a sync first records it, so both builds store a labelled
