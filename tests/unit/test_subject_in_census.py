@@ -1103,12 +1103,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     "server/memory/app/lock.py::_actor": (1, WHETHER),
     "server/memory/app/pipeline.py::_forget_actor": (1, WHETHER),
     "server/memory/app/provenance.py::writer_actor": (1, WHETHER),
-    "server/memory/app/query.py::_mirror_scope": (
-        1,
-        "the caller key a list's mirror cursor is bound to; its position is an offset in the "
-        "namespace's per-item decisions, and each page admits its rows for the token that "
-        "reads it (`decision_mirror.read_leg`)",
-    ),
     "server/memory/app/read_receipts.py::_principal_recorded": (
         1,
         "only whether the token's creator is its own subject",
