@@ -1075,7 +1075,9 @@ The other labelled tables follow the same placement:
   served: a hidden one drops that writer's line alone, and a record judged hidden by its
   writer's row after the read drops its own. Where the record history starts, which a
   query at a past time reports, is the oldest version the condition admits, after `FINAL`
-  when it reads a label column. The decision reads serve a record's writer's row beside it
+  when it reads a label column. While the condition leaves out a removal, the versions of
+  each active record whose writer's row carries one are left out too, as the read drops
+  that record. The decision reads serve a record's writer's row beside it
   (`kind_records.writer_heads`) only when the condition admits the row, so a record whose
   writer's row is hidden reads as headless, as one whose row is gone. A record write reads
   that row whatever its label (`held_writer_heads`). A finding's record read takes the

@@ -13,6 +13,7 @@ versions the reader may read alone."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -100,12 +101,19 @@ def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[KeptCH, list[
     return store, reader
 
 
-async def _write(agent: str, text: str) -> str:
-    """memory.record.write of the requirement key by `agent`: its record id."""
+async def _write(agent: str, text: str, **valid: datetime) -> str:
+    """memory.record.write of the requirement key by `agent`, with any `valid_at` or
+    `valid_to` in `valid`: its record id."""
     fields = {"name": RecordFieldInput(value="x"), "text": RecordFieldInput(value=text)}
     out = await h.handle_memory_record_write(
         MemoryRecordWriteInput(
-            org=ORG, namespace=NS, schema_name=SCHEMA, memory_key=KEY, agent=agent, fields=fields
+            org=ORG,
+            namespace=NS,
+            schema_name=SCHEMA,
+            memory_key=KEY,
+            agent=agent,
+            fields=fields,
+            **valid,
         )
     )
     return str(out.record_id)
@@ -143,21 +151,26 @@ async def test_another_writers_hidden_record_never_hides_the_key_at_a_world_time
 async def test_a_writers_hidden_newest_record_drops_its_line_and_brings_back_none(
     kept: tuple[KeptCH, list[LabelScope]],
 ) -> None:
-    """agent-b writes a requirement the reader may read, its memory row then takes the
-    removal, and its next record of the key carries it and supersedes the first. The
-    hidden record ends agent-b's line for that reader, who is served agent-a's record
-    alone. Fails when the label condition applies before each writer's line is chosen:
-    agent-b's superseded record, ended by its successor, is chosen in its place and serves
-    nothing. Fails as well when the key's record is chosen across writers first."""
+    """agent-b writes a requirement the reader may read, open until a far world time; its
+    memory row then takes the removal, and its next record of the key, stated to start at
+    a later world time, carries it and supersedes the first, whose end it keeps. About a
+    world time between that start and the first record's end, the hidden record ends
+    agent-b's line for the reader who lacks the removal, who is served agent-a's record
+    alone; before that start agent-b's first record applied and is served too. Fails when
+    the label condition applies before each writer's line is chosen: agent-b's first
+    record, which still holds then, is chosen in the hidden one's place and served. Fails
+    as well when the key's record is chosen across writers first."""
     store, reader = kept
     await store.insert("loom.memory", [_writer_row("agent-a", 1), _writer_row("agent-b", 1)])
     first = await _write("agent-a", "one")
-    await _write("agent-b", "two")
+    second = await _write("agent-b", "two", valid_to=datetime(2099, 1, 1))
     await store.insert("loom.memory", [_writer_row("agent-b", 2, (REMOVAL,))])
-    newest = await _write("agent-b", "three")
-    assert await _served() == sorted([first, newest])
+    newest = await _write("agent-b", "three", valid_at=datetime(2050, 1, 1))
+    between, before = datetime(2060, 1, 1), datetime(2040, 1, 1)
+    assert await _served(as_of=between) == sorted([first, newest])
     reader[0] = LACKING
-    assert await _served() == [first]
+    assert await _served(as_of=between) == [first]
+    assert await _served(as_of=before) == sorted([first, second])
 
 
 async def test_a_record_written_before_its_writers_row_took_a_removal_drops_its_line_alone(
@@ -210,9 +223,17 @@ _STAMPS = tuple(record_bound_ns(t) for t in _WRITTEN)
 _BY = {_A: ("agent-a", 0), _B: ("agent-b", 1)}
 
 
-def _setup(records: dict[str, tuple[str, ...]]) -> list[str]:
+def _setup(
+    records: dict[str, tuple[str, ...]], writers: dict[str, tuple[str, ...]] | None = None
+) -> list[str]:
     """The record tables holding each of `records` (agent-a's `_A`, agent-b's `_B`) with
-    the removals it carries: those of its writer's memory row."""
+    the removals it carries: those of its writer's memory row when it was written. With
+    `writers`, `loom.memory` holds each agent's row at the key now, with its removals."""
+    memory = [
+        f"INSERT INTO loom.memory ({', '.join(row)}) "
+        f"SELECT * FROM format(JSONEachRow, $${json.dumps(row)}$$)"
+        for row in (_writer_row(agent, 1, removals) for agent, removals in (writers or {}).items())
+    ]
     rows = []
     for rid, removals in records.items():
         agent, at = _BY[rid]
@@ -230,6 +251,7 @@ def _setup(records: dict[str, tuple[str, ...]]) -> list[str]:
         ddl("memory_record_fields"),
         f"INSERT INTO loom.memory_record_versions ({_RECORDS}) VALUES {values}",
         f"INSERT INTO loom.memory_records ({_RECORDS}) VALUES {values}",
+        *memory,
     ]
 
 
@@ -295,13 +317,41 @@ async def test_the_history_start_counts_only_the_versions_the_reader_may_read(
             assert out.coverage.kinds[0].retained_from == (_WRITTEN[1] if dated else None)
 
 
+async def test_the_history_start_leaves_out_a_record_its_writers_row_hides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """agent-a's record, written before agent-a's memory row took the removal, so it
+    carries none, then agent-b's a day later, which the reader may read. The read drops
+    agent-a's record by its writer's row (`hidden_records`). A record time between the two
+    finds nothing, and the answer says the time is before the retained history, with
+    agent-b's write as its start under `past_time_retained_from`: what a world without
+    agent-a's record answers. Fails when the start counts agent-a's versions, which pass
+    the label condition: it is put before the time asked."""
+    asked = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    hidden = {"agent-a": (REMOVAL,), "agent-b": ()}
+    worlds = (_setup({_A: (), _B: ()}, hidden), _setup({_B: ()}, hidden))
+    for dated in (False, True):
+        monkeypatch.setattr(settings, "past_time_retained_from", dated)
+        for setup in worlds:
+            out, _ = await _query_at(monkeypatch, setup, known_as_of=asked)
+            assert out.rows == []
+            assert [g.reason for g in out.coverage.gaps] == ["before_retained_history"]
+            assert out.coverage.kinds[0].retained_from == (_WRITTEN[1] if dated else None)
+
+
 async def test_the_history_start_is_read_under_the_label_condition() -> None:
     """`record_history_start` answers the oldest version a reader may read: agent-a's for
-    a reader of every version, agent-b's for one who lacks agent-a's removal. Only the
-    read whose condition reads a label column merges versions."""
-    ch = RecordedCH(*_setup({_A: (REMOVAL,), _B: ()}))
-    assert await record_query.record_history_start(ORG, NS, PLAIN, ch=ch) == _STAMPS[0]
-    assert await record_query.record_history_start(ORG, NS, LACKING, ch=ch) == _STAMPS[1]
-    (plain, _, _), (lacking, _, _) = ch.answers
-    assert "FINAL" not in plain
-    assert "FINAL" in lacking and "reach_removed" in lacking
+    a reader of every version, agent-b's for one who lacks agent-a's removal, whether
+    agent-a's memory row carries it or agent-a's record does. Only the read whose
+    condition reads a label column merges versions, and only one that leaves out a removal
+    reads the writers' rows."""
+    for setup in (
+        _setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}),
+        _setup({_A: (REMOVAL,), _B: ()}),
+    ):
+        ch = RecordedCH(*setup)
+        assert await record_query.record_history_start(ORG, NS, PLAIN, ch=ch) == _STAMPS[0]
+        assert await record_query.record_history_start(ORG, NS, LACKING, ch=ch) == _STAMPS[1]
+        (plain, _, _), (lacking, _, _) = ch.answers
+        assert "FINAL" not in plain and "loom.memory " not in plain
+        assert "FINAL" in lacking and "loom.memory FINAL" in lacking
