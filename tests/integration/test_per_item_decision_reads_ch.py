@@ -194,8 +194,20 @@ async def test_a_full_read_of_refused_decisions_leaves_a_list_as_without_them(
 
 async def test_audit_filters_that_exclude_sensitive_reads_keep_database_counts(
     items: ItemDecisions,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The resolver, document and term queries cannot match a sensitive read."""
+    """A filter that cannot match a sensitive read keeps the count of a public query."""
+    from server.insights.app import audit
+
+    gate = audit.gate_row
+
+    async def counted_gate(op_name: str) -> None:
+        await gate(op_name)
+        # Page reads are private. Count one statement outside the scan even on a
+        # warm cache, so an absent count means the request withheld it.
+        await audit.get_client().query_one("SELECT 1")
+
+    monkeypatch.setattr(audit, "gate_row", counted_gate)
     for who, filters in (
         ("r", {"event_type": "memory.set"}),
         ("r", {"resolver_memory_ids": ["missing"]}),
@@ -204,6 +216,9 @@ async def test_audit_filters_that_exclude_sensitive_reads_keep_database_counts(
     ):
         page = await items.send(who, "audit.list", {"namespace": ENG, **filters})
         assert page.status_code == 200 and store_parts(page), filters
+    for private in ({}, {"event_type": "memory.sensitive_read"}):
+        page = await items.send("r", "audit.list", {"namespace": ENG, **private})
+        assert page.status_code == 200 and not store_parts(page), private
 
 
 async def test_the_audit_rows_of_a_sensitive_per_item_read_are_listed_to_its_readers_alone(

@@ -463,7 +463,9 @@ class ErasureStatusOutput(BaseModel):
     # When the rows the saga deleted had left every active ClickHouse part (UTC): the first
     # time the compaction pass found every table the saga deletes rewritten since the saga
     # completed. Backups taken before it may still hold them. `None` until then, when
-    # withheld, and always where `purge` is false.
+    # withheld, and always where `purge` is false. A content erasure leaves the sealed
+    # rows whose key it deleted (`segments`) unreadable, not rewritten: they may stay in
+    # active parts until a merge or the space pass.
     storage_clear_at: datetime | None = None
     # Under the Postgres authority, once the saga completed: whether every content key and
     # answer key it deleted is out of Postgres's files (its org's wrap retired and the
