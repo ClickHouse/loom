@@ -113,11 +113,13 @@ An org admin's URL is tenant input (`server/clients/embedding_route.py`):
   no header but the org's own key: never the deployment's key, the gateway's bearer or the
   identity headers.
 - A process sends a route at most the route's `concurrency` calls at once, which an org
-  admin picks up to `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`. A change applies from its
-  next call, on the same connections; until the calls that started before it end, the
-  two together run at most the larger number at once. The bound is per process: the
+  admin picks up to `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`; a route saved before that
+  setting was lowered runs at the setting. Calls are let in in the order they come, so the
+  next request of a long send waits behind a call that came before it. A change applies
+  from its next call, on the same connections; until the calls that started before it end,
+  the two together run at most the larger number at once. The bound is per process: the
   endpoint sees up to that many calls from each web and worker process. A verification's
-  requests use a client of their own.
+  requests use a client of their own and wait for no route call.
 
 The process cache keys a routed vector by the route's own model (`Route.cache_model`: the
 org, the URL, the space and the route's generation), so a vector an earlier URL or key

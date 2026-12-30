@@ -81,32 +81,30 @@ class _Held:
 
 
 class _Gate:
-    """The calls a process has in flight to one org's route. A call waits while its own
-    route's `concurrency` are in flight, so after a change the calls that started before
-    it and those after it never run more than the larger number at once."""
+    """The calls a process has in flight to one org's route, let in in the order they come.
+    A call waits while its own route's `concurrency` are in flight, so after a change the
+    calls that started before it and those after it never run more than the larger number
+    at once."""
 
     def __init__(self) -> None:
         self.busy = 0
-        self.waiting: list[asyncio.Future[None]] = []
+        # Held by the call let in next: a send's next batch waits behind a call that came
+        # first, so a long send cannot keep its slot from the org's other calls.
+        self.turn = asyncio.Lock()
+        self.freed = asyncio.Event()
 
     @contextlib.asynccontextmanager
     async def slot(self, concurrency: int) -> AsyncIterator[None]:
-        while self.busy >= concurrency:
-            freed = asyncio.get_running_loop().create_future()
-            self.waiting.append(freed)
-            try:
-                await freed
-            finally:
-                self.waiting.remove(freed)
-        self.busy += 1
+        async with self.turn:
+            while self.busy >= concurrency:
+                self.freed.clear()
+                await self.freed.wait()
+            self.busy += 1
         try:
             yield
         finally:
             self.busy -= 1
-            # Every waiter looks again: each has its own route's bound.
-            for freed in self.waiting:
-                if not freed.done():
-                    freed.set_result(None)
+            self.freed.set()
 
 
 # (org, host) -> (address, vetted until): the address each route host was pinned to.
@@ -266,9 +264,12 @@ async def post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
             body = await _timed(client, target, payload, headers, call, len(texts))
         return _vectors(body, call, len(texts))
     held = _client(call.org, target.host, target.address)
+    # A route saved under a higher embedding_route_max_concurrency keeps its number: no more
+    # calls go in than the client has connections, so none times out waiting for one.
+    concurrency = min(call.concurrency, settings.embedding_route_max_concurrency)
     held.calls += 1
     try:
-        async with _gate(call.org).slot(call.concurrency):
+        async with _gate(call.org).slot(concurrency):
             body = await _timed(held.client, target, payload, headers, call, len(texts))
     finally:
         held.calls -= 1

@@ -381,7 +381,16 @@ def test_calls_of_a_route_before_and_after_a_concurrency_change_share_one_client
     assert len(transport._clients) == 1
 
 
-def test_a_process_sends_a_route_at_most_its_concurrency_at_once(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("concurrency", "max_concurrency"),
+    # The second: a route saved before the setting was lowered runs at the setting, the
+    # connections its client has.
+    [(2, 32), (4, 2)],
+)
+def test_a_process_sends_a_route_at_most_its_concurrency_at_once(
+    monkeypatch, concurrency: int, max_concurrency: int
+) -> None:
+    monkeypatch.setattr(settings, "embedding_route_max_concurrency", max_concurrency)
     now = 0
     most = 0
 
@@ -405,7 +414,8 @@ def test_a_process_sends_a_route_at_most_its_concurrency_at_once(monkeypatch) ->
     )
 
     async def many() -> None:
-        await asyncio.gather(*(transport.post(_call(concurrency=2), ["a"]) for _ in range(8)))
+        calls = (transport.post(_call(concurrency=concurrency), ["a"]) for _ in range(8))
+        await asyncio.gather(*calls)
 
     asyncio.run(many())
     assert most == 2
@@ -442,19 +452,95 @@ def test_calls_before_and_after_a_change_run_at_most_the_larger_concurrency(
     asyncio.run(many())
     assert most == 3
     [gate] = transport._gates.values()
-    assert (gate.busy, gate.waiting) == (0, [])
+    assert gate.busy == 0 and not gate.turn.locked()
+
+
+@pytest.mark.parametrize(
+    ("sends", "concurrency", "later"),
+    # The last: the route's concurrency was lowered while the send ran.
+    [(1, 1, 1), (2, 2, 2), (1, 4, 1)],
+)
+def test_a_call_is_let_in_before_the_long_sends_of_its_route_end(
+    monkeypatch, sends: int, concurrency: int, later: int
+) -> None:
+    class _Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(0.005)
+            return _Endpoint().vectors(request)
+
+    async def resolve(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(transport.hosts, "_resolve_in_loop", resolve)
+    monkeypatch.setattr(
+        transport.hosts, "egress_client", lambda **kw: httpx.AsyncClient(transport=_Slow())
+    )
+    batches = 30
+    done: list[str] = []
+
+    async def send(sending: asyncio.Event) -> None:
+        # As routed.send does: one batch after another, nothing between them that waits.
+        for _ in range(batches):
+            await transport.post(_call(concurrency=concurrency), ["a"])
+            done.append("batch")
+            if len(done) >= sends:
+                sending.set()
+
+    async def run() -> int:
+        await transport.post(_call(concurrency=concurrency), ["a"])  # the address pinned
+        sending = asyncio.Event()
+        running = [asyncio.create_task(send(sending)) for _ in range(sends)]
+        await sending.wait()
+        came = len(done)
+        await transport.post(_call(concurrency=later), ["a"])
+        waited = len(done) - came
+        await asyncio.gather(*running)
+        return waited
+
+    waited = asyncio.run(run())
+    # The batches in flight when it came, not the rest of the sends.
+    assert waited <= 2 * sends
+    assert len(done) == sends * batches
+
+
+def test_a_call_cancelled_while_it_waits_passes_its_turn_on() -> None:
+    order: list[str] = []
+
+    async def run() -> None:
+        gate = transport._Gate()
+
+        async def call(name: str, hold: asyncio.Event) -> None:
+            async with gate.slot(1):
+                order.append(name)
+                await hold.wait()
+
+        go = asyncio.Event()
+        first = asyncio.create_task(call("first", go))
+        await asyncio.sleep(0.01)
+        waiting = asyncio.create_task(call("cancelled", go))
+        last = asyncio.create_task(call("last", go))
+        await asyncio.sleep(0.01)
+        waiting.cancel()
+        await asyncio.sleep(0.01)
+        go.set()
+        await asyncio.wait_for(asyncio.gather(first, last), 1)
+        assert gate.busy == 0 and not gate.turn.locked()
+
+    asyncio.run(run())
+    assert order == ["first", "last"]
 
 
 def test_a_verification_takes_no_gate_and_no_pooled_client(monkeypatch) -> None:
     built = _install(monkeypatch, _Endpoint())
+    _post(_call(pooled=False), ["a"])
+    assert len(built) == 1  # its own, closed after the call
+    assert not transport._clients and not transport._gates
 
-    async def calls() -> None:
-        await transport.post(_call(concurrency=2), ["a"])
-        await transport.post(_call(concurrency=5, pooled=False), ["a"])
+    async def while_the_route_is_busy() -> None:
+        async with transport._gate("acme").slot(1):
+            await asyncio.wait_for(transport.post(_call(pooled=False), ["a"]), 1)
 
-    asyncio.run(calls())
-    assert len(built) == 2
-    assert len(transport._clients) == 1 and len(transport._gates) == 1
+    asyncio.run(while_the_route_is_busy())
 
 
 def test_no_answer_within_the_timeout_fails(monkeypatch) -> None:
