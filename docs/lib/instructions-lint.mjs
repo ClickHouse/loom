@@ -258,6 +258,11 @@ function countPhrase(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+export function omittedLine(count) {
+  const files = count === 1 ? "file was" : "files were";
+  return `${count} more instruction ${files} not read. This check reads ${MAX_INSTRUCTION_FILES} files.`;
+}
+
 export function summaryLine(summary, pathsUnchecked = false) {
   const parts = [countPhrase(summary.files, "file", "files")];
   if (!pathsUnchecked) {
@@ -374,10 +379,7 @@ export function reportMarkdown(report) {
     lines.push("Path checks need the repository tree. This file was checked on its own.", "");
   }
   if (report.omitted.length > 0) {
-    lines.push(
-      `${report.omitted.length} more instruction files were not fetched. This check reads ${MAX_INSTRUCTION_FILES}.`,
-      "",
-    );
+    lines.push(omittedLine(report.omitted.length), "");
   }
   for (const file of report.files) {
     lines.push(`## ${file.path}`, "");

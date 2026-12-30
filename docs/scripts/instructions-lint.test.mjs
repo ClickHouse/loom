@@ -16,6 +16,7 @@ import {
   isInstructionFile,
   lintText,
   parseRepoInput,
+  omittedLine,
   reportMarkdown,
   summaryLine,
   suggestPaths,
@@ -402,6 +403,9 @@ test("a private or missing repository is one message, and extra files stay unrea
     ["AGENTS.md"],
   );
   assert.deepEqual(capped.report.omitted, ["CLAUDE.md"]);
+  assert.equal(omittedLine(1), "1 more instruction file was not read. This check reads 20 files.");
+  assert.equal(reportMarkdown(capped.report).includes(omittedLine(1)), true);
+  assert.equal(omittedLine(2), "2 more instruction files were not read. This check reads 20 files.");
   assert.equal(
     fetched.some((url) => url.endsWith("/CLAUDE.md")),
     false,

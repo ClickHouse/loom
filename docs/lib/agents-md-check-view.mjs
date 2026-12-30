@@ -1,7 +1,7 @@
 // Paints a check result. Text goes in with textContent so a repository file cannot
 // inject markup. The scan itself is instructions-lint.mjs.
 
-import { LINE_GUIDANCE, MAX_INSTRUCTION_FILES, summaryLine } from "./instructions-lint.mjs";
+import { LINE_GUIDANCE, omittedLine, summaryLine } from "./instructions-lint.mjs";
 
 const LESSON_HREF = "/docs/use-cases/memory-linked-to-code?ref=agents-md-check";
 const GUIDANCE_HREF = "https://code.claude.com/docs/en/memory";
@@ -102,13 +102,7 @@ export function fillReport(container, report) {
     );
   }
   if (report.omitted.length > 0) {
-    container.append(
-      el(
-        "p",
-        null,
-        `${report.omitted.length} more instruction files were not read. This check reads ${MAX_INSTRUCTION_FILES} files.`,
-      ),
-    );
+    container.append(el("p", null, omittedLine(report.omitted.length)));
   }
   if (report.files.length === 0) {
     container.append(el("p", null, "No CLAUDE.md, AGENTS.md, or similar instruction file was found."));
