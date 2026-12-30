@@ -6725,6 +6725,7 @@ export interface CuratorStatusInput {
 }
 
 export interface CuratorLastPass {
+  maintenance?: Record<string, number>;
   run_id: string;
   started_at: string;
   status: string;
@@ -24250,8 +24251,21 @@ export interface ProposalPolicy {
   min_passes?: number;
   max_fails?: number;
   reject_after_fails?: number;
+  maintenance?: CuratorMaintenance | null;
   /** An administrator's opt-in to publish eligible tagged copies on a grade, off by default. */
   promotion?: TeamPromotion | null;
+}
+
+export interface CuratorMaintenance {
+  mode?: "paused" | "preview" | "apply";
+  key_prefix: string;
+  actions: Array<"episodic" | "preference" | "direct" | "reject_preferences" | "pin" | "rotate">;
+  max_changes?: number;
+  expiry_days?: number;
+  pin_sessions?: number;
+  pin_days?: number;
+  pin_cap?: number;
+  convert_days?: number;
 }
 
 export interface TeamPromotion {

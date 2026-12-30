@@ -1134,12 +1134,17 @@ class LabelScope:
     reads: a read serves fewer rows, while a caller that keeps the readable sets past the
     request (an erasure's plan) refuses instead. `items_unchecked` says a set that carries
     items was refused without a check of every item because it was unread or an item's check
-    unverified, and `items_past_bound` because it was past a bound (the request's item rows,
-    a shadow's ids), which refuses it again. Either way a read serves fewer rows, while a
-    count that must be whole (the kept count) refuses. `items_judged` maps a shadow to its
-    sets that carry items whose every item the loader checked, admitted or refused: a set
-    it lacks was checked by no one (a mode that checks no item, a bound, an unverified
-    check, a set the loader did not load). `withhold` maps a shadow to the label
+    unverified, and `items_past_bound` because a bound on what the request checks left it
+    out: a shadow's ids, counted over the sets the scope checks, or the request's item rows,
+    which the sets its earlier reads loaded spent too. Either way a read serves fewer rows,
+    while a count or a citation that must be whole (the kept count,
+    `namespace_labels.citing`) refuses. `removals_unverified` says the removals could not
+    be read (a failed read, not `label_removals_max`) or the gate check that holds a lapsed
+    entry could not verify, so a row this scope hides may be one the caller reads, and a
+    citation refuses it too. `items_judged` maps a shadow to its sets that carry items
+    whose every item the loader checked, admitted or refused: a set it lacks was checked
+    by no one (a mode that checks no item, a bound, an unverified check, a set the loader
+    did not load). `withhold` maps a shadow to the label
     sets of no items its caller reads and the request's audience does not: a search whose
     answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
     and each read that takes the scope marks its count partial for the audience until one
@@ -1161,9 +1166,9 @@ class LabelScope:
     its items' checks, which each read that takes the scope notes for the call
     (`request_work.note_platform_access`), so a request whose first read of the scope kept
     them off notes them where a later one takes it. The condition reads none of
-    `shadows_unread`, `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`,
-    `loaded`, `kept`, `left_out`, `clamped`, `platform_access`, `held` and `items_judged`, so
-    `cache_key` leaves them out. `kept_person_entries` maps a
+    `shadows_unread`, `items_unchecked`, `items_past_bound`, `removals_unverified`,
+    `withhold`, `uncounted`, `loaded`, `kept`, `left_out`, `clamped`, `platform_access`,
+    `held` and `items_judged`, so `cache_key` leaves them out. `kept_person_entries` maps a
     shadow to the kept person entries its readable sets carry, those read on the reader's
     own rows alone included, which those sets' ids fix: a read takes the caller's own kept
     rows only from a shadow whose sets hold its entry, or a capped one
@@ -1183,6 +1188,7 @@ class LabelScope:
     items_unchecked: bool = False
     items_past_bound: bool = False
     items_judged: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    removals_unverified: bool = False
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
