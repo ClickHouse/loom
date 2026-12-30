@@ -100,27 +100,16 @@ def _comment(node: Node, name: str) -> str:
     return " ".join(reversed(rows)) if rows and rows[-1].startswith(name + " ") else ""
 
 
-def _call(statement: Node) -> Node | None:
-    children = _items(statement)
-    if (
-        statement.type != "expression_statement"
-        or len(children) != 1
-        or children[0].type != "call_expression"
-    ):
-        return None
-    return children[0]
-
-
-def _arguments(statement: Node) -> list[Node]:
-    call = _call(statement)
-    return _items(call.child_by_field_name("arguments")) if call else []
-
-
-def _opening_call(statement: Node) -> bool:
-    if not (call := _call(statement)) or not _stays_live([statement]):
+def _direct_call(call: Node) -> bool:
+    if call.type != "call_expression":
         return False
     target = call.child_by_field_name("function")
-    if not target or target.type not in ("identifier", "selector_expression"):
+    if not target:
+        return False
+    if target.type == "identifier":
+        return _text(target) != "panic"
+    receiver = target.child_by_field_name("operand")
+    if target.type != "selector_expression" or not receiver or receiver.type != "identifier":
         return False
     # A package alias can change the qualifier of a terminating call.
     return _child(target, "field") not in (
@@ -135,19 +124,49 @@ def _opening_call(statement: Node) -> bool:
     )
 
 
-def _conditions(fn: Node) -> Iterator[Node]:
-    # Follow the first check after any opening calls. Do not descend
-    # into callbacks or jump past a return or another control transfer.
-    body = _body(fn)
-    while body:
-        branch = next((s for s in body if not _opening_call(s)), None)
-        if not branch or branch.type != "if_statement" or branch.child_by_field_name("initializer"):
+def _arguments(statement: Node) -> list[Node] | None:
+    if statement.type != "expression_statement" or not _stays_live([statement]):
+        return None
+    children = _items(statement)
+    if len(children) != 1 or not _direct_call(children[0]):
+        return None
+    args = children[0].child_by_field_name("arguments")
+    if not args or any(_nodes(args, "call_expression", "func_literal")):
+        return None
+    return _items(args)
+
+
+def _first_check(body: list[Node]) -> Node | None:
+    branch = next((s for s in body if _arguments(s) is None), None)
+    if not branch or branch.type != "if_statement" or branch.child_by_field_name("initializer"):
+        return None
+    return branch
+
+
+def _conditions(fn: Node) -> Iterator[tuple[Node, str]]:
+    # Permit one enclosing predicate call. A nonempty string test
+    # before the call also needs its own verified package default.
+    outer = _first_check(_body(fn))
+    if not outer:
+        return
+    yield outer, ""
+    test = outer.child_by_field_name("condition")
+    guard = ""
+    if test and test.type == "binary_expression" and _child(test, "operator") == "&&":
+        check = test.child_by_field_name("left")
+        if (
+            not check
+            or check.type != "binary_expression"
+            or _child(check, "operator") != "!="
+            or _child(check, "right") != '""'
+            or not (guard := _child(check, "left")).isidentifier()
+        ):
             return
-        yield branch
-        test = branch.child_by_field_name("condition")
-        if not test or not any(_nodes(test, "identifier")) or any(_nodes(test, "true", "false")):
-            return
-        body = _body(branch, "consequence")
+        test = test.child_by_field_name("right")
+    if not test or not _direct_call(test) or _items(test.child_by_field_name("arguments")):
+        return
+    if nested := _first_check(_body(outer, "consequence")):
+        yield nested, guard
 
 
 def _alternative(branch: Node, name: str) -> str:
@@ -163,12 +182,16 @@ def _alternative(branch: Node, name: str) -> str:
     positive, zero = _body(branch, "consequence"), _body(branch, "alternative")
     if _child(test, "operator") == "==":
         positive, zero = zero, positive
-    if not zero or len(positive) != 1 or not any(_text(i) == name for i in _arguments(positive[0])):
+    if (
+        not zero
+        or len(positive) != 1
+        or not any(_text(i) == name for i in _arguments(positive[0]) or ())
+    ):
         return ""
     # The message must be reached on entry to the zero branch.
     return " ".join(
         _text(i)
-        for i in _arguments(zero[0])
+        for i in _arguments(zero[0]) or ()
         if i.type in ("interpreted_string_literal", "raw_string_literal")
     )
 
@@ -186,9 +209,28 @@ def _bindings(root: Node, name: str, expected: int) -> bool:
     return count == expected
 
 
+def _nonempty_string(root: Node, name: str) -> bool:
+    if not _bindings(root, name, 1):
+        return False
+    for declaration in _items(root):
+        if declaration.type != "var_declaration":
+            continue
+        for spec in _items(declaration):
+            if spec.type != "var_spec" or _child(spec, "name") != name:
+                continue
+            values = _items(spec.child_by_field_name("value"))
+            return (
+                len(spec.children_by_field_name("name")) == len(values) == 1
+                and values[0].type in ("interpreted_string_literal", "raw_string_literal")
+                and bool(_text(values[0])[1:-1].replace("\r", ""))
+            )
+    return False
+
+
 def _site(
     catalog: FileCatalog,
     sources: Mapping[str, str],
+    docs: tuple[terms.Document, ...],
     owner: str,
     reader: str,
     name: str,
@@ -232,12 +274,18 @@ def _site(
     for fn in decls.values():
         if fn.row.path != reader or fn.row.kind != "function":
             continue
-        for branch in _conditions(fn.node):
+        for branch, guard in _conditions(fn.node):
             if not (effect := _alternative(branch, name)):
                 continue
             if not fn.node.parent or _rebound(fn.node, name):
                 return None
             if not _bindings(node.parent, name, 1) or not _bindings(fn.node.parent, name, 2):
+                return None
+            if guard and (
+                not _nonempty_string(node.parent, guard)
+                or _rebound(fn.node.parent, guard)
+                or _reader(guard, owner, docs, digest, minimum=1) != reader
+            ):
                 return None
             return Setting(
                 (owner, reader),
@@ -250,7 +298,9 @@ def _site(
     return None
 
 
-def _reader(name: str, owner: str, docs: tuple[terms.Document, ...], digest: _Digest) -> str:
+def _reader(
+    name: str, owner: str, docs: tuple[terms.Document, ...], digest: _Digest, *, minimum: int = 2
+) -> str:
     # Each role must account for every occurrence of this spelling in
     # code. Another read or write, even in an unindexed function, defers.
     token = next(terms._tokens(name, {}), None)
@@ -268,7 +318,7 @@ def _reader(name: str, owner: str, docs: tuple[terms.Document, ...], digest: _Di
         (
             p
             for p, v in counts.items()
-            if v >= 2 and p.rpartition("/")[0] == owner.rpartition("/")[0]
+            if v >= minimum and p.rpartition("/")[0] == owner.rpartition("/")[0]
         ),
         "",
     )
@@ -303,7 +353,7 @@ def sites(
             budget -= len(sources[path].encode()) + len(sources[reader].encode())
             if budget < 0:
                 return ()
-            if site := _site(catalog, sources, path, reader, name, digest):
+            if site := _site(catalog, sources, docs, path, reader, name, digest):
                 result.append(site)
     return tuple(result)
 

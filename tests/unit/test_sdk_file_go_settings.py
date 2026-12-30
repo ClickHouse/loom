@@ -231,6 +231,8 @@ def test_a_comment_literal_or_third_file_cannot_supply_the_observed_name() -> No
         ("time.Sleep(RetryInterval)", "RetryInterval = 1"),
         ('println("Enter a delivery slot")', 'println("Retry") // Enter'),
         ('println("Enter', 'return\n        println("Enter'),
+        ('println("Enter', 'panic("Enter'),
+        ('println("Enter', 'println(func() int { panic("abort") }(), "Enter'),
         ("if RetryInterval", "RetryInterval := 2\n    if RetryInterval"),
         ("if RetryInterval", "return\n    if RetryInterval"),
         ("if RetryInterval", 'panic("abort")\n    if RetryInterval'),
@@ -312,6 +314,54 @@ def test_a_condition_inside_an_unused_callback_is_not_a_read_by_its_owner() -> N
 def test_a_disabled_or_unverified_branch_does_not_support_a_read(opening: str) -> None:
     reader = _READER.replace("    if RetryInterval", f"    {opening}\n    if RetryInterval") + "}\n"
     assert not _local(reader=reader).shortlist(_QUERY, expected_commit=_REV)
+
+
+def _guarded(condition: str, declaration: str = "") -> str:
+    return (
+        _READER.replace("func retry() {", f"{declaration}\nfunc retry() {{\n    if {condition} {{")
+        + "}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("declaration", "condition"),
+    [
+        ('import "runtime"', 'runtime.GOOS == "windows"'),
+        ("const debug = false", "debug"),
+        ("var count int", "count != count"),
+        ("var count int", "count != count && ready()"),
+        ("", "ready() || disabled()"),
+        ("", "func() bool { return false }()"),
+        ("", "enabled(false)"),
+    ],
+)
+def test_an_unverified_outer_condition_does_not_support_a_setting(
+    declaration: str, condition: str
+) -> None:
+    reader = _guarded(condition, declaration)
+    assert not _local(reader=reader).shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_second_outer_predicate_requires_more_evidence() -> None:
+    reader = _guarded("ready()").replace(
+        "    if RetryInterval", "    if active() {\n    if RetryInterval"
+    )
+    assert not _local(reader=reader + "}\n").shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_nonempty_package_string_can_guard_a_predicate_call() -> None:
+    reader = _guarded('Notice != "" && worker.Ready()', 'import "worker"')
+    reader = reader.replace("    if RetryInterval", "    print(Notice)\n    if RetryInterval")
+    setting = _SETTING + '\nvar Notice = "Retry details"\n'
+    assert _local(setting, reader).shortlist(_QUERY, expected_commit=_REV) == _PAIR
+    assert not _local(setting.replace("Retry details", ""), reader).shortlist(
+        _QUERY, expected_commit=_REV
+    )
+    assert not _local(setting, reader.replace("retry()", "retry(Notice string)")).shortlist(
+        _QUERY, expected_commit=_REV
+    )
+    extra = 'package dispatch\nfunc reset() { Notice = "" }\n'
+    assert not _local(setting, reader, extra=extra).shortlist(_QUERY, expected_commit=_REV)
 
 
 @pytest.mark.parametrize("exit_call", ["os.Exit(1)", "runtime.Goexit()", 'log.Fatal("abort")'])
