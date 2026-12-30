@@ -169,6 +169,35 @@ def _blank_usage(h: Any) -> None:
     h.pinned = False
 
 
+async def _folded_by_key(
+    ch: Any,
+    org: str,
+    rows_by_key: dict[tuple[str, str], dict[str, Any]],
+    scope_params: dict[str, Any],
+) -> dict[tuple[str, str], int]:
+    """The highest reinforcement fold of each read row, counting only the folds written for
+    a memory the row serves (`mids`), by the request's user when the scope names one."""
+    from server.memory.app.reinforcement import fetch_reinforcement
+
+    folded = await fetch_reinforcement(
+        ch,
+        org=org,
+        namespaces={ns for ns, _k in rows_by_key},
+        memory_keys={k for _ns, k in rows_by_key},
+    )
+    out: dict[tuple[str, str], int] = {}
+    for (ns, _agent, uid, key), fold in folded.items():
+        row = rows_by_key.get((ns, key))
+        if row is None:
+            continue  # a key of another row's namespace
+        if "uid" in scope_params and str(uid) != scope_params["uid"]:
+            continue  # another user's reinforcement of the key
+        if fold.memory_id not in {str(m) for m in row.get("mids") or ()}:
+            continue  # folded for a memory the read did not serve, another set's
+        out[(ns, key)] = max(out.get((ns, key), 0), fold.score)
+    return out
+
+
 async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | None = None) -> int:
     """Under `include_usage`, every served hit carries its reliance counters —
     `reinforcement_count` (the folded reinforcement signal the fact leg ranks on,
@@ -201,7 +230,6 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     keys = sorted({key for _ns, key in idents})
     rows_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     counts_by_key: dict[tuple[str, str], dict[str, int]] = {}
-    folded_by_key: dict[tuple[str, str], int] = {}
     try:
         ch = get_client()
         scope_params = _usage_scope(input)
@@ -238,24 +266,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 acc = counts_by_key.setdefault(owner, dict.fromkeys(_USAGE_COUNTERS, 0))
                 for name in _USAGE_COUNTERS:
                     acc[name] += int(c.get(name) or 0)
-        from server.memory.app.reinforcement import fetch_reinforcement
-
-        folded = await fetch_reinforcement(
-            ch,
-            org=input.org,
-            namespaces={ns for ns, _k in rows_by_key},
-            memory_keys={k for _ns, k in rows_by_key},
-        )
-        for (ns, _agent, uid, key), fold in folded.items():
-            row = rows_by_key.get((ns, key))
-            if row is None:
-                continue  # a key of another row's namespace
-            if "uid" in scope_params and str(uid) != scope_params["uid"]:
-                continue  # another user's reinforcement of the key
-            if fold.memory_id not in {str(m) for m in row.get("mids") or ()}:
-                continue  # folded for a memory the read did not serve, another set's
-            prev = folded_by_key.get((ns, key), 0)
-            folded_by_key[(ns, key)] = max(prev, fold.score)
+        folded_by_key = await _folded_by_key(ch, input.org, rows_by_key, scope_params)
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure
         degradations.partial("memory.search", "usage_unread", e)
         log.warning("memory.search: include_usage read failed: %s", e)
