@@ -638,7 +638,7 @@ server/memory/app/auto_resolution.py::refuse_outranked::1                       
 server/memory/app/auto_resolution.py::unrecorded::1                                    write
 server/memory/app/blacklist.py::add::1                                                 write
 server/memory/app/blacklist_guard.py::_write_hits::1                                   write
-server/memory/app/blacklist_sweep.py::_Tombstoner.tombstone::1                         write  # unread matches stay for the next sweep; an error would say they exist
+server/memory/app/blacklist_sweep.py::_Tombstoner._tombstone::1                        write  # unread matches stay for the next sweep; an error would say they exist
 server/memory/app/blacklist_sweep.py::sweep_pattern::2                                 write
 server/memory/app/bulk_labels.py::_write_keys.one_key::1                               answer  # the failed entry's own result, or the call's error: `write_refused` with the code, or stored with the code of the later step
 server/memory/app/bulk_labels.py::_write_plain::1                                      answer  # each entry's own result says what the batch stored, refused or cannot say, and the code of the step that failed
