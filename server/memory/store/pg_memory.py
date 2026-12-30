@@ -798,61 +798,6 @@ async def owed_seqs(
 
 
 @dataclass(frozen=True)
-class ParkedHead:
-    namespace: str
-    seq: int
-    memory_id: str
-    value_text: str  # the stored `value`, as ClickHouse's match reads it
-    # The label columns `label_scope.admits` tests the head by.
-    label_set_id: int = 0
-    reach_removed: tuple[str, ...] = ()
-    input_namespaces: tuple[str, ...] = ()
-
-
-async def parked_heads(
-    org: str, namespaces: Sequence[str] | None, *, after: tuple[str, int] | None, limit: int
-) -> list[ParkedHead]:
-    """Up to `limit` live heads (in `namespaces` when given, else in every namespace of
-    `org`) whose own memory row is parked, in the deliveries' key order after `after`, a
-    (namespace, seq), with their label columns: ClickHouse keeps refusing that row, so it
-    holds an older version of the key or none."""
-    if pg.unstorable(org) or (namespaces is not None and pg.unstorable(list(namespaces))):
-        return []
-    args: list[Any] = [org, limit]
-    where = f"d.org = $1 AND d.lease_until = 'infinity' AND d.targets & {MEMORY_ROW} <> 0"
-    if namespaces is not None:
-        args.append(list(namespaces))
-        where += f" AND d.namespace = ANY(${len(args)}::text[])"
-    if after is not None:
-        args += list(after)
-        where += f" AND (d.namespace, d.seq) > (${len(args) - 1}, ${len(args)}::bigint)"
-    rows = await pg.fetch(
-        f"SELECT d.namespace, d.seq, j.memory_id, {fields_sql('c', ('value',))} AS content, "
-        f"{key_sql('c')} AS content_key, c.row->'reach_removed' AS reach_removed, "
-        "c.row->'input_namespaces' AS input_namespaces, "
-        "(c.row->>'label_set_id')::numeric AS label_set_id FROM loom.memory_deliveries d "
-        f"JOIN loom.memory_journal j ON {_POINTED} "
-        "JOIN loom.memory_current c ON c.org = j.org AND c.memory_id = j.memory_id "
-        "AND c.namespace = j.namespace AND c.seq = j.seq "
-        f"WHERE {where} AND c.row->>'tombstoned_at' IS NULL "
-        "ORDER BY d.namespace, d.seq LIMIT $2",
-        *args,
-    )
-    return [
-        ParkedHead(
-            r["namespace"],
-            int(r["seq"]),
-            str(r["memory_id"]),
-            open_row(r["content"], r["content_key"]).get("value", ""),
-            int(r["label_set_id"] or 0),
-            tuple(r["reach_removed"] or ()),
-            tuple(r["input_namespaces"] or ()),
-        )
-        for r in rows
-    ]
-
-
-@dataclass(frozen=True)
 class Barrier:
     """What a barrier saw: each namespace holding a revision that still owes ClickHouse a
     target, with its current generation, whether one holds a parked delivery, and the
@@ -5285,19 +5230,27 @@ async def fold_usage(
 
 async def live_heads_in(
     org: str,
-    namespace: str,
+    namespace: str | None,
     *,
     user_id: str | None = None,
     agent: str | None = None,
     after: IdentityKey | None = None,
     limit: int = 1000,
 ) -> list[dict[str, Any]]:
-    """A page of a namespace's live heads (of one user and/or one agent when given) in
-    key order, the next after the key `after`."""
-    if pg.unstorable((org, namespace, user_id or "", agent or "")):
+    """A page of a namespace's live heads, or with `namespace` None of every namespace of
+    `org` (of one user and/or one agent when given), in key order, the next after the key
+    `after`. Either way the read walks the primary key from `after` and stops at the page."""
+    if pg.unstorable((org, namespace or "", user_id or "", agent or "")):
         return []  # no head holds what Postgres cannot store
-    args: list[Any] = [org, namespace, limit]
-    where = "org = $1 AND namespace = $2 AND row->>'tombstoned_at' IS NULL"
+    cursor: tuple[str, ...] = ("agent", "user_id", "session_id", "memory_key")
+    if namespace is None:
+        args: list[Any] = [org, limit]
+        where = "org = $1 AND row->>'tombstoned_at' IS NULL"
+        cursor = ("namespace", *cursor)
+    else:
+        args = [org, namespace, limit]
+        where = "org = $1 AND namespace = $2 AND row->>'tombstoned_at' IS NULL"
+    page = f"${len(args)}"
     if user_id is not None:
         args.append(user_id)
         where += f" AND user_id = ${len(args)}"
@@ -5305,14 +5258,13 @@ async def live_heads_in(
         args.append(agent)
         where += f" AND agent = ${len(args)}"
     if after is not None:
-        args += list(after[2:])
-        n = len(args)
-        where += (
-            f" AND (agent, user_id, session_id, memory_key) > (${n - 3}, ${n - 2}, ${n - 1}, ${n})"
-        )
+        first = len(args) + 1
+        args += list(after[-len(cursor) :])
+        marks = ", ".join(f"${n}" for n in range(first, len(args) + 1))
+        where += f" AND ({', '.join(cursor)}) > ({marks})"
     rows = await pg.fetch(
         f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} WHERE {where} "
-        "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
+        f"ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT {page}",
         *args,
     )
     return [_counted(r) for r in rows]

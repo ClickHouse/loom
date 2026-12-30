@@ -29004,6 +29004,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_blacklist_sweep.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1125. **Under the Postgres authority a blacklist sweep matches the authority's live heads**
+      (no migration, no setting, no stored form, no wire field;
+      `blacklist_sweep.sweep_pattern`, `blacklist_sweep._authority_matches`,
+      `pg_memory.live_heads_in`). N's `blacklist.sweep`, and `blacklist.add` with `sweep`,
+      read every live head of the pattern's scope from Postgres, an org pattern's in one
+      walk of the org's heads in key order, and judge each with the write path's matcher.
+      They neither wait for ClickHouse, so no sweep answers 503 `PROJECTION_BEHIND`, nor
+      read it. N-1 waits for ClickHouse, matches there and judges the heads ClickHouse keeps
+      refusing. Where ClickHouse trails the authority, or holds a tombstone over a head a
+      Postgres restore brought back, N tombstones the head, and N-1 answers `matched: 0`
+      and leaves it served. N's `matched` counts the matches the caller reads, at most
+      `memory_blacklist_sweep_limit`; N-1 added each parked head it tombstoned. N also
+      takes a row whose case ClickHouse folds otherwise than the write path (a final sigma,
+      a titlecase digraph). With no match the caller reads, N answers a failure as a sweep
+      that matched nothing; N-1 answered it as the call's error. Both builds tombstone
+      through the same cascade and read each other's tombstones, so the upgrade and a
+      rollback need no step. A sweep issued on N-1 after a Postgres restore is issued again
+      on N.
+      `tests/unit/test_blacklist_sweep.py` and `tests/unit/test_pg_authority.py` check N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

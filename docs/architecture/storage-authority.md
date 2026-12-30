@@ -3176,22 +3176,31 @@ each committed batch of a `namespace.restore`. The user erasure's `kinds.recompu
 finds the erased user's experiment keys in ClickHouse's `loom.memory`, whose rows the step
 before it tombstoned.
 
-The blacklist sweep waits until ClickHouse holds the memory rows committed in the
-pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential
-read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
-parked delivery) in the deliveries' key order, so a sweep takes longer with the parked
-backlog `GET /v1/health?include=postgres` reports. The delete then reads each head from the
-authority and judges it with the same RE2 match, 500 rows a commit. A head that moves
-after this read refuses the commit, and the sweep splits its rows in halves, each read and
-judged again, until the row that moved is alone; that one gets three tries. A row whose
-head moved under each of them stays, the rows after it are still judged, and the sweep's
-`error` says `ADMISSION_CONTENDED` (or the call answers it, when no row the caller reads
-was tombstoned). Under the ClickHouse authority the insert fence compares the heads, with
-the same answers. The sweep's `matched` counts what ClickHouse matched and the parked
-heads it tombstoned or left protected. A failed match query is answered in `error`. A failure while
-tombstoning is the call's error until a row may have landed, and after that the sweep
-answers what landed, with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
-kept. A commit whose answer was lost may have landed: its tombstones are in the authority,
+The blacklist sweep matches the authority's live heads, not ClickHouse's rows: ClickHouse
+may trail the authority, and after a restore of Postgres alone it still holds the
+tombstones of earlier sweeps over the heads the restore brought back. A head's value is
+sealed under its content key, so no SQL condition can read it. The sweep reads every live
+head of the pattern's scope (the namespace and its derived shadow, or every namespace of
+the org), 1,000 a statement in primary-key order (`pg_memory.live_heads_in`), opens each
+and judges it with the write path's matcher on the sweep's own thread: RE2 for a regex,
+and a substring in any case as Python folds it. Where ClickHouse's case-insensitive search
+folds a character otherwise (a final sigma, a titlecase digraph), the sweep matches what a
+write of the value is refused for. Of the matches the caller reads it keeps one more than
+`memory_blacklist_sweep_limit` (5,000), to tell whether there are more, the rows a person
+stands behind last, and as many of the rest. It stops reading once the caller's matches
+nobody stands behind reach that count, so a sweep takes longer the more live heads its
+scope holds. It neither reads nor waits for ClickHouse. The delete then reads each head
+from the authority again and judges it with the same matcher, 500 rows a commit. A head
+that moves after this read refuses the commit, and the sweep splits its rows in halves,
+each read and judged again, until the row that moved is alone; that one gets three tries.
+A row whose head moved under each of them stays, the rows after it are still judged, and
+the sweep's `error` says `ADMISSION_CONTENDED` (or the call answers it, when no row the
+caller reads was tombstoned). Under the ClickHouse authority the insert fence compares
+the heads, with the same answers. The sweep's `matched` counts the matches the caller
+reads, at most 5,000 a call. A failed read of the heads is answered in `error`. A failure
+while tombstoning is the call's error until a row may have landed, and after that the
+sweep answers what landed, with `error` set; `blacklist.add` reports either in
+`sweep_error` with the pattern kept. A commit whose answer was lost may have landed: its tombstones are in the authority,
 each with its audit row, and the answer does not count them; their `memory.tombstoned`
 events and `memory_drops` count are not sent.
 

@@ -190,7 +190,6 @@ _CONTENT = {
 # The content fields a reader serves where it serves fewer than a row's (a value read as
 # `value_text`); the others serve every one.
 _SERVED = {
-    "parked_heads": ("value_text",),
     "export_memory_heads": ("value",),
     "heads_at_values": ("entities",),
     "head reader guidance_heads": (),
@@ -297,7 +296,6 @@ _CONTENT_READERS: dict[str, Callable[[Any, pytest.MonkeyPatch], Awaitable[Any]]]
     "heads_by_keys within max_value_chars": lambda c, _m: pg_memory.heads_by_keys(
         [KEY, OTHER], max_value_chars=20
     ),
-    "parked_heads": lambda c, _m: pg_memory.parked_heads("o", None, after=None, limit=10),
     "high_entities_by_ids": lambda c, _m: pg_memory.high_entities_by_ids(
         "o", "n", [str(HIGH_ID), str(MEMORY_ID)]
     ),

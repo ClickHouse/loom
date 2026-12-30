@@ -193,6 +193,40 @@ async def test_a_first_page_of_live_heads_reads_the_whole_namespace(fake: _PG) -
 
 
 @pytest.mark.asyncio
+async def test_a_page_of_an_orgs_live_heads_walks_the_primary_key_from_its_cursor(
+    fake: _PG,
+) -> None:
+    """Fails when a page of every namespace's live heads (a blacklist sweep's org pattern)
+    is read in another order than the primary key's, (org, namespace, agent, user_id,
+    session_id, memory_key), or continues after a key by a condition that is not that
+    key's own row comparison: the read could then not start at the cursor in
+    `memory_current_pkey` and stop at the page, and would sort the org's heads first. The
+    plan is checked against a real Postgres (`test_pg_authority.py`)."""
+    fake.rows = [_record(_head())]
+    after = ("o", "n", "a", "u", "s", "k0")
+    page = await pg_memory.live_heads_in("o", None, after=after, limit=5)
+    assert [h["memory_key"] for h in page] == ["k"]
+    sql, args = fake.only()
+    assert args == ("o", 5, "n", "a", "u", "s", "k0")
+    where = sql.rsplit(" WHERE ", 1)[1]
+    assert where == (
+        "org = $1 AND row->>'tombstoned_at' IS NULL "
+        "AND (namespace, agent, user_id, session_id, memory_key) > ($3, $4, $5, $6, $7) "
+        "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $2"
+    )
+    fake.calls.clear()
+    await pg_memory.live_heads_in("o", None)
+    sql, args = fake.only()
+    assert args == ("o", 1000)
+    assert sql.rsplit(" WHERE ", 1)[1] == (
+        "org = $1 AND row->>'tombstoned_at' IS NULL "
+        "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $2"
+    )
+    assert await pg_memory.live_heads_in(NUL, None) == []
+    assert len(fake.calls) == 1  # Postgres holds no such org: nothing sent
+
+
+@pytest.mark.asyncio
 async def test_the_kept_heads_of_a_shadow_are_one_count(fake: _PG) -> None:
     """Fails when the count reads a head that is gone, or one whose entry only starts as a
     person's or only ends as a kept one: `reads.kept_row_count` counts neither."""
@@ -278,42 +312,6 @@ async def test_duplicate_status_sends_nothing_for_rows_it_cannot_hold(fake: _PG)
     assert await pg_memory.duplicate_status(NUL, [_DUP_ROWS[0]], scope=OWN_USER) == []
     assert await pg_memory.duplicate_status("o", [], scope=WHOLE_NAMESPACE) == []
     assert fake.calls == []
-
-
-@pytest.mark.asyncio
-async def test_parked_heads_page_by_namespace_and_seq(fake: _PG) -> None:
-    mid = uuid.uuid4()
-    fake.rows = [
-        {
-            "namespace": "n",
-            "seq": 7,
-            "memory_id": mid,
-            "content": _sealed(value="v"),
-            "content_key": CONTENT_KEY,
-            "reach_removed": ["m#0:everyone"],
-            "input_namespaces": ["n#1"],
-            "label_set_id": None,
-        }
-    ]
-    heads = await pg_memory.parked_heads("o", ["n", "n~derived"], after=("n", 3), limit=10)
-    # With the label columns the sweep judges the head by (`label_scope.admits`), the
-    # entries a capped shadow's head is judged by among them.
-    assert heads == [pg_memory.ParkedHead("n", 7, str(mid), "v", 0, ("m#0:everyone",), ("n#1",))]
-    sql, args = fake.only()
-    for column in ("reach_removed", "input_namespaces", "label_set_id"):
-        assert f"'{column}'" in sql and f" AS {column}" in sql, column
-    assert args == ("o", 10, ["n", "n~derived"], "n", 3)
-    assert "d.namespace = ANY($3::text[])" in sql
-    assert "(d.namespace, d.seq) > ($4, $5::bigint)" in sql
-
-
-@pytest.mark.asyncio
-async def test_parked_heads_of_an_org_read_every_namespace(fake: _PG) -> None:
-    await pg_memory.parked_heads("o", None, after=None, limit=10)
-    sql, args = fake.only()
-    assert args == ("o", 10) and "d.namespace =" not in sql
-    assert await pg_memory.parked_heads("o", [NUL], after=None, limit=10) == []
-    assert await pg_memory.parked_heads(NUL, None, after=None, limit=10) == []
 
 
 @pytest.mark.asyncio

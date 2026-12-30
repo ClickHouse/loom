@@ -2083,7 +2083,12 @@ The run lists for the operator (`re-issue`):
   it. A blacklist sweep is listed too, one that matched nothing included, since a sweep
   records whatever it matched: the restored blacklist need not hold its pattern, so make
   it again with `blacklist.add` of the same pattern with `sweep`, or `blacklist.sweep`
-  where `blacklist.list` still shows the pattern;
+  where `blacklist.list` still shows the pattern, and call `blacklist.sweep` again while
+  the answer reads `swept_truncated` or `truncated`. Either removes the matching rows the
+  restore brought back from the store that holds the live memory: ClickHouse's rows under
+  the ClickHouse authority, and after a Postgres restore under the Postgres authority the
+  authority's heads, which the sweep matches though ClickHouse still holds the first
+  sweep's tombstones over them;
 - every erasure, a session erasure apart, of an org with a legal hold that the run did not
   make again: each one that completed after the hold, by its receipt or by the erasure
   ledger under the Postgres authority, and each one with no completion, which may have
