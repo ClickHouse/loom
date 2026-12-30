@@ -2389,11 +2389,17 @@ async def test_the_usage_probe_reads_the_totals_table() -> None:
     (probe, probe_params), (window, window_params) = ch.sent
     assert "loom.memory_usage_totals" in probe and "memory_usage_events" not in probe
     assert "used_count != 0" in probe and "LIMIT 1" in probe
-    assert probe_params == {"org": ORG, "ns": NS}
+    assert probe_params == {"org": ORG, "nss": [NS, f"{NS}~derived"]}
     assert "FROM loom.memory_usage_events" in window
     assert "ts >= now() - toIntervalDay({days:UInt32})" in window
     assert "memory_id IN {ids:Array(UUID)}" in window and "LIMIT" in window
-    assert window_params == {"org": ORG, "ns": NS, "ids": [_id(1)], "days": 30, "lim": 1}
+    assert window_params == {
+        "org": ORG,
+        "nss": [NS, f"{NS}~derived"],
+        "ids": [_id(1)],
+        "days": 30,
+        "lim": 1,
+    }
     # No pin: no statement at all.
     assert await store.used_since(ORG, NS, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
     assert len(ch.sent) == 2
