@@ -680,8 +680,9 @@ reply can be cut to fewer items than its budget has room for where the text hold
 longer and the structured content holds the rest longer: a list that mixes items that are
 longer in the text with items that are longer in the structured content, or a list of items
 that are longer in the text beside fields that are longer in the structured content. The
-first item of a list is served whole wherever the reply of it alone fits. A `loom_search`
-hit is counted fenced only for Claude Code and Codex.
+first item of a list is the exception: for such a client the reply that holds it alone is
+measured, and the item is served whole wherever that reply fits. A `loom_search` hit is
+counted fenced only for Claude Code and Codex.
 
 The caller's own [private notes](../architecture/security.md#private-notes) in a
 `memory.search`, `memory.list` or `search.query` answer take only the room the rest of the

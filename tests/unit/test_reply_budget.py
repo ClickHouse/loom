@@ -244,9 +244,9 @@ async def test_a_filled_continuation_longer_than_its_placeholder_steps_back_unti
     assert HTTP_MEASURE.whole(fitted.payload) <= budget
     served = len(fitted.payload["results"])
     assert fitted.payload["cut"]["dropped"] == len(hits) - served == len(fitted.dropped)
-    # Each step parks the tail again from where it now starts.
+    # Each try parks the tail again from the count it keeps, and no count is tried twice.
     assert len(parked) >= 3
-    assert [kept for _, kept in parked] == sorted((kept for _, kept in parked), reverse=True)
+    assert len({kept for _, kept in parked}) == len(parked)
     assert all(n + kept == len(hits) for n, kept in parked)
     assert fitted.payload["cut"]["next"] == {
         "op": "memory.search",
@@ -1726,15 +1726,14 @@ async def test_a_cut_of_live_items_alone_names_no_stored_page():
 
 async def test_the_live_handle_is_stored_once_for_the_cut_the_fit_settles_on():
     """A stored page longer than its placeholder steps the cut back, parking the stored
-    items again at each try, one of them for the cut the fit settles on; the live handle
-    is stored once, for that cut, since every try measured the live placeholder, which is
-    at least as long."""
+    items again at each try, one of them for the cut the fit settles on, whose page the
+    reply names; the live handle is stored once, for that cut, since every try measured
+    the live placeholder, which is at least as long."""
     parkers = _Parkers(_NEXT_LIVE)
-    long_page = NextCall(op="search.query", arguments={"page": "p" * 600})
 
     async def park(dropped: list[Any], kept: int) -> NextCall:
         parkers.stored.append(([item["key"] for item in dropped], kept))
-        return long_page
+        return NextCall(op="search.query", arguments={"page": f"{kept:02d}" + "p" * 600})
 
     payload = {"results": _hits(10, 100), "live": {"results": _live(3)}}
     budget = HTTP_MEASURE.whole({"results": _hits(8, 100), "live": {"results": []}}) + 300
@@ -1744,6 +1743,10 @@ async def test_the_live_handle_is_stored_once_for_the_cut_the_fit_settles_on():
     assert len({kept for _, kept in parkers.stored}) > 1, "the cut stepped back"
     kept = len(fitted.payload["results"])
     assert kept < 8 and kept in {count for _, count in parkers.stored}
+    cut = fitted.payload["cut"]
+    assert cut["next"]["arguments"]["page"] == f"{kept:02d}" + "p" * 600
+    assert len(fitted.dropped) == 10 - kept + 3 == cut["dropped"]
+    assert fitted.kept["results"] == (0, kept, 10)
     assert parkers.live == [(["l0", "l1", "l2"], 0)]
     assert fitted.payload["cut"]["next_live"] == {
         "op": "live.query",
@@ -1962,6 +1965,52 @@ async def test_a_stored_park_that_fails_stores_no_live_handle():
     assert (fitted.live_dropped, fitted.live_handle) == (3, False)
 
 
+async def test_a_park_that_fails_after_the_kept_cut_was_parked_leaves_that_cut_whole():
+    """The fit sends the largest reply it measured within the budget, which a try before
+    its last may have parked. A parker that fails on a later try, whose reply does not
+    fit, leaves the reply sent as it was parked: it names its stored page, its live handle
+    is stored, and what it left out and kept are that try's. Fails when the later failure
+    leaves the reply sent the live placeholder and no handle."""
+    parkers = _Parkers(_NEXT_LIVE)
+    tries: list[int] = []
+
+    async def park(dropped: list[Any], kept: int) -> NextCall:
+        tries.append(kept)
+        if len(tries) == 5:
+            raise RuntimeError("insert refused")
+        return NextCall(op="search.query", arguments={"page": f"page/p@{kept}"})
+
+    def whole(payload: dict[str, Any]) -> int:
+        # A reply that holds more than four under the first count tried is over any budget.
+        over = bool(tries) and len(payload["results"]) > tries[0] - 4
+        return HTTP_MEASURE.whole(payload) + (100_000 if over else 0)
+
+    payload = {"results": _hits(12, 100), "live": {"results": _live(3)}}
+    budget = HTTP_MEASURE.whole({"results": _hits(8, 100), "live": {"results": []}}) + 300
+    fitted = await _fit(
+        payload,
+        budget,
+        LIVE,
+        op="search.query",
+        measure=dataclasses.replace(HTTP_MEASURE, whole=whole),
+        park=park,
+        park_live=parkers.park_live,
+    )
+    first = tries[0]
+    # One, two and four items back, then the count between the last two: its park failed.
+    assert tries == [first, first - 1, first - 2, first - 4, first - 3]
+    kept = len(fitted.payload["results"])
+    assert kept == first - 4
+    cut = fitted.payload["cut"]
+    assert cut["next"] == {"op": "search.query", "arguments": {"page": f"page/p@{kept}"}}
+    assert cut["next_live"] == {"op": "live.query", "arguments": _NEXT_LIVE.arguments}
+    assert "degraded" not in fitted.payload
+    assert parkers.live == [(["l0", "l1", "l2"], 0)]
+    assert (fitted.live_dropped, fitted.live_handle) == (3, True)
+    assert len(fitted.dropped) == 12 - kept + 3 == cut["dropped"]
+    assert fitted.kept["results"] == (0, kept, 12)
+
+
 async def test_a_live_item_is_never_clipped():
     """A live item has no address in Loom to read the rest at: it is served whole or left
     out, and a reply that cannot hold the first one whole is refused, where a stored one
@@ -2053,6 +2102,67 @@ async def test_a_list_counted_short_of_what_the_reply_sends_is_cut_in_a_few_whol
     assert _fenced_chars(more) > budget
     # The uncut reply, the reply of no item, and the tries of the step back.
     assert len(calls) <= 2 + 2 * (2000).bit_length() + 2
+
+
+async def test_a_first_item_counted_in_two_forms_is_refused_for_its_clip_not_for_its_whole():
+    """A reply to a client that is sent the structured content unfenced counts an item as
+    the longer of its two forms (`Measure.also_unfenced`), so the reply that holds its
+    first item alone is measured before the item is clipped or refused. A first item that
+    does not fit whole is clipped as for any client, and a budget with no room for its
+    clip is refused for the least reply that keeps it, clipped to its marker; a retry
+    there serves it so. Fails when the refusal names the reply that holds the item whole."""
+
+    async def park(dropped: list[Any], kept: int) -> NextCall:
+        return NextCall(op="memory.search", arguments={"page": "page/p@0"})
+
+    measure = dataclasses.replace(FENCED_MEASURE, also_unfenced=True)
+    # The key stays whole in a clip, so the least reply is well over the reply of no item.
+    key = "k" * 2_000
+    payload = {"results": [{"key": key, "content": "x" * 20_000}, *_hits(3)]}
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 50, ITEMS, measure=measure, park=park)
+    least = refused.value.extra["min_reply_chars"]
+    assert least < 4_000
+    # Room for the reply of no item, none for the first item clipped to its marker.
+    with pytest.raises(ReplyBudgetTooSmallError) as short:
+        await _fit(payload, least - 1_000, ITEMS, measure=measure, park=park)
+    assert short.value.extra["min_reply_chars"] == least
+    fitted = await _fit(payload, least, ITEMS, measure=measure, park=park)
+    assert [hit["key"] for hit in fitted.payload["results"]] == [key]
+    assert fitted.payload["cut"]["clipped"] == 1 and fitted.payload["cut"]["dropped"] == 3
+    assert _fenced_chars(fitted.payload) <= least
+
+
+async def test_a_first_item_that_misses_whole_is_clipped_in_a_few_whole_measures() -> None:
+    """A reply whose text block is the longer one, by the fences of tags outside its
+    list, around a first item of text that the structured content escapes to twelve
+    characters each. Counted in two forms (`Measure.also_unfenced`), the reply that holds
+    the item whole is measured once and misses, and the clip then starts from the room the
+    budget leaves beside the reply of no item, as for any client. Fails when the clip
+    starts from the item's count less the excess measured, which mixes the item's longer
+    form with the block that binds: each pass then takes back a twelfth of the excess."""
+    tags = [f"t{i:04d}" for i in range(600)]
+    first = {"key": "k00", "content": "\U0001f600" * 1_000}
+    payload = {"results": [first, *_hits(3, 40)], "tags": tags}
+    calls: list[int] = []
+
+    def whole(sent: dict[str, Any]) -> int:
+        # The text block writes text as itself and fences each tag; the structured
+        # content escapes text and fences none.
+        text = len(json.dumps(sent, ensure_ascii=False)) + 45 * len(sent.get("tags", []))
+        calls.append(max(text, reply_chars(sent)))
+        return calls[-1]
+
+    measure = Measure(whole=whole, ascii=True, fenced=True, also_unfenced=True)
+    budget = whole(payload) - 500
+    assert len(json.dumps(payload, ensure_ascii=False)) + 45 * 600 > reply_chars(payload)
+    calls.clear()
+    fitted = await _fit(payload, budget, ITEMS, measure=measure)
+    assert fitted.payload["cut"]["clipped"] == 1 and len(fitted.payload["results"]) == 1
+    assert whole(fitted.payload) <= budget
+    # The uncut reply, the reply of no item, the reply of the first item whole, and the
+    # clip with a pass or two; the measure above is this case's own.
+    assert len(calls) - 1 <= 6
 
 
 def test_spare_items_counted_short_are_put_back_in_a_few_whole_measures() -> None:

@@ -183,10 +183,11 @@ class _SentText:
     """The blocks of an MCP reply, rendered once per payload a fit measures: the structured
     content a payload is sent as (`shape`, `reply_shaping.shaped`) and its text (`render`,
     from the payload and that content). The reply sent reuses what the last measure
-    rendered, which is the fitted payload's. `lead` is the length of the text blocks the
-    reply sends before the text, `seed` a payload and the text already rendered of it,
-    shaped only when it is measured or sent, and `fenced` says the structured content is
-    sent fenced (`_AdmittedCall.fenced_structured`)."""
+    rendered where that measure was of the fitted payload, and is rendered once more where
+    the fit settled on a payload it measured earlier. `lead` is the length of the text
+    blocks the reply sends before the text, `seed` a payload and the text already rendered
+    of it, shaped only when it is measured or sent, and `fenced` says the structured
+    content is sent fenced (`_AdmittedCall.fenced_structured`)."""
 
     def __init__(
         self,

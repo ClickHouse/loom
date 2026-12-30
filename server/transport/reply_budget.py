@@ -1069,14 +1069,19 @@ async def _fit_items(fit: _Fit) -> Fitted:
         k == 0
         and flat
         and (
-            fit.measure.also_unfenced
-            or head + fit.measure.entry(first, flat[0]) + riding.get(0, 0) <= fit.chars
+            head + fit.measure.entry(first, flat[0]) + riding.get(0, 0) <= fit.chars
+            or (
+                fit.measure.also_unfenced
+                and await _least_reply(fit, lists, is_live, flat, None) <= fit.chars
+            )
         )
     ):
         # The first item's size counted the head of a table of every item (`Measure.form`),
-        # with columns that only later items carry, or the longer of its two forms beside
-        # a reply whose other block is the longer one (`Measure.also_unfenced`): the reply
-        # of it alone may fit, and `whole` decides.
+        # with columns that only later items carry: the reply of it alone may fit, and
+        # `whole` decides. So may the reply of an item counted as the longer of its two
+        # forms beside a reply whose other block is the longer one
+        # (`Measure.also_unfenced`), where the reply that keeps it whole fits as it is
+        # measured before a page is stored (`_least_reply`).
         k = 1
     if k == 0 and flat:
         # The first item does not fit whole: it is clipped, or a page that holds lead text
@@ -1089,26 +1094,14 @@ async def _fit_items(fit: _Fit) -> Fitted:
                 raise await _too_small(fit, lists, is_live, flat, key, head, all_stored)
             return alone
         k = 1
-    search = _StepBack(1)
-    most: tuple[int, dict[str, Any], Cut] | None = None
     while True:
-        items = [clip[0], *flat[1:]] if clip is not None else flat
-        payload, cut = await _cut_items(fit, lists, is_live, items, k, clip[1] if clip else None)
-        size = fit.measure.whole(payload)
         if clip is None and k >= 1:
-            # The filled continuation or counts outgrew the placeholder, or the count of an
-            # item ran short of what the reply sends of it: fewer items (`_StepBack`), and
-            # the tail parked again from there. A blob another step parked is left to expire.
-            fewer = search.tried(k, size <= fit.chars)
-            if size <= fit.chars:
-                most = (k, payload, cut)
-            if fewer is not None:
-                k = fewer
-                continue
-            if most is not None:
-                k, payload, cut = most
-                break
-        elif size <= fit.chars:
+            k, payload, cut, size = await _most_whole(fit, lists, is_live, flat, k)
+        else:
+            items, kept = ([clip[0], *flat[1:]], clip[1]) if clip is not None else (flat, None)
+            payload, cut = await _cut_items(fit, lists, is_live, items, k, kept)
+            size = fit.measure.whole(payload)
+        if size <= fit.chars:
             break
         # The one item left still does not fit: it is clipped shorter by the excess, or the
         # page serves its lead text alone, or the reply of no item that would be left is
@@ -1126,6 +1119,30 @@ async def _fit_items(fit: _Fit) -> Fitted:
                 raise fit.refuse(size)
             return alone
     return await _fitted(fit, lists, is_live, flat, k, payload, cut)
+
+
+async def _most_whole(
+    fit: _Fit, lists: list[tuple[str, list[Any]]], is_live: list[bool], flat: list[Any], k: int
+) -> tuple[int, dict[str, Any], Cut, int]:
+    """The cut that keeps the most whole items of `flat` that fit, searched from `k`, the
+    count the items' sizes gave: the count it keeps, its reply, its cut and the reply's
+    size. A reply of `k` items is over the budget when the filled continuation or counts
+    outgrew the placeholder, or the count of an item ran short of what the reply sends of
+    it: fewer items are tried (`_StepBack`), the tail parked again from each count. A
+    blob another try parked is left to expire. When no count fits, the answer is the reply
+    of the first item alone, whose size is over the budget."""
+    search = _StepBack(1)
+    most: tuple[int, dict[str, Any], Cut, int] | None = None
+    while True:
+        payload, cut = await _cut_items(fit, lists, is_live, flat, k, None)
+        size = fit.measure.whole(payload)
+        fits = size <= fit.chars
+        if fits:
+            most = (k, payload, cut, size)
+        fewer = search.tried(k, fits)
+        if fewer is None:
+            return most or (k, payload, cut, size)
+        k = fewer
 
 
 def _live_flags(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> tuple[list[bool], int]:
@@ -1194,11 +1211,13 @@ async def _fitted(
     holding the live items it left out, stored here once, for the cut the fit settled on,
     or, when no handle is stored, by a note of that in its `degraded`
     (`LIVE_HANDLE_UNSTORED`). Either is no longer than the placeholder, so the reply
-    still fits."""
+    still fits. The payload says whether it holds the placeholder: a cut made after its
+    parker failed holds none and stores no handle, and one made before a later try's
+    parker failed holds it."""
     live = [item for item, flag in zip(flat[k:], is_live[k:], strict=True) if flag]
     park_live = fit.park_live if fit.live_reached else None
     rendered = None
-    if live and fit.park_error is None and park_live is not None:
+    if live and "next_live" in payload["cut"] and park_live is not None:
         next_live = await park_live(live, sum(is_live[:k]))
         rendered = fit.render(next_live) if next_live is not None else None
         marks = {name: value for name, value in payload["cut"].items() if name != "next_live"}
@@ -1398,11 +1417,17 @@ async def _least_kept(
     (clipped in `key` to its marker, or whole). The larger of two sizes: the sum the cut
     checks (`base` plus `_least`, plus the riding entries of an item that cannot be
     clipped) and the whole reply that keeps the item (`_least_reply`); either half of an
-    MCP reply can lead."""
+    MCP reply can lead. An item counted in two forms (`Measure.also_unfenced`) is also
+    served whole wherever the reply that holds it alone fits (`_fit_items`), so no more
+    than that reply's size is named."""
     riding = _riding_sizes(fit, lists).get(0, 0) if key is None else 0
     whole = await _least_reply(fit, lists, is_live, flat, key)
     first = next(path for path, items in lists if items)
-    return max(base + _least(flat[0], key, first, fit) + riding, whole)
+    least = max(base + _least(flat[0], key, first, fit) + riding, whole)
+    if fit.measure.also_unfenced:
+        unclipped = whole if key is None else await _least_reply(fit, lists, is_live, flat, None)
+        least = min(least, unclipped)
+    return least
 
 
 async def _least_reply(
@@ -1624,13 +1649,13 @@ def _with_spare(
     if (room := chars - measure.whole(holding(0))) >= 0:
         # The reply that holds none of the list fits, so the search ends on a count that does.
         search = _StepBack(0)
-        fewer: int | None = bisect_right(list(accumulate(measure.entries(path, items))), room)
-        while fewer is not None:
-            held = holding(fewer)
+        count: int | None = bisect_right(list(accumulate(measure.entries(path, items))), room)
+        while count is not None:
+            held = holding(count)
             fits = measure.whole(held) <= chars
             if fits:
-                n, payload = fewer, held
-            fewer = search.tried(fewer, fits)
+                n, payload = count, held
+            count = search.tried(count, fits)
     kept = {**fitted.kept, path: (0, n, len(items))}
     return dataclasses.replace(fitted, payload=payload, kept=kept)
 

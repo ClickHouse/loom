@@ -1867,6 +1867,14 @@ _ASCII_NAME = "export-queue-of-the-nightly-billing-region-"
 _CJK_NAME = "夜間請求書出力待ち行列の地域"
 
 
+def _sent_fenced_chars(reply: dict[str, Any]) -> int:
+    """What `reply`, a `tools/call` result, sends a client that is sent the structured
+    content fenced, as its budget counts it: the longer of the text block and that content
+    fenced."""
+    fenced, _ = prompt_fence.fence_untrusted(reply["structuredContent"], "0a1b2c3d")
+    return max(len(reply["content"][0]["text"]), reply_chars(fenced))
+
+
 def _taxonomy(stem: str, total: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """`total` entity names that start with `stem`, and the `namespace.taxonomy` answer
     that lists them."""
@@ -1874,10 +1882,44 @@ def _taxonomy(stem: str, total: int) -> tuple[list[dict[str, Any]], dict[str, An
     return names, {"tags": [], "entities": names, "memory_count": total, "memory_types": []}
 
 
-def _taxonomy_reply(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]) -> dict[str, Any]:
-    """The `tools/call` result of a `namespace.taxonomy` call that answers `answer`."""
+def _taxonomy_reply(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any], *, fenced_structured: bool = False
+) -> dict[str, Any]:
+    """The `tools/call` result of a `namespace.taxonomy` call that answers `answer`, for a
+    client that is sent the structured content fenced when `fenced_structured`."""
     arguments = {"org": "acme", "namespace": "team", "top_n_entities": 500}
-    return _served(monkeypatch, "namespace.taxonomy", arguments, copy.deepcopy(answer))
+    return _served(
+        monkeypatch,
+        "namespace.taxonomy",
+        arguments,
+        copy.deepcopy(answer),
+        fenced_structured=fenced_structured,
+    )
+
+
+def _cut_taxonomy_reply(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: dict[str, Any],
+    budget: int,
+    *,
+    fenced_structured: bool = False,
+) -> tuple[dict[str, Any], list[int]]:
+    """The `tools/call` result of a `namespace.taxonomy` call that answers `answer` under
+    a reply budget of `budget` characters, and what each whole measure of its fit counted,
+    in order."""
+    from server.core.read_envelope import ReplyBudget, bind_budget
+
+    measures: list[int] = []
+    measure = mcp_outcome._SentText.measure
+
+    def counted(sent: Any, payload: Any) -> int:
+        measures.append(measure(sent, payload))
+        return measures[-1]
+
+    monkeypatch.setattr(mcp_outcome._SentText, "measure", counted)
+    with bind_budget(ReplyBudget(budget, "call", fences_copied_text=True)):
+        reply = _taxonomy_reply(monkeypatch, answer, fenced_structured=fenced_structured)
+    return reply, measures
 
 
 def _holding(served: dict[str, Any], names: list[dict[str, Any]], count: int) -> dict[str, Any]:
@@ -1905,7 +1947,6 @@ def test_a_cut_list_of_fenced_names_measures_the_whole_reply_a_fixed_number_of_t
     content holds it: the estimate of ASCII names then keeps more names than fit. Fails
     when a name is counted fenced with its escapes, as neither block holds it: the cut of
     CJK names then keeps under nine in ten of the names that fit."""
-    from server.core.read_envelope import ReplyBudget, bind_budget
     from server.operations.registry import OPERATIONS_BY_NAME
 
     model = OPERATIONS_BY_NAME["namespace.taxonomy"].output_model
@@ -1915,16 +1956,7 @@ def test_a_cut_list_of_fenced_names_measures_the_whole_reply_a_fixed_number_of_t
     assert text.count("<<data value ") == total
     assert (len(text) > reply_chars(whole["structuredContent"])) is text_longer
     budget = _sent_chars(model, whole["structuredContent"]) // 2
-    measures: list[int] = []
-    measure = mcp_outcome._SentText.measure
-
-    def counted(sent: Any, payload: Any) -> int:
-        measures.append(measure(sent, payload))
-        return measures[-1]
-
-    monkeypatch.setattr(mcp_outcome._SentText, "measure", counted)
-    with bind_budget(ReplyBudget(budget, "call", fences_copied_text=True)):
-        cut = _taxonomy_reply(monkeypatch, answer)
+    cut, measures = _cut_taxonomy_reply(monkeypatch, answer, budget)
     served = cut["structuredContent"]
     kept = len(served["entities"])
     assert served == _holding(served, names, kept)
@@ -1945,9 +1977,9 @@ def test_a_budget_of_the_reply_that_holds_one_fenced_name_serves_that_name(
 ) -> None:
     """A cut `namespace.taxonomy` reply that holds its first entity name alone is served
     under a budget of what it sends and refused under one character less, for a client
-    that is sent the structured content unfenced, whichever block holds the name longer.
-    Fails when a CJK name is counted with the text block's markers beside its escapes,
-    which neither block holds: the reply is then refused though it fits."""
+    that is sent the structured content unfenced, whichever block holds the name longer:
+    the measured reply decides, not the count of the name. Fails when a count that passes
+    what the reply sends of the name refuses a reply that fits."""
     from server.core.errors import ReplyBudgetTooSmallError
     from server.core.read_envelope import ReplyBudget, bind_budget
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -1977,10 +2009,12 @@ def test_a_first_name_that_fits_is_served_beside_a_list_the_other_block_holds_lo
     ASCII text are longer in the text block. The count of the first name beside the reply
     of no name then passes what the reply of that name sends, so the measured reply
     decides: it is served under a budget of what it sends and refused under one character
-    less. Fails when the count alone refuses the reply of a first name that fits."""
+    less, for the budget that serves it. Fails when the count alone refuses the reply of a
+    first name that fits, and when the refusal names the count."""
     from server.core.errors import ReplyBudgetTooSmallError
     from server.core.read_envelope import ReplyBudget, bind_budget
     from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.reply_budget import MIN_MARGIN_CHARS
 
     model = OPERATIONS_BY_NAME["namespace.taxonomy"].output_model
     names, answer = _taxonomy(_ASCII_NAME, 200)
@@ -1997,8 +2031,60 @@ def test_a_first_name_that_fits_is_served_beside_a_list_the_other_block_holds_lo
     assert len(lean_results.tool_text(model, one)) < reply_chars(one)
     budget = _sent_chars(model, one)
     assert served(budget) == one
-    with pytest.raises(ReplyBudgetTooSmallError):
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
         served(budget - 1)
+    assert refused.value.extra["min_reply_chars"] == budget + MIN_MARGIN_CHARS
+
+
+def test_a_cut_list_that_mixes_names_each_block_holds_longer_keeps_most_that_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each name counts as the longer block holds it, so a list that mixes ASCII names,
+    longer in the text block, with CJK names, longer in the structured content, is counted
+    over what either block sends of it. For a client that is sent the structured content
+    unfenced its cut then holds fewer names than fit, at least 17 in 20 of them, and the
+    whole reply is still measured a few times."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    model = OPERATIONS_BY_NAME["namespace.taxonomy"].output_model
+    names = [
+        {"value": f"{_CJK_NAME if i % 2 else _ASCII_NAME}{i:04d}", "count": 3} for i in range(400)
+    ]
+    answer = {"tags": [], "entities": names, "memory_count": 400, "memory_types": []}
+    whole = _taxonomy_reply(monkeypatch, answer)
+    budget = _sent_chars(model, whole["structuredContent"]) // 2
+    cut, measures = _cut_taxonomy_reply(monkeypatch, answer, budget)
+    served = cut["structuredContent"]
+    kept = len(served["entities"])
+    assert served == _holding(served, names, kept)
+    assert _sent_chars(model, served) <= budget
+    assert len(measures) <= 5
+    most = kept
+    while _sent_chars(model, _holding(served, names, most + 1)) <= budget:
+        most += 1
+    assert 0.85 * most <= kept < most
+
+
+def test_a_cut_list_sent_fenced_in_both_blocks_is_counted_as_both_hold_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A client that is sent the structured content fenced gets each entity name of a
+    `namespace.taxonomy` answer fenced in both blocks, and the fit counts the name as they
+    hold it: its first estimate is within a name or two of the names that fit, and the
+    whole reply is measured a few times. Fails when the name is counted unfenced as well,
+    as no block of this reply holds it: the estimate of CJK names then keeps about a third
+    more names than fit, and the fit steps back for them."""
+    _, answer = _taxonomy(_CJK_NAME, 200)
+    whole = _taxonomy_reply(monkeypatch, answer, fenced_structured=True)
+    budget = _sent_fenced_chars(whole) // 2
+    cut, measures = _cut_taxonomy_reply(monkeypatch, answer, budget, fenced_structured=True)
+    served = cut["structuredContent"]
+    kept = len(served["entities"])
+    assert 200 // 3 < kept < 200 and served["cut"]["dropped"] == 200 - kept
+    assert _sent_fenced_chars(cut) <= budget
+    # The uncut reply, the reply of no name, and the cut with a step back or two for the
+    # line on the markers, which the reply of no name does not hold.
+    assert len(measures) <= 5
 
 
 @pytest.mark.parametrize("fenced_structured", [True, False])
