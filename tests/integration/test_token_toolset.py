@@ -59,7 +59,7 @@ async def test_a_context_tokens_setup_lists_the_four_read_tools(control_plane_ur
                 text = json.dumps(setup)
                 assert text.count("toolset=") == text.count("/mcp?toolset=context") > 0, client
             url = minted["clients"]["claude-code"]["config"]["mcpServers"]["loom"]["url"]
-            assert url == minted["mcp_url"]
+            assert url == minted["mcp_url"] + "&schema_profile=compact"
             session = uuid.uuid4().hex
             await _mcp(c, url, minted["token"], "initialize", session)
             listed = await _mcp(c, url, minted["token"], "tools/list", session)

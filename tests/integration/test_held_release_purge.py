@@ -262,11 +262,23 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     await p.sync(monkeypatch, files, "2026-02-01T00:00:00.000Z")
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(a)})
     assert KEY_A in got.json()["content"] and "A later line." in got.json()["content"]
-    assert _held_row(ch_client, p, _uri(a)) == released_a
+    # The sync of a rolling source purges the versions below the head it wrote, so the
+    # release is stored again at that head without the purged revisions' text.
+    assert _held_row(ch_client, p, _uri(a)) == {
+        **released_a,
+        "sealed_span": "",
+        "preview": "",
+        "char_starts": [],
+        "revision": got.json()["revision"],
+    }
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(b)})
     assert "A later line." in got.json()["content"] and KEY_B not in got.json()["content"]
     assert "[secret removed: cloud_key]" in got.json()["content"]
-    assert _held_row(ch_client, p, _uri(b)) == purged_b
+    head_b = got.json()["revision"]
+    assert head_b > revision and _held_row(ch_client, p, _uri(b)) == {
+        **purged_b,
+        "revision": head_b,
+    }
     assert (await p.held()).json()["items"] == []
 
     # A purge of the released document's older versions (an attribution opt-out's) keeps
@@ -291,7 +303,7 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     await p.sync(monkeypatch, files, "2026-03-01T00:00:00.000Z")
     got = await p.post("/v1/knowledge.get", {"source_uri": _uri(a)})
     assert KEY_A in got.json()["content"] and "Another line." in got.json()["content"]
-    assert _held_row(ch_client, p, _uri(a)) == kept_a
+    assert _held_row(ch_client, p, _uri(a)) == {**kept_a, "revision": got.json()["revision"]}
     assert (await p.held()).json()["items"] == []
 
 

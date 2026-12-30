@@ -668,7 +668,9 @@ class MemorySearchHit:
     fact_scope_label: str = field(default="", kw_only=True)
     fact_scope_ended: bool = field(default=False, kw_only=True)
     entities: tuple[str, ...] = ()
-    # Digest hits: the keys the digest compressed.
+    # Digest hits: the keys the digest compressed. Current-state observation hits: the
+    # key of the memory row the observation repeats. Derived aggregate hits: the keys of
+    # the memories whose derived facts the excerpt lists or reads a sum's unit from.
     derived_from: tuple[str, ...] = ()
     # True on a row served short: a bodies "unit" or "source" value over the body budget
     # or one no read returned, or a summary served by its head (`short_summaries`).

@@ -820,6 +820,8 @@ async def test_clusters_on_a_memory_shadow_serve_its_label_sets_once_their_recal
         assert lo <= int(r["cid"]) <= hi, r
     sets = {str(r["memory_key"]): int(r["set_id"]) for r in stored}
     set_1, set_2 = sets[first[0]], sets[second[0]]
+    # A process keeps the state it read for a time: the build's end shows at once here.
+    index_state.forget(MEMORY_INDEX, s.org)
     status = (await s.scopes(admin, "memory"))["memory/derived"]
     assert (status["configured"], status["serving"]) == (vi.IVF, vi.IVF), status
 

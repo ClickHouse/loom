@@ -663,7 +663,9 @@ async def written_keys(ch: Any, org: str, ns: str, run_id: str, *, scope: ReadFi
     condition admits."""
     params: dict[str, Any] = {"org": org, "rid": run_id, "lim": DERIVED_LIMIT}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=[ns])
+    names = await label_scope.where(
+        params, org=org, targets=[ns], table="loom.memory", requested=False
+    )
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key
@@ -685,7 +687,9 @@ async def observation_count(ch: Any, org: str, ns: str, run_id: str, *, scope: R
     admits."""
     params: dict[str, Any] = {"org": org, "rid": run_id}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=[ns])
+    names = await label_scope.where(
+        params, org=org, targets=[ns], table="loom.memory", requested=False
+    )
     row = await ch.query_one(
         f"""
         SELECT count() AS n FROM loom.memory FINAL

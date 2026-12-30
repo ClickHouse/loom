@@ -3191,8 +3191,9 @@ class ErasureSettings(BaseModel):
     )
 
     # ---- org deletion ----
-    # Days after an org's suspension before org.delete may delete it; `immediate` with a
-    # reason deletes it sooner. 0 = no grace.
+    # Days from an org.delete call until the org's deletion starts, in which a platform
+    # admin cancels it; a platform admin's `immediate` with a reason starts it at once.
+    # 0 = no grace for a platform admin's call; an org admin's always takes at least 1 day.
     org_delete_grace_days: Annotated[int, LIVE] = Field(default=30, ge=0)
     # Seconds between passes of the org_delete job, which erases the rows of orgs being
     # deleted; at least 600.
@@ -4858,8 +4859,9 @@ class KnowledgeSettings(BaseModel):
         default=604_800, ge=3600
     )
     # A page of a mirrored Drive source's permission feed in a content namespace gives each
-    # corpus the source reads an even share of this many changes, at least 1, and reads it
-    # up to the request that passes the share: at most the share and one request's 1,000.
+    # corpus the source reads (each shared drive item's, and the account's own for its other
+    # items) an even share of this many changes, at least 1, and reads it up to the request
+    # that passes the share: at most the share and one request's 1,000 from each corpus.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,

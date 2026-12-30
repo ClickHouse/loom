@@ -500,7 +500,8 @@ async def test_an_aggregate_for_memory_ask_counts_no_memory_on_probation(
 ) -> None:
     """An asserted memory and an external one, each with one operand. Fails when the read
     for memory.ask's pool counts the external one's operand, or lists it, while nobody
-    attested its text, or leaves it out once somebody did or for another read."""
+    attested its text, or leaves it out once somebody did or for another read, or when a
+    listed item does not name the memory its operand was read from."""
     ch = LocalCH(
         ddl("memory"),
         ddl("derived_facts"),
@@ -512,4 +513,4 @@ async def test_an_aggregate_for_memory_ask_counts_no_memory_on_probation(
     )
     assert out is not None
     assert (out["count"], out["sum"], out["source_class"]) == (count, 2.0 * count, served)
-    assert len(out["items"]) == count
+    assert sorted(i["memory_key"] for i in out["items"]) == sorted(["tea", "fetched_tea"][:count])

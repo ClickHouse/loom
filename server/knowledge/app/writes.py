@@ -3114,24 +3114,27 @@ async def _remove_document(org: str, doc: DocumentRow, now: datetime) -> None:
 
 # What the document store raises when it refuses a tombstone before it writes anything: a
 # head that moved since its read, an erasure of the document, a legal hold placed since the
-# call's check, or holds it could not read. Such a removal removed nothing, so under the
-# Postgres authority its governance record is dropped (`removed_nothing`).
+# call's check, or holds it could not read. Such a removal removed nothing, so its
+# governance record, which the store writes only once its refusals passed, is dropped
+# (`removed_nothing`).
 STORE_REFUSALS: Final = (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreadableError)
 
 
 def _removal(path: str, org: str, namespace: str, uris: list[str]) -> Any:
     """The governance removal of the sources at `uris`, named by their address hashes (a
     record per page of them), filed under `namespace`'s target, the name the caller asked
-    for whichever name the documents are stored under; a Postgres-held head writes its
-    records in the tombstone's commit, and a removal that writes before that commit, or
-    makes none, writes them first (`governance_journal.record_pending`)."""
+    for whichever name the documents are stored under. The document store writes its
+    records with the tombstone, once its refusals passed: in the head's commit under the
+    Postgres authority, right before the write under the ClickHouse one. A removal that
+    writes before the tombstone, or makes none, writes them first
+    (`governance_journal.record_pending`)."""
     return governance_journal.removal(
         path,
         org=org,
         namespace=naming.target_of(namespace),
         body=governance_journal.paged("addresses", [address_sha256(u) for u in uris]),
         actor=writer_actor(),
-        in_pg_commit=pg.enabled(),
+        at_store_write=True,
     )
 
 
