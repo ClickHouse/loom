@@ -60,9 +60,9 @@ class OrgChunks:
 @dataclass(frozen=True)
 class Status:
     """Every shard no restore replaced, the chunks past which an org takes dedicated
-    shards, the orgs past them, the most chunks first, whether the pooled shards are a
-    `full` set, the orgs whose dedicated shards are one, the shards placement leaves out
-    as `stale`, and the shards that did not answer."""
+    shards, the orgs past them, the most chunks first, whether the pooled shards are full,
+    the orgs whose dedicated shards are full, the shards that placement leaves out as
+    `stale`, and the shards that did not answer."""
 
     shards: list[ShardStatus]
     dedicated_chunks: int
@@ -167,13 +167,13 @@ async def status() -> Status:
         )
         for s in shards
     ]
-    sets = full(rows)
+    full_sets = full(rows)
     return Status(
         shards=rows,
         dedicated_chunks=dedicated_chunks(),
         due=due(chunks, shards),
-        pooled_full="" in sets,
-        full=[org for org in sets if org],
+        pooled_full="" in full_sets,
+        full=[org for org in full_sets if org],
         stale=stale(rows),
         unread=unread,
     )
@@ -182,10 +182,10 @@ async def status() -> Status:
 async def findings() -> list[str]:
     """What `loom doctor` warns of: each org past `dedicated_chunks()` with chunks on pooled
     shards and no dedicated shard yet, the pooled shards or an org's dedicated ones when
-    none placement draws from is under its target size, the shards it leaves out as
-    stale, and the shards that did not answer. An org with dedicated shards is left out
-    of the first: its new namespaces start there, and `loom content status` names its
-    chunks still on pooled shards."""
+    no shard of the set that placement draws from is under its target size, the shards
+    that placement leaves out as stale, and the shards that did not answer. An org with
+    dedicated shards is left out of the first: its new namespaces start there, and
+    `loom content status` names its chunks still on pooled shards."""
     found = await status()
     lines = [
         f"org {o.org} holds {o.chunks} chunks, past a tenth of a shard's "
@@ -197,12 +197,12 @@ async def findings() -> list[str]:
     ]
     if found.pooled_full:
         lines.append(
-            "no pooled shard placement draws from is under its target size, so new "
+            "no pooled shard that placement draws from is under its target size, so new "
             "namespaces start on shards past theirs: add one (`loom content shard add`)"
         )
     lines += [
-        f"none of org {org}'s dedicated shards placement draws from is under its target "
-        "size, so its new namespaces start on shards past theirs: add one "
+        f"none of the dedicated shards of org {org} that placement draws from is under its "
+        "target size, so its new namespaces start on shards past theirs: add one "
         f"(`loom content shard add --dedicated --org {org}`)"
         for org in found.full
     ]

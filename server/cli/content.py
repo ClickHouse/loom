@@ -151,8 +151,8 @@ def _add_content_parser(sub: Any) -> None:
         "its target, bytes written and search CPU of its newest metered hour), each org "
         "whose chunks pass a tenth of a shard's while it holds chunks on pooled shards, "
         "which takes dedicated shards, the pooled shards or an org's dedicated ones when "
-        "none placement draws from is under its target, and the shards it leaves out for "
-        "totals more than an hour behind.",
+        "no shard of the set that placement draws from is under its target, and the shards "
+        "that placement leaves out for totals more than an hour behind.",
     )
     status.set_defaults(func=_cmd_status)
 

@@ -1,9 +1,9 @@
 """The operator's status of the content shards (server/knowledge/app/content_capacity.py) and
 its `loom doctor` line, with no stores: the orgs past a tenth of a shard's chunks while they
 hold chunks on pooled shards, those with dedicated shards left out of the doctor's line,
-the pooled shards or an org's dedicated ones with none placement draws from under its
-target size, the shards placement leaves out for totals behind the newest in their set,
-each shard's recorded totals, a shard that does not answer, and the doctor's grades.
+the pooled shards or an org's dedicated ones with no shard that placement draws from under
+its target size, the shards that placement leaves out for totals behind the newest in their
+set, each shard's recorded totals, a shard that does not answer, and the doctor's grades.
 tests/integration/test_content_metering_pg.py reads a metered shard."""
 
 from __future__ import annotations
@@ -201,7 +201,8 @@ async def test_the_findings_warn_of_each_set_of_shards_all_past_their_target(
     monkeypatch.setattr(content_directory, "loads", loads)
     [line] = await content_capacity.findings()
     assert line.startswith(
-        "none of org acme's dedicated shards placement draws from is under its target size"
+        "none of the dedicated shards of org acme that placement draws from is under its "
+        "target size"
     )
     assert "loom content shard add --dedicated --org acme" in line
 
@@ -210,9 +211,9 @@ async def test_the_findings_warn_of_each_set_of_shards_all_past_their_target(
 
     monkeypatch.setattr(content_directory, "loads", full)
     pooled, dedicated = await content_capacity.findings()
-    assert pooled.startswith("no pooled shard placement draws from is under its target size")
+    assert pooled.startswith("no pooled shard that placement draws from is under its target size")
     assert pooled.endswith("add one (`loom content shard add`)")
-    assert dedicated.startswith("none of org acme's")
+    assert dedicated.startswith("none of the dedicated shards of org acme")
 
 
 async def test_the_findings_name_a_shard_placement_leaves_out_for_totals_behind(
@@ -232,7 +233,7 @@ async def test_the_findings_name_a_shard_placement_leaves_out_for_totals_behind(
     found = await content_capacity.status()
     assert (found.pooled_full, found.full, found.stale, found.unread) == (True, [], [2], [])
     pooled, left_out = await content_capacity.findings()
-    assert pooled.startswith("no pooled shard placement draws from is under its target size")
+    assert pooled.startswith("no pooled shard that placement draws from is under its target size")
     assert left_out == (
         "content shard 2's totals are from 2001-02-03 01:00 UTC, more than an hour behind "
         "the newest in its set: placement leaves it out until the metering worker records "
