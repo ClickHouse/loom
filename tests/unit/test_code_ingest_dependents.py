@@ -1537,6 +1537,9 @@ async def test_tombstone_file_returns_what_it_retired() -> None:
                 },
             ]
 
+        async def live_facets_for_path(self, *_):
+            return []
+
         async def live_contracts_for_path(self, *_):
             return []
 
@@ -1685,6 +1688,9 @@ async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_fr
             return None
 
         async def flush(self) -> None:
+            return None
+
+        def check_landed(self) -> None:
             return None
 
     async def nothing(*a: Any, **k: Any) -> None:

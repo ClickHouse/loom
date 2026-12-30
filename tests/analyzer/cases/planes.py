@@ -888,6 +888,10 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
     # What a write's label reads of the documents it cites.
     await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
+    # A citation check's identifier read: the served head with its text's size.
+    await D.head_reach(ORG, NS, ["doc://a"], sized=True, ch=ch)
+    # Whether a row every reader of a namespace reads may cite a document.
+    await D.share_heads(ORG, NS, ["doc://a"], ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     # The addresses of the documents at a list of address hashes: the words-kept-out
     # list's count of the documents an entry keeps out whole.
@@ -1882,8 +1886,9 @@ async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A citation check's identifier read. Under the Postgres authority it reads deleted
-    rows too and then asks Postgres for the heads, which this drive answers with none."""
+    """A document read of revisions without text (a report's references, a decision
+    stratum, a read at a past time). Under the Postgres authority it reads deleted rows
+    too and then asks Postgres for the heads, which this drive answers with none."""
     from server.knowledge.store import documents as D
     from server.knowledge.store import pg_documents
 
@@ -1944,9 +1949,11 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
-    `.removed` and `.deferred` rows name, the page of rows about one document, and the
-    team ids its Slack links resolve through (in Postgres mode the source rows' configs and
-    the sync states' copies are read from Postgres, which this drive answers with none)."""
+    `.removed` and `.deferred` rows name, the page of rows about one document, the page of
+    one document's purges in a namespace's mirrors, the ids of the sources whose copies
+    live in a mirror, and the team ids its Slack links resolve through (in Postgres mode
+    the source rows and the sync states' copies are read from Postgres, which this drive
+    answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
     from server.knowledge.store import pg_sources
@@ -1957,13 +1964,25 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await A.removed_on_day(ORG, NS, "weekly-planning", _DT.date(), limit=100, ch=ch)
     scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
-    await A.list_page(ORG, **scope, document=(["0" * 64], ["doc://a"]), limit=101, ch=ch)
+    document = A.DocumentMatch(["1" * 64], ["0" * 64], ["doc://a"], {"1" * 64: "0" * 64})
+    await A.list_page(ORG, **scope, document=document, limit=101, ch=ch)
+    mirrors = {
+        "scope_where": " AND namespace IN {mirrors:Array(String)}",
+        "scope_params": {"mirrors": ["acl-" + "a" * 24]},
+    }
+    purged = "knowledge.document.purged"
+    await A.list_page(ORG, **mirrors, event_type=purged, purged=document, limit=101, ch=ch)
     real = pg_cursors.require_done, pg_cursors.details, pg_sources.configs
     pg_cursors.require_done, pg_cursors.details, pg_sources.configs = _none, _none, _none  # type: ignore[assignment]
+    real_ids = pg_sources.registered_source_ids
+    pg_sources.registered_source_ids = _none  # type: ignore[assignment]
     try:
         await S.slack_team_ids(ORG, NS, ch=ch)
+        for kind in ("gdrive", ""):
+            await S.registered_source_ids(ORG, NS, kind, limit=1001, ch=ch)
     finally:
         pg_cursors.require_done, pg_cursors.details, pg_sources.configs = real  # type: ignore[assignment]
+        pg_sources.registered_source_ids = real_ids  # type: ignore[assignment]
 
 
 async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3718,6 +3737,7 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.used_since(ORG, NS, [pin], days=30, ch=ch)
     # The scheduled pass's selection and its read of one namespace's mode.
     await store.opted_in(limit=20, refused=["x"], ch=ch)
+    await store.opted_in(limit=20, refused=["x"], findings_only=True, ch=ch)
     await store.pass_mode(ORG, NS, ch=ch)
     await store.publication_keys(
         ORG,
@@ -4583,6 +4603,8 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
             ORG,
             NS,
             CopyRuleConditions.model_validate(conditions),
+            team="team",
+            rule_id="runbooks",
             now=_DT,
             scope=scope,
             limit=1001,
@@ -5165,7 +5187,7 @@ async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         if f:
             await copy_repo.ranked_in_runs(where, common | {"q": SMALL_VEC}, limit=4, ch=ch)
         uris = ["policies/refunds.md"]
-        page = VectorPage(uris=tuple(uris), versions=(2,), doc_ords=(0,), rows=4)
+        page = VectorPage(namespaces=(NS,), uris=tuple(uris), versions=(2,), doc_ords=(0,), rows=4)
         dim = len(SMALL_VEC)
         for copy in (False, True):
             await nd_store.section_vectors_page(
@@ -5176,8 +5198,8 @@ async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
                 NS,
                 model=MODEL,
                 dim=dim,
-                sections=[(uris[0], 0, "")],
-                versions={uris[0]: 2},
+                sections=[(NS, uris[0], 0, "")],
+                versions={(NS, uris[0]): 2},
                 copy=copy,
                 ch=ch,
             )

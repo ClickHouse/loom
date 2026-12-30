@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -207,6 +208,19 @@ def test_a_roll_up_folding_past_a_mark_the_source_sets_counts_a_row_folded_twice
     for view, stmt in others.items():
         body = stmt.replace("HAVING count() > 0", "")  # a guard against an empty fold
         assert not re.findall(r"\b(?:sum|count|avg|quantile)\w*\(", body), view
+
+
+def test_only_a_renamed_directory_retires_the_old_owner_claim() -> None:
+    endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
+    a = cc.Absorb(endpoint, endpoint, ["west"], "r", "absorb:d:*", None)
+    table = move_ch.Table("org_directory", "ReplacingMergeTree", (), "")
+    unit = cc._Unit(a, None, None, table, table, None)
+    assert unit.reset == {}
+    a.source_org = "acme"
+    assert unit.reset["owner_claim_sha256"] == "''"
+    assert "NULL" in unit.reset["owner_claim_expires_at"]
+    assert "NULL" in unit.reset["owner_claim_opens_at"]
+    assert "owner_claim_version" not in unit.reset
 
 
 def test_a_reset_column_is_set_in_the_copy_and_left_out_of_its_tallies() -> None:
@@ -676,8 +690,9 @@ def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> Non
     # The next version of a row the directory holds, a first row for an org it does not.
     assert (written["acme"]["version"], written["acme"]["origin"]) == (4, "admin")
     assert (written["initech"]["version"], written["initech"]["origin"]) == (1, "backfill")
-    # A first row writes '' to owner_email, a column that takes no Null.
-    assert written["initech"]["owner_email"] == ""
+    # A first row writes '' to the columns that take no Null.
+    for column in ("owner_email", "delete_requested_by", "delete_reason", "delete_receipt_sha256"):
+        assert written["initech"][column] == ""
     for row in written.values():
         assert row["state"] == "suspended" and row["suspended_at"] is not None
 
@@ -1898,6 +1913,39 @@ def _absorb_units(
     return {k: sorted(v) for k, v in out.items()}
 
 
+@pytest.mark.parametrize(
+    "table_name",
+    ["memory_projection_failures", "memory_extraction_queue", *cc.consolidate_people.COLUMNS],
+)
+def test_a_rename_copies_progress_even_when_only_a_rewritten_field_changed(
+    monkeypatch: pytest.MonkeyPatch, table_name: str
+) -> None:
+    endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
+    a = cc.Absorb(endpoint, endpoint, ["west"], "r", "absorb:d:*", None, source_org="acme")
+    table = move_ch.Table(table_name, "MergeTree", (), "")
+    dst = argparse.Namespace(command=lambda sql: None)
+    unit = cc._Unit(a, None, dst, table, table, None)
+    parts = {"all": move_ch.Partition("all", "first", 1, 1, False, 1)}
+    done: dict[str, cc.Done] = {}
+
+    def record(dst: Any, run: Any, table: str, pid: str, sets: str, tally: Any) -> None:
+        done[pid] = cc.Done(sets, *tally)
+
+    monkeypatch.setattr(cc, "record", record)
+    monkeypatch.setattr(move_ch, "partitions", lambda *args: parts)
+    monkeypatch.setattr(cc, "_org_partitions", lambda *args: {"all": 1})
+    monkeypatch.setattr(move_ch, "create_staging", lambda *args: "staging")
+    monkeypatch.setattr(cc._Unit, "_kept", lambda self, pid: (1, 7))
+    monkeypatch.setattr(cc._Unit, "_copy", lambda self, pid, staging: (1, (1, 7)))
+    report = cc.TableReport(table_name)
+    unit.absorb(done, report)
+    unit.absorb(done, report)
+    assert report.rows == 1
+    parts["all"] = move_ch.Partition("all", "mutated", 1, 1, False, 2)
+    unit.absorb(done, report)
+    assert report.rows == 2
+
+
 _TOKENS = cc.Sealed({"github_token_enc": "code-repo-token"})
 
 
@@ -2676,6 +2724,91 @@ def test_the_reads_that_decide_an_org_is_new_here_see_what_other_replicas_took(
     assert asyncio.run(absorbs_here.unlanded(Server(), ["acme"])) == {}
 
 
+@pytest.mark.parametrize("table", ["decision_mining", "decision_mining_spend"])
+def test_mined_uploads_keep_their_queue_and_spend_under_the_same_id(table: str) -> None:
+    from uuid import uuid4
+
+    from server.knowledge.domain.mining import uploads_source_id
+
+    row = {"org": "west", "namespace": "team", "source_id": uploads_source_id("acme", "team")}
+    cc._rename_fields(table, row, "acme", {})
+    assert row["source_id"] == uploads_source_id("west", "team")
+    with pytest.raises(move_ch.MoveRefused, match="unknown upload"):
+        cc._rename_fields(table, row, "acme", {})
+    row["source_id"] = registered = str(uuid4())
+    cc._rename_fields(table, row, "acme", {})
+    assert row["source_id"] == registered
+
+
+@pytest.mark.parametrize("documents", [False, True])
+def test_reverse_links_need_the_matching_forward_address(documents: bool) -> None:
+    from types import SimpleNamespace
+
+    from server.knowledge.domain import addresses, document_links
+
+    def scoped(org: str) -> int:
+        if documents:
+            return document_links.target_key(org, "team", "doc")
+        return addresses.key(org, "doc")
+
+    required = {scoped("acme")}
+
+    class Source:
+        def query(self, sql: str, parameters: dict[str, Any], settings: dict[str, Any]) -> Any:
+            assert parameters["org"] == "acme" and set(parameters["keys"]) <= required
+            assert len(parameters["keys"]) <= 1000
+            assert settings["select_sequential_consistency"] == 1
+            assert "IN {keys:Array(UInt64)}" in sql
+            return SimpleNamespace(result_rows=[(scoped("acme"), "team", "doc")])
+
+    args = Source(), "loom", "acme", "west", required
+    assert cc._link_ids(*args, documents=documents) == {scoped("acme"): scoped("west")}
+    required.update(range(1, 2002))
+    with pytest.raises(move_ch.MoveRefused, match="no matching forward"):
+        cc._link_ids(*args, documents=documents)
+
+
+def test_link_target_checks_validate_both_ends_before_the_copy() -> None:
+    from server.knowledge.domain import addresses
+
+    row = {"from_key": 0, "to_key": addresses.key("acme", "doc"), "to_address": "doc"}
+    cc._rewrite_links(None, "loom", "link_target_checks", "acme", "west", [row])
+    assert row["to_key"] == addresses.key("west", "doc")
+    with pytest.raises(move_ch.MoveRefused, match="mismatched destination"):
+        cc._rewrite_links(None, "loom", "link_target_checks", "acme", "west", [row])
+
+
+def test_category_links_follow_the_display_name_during_a_rename() -> None:
+    import hashlib
+    from types import SimpleNamespace
+
+    def digest(org: str, name: str) -> str:
+        return hashlib.sha256(f"{org}\x00team\x00{name}".encode()).hexdigest()[:32]
+
+    old = digest("acme", "summary")
+    categories = [("team", old, "Summary")]
+    links = [("team", old)]
+
+    class Source:
+        def query(self, sql: str, parameters: dict[str, Any], settings: dict[str, Any]) -> Any:
+            assert parameters == {"org": "acme"}
+            assert settings["select_sequential_consistency"] == 1
+            return SimpleNamespace(result_rows=links if "memory_categories" in sql else categories)
+
+    args = Source(), "loom", "acme", "west"
+    cc.check_category_links(*args)
+    assert cc.category_ids(*args) == {("team", old): digest("west", "Summary")}
+    links.append(("another", old))
+    with pytest.raises(move_ch.MoveRefused, match="missing category"):
+        cc.check_category_links(*args)
+    categories.append(("team", old, "summary"))
+    with pytest.raises(move_ch.MoveRefused, match="ambiguous"):
+        cc.category_ids(*args)
+    categories[:] = [("team", "different", "Summary")]
+    with pytest.raises(move_ch.MoveRefused, match="does not match"):
+        cc.category_ids(*args)
+
+
 def test_rename_checks_the_original_audit_hash_and_preserves_the_event() -> None:
     from server.observability import audit
 
@@ -2687,6 +2820,20 @@ def test_rename_checks_the_original_audit_hash_and_preserves_the_event() -> None
     assert row["row_hash"] != event["row_hash"]
     with pytest.raises(move_ch.MoveRefused, match="audit hash"):
         cc._rename_fields("audit_log", {**event, "actor": "other", "org": "west"}, "acme", {})
+
+
+@pytest.mark.parametrize("projection", ["memory_expiry_mirror", "sensitivity_facts_owed"])
+def test_renamed_retries_cannot_write_the_original_org(projection: str) -> None:
+    import json
+
+    key = ["acme", "team", "agent", "-", "-", "acme"]
+    data = {"items": [[key, 1, "delete"]]} if projection == "memory_expiry_mirror" else {"key": key}
+    row = {"org": "west", "projection": projection, "payload": json.dumps(data), "status": "active"}
+    cc._rename_fields("memory_projection_failures", row, "acme", {})
+    key[0] = "west"
+    assert json.loads(row["payload"]) == data
+    with pytest.raises(move_ch.MoveRefused, match="another org"):
+        cc._rename_fields("memory_projection_failures", row, "acme", {})
 
 
 def test_renamed_extraction_replays_in_the_new_org_only() -> None:
@@ -2728,3 +2875,19 @@ def test_an_unrelated_or_unfinished_copy_cannot_fence_a_suspended_org(
         monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {"absorb:d1:hooli": ["hooli"]})
     _fence(src, ["initech"], here=("hooli",))
     assert src.inserts["deployment_moves"][0]["state"] == "copied"
+
+
+def test_the_plan_says_no_document_check_here_matches_a_copied_keyed_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the absorb's plan leaves out that a copied audit row naming a document by a
+    keyed hash keeps the source's root secret's value, which no document check here
+    matches, and that the team's checks run on the source before the absorb."""
+    monkeypatch.setattr(cc, "org_tables", lambda client, database: {})
+    said: list[str] = []
+    source = SimpleNamespace(database="loom", describe="the team's ClickHouse")
+    request = SimpleNamespace(source_root="root", live=False)
+    instance_absorb._plan(None, source, ["acme"], request, False, said.append, sli=None)
+    text = " ".join(line.strip() for line in said)
+    assert "no document check here matches it" in text
+    assert "run the document checks the team needs on the source before the absorb" in text

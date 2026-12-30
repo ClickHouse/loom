@@ -20,7 +20,8 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
-from server.core import audit_label, ifc, invisible_chars, label_scope, pg
+from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg
+from server.core.background import gather_pair_or_cancel
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -314,7 +315,10 @@ async def document_heads(
     document is absent, and so is a document a read leaves out: a copy of an assigned
     source nobody verified within the bound, a document of a native source withheld
     past its deletion bound, or one whose newest row the label condition leaves out
-    (`documents.label_hidden`), which answers as missing, as `knowledge.get` answers it."""
+    (`documents.label_hidden`), which answers as missing. Only the namespace's own rows
+    are read, never its derived shadow's, so a document a labelled write stored there is
+    absent too: a read that answers as `knowledge.get` does reads
+    `source_claims.served_document_heads` instead."""
     from server.knowledge.store import documents as documents_repo
 
     heads = await served_heads(org, namespace, source_uris)
@@ -1079,12 +1083,15 @@ def _cursor_scope(org: str, namespaces: list[str], order: str, repo_id: str = ""
 
 async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOutlineOutput:
     """A document's current admitted sections, including chunks awaiting embedding; the
-    chunks whose text the original hid are left out unless a person asked for them."""
+    chunks whose text the original hid are left out unless a person asked for them. The
+    document is the one `knowledge.get` serves at the address, under the namespace or its
+    derived shadow (`source_claims.served_document`), and its sections are those of its
+    chunks under the name it is stored under. The outline notes no row on the run's
+    record, so its record takes every set its label scopes admit (`run_reads`), those of
+    the document's marks included."""
     # served: hidden_text.served
-    from server.core.ch import own_write_reads
-    from server.knowledge.app import source_access, source_documents
+    from server.knowledge.app import source_access, source_claims, source_documents
     from server.knowledge.store import chunks as knowledge_repo
-    from server.knowledge.store import documents as documents_repo
 
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
@@ -1093,12 +1100,10 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     # A withheld document is not read: the outline goes on as for an address that holds
     # nothing.
     if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
-        with own_write_reads():
-            doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
-    if doc is not None and not await label_scope.admits_row(input.org, input.namespace, doc):
-        doc = None
+        doc = await source_claims.served_document(input.org, input.namespace, input.source_uri)
     if doc is not None:
         listed, anchors, marks = await asyncio.gather(
+            # Under the namespace's label condition, which reads its readable shadow.
             knowledge_repo.list_for_doc(
                 input.org,
                 input.namespace,
@@ -1108,7 +1113,10 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
             anchor_views.read(doc),
             _outline_marks(doc),
         )
-        rows, _ = await pg_serving.keep_served(input.org, listed)
+        # The chunks stored with the document outlined: the other name at its address can
+        # hold another document, a person's kept version beside the shared one.
+        stored = [r for r in listed if r.namespace == doc.namespace]
+        rows, _ = await pg_serving.keep_served(input.org, stored)
         shown = [r for r in rows if input.include_hidden or not r.hidden]
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in shown]
         labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
@@ -2194,20 +2202,45 @@ async def readable_heads(
     """The address, namespace and label columns (`documents.head_reach`) of the live
     documents `knowledge.get` serves the caller at `source_uris`, read together and without
     noting them as served (a write's label reads them, `server.memory.app.labels`): the
-    namespace's own, else the admitted copy of a mirror the namespace marks
-    (`_admitted_copy_heads`); an address that holds neither is left out. Raises
-    `StampsUnread` when what the namespace withholds could not be read
-    (`copy_freshness.served` with `strict`), and `LabelStateUnavailable` when a mirror's
-    check could not be read, so a document the caller may read is never answered as
-    missing."""
+    namespace's own, which is the newest head under the namespace or its derived shadow
+    that the writer's label scope admits, as `source_claims.served_document` picks it,
+    else the admitted copy of a mirror the namespace marks (`_admitted_copy_heads`); an
+    address that holds neither is left out. So a document stored under a label passes that
+    label on, and one the scope leaves out reads as a missing one. The shadow's heads are
+    read each time, without their text, as private work: under the Postgres authority a
+    head found there can take more statements (`documents._newest`), and a hidden one
+    must not show in the call's counted work. Of the sets that carry items, the scope
+    checks those the shadow's heads carry alone, and reads by id those of them the
+    shadow's loaded copy lacks (`namespace_labels.citing`). Raises `StampsUnread` when
+    what the namespace withholds could not be read (`copy_freshness.served` with
+    `strict`), `LabelStateUnavailable` when that scope could not be read whole or a
+    mirror's check could not be read, so a document the caller may read is never answered
+    as missing, and `LabelSetsPastBound` when the sets of heads the writer's entries admit
+    are past a bound of that scope."""
     # not served: the label reads the rows' namespace and label columns
+    from server.auth import namespace_labels
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
+    async def shadow_heads(name: str, uris: list[str]) -> dict[str, dict[str, Any]]:
+        # A hidden head here must not add to the call's counted statements or bytes.
+        with private_work():
+            return await documents_repo.head_reach(org, name, uris)
+
     served = await copy_freshness.served(org, namespace, source_uris, strict=True)
-    heads = await documents_repo.head_reach(org, namespace, served)
-    scope = await label_scope.scope(org, [namespace])
-    found = {u: r for u, r in heads.items() if label_scope.admits(r, scope)}
+    shadow = None if naming.is_reserved_name(namespace) else naming.shadow_of(namespace)
+    read = await asyncio.gather(
+        documents_repo.head_reach(org, namespace, served),
+        *([] if shadow is None else [shadow_heads(shadow, served)]),
+    )
+    cited = [row for heads in read[1:] for row in heads.values()]
+    found: dict[str, dict[str, Any]] = {}
+    async with namespace_labels.citing(org, namespace, cited) as scope:
+        for heads in read:
+            for uri, row in heads.items():
+                newer = uri not in found or int(row["version"]) > int(found[uri]["version"])
+                if newer and label_scope.admits(row, scope):
+                    found[uri] = row
     missing = [u for u in source_uris if u not in found]
     if missing:
         plan = await source_access.prepare(org, [namespace])
@@ -2701,23 +2734,34 @@ async def document_chunks(
 async def served_chunks(
     org: str, namespace: str, source_uri: str, *, include_hidden: bool = False
 ) -> tuple[list[CorpusChunk], int]:
-    """The document's served chunks for the current embedding model, in document order, each
-    with its section path, the revision it was written as and its locator; and how many
-    chunks the original hid were left out. A chunk the original hid is read only with
-    `include_hidden` (a person's read), and any chunk with a hidden-text reason is led by
-    its label for the model. Empty for a document chunked under another model, until
-    `loom rechunk`, and for a copy of an assigned source nobody verified within the bound
-    or a document of a native source withheld past its deletion bound."""
+    """The served chunks for the current embedding model of the document `knowledge.get`
+    serves at the address (`source_claims.served_document`), in document order, each with
+    its section path, the revision it was written as and its locator; and how many chunks
+    the original hid were left out. None when no document is served there, and none of
+    another document at the address: a person's kept document beside the shared one, or
+    the older of the two when the served one has no chunk under the model. A chunk the
+    original hid is read only with `include_hidden` (a person's read), and any chunk with
+    a hidden-text reason is led by its label for the model. Empty for a document chunked
+    under another model, until `loom rechunk`, and for a copy of an assigned source nobody
+    verified within the bound or a document of a native source withheld past its deletion
+    bound."""
     # served: hidden_text.served
+    from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo
 
     if await copy_freshness.hidden(org, namespace, source_uri):
         return [], 0
 
-    listed = await knowledge_repo.list_for_doc(
-        org, namespace, source_uri, embedding_model=get_embedder().model_name
+    served, listed = await gather_pair_or_cancel(
+        source_claims.served_document(org, namespace, source_uri),
+        knowledge_repo.list_for_doc(
+            org, namespace, source_uri, embedding_model=get_embedder().model_name
+        ),
     )
-    rows, _ = await pg_serving.keep_served(org, listed)  # as the outline's
+    if served is None:
+        return [], 0
+    stored = [r for r in listed if r.namespace == served.namespace]
+    rows, _ = await pg_serving.keep_served(org, stored)  # as the outline's
     for r in rows:
         # The call's audit rows name a labelled document only to the readers of its label.
         audit_label.note(r)

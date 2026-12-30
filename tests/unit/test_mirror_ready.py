@@ -5,13 +5,16 @@ failed clone on every read."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from server.code.app.index import bootstrap, mirror_locks
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
 
 
 class _Cfg:
@@ -44,6 +47,27 @@ def _clones(monkeypatch: pytest.MonkeyPatch, *, reason: str = "", delay_s: float
     return calls
 
 
+@contextlib.contextmanager
+def _idle_loop() -> Iterator[ManualClock]:
+    """The running loop on a clock that moves only while every task waits
+    (`clock_fake.idle_time`), so a clone's delay and a read's wait end in the order of
+    their lengths on any host. A wait for a thread is a wait of every task, which would
+    move that clock to the next timer: what a read hands to a thread, its directory
+    check, runs on the loop, and the read takes the answer one turn of the loop later, as
+    it takes a thread's, so reads still interleave there."""
+
+    async def on_the_loop(work: Any, /, *args: Any, **kwargs: Any) -> Any:
+        answer = work(*args, **kwargs)
+        await asyncio.sleep(0)
+        return answer
+
+    loop = asyncio.get_running_loop()
+    clock = ManualClock(t=loop.time())
+    with pytest.MonkeyPatch.context() as patch, idle_time(loop, clock):
+        patch.setattr(asyncio, "to_thread", on_the_loop)
+        yield clock
+
+
 @pytest.mark.asyncio
 async def test_a_present_mirror_is_ready_without_a_clone(monkeypatch, tmp_path) -> None:
     calls = _clones(monkeypatch)
@@ -55,7 +79,8 @@ async def test_a_present_mirror_is_ready_without_a_clone(monkeypatch, tmp_path) 
 async def test_concurrent_reads_of_a_missing_mirror_start_one_clone(monkeypatch, tmp_path) -> None:
     calls = _clones(monkeypatch, delay_s=0.05)
     cfg = _Cfg(str(tmp_path / "r.git"))
-    got = await asyncio.gather(*(bootstrap.mirror_ready(cfg) for _ in range(5)))
+    with _idle_loop():
+        got = await asyncio.gather(*(bootstrap.mirror_ready(cfg) for _ in range(5)))
     # The read that started the clone waited for it; the others answered at once.
     assert sorted(got) == [False] * 4 + [True] and calls == [cfg.git_dir]
     assert await bootstrap.mirror_ready(cfg) is True and len(calls) == 1
@@ -65,9 +90,10 @@ async def test_concurrent_reads_of_a_missing_mirror_start_one_clone(monkeypatch,
 async def test_a_slow_clone_is_waited_on_bounded_and_keeps_running(monkeypatch, tmp_path) -> None:
     calls = _clones(monkeypatch, delay_s=0.2)
     cfg = _Cfg(str(tmp_path / "r.git"))
-    assert await bootstrap.mirror_ready(cfg, wait_s=0.01) is False
-    assert await bootstrap.mirror_ready(cfg, wait_s=2.0) is False  # running: no second wait
-    await asyncio.sleep(0.3)
+    with _idle_loop():
+        assert await bootstrap.mirror_ready(cfg, wait_s=0.01) is False
+        assert await bootstrap.mirror_ready(cfg, wait_s=2.0) is False  # running: no second wait
+        await asyncio.sleep(0.3)
     assert await bootstrap.mirror_ready(cfg) is True and len(calls) == 1
 
 
@@ -130,11 +156,15 @@ async def test_a_mirror_behind_the_indexed_head_answers_at_once_and_fetches_once
     fetched = _git_with(monkeypatch, have)
     cfg = _Cfg(str(tmp_path))
     assert await bootstrap.mirror_ready(cfg, want="old") is True and fetched == []
-    got = await asyncio.wait_for(
-        asyncio.gather(*(bootstrap.mirror_ready(cfg, want="new") for _ in range(3))), 0.04
-    )
-    assert got == [False] * 3 and fetched == [cfg.git_dir]
-    await asyncio.sleep(0.1)
+
+    # The 0.04 s bound and the fetch's 0.05 s run on the idle clock, and the three reads
+    # interleave at their directory checks.
+    with _idle_loop():
+        got = await asyncio.wait_for(
+            asyncio.gather(*(bootstrap.mirror_ready(cfg, want="new") for _ in range(3))), 0.04
+        )
+        assert got == [False] * 3 and fetched == [cfg.git_dir]
+        await asyncio.sleep(0.1)
     assert await bootstrap.mirror_ready(cfg, want="new") is True
     monkeypatch.setattr(gitrepo, "run", None)  # the head is known present: no git call
     assert await bootstrap.mirror_ready(cfg, want="new") is True
@@ -358,9 +388,11 @@ async def test_a_lesson_read_starts_the_clone_without_waiting_for_it(monkeypatch
     calls = _clones(monkeypatch, delay_s=0.05)
     cfg = _Cfg(str(tmp_path / "r.git"))
     monkeypatch.setattr(memory_links, "repo_for_namespace", lambda org, ns: cfg)
-    assert await memory_links.mirror_here("o", "code-r", "") is False and calls == [cfg.git_dir]
-    await asyncio.sleep(0.1)
-    assert await memory_links.mirror_here("o", "code-r", "") is True and len(calls) == 1
+    with _idle_loop():
+        assert await memory_links.mirror_here("o", "code-r", "") is False
+        assert calls == [cfg.git_dir]
+        await asyncio.sleep(0.1)
+        assert await memory_links.mirror_here("o", "code-r", "") is True and len(calls) == 1
     monkeypatch.setattr(memory_links, "repo_for_namespace", lambda org, ns: None)
     assert await memory_links.mirror_here("o", "code-x", "") is False
 
@@ -372,19 +404,21 @@ async def test_a_history_reads_clone_wait_is_capped_by_the_ops_budget(
     """code.bisect_candidates has 1.5 s: a read that has spent it waits for no clone."""
     import time
 
-    import server.operations.registry  # noqa: F401 — imported once, as a server has it
     from server.code.app.index import mirrors
     from server.core import request_work
 
     calls = _clones(monkeypatch, delay_s=0.5)
     cfg = _Cfg(str(tmp_path / "r.git"))
     request_work.begin().began = time.perf_counter() - 1.4  # 0.1 s of the budget left
-    t0 = time.monotonic()
-    assert await mirrors.history_dir(cfg, op="code.bisect_candidates") == (
-        "",
-        "no_git_mirror: cloning o/code-r",
-    )
-    assert time.monotonic() - t0 < 0.4 and calls == [cfg.git_dir]
+    # The wait for the clone runs on the idle clock. The budget is read on the host's
+    # clock, where a busy host only spends more of it: the wait is 0.1 s at most.
+    with _idle_loop() as clock:
+        t0 = clock.t
+        assert await mirrors.history_dir(cfg, op="code.bisect_candidates") == (
+            "",
+            "no_git_mirror: cloning o/code-r",
+        )
+        assert clock.t - t0 < 0.4 and calls == [cfg.git_dir]
 
 
 @pytest.mark.asyncio
@@ -496,11 +530,12 @@ async def test_a_reclone_of_an_indexed_entry_leaves_its_stage_alone(monkeypatch,
 async def test_the_leaders_clone_runs_in_the_background(monkeypatch, tmp_path) -> None:
     _clones(monkeypatch, delay_s=0.2)
     cfg = _Cfg(str(tmp_path / "r.git"))
-    present, failed = await asyncio.wait_for(
-        bootstrap.clone_in_background(cfg, _StateRepo("a" * 40)), 0.1
-    )
-    assert (present, failed) == (False, "")
-    await asyncio.sleep(0.3)
+    with _idle_loop():
+        present, failed = await asyncio.wait_for(
+            bootstrap.clone_in_background(cfg, _StateRepo("a" * 40)), 0.1
+        )
+        assert (present, failed) == (False, "")
+        await asyncio.sleep(0.3)
     assert await bootstrap.clone_in_background(cfg, _StateRepo("a" * 40)) == (True, "")
 
 

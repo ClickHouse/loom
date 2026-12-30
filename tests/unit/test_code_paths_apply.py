@@ -377,10 +377,9 @@ async def test_a_contract_fact_a_delta_drops_is_tombstoned(env: Any) -> None:
 
 @pytest.mark.parametrize("how", ["a delta deletes it", "a complete snapshot omits it"])
 async def test_a_path_that_leaves_the_index_keeps_no_facet_row(env: Any, how: str) -> None:
-    """`tombstone_file` retires a path's rows in seven tables, its contract facts among
-    them, and leaves its test facet rows. A shipped index holds its indexer's rows and
-    no other, so the apply retires the test facets of a deleted path, and of a path a
-    complete snapshot no longer lists, too."""
+    """The apply retires a deleted path, and a path a complete snapshot no longer lists,
+    through `tombstone_file`, which takes its test and contract facet rows with its
+    other rows."""
     first = [kit.store_record(), _file("src/a.py", "f", commit=A)]
     assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
     assert [r["name"] for r in env.store.live("code_test_facets", ORG, NS)] == ["no-fasttest"]
@@ -498,6 +497,35 @@ async def test_a_complete_snapshot_retires_what_a_batch_that_failed_mid_round_le
             assert env.store.live(table, ORG, NS, path=path) == [], (table, path)
     assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/keep.py"]
     assert _mark(env) == ("", "") and env.store.state_of(ORG, NS)["git_head"] == (C, "snapshot")
+
+
+@pytest.mark.parametrize("how", ["a complete snapshot omits it", "a delta deletes it"])
+async def test_a_retire_whose_round_lost_rows_to_a_write_its_guard_step_swallowed_waits(
+    env: Any, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The round's buffer reaches its cap on the path's caller-guard tombstone, so that
+    insert writes the buffer, and the edge tombstones do not land. The guard step logs the
+    error as its own and the retire goes on. Fails when the round tombstones the file row
+    anyway: the edge row stays live with no file row, and no later snapshot finds the path
+    to retire it. The batch waits instead, and its next pass retires what is left."""
+    kept = _file("src/keep.py", "k", commit=A)
+    assert await _apply(env, _ship(env, 1, [kit.store_record(), kept], commit_sha=A)) == "applied"
+    monkeypatch.setattr(settings, "code_ingest_round_write_rows", 4)  # chunk to guard rows
+    if how == "a delta deletes it":
+        batch_id = _ship(env, 2, [fmt.deleted_record(kit.PATH)], commit_sha=B, base_sha=A)
+    else:
+        batch_id = _ship(env, 2, [kept], commit_sha=B)
+
+    env.store.fail_inserts_into = "code_edges"
+    assert await _apply(env, batch_id) == "waiting"
+    live = sorted(r["path"] for r in env.store.live("code_files", ORG, NS))
+    assert live == ["src/keep.py", kit.PATH]
+    assert len(env.store.live("code_edges", ORG, NS, path=kit.PATH)) == 1
+    assert len(env.store.live("code_caller_guards", ORG, NS, path=kit.PATH)) == 1
+
+    assert await _apply(env, batch_id) == "applied"
+    for table in TABLES:
+        assert env.store.live(table, ORG, NS, path=kit.PATH) == [], table
 
 
 async def test_a_rounds_file_rows_are_its_first_insert_and_its_file_tombstones_its_last(

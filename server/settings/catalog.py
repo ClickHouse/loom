@@ -3191,8 +3191,9 @@ class ErasureSettings(BaseModel):
     )
 
     # ---- org deletion ----
-    # Days after an org's suspension before org.delete may delete it; `immediate` with a
-    # reason deletes it sooner. 0 = no grace.
+    # Days from an org.delete call until the org's deletion starts, in which a platform
+    # admin cancels it; a platform admin's `immediate` with a reason starts it at once.
+    # 0 = no grace for a platform admin's call; an org admin's always takes at least 1 day.
     org_delete_grace_days: Annotated[int, LIVE] = Field(default=30, ge=0)
     # Seconds between passes of the org_delete job, which erases the rows of orgs being
     # deleted; at least 600.
@@ -4857,8 +4858,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_feed_listing_max_age_seconds: Annotated[int, LIVE] = Field(
         default=604_800, ge=3600
     )
-    # Changes one read of such a source's permission feed takes before their copies' lists
-    # are written and the feed moves past them; a turn reads on while its time lasts.
+    # A page of a mirrored Drive source's permission feed in a content namespace gives each
+    # corpus the source reads an even share of this many changes, at least 1, and reads it
+    # up to the request that passes the share: at most the share and one request's 1,000.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
@@ -6352,10 +6354,9 @@ class MemorySettings(BaseModel):
     memory_code_links_mirror_changed_files: int = Field(default=5000, ge=1, le=20000)
 
     # ---- curator ----
-    # The deployment's switch for the curator's scheduled pass, which records what
-    # curator.status counts in each namespace whose curator mode is not `off`. Off, no
-    # namespace's mode runs a pass.
-    curator_enabled: bool = False
+    # Scheduled Curator passes. `findings` runs model-free reviews only. True also permits
+    # namespaces in `assist` mode to run and call a model. False stops all passes.
+    curator_enabled: bool | Literal["findings"] = "findings"
     # Seconds between two passes of one namespace (at least 3600). The worker checks every
     # 300 s which namespaces are due.
     curator_cadence_seconds: Annotated[int, LIVE] = Field(default=86400, ge=3600)
@@ -9806,6 +9807,9 @@ class RuntimeSettings(BaseModel):
 
 # ===== Storage ================================================================
 
+# `backup_destination`: a named collection on the deployment's bucket, or a backup disk.
+BACKUP_DESTINATION_RE: Final = re.compile(r"^(s3|disk):([A-Za-z_][A-Za-z0-9_]{0,127})$")
+
 
 class StorageSettings(BaseModel):
     """Storage: document originals, per-table retention and warm-tier moves."""
@@ -10241,9 +10245,7 @@ class StorageSettings(BaseModel):
     @field_validator("backup_destination")
     @classmethod
     def _check_backup_destination(cls, v: str) -> str:
-        from server.core.backup_groups import DESTINATION_RE
-
-        if v and not DESTINATION_RE.fullmatch(v):
+        if v and not BACKUP_DESTINATION_RE.fullmatch(v):
             raise ValueError(
                 "LOOM_BACKUP_DESTINATION must be s3:<named collection> or disk:<backup disk>"
             )

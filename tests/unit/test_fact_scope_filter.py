@@ -223,7 +223,8 @@ async def test_stack_sql_has_line(monkeypatch: pytest.MonkeyPatch, on_line: Serv
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        assert requested is True
         return rows, 0
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
@@ -755,7 +756,8 @@ async def test_stack_entries_carry_their_scope_label(
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        assert requested is True
         return rows, 0
 
     async def no_guidance(

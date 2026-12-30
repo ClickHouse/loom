@@ -195,10 +195,12 @@ async def _key_head(
     )
     if not hit:
         return None
+    # The row's own name, a derived shadow's included: its trust fields are read from its
+    # key there (`apply_page_trust`), as for a row a key read finds.
     return {
         **hit[0],
         "memory_id": str(hit[0].get("mid") or ""),
-        "namespace": input.namespace,
+        "namespace": str(hit[0].get("stored_in") or input.namespace),
         "memory_key": input.memory_key,
     }
 

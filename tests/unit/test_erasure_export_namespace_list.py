@@ -69,11 +69,11 @@ async def test_every_section_of_a_list_export_reads_each_named_namespace(
         )
     )
     assert out.scope_value == scope_value
-    # The receipts are read first: their directory read can refuse the export.
+    # The receipts and the chunks are read first: each can refuse the export.
     tables = [
         "loom.read_receipts",
-        "loom.memory",
         "loom.chunks",
+        "loom.memory",
         "loom.conversations",
         "loom.conversation_threads",
         "agent_events",

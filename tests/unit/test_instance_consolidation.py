@@ -244,7 +244,7 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
     for other, says in (
         # an older build's bundle, whose refusals name no org
-        ({"version": 3}, "^the bundle is version 3; this build reads 4 and 5$"),
+        ({"version": 3}, "^the bundle is version 3; this build reads 4, 5, 6, 7 and 8$"),
         ({"version": 3, "source": None}, "^the bundle is version 3;"),
         ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
     ):
@@ -546,7 +546,10 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land() -> None:
         assert {ln.split()[1] for ln in lines_shown if "self-join" in ln} == joins, policy
 
 
-def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(
+    tmp_path: Path, mirrored: bool
+) -> None:
     """`pack` writes a bundle as one tar, which `unpack` reads back into the same bundle, its
     files 0600; so does a tar `tar -C <bundle> -cf` made, on macOS with its AppleDouble
     members. A member that is no file of a bundle (another name, a link, a path out of the
@@ -556,10 +559,18 @@ def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Pa
 
     from server.cli.instance_bundle import pack, unpack
 
-    w = BundleWriter(tmp_path / "b")
+    w = BundleWriter(tmp_path / "b", with_activity=mirrored, with_mirrored_turns=mirrored)
+    if mirrored:
+        for section in ("turns", "todos", "review_tasks", "mirrored_turns"):
+            with w.section(section) as sink:
+                sink.write({"id": "1"})
     sha = w.original(b"# Runbook\n")
     _finish(w, {"source": {"deployment_id": SOURCE}})
     written = Bundle.open(tmp_path / "b")
+    if mirrored:
+        written.manifest["sections"]["mirrored_turns"]["rows"] = 0
+        with pytest.raises(BundleError, match="row count"):
+            next(written.records("mirrored_turns"))
     packed = io.BytesIO()
     pack(tmp_path / "b", packed)
     by_tar = io.BytesIO()
@@ -651,7 +662,9 @@ def test_a_bundle_holding_a_lone_surrogate_is_refused(tmp_path: Path) -> None:
     bytes no UTF-8 holds: a record or a manifest holding either refuses the bundle, and an
     escaped pair is its character."""
     bundle = Bundle(
-        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+        tmp_path,
+        {"version": VERSION, "sections": {"memories": {"rows": 2, "file": "memories.jsonl.gz"}}},
+        "",
     )
     for lone in ("\\ud800", "\\uDC00"):
         with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
@@ -690,7 +703,9 @@ def test_a_record_past_its_bound_or_not_an_object_refuses_the_bundle(
 
     monkeypatch.setattr(instance_bundle, "_RECORD_MAX", 16)
     bundle = Bundle(
-        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+        tmp_path,
+        {"version": VERSION, "sections": {"memories": {"rows": 2, "file": "memories.jsonl.gz"}}},
+        "",
     )
     for body, why in (
         ('{"k": "ok"}\n{"k": "past the bound"}\n', "holds a record past 16 bytes"),
@@ -759,7 +774,9 @@ async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: P
     with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
         fh.writelines(json.dumps({"i": i}) + "\n" for i in range(20))
     bundle = Bundle(
-        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+        tmp_path,
+        {"version": VERSION, "sections": {"memories": {"rows": 20, "file": "memories.jsonl.gz"}}},
+        "",
     )
     ticks = 0
 
@@ -4129,6 +4146,140 @@ def _head(namespace: str, key: str, **row: Any) -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize("history", [False, True])
+def test_activity_sections_are_required_and_history_is_independent(
+    tmp_path: Path, history: bool
+) -> None:
+    from server.cli.instance_bundle import ACTIVITY_VERSION, carries_history
+
+    w = BundleWriter(tmp_path / "activity", with_activity=True, with_memory_history=history)
+    meta = {"source": AT_THIS_VERSION, "counts": {}}
+    with w.section("turns") as sink:
+        sink.write({"thread_id": "thread"})
+    with pytest.raises(BundleError, match="todos"):
+        _finish(w, meta)
+    with w.section("todos"):
+        pass
+    with w.section("review_tasks"):
+        pass
+    _finish(w, meta)
+    bundle = Bundle.open(w.out)
+    assert bundle.manifest["version"] == ACTIVITY_VERSION
+    assert carries_history(bundle.manifest) is history
+    assert bundle.rows("turns") == 1
+    assert bundle.rows("todos") == 0
+    assert bundle.rows("review_tasks") == 0
+
+
+def test_saved_activity_requires_a_mapped_user() -> None:
+    from server.cli import instance_activity as activity
+
+    d = NsDecision("acme", "n", "acme", "west", "merge")
+    row = {
+        "agent": "a",
+        "thread_id": "thread",
+        "msg_id": "msg",
+        "role": "user",
+        "content": "hello",
+        "ts": AT,
+        "tokens": 1,
+        "writer": "human:reader",
+        "user_id": "person",
+        "is_saved": True,
+        "saved_at": AT,
+    }
+    turn = activity._turn("s", d, row, user="mapped")
+    assert turn.user_id == "mapped"
+    assert activity._turn("s", d, row, user="x" * 256).user_id == "x" * 256
+    with pytest.raises(TransferRefused, match="256"):
+        activity._turn("s", d, row, user="x" * 257)
+    with pytest.raises(BundleError, match="saved"):
+        activity._turn("s", d, row, user="-")
+    with pytest.raises(BundleError, match="saved"):
+        activity._turn("s", d, {**row, "saved_at": None}, user="mapped")
+
+
+def test_activity_replays_in_separate_threads_and_inboxes_without_source_permissions() -> None:
+    from server.cli import instance_activity as activity
+
+    d = NsDecision("acme", "n", "acme", "west", "merge")
+    row = {
+        "agent": "a",
+        "thread_id": "thread",
+        "msg_id": "msg",
+        "role": "user",
+        "content": "hello",
+        "ts": AT,
+        "tokens": 1,
+        "writer": "another",
+        "user_id": "another",
+    }
+    turn = activity._turn("s", d, row)
+    assert turn.namespace == "west" and turn.user_id == "-" and turn.msg_id == "msg"
+    assert turn.thread_id == activity._turn("s", d, row).thread_id
+    assert turn.thread_id == activity._turn("s", d, {**row, "agent": "b"}).thread_id
+    assert turn.thread_id != activity._turn("other", d, row).thread_id
+    todo = {
+        "kind": "todo",
+        "title": "title",
+        "brief": "{}",
+        "inbox": "inbox",
+        "task_id": "task",
+        "priority": 3,
+        "disclosure": "internal",
+        "deadline": None,
+        "not_before": None,
+        "from_subject": "someone",
+        "from_namespace": "another",
+    }
+    task = activity._todo("s", d, todo)
+    assert task.namespace == "west" and task.from_subject == ""
+    assert task.inbox != "inbox" and task.inbox != activity._todo("other", d, todo).inbox
+    assert task.idempotency_key == activity._todo("s", d, todo).idempotency_key
+    with pytest.raises(BundleError, match="todo"):
+        activity._todo("s", d, {**todo, "kind": "question"})
+
+
+async def test_a_transfer_never_uses_an_edited_or_deleted_inbox() -> None:
+    from server.cli import instance_activity as activity
+    from server.tasks.api.models_task import TaskCreateInput
+
+    row = {
+        "owner_namespace": "west",
+        "owner_agent": "instance-import",
+        "is_deleted": 0,
+        "webhook_url": "",
+        "posters": [],
+        "accept_disclosure": ["internal", "public_ok", "confidential"],
+    }
+    task = TaskCreateInput(
+        org="acme",
+        namespace="west",
+        agent="instance-import",
+        inbox="box",
+        kind="todo",
+        title="item",
+    )
+
+    class Target:
+        async def query_all(self, *args: Any, **kwargs: Any) -> Any:
+            return [row]
+
+    await activity._inbox(Target(), task, dry=True)
+    for change in (
+        {"owner_namespace": "other"},
+        {"is_deleted": 1},
+        {"webhook_url": "address"},
+        {"posters": ["somebody"]},
+        {"accept_disclosure": ["public_ok"]},
+    ):
+        before = row.copy()
+        row.update(change)
+        with pytest.raises(TransferRefused, match="unavailable"):
+            await activity._inbox(Target(), task, dry=False)
+        row = before
+
+
 def test_a_history_bundle_requires_the_revisions_and_names_their_count(tmp_path: Path) -> None:
     from server.cli.instance_import import plan_lines
 
@@ -4181,8 +4332,8 @@ def test_revisions_share_a_key_and_creation_instant_and_keep_version_order(
     ):
         with pytest.raises(BundleError):
             imp._history_rows(run, d, head, [{**older, **change}])
-    with pytest.raises(TransferRefused, match="fresh namespace"):
-        imp._history_rows(run, NsDecision("acme", "n", "acme", "west", "merge"), head, [older])
+    merge = NsDecision("acme", "n", "acme", "west", "merge")
+    assert imp._history_rows(run, merge, head, [older]) == rows
     monkeypatch.setattr(settings, "ch_restore_batch_rows", 1)
     with pytest.raises(TransferRefused, match="batch size"):
         imp._history_rows(run, d, head, [older])
@@ -4292,7 +4443,47 @@ async def test_a_history_plan_checks_earlier_values_before_writing(
     run.refusals["acme", "team"] = [_cached("acme", "prior")]
     assert "refusal" in (await imp._memory_problem(run, d, head, record) or "")
     merge = NsDecision("acme", "team", "acme", "west", "merge")
-    assert "fresh namespace" in (await imp._memory_problem(run, merge, head, record) or "")
+
+    async def missing(ch: Any, rows: list[Any]) -> list[Any]:
+        return rows
+
+    monkeypatch.setattr(imp, "_missing_versions", missing)
+    assert "refusal" in (await imp._memory_problem(run, merge, head, record) or "")
+
+
+async def test_backfill_accepts_only_an_exact_retry_at_a_recorded_instant() -> None:
+    from server.cli import instance_import as imp
+    from server.core.hashing import sha256_text
+
+    head = _head("west", "key", version=12, content_sha256="e" * 64)
+    prior = {**head, "version": 11}
+    held = {
+        **head,
+        "held_id": head["memory_id"],
+        "removed": False,
+        "content_sha256": head["content_sha256"].encode(),
+        "stored_hash": sha256_text(head["value"]),
+    }
+    records = [held]
+
+    class Target:
+        async def query_all(self, sql: str, params: Any, **kwargs: Any) -> Any:
+            assert params["versions"] == [11, 12]
+            return records
+
+    assert await imp._missing_versions(Target(), [head, prior]) == [prior]
+    records.append({**held, "version": 11})
+    assert await imp._missing_versions(Target(), [head, prior]) == []
+    for change in (
+        {"removed": True},
+        {"namespace": "elsewhere"},
+        {"held_id": "other"},
+        {"stored_hash": "wrong"},
+        {"content_sha256": "changed"},
+    ):
+        records[0] = {**held, **change}
+        with pytest.raises(TransferRefused, match="conflicts"):
+            await imp._missing_versions(Target(), [head, prior])
 
 
 async def test_a_partial_history_never_completes_on_a_retry() -> None:

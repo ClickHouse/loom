@@ -2178,33 +2178,9 @@ class OrgNameRetiredError(LoomServerError):
         super().__init__(f"org {quoted_name(org)} was deleted, and its name is retired", org=org)
 
 
-class OrgNotSuspendedError(LoomServerError):
-    """409 — `org.delete` names an org that is not suspended: a platform admin suspends an
-    org with org.update before deleting it (docs/architecture/cells.md, "Deleting an
-    org"). Nothing was written."""
-
-    code = "ORG_NOT_SUSPENDED"
-    status_code = 409
-
-    def __init__(self, message: str, org: str) -> None:
-        super().__init__(message, org=org)
-
-
-class OrgDeleteGraceError(LoomServerError):
-    """409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago,
-    with no `immediate` (docs/architecture/cells.md, "Deleting an org"). Nothing was
-    written; delete it after `deletable_at`, or with `immediate` and a reason."""
-
-    code = "ORG_DELETE_GRACE"
-    status_code = 409
-
-    def __init__(self, message: str, org: str, deletable_at: str) -> None:
-        super().__init__(message, org=org, deletable_at=deletable_at)
-
-
 class OrgRegistryRequiredError(LoomServerError):
-    """409 — `org.delete` on a first cell whose org registry is not required yet: a deleted
-    org has no live row, and only a required registry refuses an org with none
+    """409 — `org.delete` on a cell whose org registry is not required yet: a deleted org
+    has no live row, and only a required registry refuses an org with none
     (docs/architecture/cells.md, "The org registry"). Nothing was written; an operator makes
     the registry required first."""
 
@@ -2377,14 +2353,16 @@ class LegalHoldError(LoomServerError):
     knowledge.source.held purge, which deletes the document's earlier versions).
     Nothing was written, for any document of the call, unless a move met a hold placed
     while it ran, under one document's claims: that document stays, and every other
-    document the call moved stays moved (`moved` names them). It names every held
-    document of the call (`held`, `held_count`) and their namespace (`namespace`, a
-    move's destination for a deleted document there); a namespace admin's answer also
-    names the holds (`hold_ids`), anyone else's, and that of a request narrowed to an
-    audience, none. Leave the documents out and call again; a namespace admin releases a
-    hold when its matter closes. namespace.delete, collection.delete and code.repo.remove
-    refuse the same way while a legal hold is active on the namespace (`hold_ids` names
-    the holds); nothing is removed."""
+    document the call moved stays moved (`moved` names them). A knowledge.source.held
+    purge asks again before it deletes: refused there, its stored decision and the
+    rewritten head stand and no version of the document is deleted. The refusal names
+    every held document of the call (`held`, `held_count`) and their namespace
+    (`namespace`, a move's destination for a deleted document there); a namespace
+    admin's answer also names the holds (`hold_ids`), anyone else's, and that of a
+    request narrowed to an audience, none. Leave the documents out and call again; a
+    namespace admin releases a hold when its matter closes. namespace.delete,
+    collection.delete and code.repo.remove refuse the same way while a legal hold is
+    active on the namespace (`hold_ids` names the holds); nothing is removed."""
 
     code = "LEGAL_HOLD"
     status_code = 423
@@ -2394,10 +2372,12 @@ class HoldsUnreadableError(LoomServerError):
     """503 — the namespace's legal holds could not be read, so every document of it is held:
     nothing was changed, unless a move met it for one document, under its claims or when
     the erasures waiting on it could not be read: that document stays, and every other
-    document the call moved stays moved (`moved` names them). A source worker's commit
-    answers it too when a hold placed since its read kept a copy it reports gone; for
-    either cause, the copies past retention it already removed for good stay removed.
-    Retry after `retry_after_s`."""
+    document the call moved stays moved (`moved` names them). A knowledge.source.held
+    purge that meets it before its delete keeps its stored decision and the rewritten
+    head, and deletes no version of the document. A source worker's commit answers it
+    too when a hold placed since its read kept a copy it reports gone; for either cause,
+    the copies past retention it already removed for good stay removed. Retry after
+    `retry_after_s`."""
 
     code = "HOLDS_UNREADABLE"
     status_code = 503
@@ -2555,7 +2535,9 @@ class OverloadedError(LoomServerError):
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked
-    (`retry_after_s` 30; nothing was listed or written); a `knowledge.source.add`,
+    (`retry_after_s` 30; nothing was listed or written), or could not be checked again
+    for the legal hold refusal of one whose decision is stored (the same retry; the
+    refusal is not sent, and what the call stored stands); a `knowledge.source.add`,
     `.update` or `.worker_assign` turning `discover_org_wide` on while a live replica runs
     a build that does not read it (`reason: "rollout_incomplete"`, `retry_after_s` 30;
     nothing was written); a `knowledge.source.add` whose profile declares
