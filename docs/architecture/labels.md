@@ -1089,27 +1089,42 @@ The other labelled tables follow the same placement:
   condition admits: the summary row carries no label, so a hidden turn and a turn the
   shadow holds stay live and verbatim.
 - A record query takes the condition on each record after `FINAL`, and reads its field
-  rows by the names alone. A query at a past record bound applies it to the version at
-  the bound, so a hidden one is absent, and a record history to each version after
-  `FINAL`, which keeps the last row inserted of a version. About a
-  world time it applies to the record that applied, once it is chosen, so a hidden record
-  hides its key instead of bringing back the record it superseded. The decision reads
-  serve a record's writer's row beside it (`kind_records.writer_heads`) only when the
-  condition admits the row, so a record whose writer's row is hidden reads as headless,
-  as one whose row is gone. A record write reads that row whatever its label
-  (`held_writer_heads`). A finding's record read takes the condition over the namespaces'
-  own rows alone, never their shadows': a finding links only from the version its
-  namespace holds. The record write's own read of that version takes the plain filter
-  (`scoped_record_rows` with `for_write`), so a version hidden from its writer still moves
-  the finding's link and retracts the stale confirmations.
+  rows by the names alone. A query at a past record bound applies it to the version at the
+  bound, so a hidden one is absent, and a record history to each version after `FINAL`,
+  which keeps the last row inserted of a version. About a world time it applies to the
+  record that applied, once it is chosen, so a hidden record hides its key instead of
+  bringing back the record it superseded. A requirement, hypothesis or experiment record
+  is its writer's own, and a write supersedes only its writer's records of the key, so the
+  record that applied is chosen in each writer's line and judged there, and each line's is
+  served: a hidden one drops that writer's line alone, and a record judged hidden by its
+  writer's row after the read drops its own. Where the record history starts, which a
+  query at a past time reports, is the oldest version the condition admits, after `FINAL`
+  when it reads a label column. While the condition leaves out a removal, the versions of
+  each active record whose writer's row carries one are left out too, as the read drops
+  that record. The decision reads serve a record's writer's row beside it
+  (`kind_records.writer_heads`) only when the condition admits the row, so a record whose
+  writer's row is hidden reads as headless, as one whose row is gone. A record write reads
+  that row whatever its label (`held_writer_heads`). A finding's record read takes the
+  condition over the namespaces' own rows alone, never their shadows': a finding links
+  only from the version its namespace holds. The record write's own read of that version
+  takes the plain filter (`scoped_record_rows` with `for_write`), so a version hidden from
+  its writer still moves the finding's link and retracts the stale confirmations.
 - A Postgres record head is judged by its writer's memory row at the key, whose typed copy
   its record is, never by the label it stores, which its close publishes
   ([columns](#every-rewrite-carries-them)). So the head reads that serve
   (`pg_records.kind_heads`, `writer_records`, `heads_of_pairs`, `scoped_heads`, and
-  `heads_by_ids` for a record query) leave out a head whose writer's `memory_current`
-  head carries an entry the request does not hold, and a record history or a record query
-  at a past time serves nothing of a record whose head is left out that way
-  (`hidden_heads`). A write reads every head (`live_writer_head`).
+  `heads_by_ids` for a record query) leave out a head whose writer's `memory_current` head
+  carries an entry the request does not hold, and a record history or a record query at a
+  past time serves nothing of a record whose head is left out that way (`hidden_heads`). A
+  write reads every head (`live_writer_head`). Where a query at a past time says the
+  record history starts is read from ClickHouse under either authority
+  (`record_query.record_history_start`), which judges a record by ClickHouse's published
+  copy of its writer's row. So a scope that leaves out a removal first waits at the
+  namespace's delivery barrier until ClickHouse holds every memory row the namespace
+  committed, and answers 503 `PROJECTION_BEHIND` past the wait or while a delivery owing
+  one is parked, as a proposal list does (`pg_validation.admit_review_rows`): a writer's
+  row that took a removal is published before the start is read, so its record's versions
+  are not counted.
 - A ClickHouse record that is its key's active record is judged by its writer's memory row
   at the key beside its own label: a record query, at present and at a past time, and a
   record history serve nothing of one whose writer's newest `loom.memory` row there,
@@ -1692,16 +1707,25 @@ declaration: each entry sends its own.
   the batch answers per entry as the batch answers it, listed where the batch lists it
   (`skipped_pinned`, `rejected_pinned`, `skipped_protected`, `skipped_locked`,
   `skipped_blacklisted`, `skipped_checks_required`, `skipped_review_required`), any other
-  on `memory.bulk_set` as `write_refused` with the code in `next`, on `memory.import` as a
-  `refused` result with reason `write_refused` and the code in `message`, and on
-  `knowledge.bulk_add` as a `refused` outcome with its code and message. An entry body the
-  single write rejects answers the same way, naming the field. A stored entry is listed as
-  the batch lists its verdict (`proposed`, `merged`, `duplicates`, `conflicted`,
-  `retyped`), the list then in request order, each key placed by its first entry in the
-  request; `knowledge.bulk_add` lists every `skipped_checks_required` entry in request
-  order. A 5xx fails the call once the batch and every other key's writes alone have
-  ended, the later entries of its key unwritten; a retry with the same entries restates
-  them.
+  on `memory.bulk_set` as `write_refused` with the code in `next`, on `memory.import` as
+  a `refused` result with reason `write_refused` and the code in `message`, and on
+  `knowledge.bulk_add` as a `refused` outcome with its code and message. An entry body
+  the single write rejects answers the same way, naming the field. A stored entry is
+  listed as the batch lists its verdict (`proposed`, `merged`, `duplicates`,
+  `conflicted`, `retyped`), the list then in request order, each key placed by its first
+  entry in the request; `knowledge.bulk_add` lists every `skipped_checks_required` entry
+  in request order. A 5xx fails the call once the batch and every other key's writes
+  alone have ended, the later entries of its key unwritten; a retry runs the call again
+  ([what it restates](storage-authority.md#publication)). A `memory.bulk_set` call with
+  an idempotency key under the Postgres authority is the exception once it has committed
+  a row, since a retry under that key answers what was committed and writes nothing: it
+  answers an entry that failed before its commit, and the later ones of its key, as
+  `write_refused`, with the code of the 5xx in `next`, to be sent again under another
+  key, and one whose commit's answer was lost as `write_refused` too, with `next` saying
+  that it may be stored. A write alone that is committed but not yet published stops no
+  other entry: the call answers its `PUBLICATION_PENDING` once all are written, with the
+  entries refused in `refused_entries`
+  ([the write path](storage-authority.md#publication)).
 - **Answered.** Each result carries `label_checked` and `input_namespaces`, empty where
   the entry stored no row, and each op answers `labels_applied`, how many entries sent
   `labels` and had their label computed from them (an entry then refused for its write or

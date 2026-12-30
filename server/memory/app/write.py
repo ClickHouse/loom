@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import audit_label, label_scope, org_quota, pg
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -447,7 +447,9 @@ async def handle_memory_set(
     unmapped 4xx (an HTTPException or a Loom error, a refused body among them) and a
     required suite's refusal are `rejected`, and anything else — including the driver
     failures a ClickHouse outage actually raises — is `error`. A dry run is no write: what
-    it raises counts no outcome, as the verdict it answers counts none.
+    it raises counts no outcome, as the verdict it answers counts none. A write committed
+    but not yet published that carries its answer (`PublicationPending.answer`) is stored,
+    so it is counted as one, not here.
 
     The write's ontology notes are read once its row is built, before it writes anything
     (`_set_read_notes`), and answered only when it states its facts on a row
@@ -488,7 +490,8 @@ async def handle_memory_set(
             # only 5xx is infrastructure, so a policy problem never points the operator at
             # infrastructure.
             outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
-        count(outcome)
+        if not (isinstance(e, pg_lease.PublicationPending) and e.answer is not None):
+            count(outcome)
         raise
     except Exception:
         # Infrastructure failures do NOT arrive as HTTPException: server/core/ch.py raises driver
@@ -1477,6 +1480,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     pin_step = await _agents_pin_step(w, ch)
     try:
         out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+    except pg_lease.PublicationPending as e:
+        if e.answer is not None:  # read by a bulk write that made this one alone
+            _answer_stored(e.answer, w, pin_step)
+        raise
     finally:
         if w.inserted:  # whether a follow-up failed or not
             await _after_stored(w)

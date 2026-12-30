@@ -1485,9 +1485,21 @@ A note is settled per edge or per row:
   at the resting key, other writers' rows included, and keeps the edge's declaring author
   and the time it was first declared (`declared_at`).
   When the upstream was replaced at another key, adding `successor_key` copies the edge
-  once, under the author of its newest live row, to the row that replaced it, so its next
-  change is watched, and removes every author's row of it from the old key; while another
-  writer's row at the old key is live, the old edge stays too (`kept_old_edge`).
+  once, under the author of its newest live row, to the row that replaced it, unless the
+  edge rests on it already, so its next change is watched. While another writer's row at
+  the old key is live, or the upstream was also replaced at a key the edge does not rest
+  on yet, the old edge stays, re-affirmed (`kept_old_edge`). Otherwise the edge leaves the
+  old key: each author's live row there is written under that author at every key that
+  replaced the upstream except the dependent's own, unless the author holds a live row of
+  the edge at that key or removed the edge there after writing its row at the old key, and
+  every author's row at the old key is removed, a moved one or not. A moved row is dated
+  one second before the edge's newest live row at the replacement, or one second after its
+  author's own removal there when that is later. Where it then outranks that newest row,
+  by a later date or by the author tie-break in the same second, it becomes the edge's
+  newest row there, and the notes there are judged on its date, author and declaration;
+  `notes_settled` lists those it clears too. Through its author and declaration it can
+  also raise a refutation or set-aside note there, which ranks the resting row down in
+  search until a re-affirm settles it.
   Re-linking the edge settles it as well, and so does removing it (`tombstone: true`) once
   no other author's row holds it (`other_authors` is 0); a re-link of a live edge keeps
   its `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.

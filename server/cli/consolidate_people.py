@@ -1,7 +1,7 @@
 """Translate an absorbed org's known contacts without storing a directory of aliases.
 
-The identity directory and verified participants supply addresses. Only their
-stored identifiers are kept for the pass. Anything else needs the original org.
+An unverified participant can supply the address for its own matching key.
+Only stored identifiers are kept for the pass.
 """
 
 from __future__ import annotations
@@ -224,10 +224,35 @@ class People:
                 if list(_rows(src, org, table, "1", where, first=True)):
                     if reseal is None:
                         raise move_ch.MoveRefused("person keys require --source-secret-file")
-                    self.bind(_entity_key(src, reseal), _entity_key(dst, None))
+                    old, new = _entity_key(src, reseal), _entity_key(dst, None)
+                    self.bind(old, new)
+                    if table == "discussion_turns":
+                        self._participant_keys(src, org, target, old, new)
                     keyed = True
             for row in _rows(src, org, table, ", ".join(columns), where):
                 self.translate(table, dict(zip(columns, row, strict=True)))
+
+    def _participant_keys(self, src: Store, org: str, target: str, old: bytes, new: bytes) -> None:
+        """A turn can carry the only record of an address. Check the participant's own
+        keys before translating any rows, since an earlier turn may refer to it too.
+        This match supplies no contact, title or suppression identifiers."""
+        for (raw,) in _rows(src, org, "discussion_turns", "participants", "notEmpty(person_keys)"):
+            for participant in _participants(raw):
+                email = participant.get("email")
+                keys = participant.get("person_keys")
+                if (
+                    not isinstance(keys, list)
+                    or not keys
+                    or not isinstance(email, str)
+                    or not email.strip()
+                    or account_address_refusal(email.strip())
+                ):
+                    continue
+                before = person_hash.person_hash(org, "email", email)
+                key = keyed_hash.person_key(before, entity_key=old)
+                if key in keys and key not in self.keys:
+                    after = person_hash.person_hash(target, "email", email)
+                    self.keys[key] = keyed_hash.person_key(after, entity_key=new)
 
     def bind(self, old: bytes, new: bytes) -> None:
         self.keys = {
