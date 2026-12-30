@@ -433,11 +433,18 @@ def test_failed_wrappers_also_count_toward_the_analysis_limit() -> None:
     guard.assert_not_called()
 
 
-def _check_bindings(source: str, initializer: str = "", expected: tuple[str, ...] = ()) -> None:
-    receiver = _RECEIVER.replace(
+def _check_bindings(
+    source: str,
+    initializer: str = "",
+    expected: tuple[str, ...] = (),
+    *,
+    receiver: str = _RECEIVER,
+    **extra: str,
+) -> None:
+    receiver = receiver.replace(
         "class Parcel:", "class Parcel:\n    def __init__(self, order): pass"
     )
-    files = {_PAIR[0]: source, _PAIR[1]: receiver, "shop/__init__.py": initializer}
+    files = {_PAIR[0]: source, _PAIR[1]: receiver, "shop/__init__.py": initializer, **extra}
     for mode in "empty", "omitted":
         catalog = _omitted(files, mode)
         read = Mock(return_value=files)
@@ -519,3 +526,113 @@ def test_every_branch_must_assign_the_local_input() -> None:
     _verify(source.replace("    parcel =", "    " + assignment + "    parcel ="))
     assignment += "    else:\n        limit = order.size\n"
     _verify(source.replace("    parcel =", "    " + assignment + "    parcel ="), expected=_PAIR)
+
+
+def test_a_conversion_can_force_an_early_return() -> None:
+    source = _SOURCE.replace("limit=order.limit", "limit='0'")
+    receiver = _RECEIVER.replace(
+        "self.validate(", "limit = int(limit)\n            self.validate("
+    ).replace("limit is None", "limit is None or limit == 0")
+    _check_bindings(source, receiver=receiver)
+
+
+@pytest.mark.parametrize(
+    "result,expected",
+    [("'enabled'", _PAIR), ("None", ()), ("False", ()), ("other", ())],
+)
+def test_a_local_converter_must_prove_its_result(result: str, expected: tuple[str, ...]) -> None:
+    receiver = _RECEIVER.replace(
+        "self.validate(", "check_labels = normalize(check_labels)\n            self.validate("
+    )
+    receiver += f"\ndef normalize(value):\n    if value is True:\n        return {result}\n    return None\n"
+    _check_bindings(_SOURCE, expected=expected, receiver=receiver)
+
+
+@pytest.mark.parametrize("branch", ["else:", "elif order.empty:"])
+def test_an_alternative_delegate_leaves_the_answer_open(branch: str) -> None:
+    receiver = _RECEIVER.replace(
+        "\n\n    def validate",
+        f"\n        {branch}\n            return self.skip(order)\n\n    def skip(self, order):\n        pass\n\n    def validate",
+    )
+    _check_bindings(_SOURCE, receiver=receiver)
+
+
+@pytest.mark.parametrize("other", [False, True])
+def test_an_initializer_can_override_the_factory_class(other: bool) -> None:
+    source = "from .globals import shop\n" + _SOURCE.replace("= Parcel(", "= shop.parcel_class(")
+    config = """from .parcel import Parcel
+class Alternate(Parcel):
+    inspect = lambda self, order, check_labels, limit: None
+class Shop:
+    parcel_class = Parcel
+"""
+    if other:
+        config += "class AnotherShop:\n"
+    config += "    def __init__(self):\n        self.parcel_class = Alternate\n"
+    config += "shop = AnotherShop()\n" if other else "shop = Shop()\n"
+    _check_bindings(source, **{"shop/globals.py": config})
+
+
+@pytest.mark.parametrize("strict,expected", [("False", ()), ("True", _PAIR)])
+def test_another_default_can_change_through_a_renamed_argument(
+    strict: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=True", "verify=True, strict=" + strict)
+        .replace("verify=False", "verify=False, validate=True")
+        .replace("verify=verify", "verify=verify, validate=strict")
+        .replace(
+            "    parcel =", "    if not validate: raise RuntimeError('disabled')\n    parcel ="
+        )
+    )
+    _check_bindings(source, expected=expected)
+
+
+def test_wrappers_sharing_one_call_check_the_delegate_once() -> None:
+    prefix, direct = _SOURCE.split("def ship_order")
+    wrapper = prefix[prefix.index("def ship_by_manifest") :]
+    wrappers = "".join(wrapper.replace("manifest", suffix) for suffix in "abcdefghijklmnop")
+    source = "from .parcel import Parcel\n" + wrappers + "def ship_order" + direct
+    files = {_PAIR[0]: source, _PAIR[1]: _RECEIVER}
+    catalog = _catalog(files, links=())
+    with patch.object(
+        file_forwarded_defaults, "_rejection", wraps=file_forwarded_defaults._rejection
+    ) as check:
+        eager = catalog.with_sources(files, expected_commit=_REV)
+    assert eager
+    check.assert_called_once()
+
+
+def test_boolean_and_integer_literals_must_not_share_a_converter_result() -> None:
+    prefix, direct = _SOURCE.split("def ship_order")
+    prefix = prefix.replace("verify=verify)", "verify=verify, limit=True)")
+    second = prefix[prefix.index("def ship_by_manifest") :].replace("manifest", "depot")
+    source = (
+        prefix
+        + second.replace("limit=True", "limit=1")
+        + "def ship_order"
+        + direct.replace("verify=False", "verify=False, *, limit").replace(
+            "limit=order.limit", "limit=limit"
+        )
+    )
+    receiver = _RECEIVER.replace(
+        "self.validate(", "limit = normalize(limit)\n            self.validate("
+    )
+    receiver += (
+        "\ndef normalize(value):\n    if value is True:\n        return 3\n    return None\n"
+    )
+    _verify(source, receiver, expected=_PAIR)
+    _verify(source, receiver, query=_REPORT.replace("manifest", "depot"))
+
+
+@pytest.mark.parametrize(
+    "change", ["parcel.normalize = other", "setattr(parcel, 'normalize', other)"]
+)
+def test_a_sibling_can_replace_a_checked_converter(change: str) -> None:
+    receiver = _RECEIVER.replace(
+        "self.validate(", "check_labels = normalize(check_labels)\n            self.validate("
+    )
+    receiver += (
+        "\ndef normalize(value):\n    if value is True:\n        return 1\n    return None\n"
+    )
+    _check_bindings(_SOURCE, "from . import parcel\n" + change + "\n", receiver=receiver)

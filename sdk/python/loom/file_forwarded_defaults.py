@@ -6,12 +6,13 @@ import ast
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
+from functools import cache, partial
 from itertools import islice
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom import file_local_calls
 from loom.file_links import Link
-from loom.file_lookups import _assigned, _body
+from loom.file_lookups import _assigned, _body, _params
 from loom.file_passages import _eligible, questions
 from loom.file_selection import _locations
 from loom.file_subjects import _module_path, _scope, named_import
@@ -227,11 +228,15 @@ def _guard(
         {k: v.value if isinstance(v, ast.Constant) else v for k, v in _defaults(fn).items()}
         for fn in (wrapper, direct)
     )
-    changes = {
-        k
-        for k in left.keys() & right.keys() & passed.keys()
-        if isinstance(left[k], bool) and left[k] is not right[k]
-    }
+    changes = set()
+    for key, argument in passed.items():
+        if key not in right:
+            continue
+        actual = left.get(_name(argument))
+        if isinstance(argument, ast.Constant):
+            actual = argument.value
+        if (isinstance(actual, bool) or isinstance(right[key], bool)) and actual is not right[key]:
+            changes.add(key)
     if (
         changes != {flag}
         or left.get(flag) is not enabled
@@ -349,7 +354,7 @@ def _rejection(
     for step in _body(fn):
         match step:
             case ast.Assign([ast.Name(alias)], ast.Attribute(ast.Name(source), _)) if (
-                source in inputs and alias not in objects | keywords.keys()
+                source in inputs and alias not in objects and alias not in keywords
             ):
                 objects.add(alias)
                 continue
@@ -466,27 +471,82 @@ def _resolve(
     return matches[0] if _unique(owner, name) else None
 
 
+def _converted(
+    catalog: FileCatalog,
+    trees: Mapping[str, ast.Module],
+    path: str,
+    method: _Function,
+    name: str,
+    argument: ast.expr,
+) -> ast.Constant | None:
+    """Follow a local converter only when its first branch returns a known literal."""
+    rows = catalog._owners.get(name, ())
+    tree = trees[path]
+    if (
+        not isinstance(argument, ast.Constant)
+        or len(rows) != 1
+        or rows[0].path != path
+        or not file_local_calls._top_level(rows[0])
+        or not _unique(tree, name)
+        or _bindings(method)[name]
+    ):
+        return None
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.name != name or not _declared(rows[0], fn):
+            continue
+        match _body(fn):
+            case [
+                ast.If(
+                    ast.Compare(ast.Name(key), [ast.Is()], [ast.Constant(expected)]),
+                    [ast.Return(ast.Constant() as result)],
+                ),
+                *_,
+            ] if (
+                _params(fn) == (key,)
+                and (isinstance(expected, bool) or expected is None)
+                and argument.value is expected
+                and not any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(fn))
+            ):
+                return result
+    return None
+
+
 def _delegate(
     catalog: FileCatalog,
     trees: Mapping[str, ast.Module],
+    path: str,
     method: _Function,
-    arguments: Mapping[str, ast.expr],
-    keys: set[str],
-) -> tuple[_Declaration, str, bool] | None:
-    params = set(arguments)
+    params: frozenset[str],
+    items: tuple[tuple[str, ast.expr], ...],
+) -> tuple[_Declaration, str, bool, str] | None:
+    keywords = dict(items)
+    inputs = set(params.difference(keywords))
     body = _body(method)
     if body and isinstance(body[0], ast.If):
         test = body[0].test
         subject = test.left if isinstance(test, ast.Compare) else test
-        if not isinstance(subject, ast.Attribute) or _name(subject.value) not in params - keys:
+        if (
+            body[0].orelse
+            or not isinstance(subject, ast.Attribute)
+            or _name(subject.value) not in inputs
+        ):
             return None
         body = body[0].body
+    helper = ""
     for step in body:
         name, value = _assigned(step)
         if isinstance(step, (ast.Expr, ast.Return)):
             value = step.value
         match value:
-            case ast.Call(ast.Name(), [ast.Name(arg)], []) if name == arg and name in keys:
+            case ast.Call(ast.Name(function), [ast.Name(arg)], []) if (
+                name == arg and name in keywords
+            ):
+                if helper or not (
+                    result := _converted(catalog, trees, path, method, function, keywords[name])
+                ):
+                    return None
+                helper = function
+                keywords[name] = result
                 continue
         resolved = _resolve(catalog, trees, value, method.args.args[0].arg)
         if not resolved:
@@ -498,8 +558,8 @@ def _delegate(
             or any(k != _name(v) for k, v in bound.items())
         ):
             return None
-        rejection = _rejection(fn, params - keys, {key: arguments[key] for key in keys})
-        return (row, *rejection) if rejection else None
+        rejection = _rejection(fn, inputs, keywords)
+        return (row, *rejection, helper) if rejection else None
     return None
 
 
@@ -575,6 +635,9 @@ def sites(
             file_local_calls.source_tree(path, sources, trees)
     except (SyntaxError, ValueError, RecursionError, OverflowError):
         return ()
+    # Keep the cache local to this checkout. Expression identities distinguish
+    # different literal arguments even when their Python values compare equal.
+    delegate_check = cache(partial(_delegate, catalog, trees))
     pending = []
     paths = set(sources)
     for outer, inner, owner, constructor, value, literals in routes:
@@ -583,7 +646,7 @@ def sites(
             continue
         row, cls, method, bound = resolved
         bound.update(literals)
-        keys = {k.arg for k in call.keywords if k.arg}
+        items = tuple((k.arg, bound[k.arg]) for k in call.keywords if k.arg)
         if (
             row.path != owner.path
             or not _declared(owner, cls)
@@ -600,10 +663,10 @@ def sites(
             or _bindings(trees[owner.path])["len"]
             or not _imports(trees, outer.path, owner)
             or not _constructed(trees, outer.path, owner, constructor)
-            or not (rejection := _delegate(catalog, trees, method, bound, keys))
+            or not (rejection := delegate_check(row.path, method, frozenset(bound), items))
         ):
             continue
-        delegate, subject, empty = rejection
+        delegate, subject, empty, helper = rejection
         words = tuple(terms(subject))
         if len(words) == 1 and any(
             kw.arg
@@ -616,6 +679,8 @@ def sites(
             if len({wrapper, direct, words[0]}) == 3:
                 site = Site((outer.path, owner.path), wrapper, direct, words[0], empty)
                 bindings = {owner.name}
+                if helper:
+                    bindings.add(helper)
                 if isinstance(constructor.func, ast.Attribute):
                     bindings.update((_name(constructor.func.value), constructor.func.attr))
                 pending.append((site, (outer, inner, row, delegate), bindings))
@@ -629,10 +694,12 @@ def sites(
         scope = file_local_calls.method_scope(sources, trees, watched=watched)
         if scope is None:
             return ()
+    # A factory instance can replace its class default in an initializer.
+    written = {field.rpartition("::")[2] for fields in scope.packages.values() for field in fields}
     return tuple(
         site
         for site, (outer, inner, row, delegate), bindings in pending
-        if all(bindings.isdisjoint(writes) for writes in scope.packages.values())
+        if bindings.isdisjoint(written)
         and not scope.hidden(row)
         and not scope.hidden(delegate)
         and not scope.replaced(Link(outer, inner, "calls"))
