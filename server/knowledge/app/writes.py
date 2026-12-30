@@ -5390,8 +5390,7 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     )
     unapplied = unpublished.unapplied if unpublished is not None else None
     _raise_failed([unapplied, *ended])
-    pending = (got for got in ended if isinstance(got, PublicationPending))
-    unpublished = next(pending, unpublished)
+    unpublished = next((e for e in ended if isinstance(e, PublicationPending)), unpublished)
     held = list(out.skipped_checks_required)
     for (e, _), got in zip(apart, ended, strict=True):
         if isinstance(got, BaseException):

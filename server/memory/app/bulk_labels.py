@@ -241,17 +241,9 @@ async def write_labelled(
         for i in plain:  # recorded by the batch's audit row
             input.entries[i]._label = _label(found[i])
         writes = {i: (body, _label(found[i])) for i, body in bodies.items()}
-        try:
-            out, unpublished = await _write_plain(
-                input, plain, dry_run=dry_run, reinforce=reinforce, **batch
-            )
-        except Exception as e:
-            if not idempotency.committed():
-                raise
-            await _write_then_raise(ctx, writes, e)
-        if out is None:
-            assert unpublished is not None  # `_write_batch` answers one or the other
-            await _write_then_raise(ctx, writes, unpublished)
+        out, unpublished = await _write_plain(
+            ctx, input, plain, writes, dry_run=dry_run, reinforce=reinforce, **batch
+        )
         for i, r in zip(plain, out.written, strict=True):
             # A batch entry stored a row when it answers a version, but on a dry run.
             stored = bool(r.version) and not dry_run
@@ -287,13 +279,28 @@ async def write_labelled(
 
 
 async def _write_plain(
-    input: MemoryBulkSetInput, plain: list[int], **options: Any
-) -> tuple[MemoryBulkSetOutput | None, PublicationPending | None]:
-    """`_write_batch` of the entries at `plain`, none for an empty list."""
+    ctx: labels.WriteContext,
+    input: MemoryBulkSetInput,
+    plain: list[int],
+    alone: Mapping[int, tuple[MemorySetInput, LabelSet]],
+    **options: Any,
+) -> tuple[MemoryBulkSetOutput, PublicationPending | None]:
+    """`_write_batch` of the entries at `plain`, none for an empty list. When the batch is
+    committed and its results are not known, the entries written `alone` are written before
+    its error is raised (`_write_then_raise`)."""
     if not plain:
         return MemoryBulkSetOutput(written=[]), None
     batch = input.model_copy(update={"entries": [input.entries[i] for i in plain]})
-    return await _write_batch(batch, **options)
+    try:
+        out, unpublished = await _write_batch(batch, **options)
+    except Exception as e:
+        if not idempotency.committed():
+            raise
+        await _write_then_raise(ctx, alone, e)
+    if out is None:
+        assert unpublished is not None  # `_write_batch` answers one or the other
+        await _write_then_raise(ctx, alone, unpublished)
+    return out, unpublished
 
 
 async def _write_batch(
