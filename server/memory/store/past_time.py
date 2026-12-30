@@ -871,17 +871,19 @@ async def rows_today(
     ch: _CHClient | None = None,
 ) -> dict[KeyId, MemoryRow]:
     """Today's row of each of `ids` inside `scope`, whole and with its text: of the key's
-    heads in the namespace and the shadows the request reads, the one a read with no time
-    field serves, deleted heads and those the request may not read left out first
-    (`reads.get_by_key`); a key that holds no such head is absent. Under the Postgres
-    authority the rows are the authority's heads."""
+    heads in the namespace and the shadows the request reads, the first in
+    `WILDCARD_KEY_ORDER` (`_HEAD_BY_KEY`), deleted heads and those the request may not
+    read left out first. The label condition names no table, so a kept version read on
+    its holder's own rows alone and a version an open publication request names are left
+    out too, as the history's statements leave them out, where a read with no time field
+    (`reads.get_by_key`, under the live heads' condition) lets them in. A key that holds
+    no such head is absent. Under the Postgres authority the rows are the authority's
+    heads, picked under the same condition (`pg_memory.history_key_heads`)."""
     if not ids:
         return {}
     if pg.enabled():
         label = await label_scope.scope(org, [namespace])
-        found = await pg_memory.served_key_heads(
-            org, ids, label=label, scope=scope, include_tombstoned=False
-        )
+        found = await pg_memory.history_key_heads(org, ids, label=label, scope=scope)
         rows = [_hydrate(raw) for raw in found.values()]
         return {
             (r.agent, r.user_id, r.session_id, r.memory_key): r

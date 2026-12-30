@@ -144,6 +144,53 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
     assert "theirs" not in judged(await past_time._authority_heads(org, NS, ids, own))
 
 
+async def test_todays_row_is_picked_under_the_historys_label_condition(
+    heads: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Today's row of a key (`past_time.rows_today`, a run's `deleted` and `now`) is the
+    first of the authority's heads under the history's label condition, which names no
+    table, as ClickHouse's statement picks it. A version of the shadow the reader does
+    not read, which an open publication request names, is let in by the live heads'
+    condition and comes first there; here it is left out, and the namespace's head is
+    today's row. Fails when the heads are picked under the live heads' condition: the
+    requested version is picked, the history's condition then refuses it, and the key
+    has no row today."""
+    org = unique_org("today-pg")
+    asked_id = str(uuid.uuid4())
+    await _write(
+        heads,
+        org,
+        [
+            {"key": "asked", "namespace": NS, "version": 5},
+            {
+                "key": "asked",
+                "namespace": SHADOW,
+                "version": 6,
+                "label_set": UNREAD_SET,
+                "memory_id": asked_id,
+            },
+        ],
+    )
+    # `_write` stores no content hash in the column a request's version is matched on.
+    asked = label_scope.RequestedRow(asked_id, UNREAD_SET, "", NS)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets, shadows={SHADOW: (READ_SET,)}, requested={SHADOW: (asked,)}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    key = ("a", "-", "-", "asked")
+    label = await label_scope.scope(org, [NS])
+    live = await pg_memory.served_key_heads(
+        org, [key], label=label, scope=WHOLE_NAMESPACE, include_tombstoned=False
+    )
+    assert int(live[key]["version"]) == 6
+    today = await past_time.rows_today(org, NS, [key], scope=WHOLE_NAMESPACE)
+    assert {k: row.version for k, row in today.items()} == {key: 5}
+
+
 @pytest.mark.parametrize("deleted_shadow", [False, True])
 async def test_a_newer_deletion_does_not_hide_a_published_duplicate_from_review(
     heads: Any, monkeypatch: pytest.MonkeyPatch, deleted_shadow: bool

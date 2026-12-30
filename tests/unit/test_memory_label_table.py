@@ -70,7 +70,9 @@ NO_TABLE: frozenset[str] = frozenset(
     {
         # The as-of reads judge the heads beside the history, `loom.memory_versions`, whose
         # reads render no own-row term (`OWN_ACTOR_COLUMNS` names `loom.memory` alone): they
-        # take their table with those reads.
+        # take their table with those reads. Today's row of a run's revisions and items is
+        # judged beside them (`past_time.rows_today`), under the Postgres authority by the
+        # authority's heads.
         # `memory.history` judges a key's history by its head and its `high` versions through
         # those reads (`past_time.scope_filled`, `reads.high_memory_ids`), so the listing
         # takes its table with them.
@@ -80,6 +82,7 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.store.past_time_search:shared_stored_vectors",
         "server.memory.store.past_time_search:shared_vector_leg",
         "server.memory.store.past_time_search:stored_vectors",
+        "server.memory.store.pg_memory:history_key_heads",
         # The Postgres authority's reads of the heads, and the ClickHouse reads that pair
         # with one of them (a write's guard, a decision record's head), take their table
         # together so both authorities read the same rows.

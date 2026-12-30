@@ -3572,6 +3572,19 @@ async def heads_by_keys(
     return {identity_key(r): _counted(r) for r in rows}
 
 
+# The first head of each exact key, bound as $2 to $5, in `WILDCARD_KEY_ORDER`, of those
+# the condition in place of `{where}` keeps.
+_FIRST_KEY_HEADS = (
+    "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
+    "FROM loom.memory_current c "
+    "JOIN unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
+    "AS k(agent, user_id, session_id, memory_key) "
+    "USING (agent, user_id, session_id, memory_key) "
+    "WHERE {where} "
+    f"ORDER BY agent, user_id, session_id, memory_key, {WILDCARD_KEY_ORDER}"
+)
+
+
 async def served_key_heads(
     org: str,
     ids: Sequence[KeyInNamespace],
@@ -3592,15 +3605,26 @@ async def served_key_heads(
         label, label_scope.binder(args), table="loom.memory"
     )
     where += _live_sql(include_tombstoned, include_expired=include_expired)
-    pick = (
-        "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
-        "FROM loom.memory_current c "
-        "JOIN unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
-        "AS k(agent, user_id, session_id, memory_key) "
-        "USING (agent, user_id, session_id, memory_key) "
-        f"WHERE {where}{pg_scope_and(scope, args)} "
-        f"ORDER BY agent, user_id, session_id, memory_key, {WILDCARD_KEY_ORDER}"
-    )
+    pick = _FIRST_KEY_HEADS.replace("{where}", where + pg_scope_and(scope, args))
+    rows = await pg.fetch(_counted_pick(pick), *args)
+    return {key_in_namespace(r): _counted(r) for r in rows}
+
+
+async def history_key_heads(
+    org: str, ids: Sequence[KeyInNamespace], *, label: LabelScope, scope: ReadFilters
+) -> dict[KeyInNamespace, dict[str, Any]]:
+    """The first live head of each exact key inside `scope`, deleted heads left out, as
+    `served_key_heads` picks it, under the history's label condition, which names no
+    table: a kept version read on its holder's own rows alone and a version an open
+    publication request names are left out before the pick, as the history's statements
+    leave them out (`past_time.rows_today`)."""
+    ids = [i for i in ids if not pg.unstorable(i)]
+    if not ids:
+        return {}
+    args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
+    where = "c.org = $1 AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
+    where += _live_sql(False, include_expired=True)
+    pick = _FIRST_KEY_HEADS.replace("{where}", where + pg_scope_and(scope, args))
     rows = await pg.fetch(_counted_pick(pick), *args)
     return {key_in_namespace(r): _counted(r) for r in rows}
 

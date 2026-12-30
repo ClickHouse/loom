@@ -333,7 +333,7 @@ def _superseded_at(row: MemoryRow, rows: Sequence[MemoryRow], bounds: KeyBounds)
     exact version of two names, the time its lines' turns above the bound date
     (`_superseded_from`)."""
     if bounds.turns_above is not None:
-        return _superseded_from(row, bounds.turns_above, bounds)
+        return _superseded_from(row, (), bounds)
     above = (
         counts_from(r) for r in rows if r.namespace == row.namespace and r.version > row.version
     )
@@ -1302,9 +1302,7 @@ class VersionsRead:
     # By the version asked. One asked for the guards of its key alone holds no text:
     # its answer says whether the guards hide the key.
     answers: dict[VersionId, KeyAnswer]
-    # The head of each key that has one, as the head check read it, and what the
-    # history holds of each key over its whole range.
-    heads: dict[KeyId, Head]
+    # What the history holds of each key over its whole range.
     bounds: dict[KeyId, KeyBounds]
     window: Window | None
 
@@ -1426,7 +1424,7 @@ async def read_versions(
         now=now,
         rule=KEY_RULE,
     )
-    return VersionsRead(answers, heads, bounds, window)
+    return VersionsRead(answers, bounds, window)
 
 
 # How a list that passes a ceiling of one request asks for less.

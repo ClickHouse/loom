@@ -1279,22 +1279,65 @@ async def test_a_version_that_stands_from_a_later_row_is_superseded_by_none(
 
 
 @pytest.mark.parametrize(
-    ("history", "superseded"),
-    [((*SHARED_RETIRED, _row(NS, V5, "C")), version_time(V5)), (SHARED_RETIRED, None)],
-    ids=["a version above it stands later", "none above it stands"],
+    ("history", "since", "superseded"),
+    [
+        ((*SHARED_RETIRED, _row(NS, V5, "C")), "changed", version_time(V5)),
+        (SHARED_RETIRED, "changed", None),
+        (
+            (
+                *SHARED_RETIRED,
+                _row(NS, V4, "C", status="duplicate"),
+                _row(SHADOW, V5, "E", label=OTHER),
+            ),
+            "changed",
+            version_time(V5),
+        ),
+        (
+            (
+                *SHARED_RETIRED,
+                _row(NS, V4, "A", deleted=True),
+                _row(SHADOW, V5, "B", label=KEPT, deleted=True),
+            ),
+            "deleted",
+            version_time(V5),
+        ),
+    ],
+    ids=[
+        "a version above it stands later",
+        "none above it stands",
+        "a version the reader may not read moves the lines",
+        "both names deleted",
+    ],
 )
 async def test_a_version_that_never_stands_is_superseded_when_one_above_it_stands(
-    history: tuple[str, ...], superseded: datetime | None, served_by: Any
+    history: tuple[str, ...], since: str, superseded: datetime | None, served_by: Any
 ) -> None:
     """The shared duplicate stored above the holder's kept version never stands over it:
     by key and in a run's revision it has changed, and it is superseded when a version
-    above it first stands, a shared write at V5, or by none while none does. Fails when
-    it is dated by a change of the version the lines decide that does not move to a
-    version above it, or when it is taken to stand."""
+    above it first stands, a shared write at V5, or by none while none does. A version
+    of the shadow the holder may not read, at V5 above a second shared duplicate, leaves
+    that duplicate standing and so dates it too, as it dates the kept version. With the
+    shared line deleted and then the kept one, the key is deleted since, and the kept
+    delete, the version that then decides, dates it. Fails when it is dated by a change
+    of the version the lines decide that does not move to a version above it, or when it
+    is taken to stand."""
     by_key = _served(await _get_version(_store(history), HOLDER, served_by, V3))
-    assert by_key == (V3, "changed", superseded)
+    assert by_key == (V3, since, superseded)
     revisions = await _revisions(_store(history), HOLDER, served_by, (V3, "A"))
-    assert revisions == [(V3, "changed", _aware(superseded))]
+    assert revisions == [(V3, since, _aware(superseded))]
+
+
+async def test_a_version_that_stands_again_keeps_the_time_it_was_first_superseded(
+    served_by: Any,
+) -> None:
+    """The shared version, the holder's kept version above it and the holder's delete of
+    the kept version: the shared version stands again, so by key and in a run's revision
+    it is current, superseded when the kept version took its place. Fails when it is
+    dated by the place it began to stand again, or by none as it stands."""
+    by_key = _served(await _get_version(_store(KEPT_GONE), HOLDER, served_by, V1))
+    assert by_key == (V1, "current", version_time(V2))
+    revisions = await _revisions(_store(KEPT_GONE), HOLDER, served_by, (V1, "A"))
+    assert revisions == [(V1, "current", _aware(version_time(V2)))]
 
 
 async def test_a_version_read_below_its_bounds_is_dated_by_the_places_above_them(
@@ -1334,6 +1377,27 @@ async def test_a_run_item_is_judged_against_the_version_a_read_with_no_time_fiel
     ]
     now = content.now[(MEMORY, KEY)]
     assert (now.found, now.version) == (True, str(V3))
+
+
+@pytest.mark.parametrize(
+    ("history", "seen", "today"),
+    [
+        (SHARED_RETIRED, (V3, "A"), V2),
+        ((SHARED, _row(SHADOW, V2, "B", label=KEPT, status="duplicate")), (V2, "B"), V1),
+    ],
+    ids=["a shared duplicate above the kept version", "a kept duplicate above the shared one"],
+)
+async def test_a_run_item_holds_the_served_head_before_a_newer_one(
+    history: tuple[str, ...], seen: tuple[int, str], today: int, served_by: Any
+) -> None:
+    """Two live heads, a served one and a duplicate stored above it under the other name:
+    a read with no time field serves the served one before the newer duplicate
+    (`reads.WILDCARD_KEY_ORDER`), so the item of a run served the duplicate holds the
+    served version now. Fails when today's row is any head of the key's names rather than
+    the first in that order (`_HEAD_BY_KEY`): the shadow's head, read last, then wins."""
+    content = await _reliance(_store(history), HOLDER, served_by, seen)
+    now = content.now[(MEMORY, KEY)]
+    assert (now.found, now.version) == (True, str(today))
 
 
 @pytest.mark.parametrize(
@@ -1389,3 +1453,19 @@ async def test_a_run_revision_below_a_full_list_is_superseded_from_bounds_read_a
     assert by_key[2] == version_time(V2)
     revisions = await _revisions(_store(history), PLAIN, served_by, (V1, "A"), (V4, "D"))
     assert [at for version, _, at in revisions if version == V1] == [_aware(version_time(V2))]
+
+
+async def test_a_run_revision_below_a_full_list_of_two_names_is_dated_from_bounds_read_at_it(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two versions a name to a page, the holder's kept version, its delete and two
+    shared revisions above them: a run served V2 and V5, so V2 is read a second time with
+    the bounds at it, and is superseded at V3, the delete, as a read by key of V2 says.
+    Fails when only `next_above` of the bounds read at V2 is taken, so the places above
+    V5 alone date it."""
+    monkeypatch.setattr(store, "VERSIONS_PER_KEY", 2)
+    history = (*KEPT_GONE, _row(NS, V4, "C"), _row(NS, V5, "D"))
+    by_key = _served(await _get_version(_store(history), HOLDER, served_by, V2))
+    assert by_key[2] == version_time(V3)
+    revisions = await _revisions(_store(history), HOLDER, served_by, (V2, "B"), (V5, "D"))
+    assert [at for version, _, at in revisions if version == V2] == [_aware(version_time(V3))]

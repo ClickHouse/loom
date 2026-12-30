@@ -58,6 +58,7 @@ from server.memory.store import past_time as store
 from server.memory.store import past_time_search
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import HeadFilters, ScopeQuery
+from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.tasks.app import run_as_served
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -315,6 +316,45 @@ async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_pending_un
         monkeypatch.setattr("server.core.pg.enabled", lambda: True)
         monkeypatch.setattr("server.memory.store.pg_memory.served_key_heads", heads)
         assert await verdict() == (V1, V2, "pending")
+
+
+async def test_todays_row_under_postgres_is_picked_as_on_clickhouse(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version of the shadow the reader does not read, above the shared one, which an
+    open publication request names: the live heads' condition lets it in, and the
+    history's, which names no table, leaves it out. Today's row (`rows_today`) is the
+    shared head on ClickHouse. The stubs pick the authority's heads as Postgres does, the
+    label condition applied before the first head in `WILDCARD_KEY_ORDER`: for the live
+    heads (`served_key_heads`) or for the history (`history_key_heads`). Today's row is
+    the shared head under the Postgres authority too. Fails when the authority's heads
+    are picked under the live heads' condition: the pick is the requested version, which
+    the history's condition then refuses, and the key has no row today."""
+    requested = _row(SHADOW, V2, "C", label=OTHER)
+    asked = label_scope.RequestedRow(MEMORY_ID, OTHER, "c" * 64, NS)
+    reader = replace(READER, requested={SHADOW: (asked,)})
+    ch = served_by(_store((SHARED, requested), (SHARED, requested)), reader)
+    on_clickhouse = await store.rows_today(ORG, NS, [KEY_ID], scope=WHOLE_NAMESPACE, ch=ch)
+    assert {key: row.version for key, row in on_clickhouse.items()} == {KEY_ID: V1}
+    heads = await ch.query_all(
+        f"SELECT * FROM loom.memory FINAL WHERE tombstoned_at IS NULL ORDER BY {WILDCARD_KEY_ORDER}"
+    )
+    # The live heads' condition lets the requested version in, first in the order.
+    assert label_scope.admits(heads[0], reader, table="loom.memory")
+    assert heads[0]["version"] == V2
+
+    def authority(table: str) -> Any:
+        async def first(org: str, ids: Any, *, label: LabelScope, **_: Any) -> dict[Any, Any]:
+            assert (org, list(ids)) == (ORG, [KEY_ID])
+            return {KEY_ID: next(h for h in heads if label_scope.admits(h, label, table=table))}
+
+        return first
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+    monkeypatch.setattr("server.memory.store.pg_memory.served_key_heads", authority("loom.memory"))
+    monkeypatch.setattr("server.memory.store.pg_memory.history_key_heads", authority(""))
+    on_postgres = await store.rows_today(ORG, NS, [KEY_ID], scope=WHOLE_NAMESPACE, ch=ch)
+    assert {key: row.version for key, row in on_postgres.items()} == {KEY_ID: V1}
 
 
 @KEPT_HISTORIES

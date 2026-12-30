@@ -692,6 +692,39 @@ async def test_live_heads_read_the_readers_own_heads_of_a_set_a_limit_refuses(
 
 
 @pytest.mark.asyncio
+async def test_the_history_heads_leave_out_own_rows_and_requested_versions_before_the_pick(
+    fake: _PG,
+) -> None:
+    """The first heads under the history's label condition (`history_key_heads`, today's
+    row of a run): the statement binds no writer and no requested version, where the live
+    heads' (`served_key_heads`) binds both, and it leaves deleted heads out before the
+    pick, in one statement."""
+    from server.core import label_scope
+
+    shadow = "n~derived"
+    asked = label_scope.RequestedRow(str(uuid.uuid4()), 22, "c" * 64, "n")
+    scope = LabelScope(
+        targets=("n",),
+        org="o",
+        shadows={shadow: (21,)},
+        own_only={shadow: frozenset({13})},
+        own_actor="sa:x",
+        requested={shadow: (asked,)},
+    )
+    key = ("a", "u", "s", "k")
+    await pg_memory.history_key_heads("o", [key], label=scope, scope=WHOLE_NAMESPACE)
+    sql, args = fake.only()
+    assert "DISTINCT ON" in sql and "row->>'tombstoned_at' IS NULL" in sql
+    assert "sa:x" not in args and "row->>'actor'" not in sql and "::uuid[]" not in sql
+    fake.calls.clear()
+    await pg_memory.served_key_heads(
+        "o", [key], label=scope, scope=WHOLE_NAMESPACE, include_tombstoned=False
+    )
+    sql, args = fake.only()
+    assert "sa:x" in args and "row->>'actor' = $" in sql and "::uuid[]" in sql
+
+
+@pytest.mark.asyncio
 async def test_key_heads_across_sessions_read_each_key_once(fake: _PG) -> None:
     assert (
         await pg_memory.key_heads_across_sessions("o", "n", "a", "u", [NUL], scope=OWN_USER) == []

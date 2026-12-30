@@ -141,7 +141,7 @@ class Team:
         self.names.add(ns)
         rows = {(_id(k), v.version): self.row(v, t) for k, vs in self.held.items() for v, t in vs}
         answers = {ref: past_time.KeyAnswer(Decision("value", rows[ref])) for ref in asked}
-        return past_time.VersionsRead(answers, {}, {}, None)
+        return past_time.VersionsRead(answers, {}, None)
 
     async def rows_today(self, _org: str, ns: str, ids: Any) -> dict[KeyId, MemoryRow]:
         self.names.add(ns)

@@ -105,9 +105,12 @@ A read with `version` of a key that lies in the namespace and in its derived sha
 have served it at each time: the first time after the version that another one takes
 its place, and null while it stands, whether from its own write or from a later row,
 such as the delete of the other name's version that leaves it standing. A version that
-never stands, one stored unserved below the other name's version, is superseded when a
-version written after it first stands, null until one does, and its `since` is
-`changed`.
+stands again after another took its place keeps the first time: the shared version read
+by the holder of a kept version they deleted since is `current`, superseded when the
+kept version was written. A version that never stands, one ranked below the other
+name's version, is superseded when a version written after it first stands, null until
+one does; its `since` is `changed`, or `deleted` once the key's versions under both
+names are deleted.
 
 With `fields` on `memory.get` or `memory.bulk_get`, an answer for another time keeps
 `verdict`, `since`, `withheld` and `coverage` beside the fields named, so a text that is

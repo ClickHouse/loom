@@ -816,7 +816,7 @@ def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
 
     def today(*answers: KeyAnswer) -> tuple[bool, str]:
         asked = {(holder, V1 + n): answer for n, answer in enumerate(answers)}
-        shown, _ = _item_now(holder, VersionsRead(asked, {}, {}, None), {holder: row}, at)
+        shown, _ = _item_now(holder, VersionsRead(asked, {}, None), {holder: row}, at)
         return shown.found, shown.version
 
     held = KeyAnswer(Decision("no_recorded_assertion"))

@@ -1285,8 +1285,9 @@ The other labelled tables follow the same placement:
   its own name is probed for refusals as retained history. A read of one exact version
   dates its `superseded_at` by the first place after it where the version the lines decide
   moves off it (`domain.past_time.superseded_from`), none while it stands, from its own
-  write or from a later row such as the other name's delete, and for a version that never
-  stands the first place a version above it stands. A reader who does not read the moved
+  write or from a later row such as the other name's delete. A version that stands again
+  keeps the first place it was moved off, and a version that never stands is superseded
+  at the first place a version above it stands. A reader who does not read the moved
   version's set, a reader of another set of the shadow or of none, reads that tombstone
   as the key's delete, as a read with no time field finds no version it may read: a
   version the request may not read decides which line stands only where the other name's

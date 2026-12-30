@@ -28379,23 +28379,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       exact version of a key under two names, N dates `superseded_at` by the first place
       where the version the lines decide moves off it, and gives none while it stands,
       from its own write or from a later row, where N-1 gives the first change above it;
-      a version that never stands is superseded when a version above it first stands. A
-      run's revision in `run.reliance` with content gives on N the `superseded_at` a read
-      by key of its version gives, where N-1 gives the next version the key holds under
+      a version that stands again keeps the first place it was moved off, and a version
+      that never stands is superseded when a version above it first stands. A run's
+      revision in `run.reliance` with content gives on N the `superseded_at` a read by
+      key of its version gives, where N-1 gives the next version the key holds under
       either name, one the reader does not read included. N reads today's row of a key,
       for a revision's `deleted`, an item's `now` and the replaced-names worklist, as the
-      head a read with no time field serves under the namespace and the shadows the
-      request reads, deleted heads left out first, where N-1 judges a revision and an
-      item by the head the head check reads, a delete included, and under the Postgres
-      memory authority reads the namespace's head alone. N probes a served version with the erasure-only
-      refusal scope where a delete under the version's own name is at or above it
-      (`KeyBounds.retains`), where N-1 does where the key was deleted since, so where a
-      point deletion's refusal matches the version's text one build can withhold it as
-      `refused` while the other serves it. N reads up to 256 versions of a key under each
-      name, where N-1 reads 256 under both names together: a key past 256 can answer whole
-      on N and `cut` on N-1, and N answers `cut` where a name's full page holds no version
-      at the bound beside a name that does (`lines_unread`). Neither build stores anything
-      for this, so a rollback restores N-1's answers and needs no step;
+      first head, in the order a read with no time field takes, of the versions the
+      history holds under the namespace and the shadows the request reads, deleted heads
+      left out first, under the Postgres memory authority too, where N-1 judges a
+      revision and an item by the head the head check reads, a delete included, and
+      under the Postgres memory authority reads the namespace's head alone. N probes a
+      served version with the erasure-only refusal scope where a delete under the
+      version's own name is at or above it (`KeyBounds.retains`), where N-1 does where
+      the key was deleted since, so where a point deletion's refusal matches the
+      version's text one build can withhold it as `refused` while the other serves it. N
+      reads up to 256 versions of a key under each name, where N-1 reads 256 under both
+      names together: a key past 256 can answer whole on N and `cut` on N-1, and N
+      answers `cut` where a name's full page holds no version at the bound beside a name
+      that does (`lines_unread`). Neither build stores anything for this, so a rollback
+      restores N-1's answers and needs no step;
       `tests/unit/test_past_time_name_lines.py` checks N's side.
 
 ## What checks them
