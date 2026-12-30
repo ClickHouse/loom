@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
+
 
 def _source(namespace: str, source_class: str = "asserted") -> dict[str, Any]:
     """The source row as the store reads it: its class, namespace and label columns."""
@@ -133,27 +135,28 @@ async def test_source_has_no_entities_returns_distinct_reason(
         return ([], [], _source("finance"))
 
     async def fake_get_by_key(identity, memory_key, *, ch=None, **_kw):
-        # Minimal stand-in: anything not None will do; the handler only
-        # checks `is None` to set the reason code.
-        class _Row:
-            pass
-
-        return _Row()
+        # The probed row with the columns the run's record reads of it: its namespace and
+        # its label columns (`note_served_rows`), which a found row is noted with.
+        return {"namespace": "finance", "label_set_id": 0, "reach_removed": []}
 
     monkeypatch.setattr(memory_repo, "find_related_by_entities", fake_find)
     monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
 
-    out = await handle_memory_related(
-        MemoryRelatedInput(
-            org="clickhouse",
-            namespace="finance",
-            agent="reviewer",
-            memory_key="src",
+    with request_work.collect_served() as served:
+        out = await handle_memory_related(
+            MemoryRelatedInput(
+                org="clickhouse",
+                namespace="finance",
+                agent="reviewer",
+                memory_key="src",
+            )
         )
-    )
     assert out.results == []
     assert out.source_entities == []
     assert out.reason == "source_has_no_entities"
+    # The reason says the row exists, so the run's record takes it, with its labels.
+    assert served.namespaces == {"finance"}
+    assert (served.fallback_shadows, served.fallback_targets) == (set(), set())
 
 
 @pytest.mark.asyncio

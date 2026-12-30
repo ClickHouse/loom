@@ -418,6 +418,36 @@ async def test_a_source_past_its_expiry_answers_as_not_found(
     assert (out.results, out.source_entities, out.reason) == ([], [], "source_not_found")
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_source_the_caller_reads_through_an_own_only_set_is_the_row_memory_get_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads the shadow's set 8 only on the rows it wrote (`own_only`): the
+    key's newer shadow row, which it wrote, is what `memory.get` answers, and so is the
+    source. A source read whose label condition names no table leaves own-only sets out
+    and fails on `('n', 0) != ('n~derived', 8)`."""
+    ana = "human:ana"
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, own_only={_SHADOW: frozenset({8})}, own_actor=ana)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch: Any = LocalCH(
+        ddl("memory"),
+        _stored(("src", "n", 3, "active", ["old"], 0, "NULL")),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, memory_type, value, version, status, entities, label_set_id, actor)"
+        f" VALUES ('o', '{_SHADOW}', 'a', '-', '-', 'src',"
+        f" '00000002-0000-0000-0000-000000000000', 'semantic', 'src', 5, 'active', ['acme'],"
+        f" 8, '{ana}')",
+    )
+    entities, _hits, source, got = await _source_and_get(ch)
+    assert got is not None and (got.namespace, got.label_set_id) == (_SHADOW, 8)
+    assert (source["namespace"], source["label_set_id"]) == (got.namespace, got.label_set_id)
+    assert entities == ["acme"]
+
+
 def _decision(version: int, set_id: int, verified_by: str) -> str:
     """A version of the decision `d1` in `n`'s shadow, sharing `acme` with `src`."""
     return (

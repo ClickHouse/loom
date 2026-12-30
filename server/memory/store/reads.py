@@ -2738,7 +2738,9 @@ async def find_related_by_entities(
     and each match carry the namespace they are stored under, a derived shadow's included,
     and their label columns, which the run's record takes (`note_served_row`). Of a key
     the target and its shadow both hold, the source is the row a keyed read that hides
-    expired rows answers (`get_by_key` with `include_expired=False`, `WILDCARD_KEY_ORDER`).
+    expired rows answers (`get_by_key` with `include_expired=False`, `WILDCARD_KEY_ORDER`),
+    under the same label condition: that of `loom.memory`, which reads the sets the caller
+    reads on its own rows alone and the versions a publication request lets in.
     """
     ch = ch or _default_client()
     label = await label_scope.scope(identity.org, [identity.namespace])
@@ -2755,7 +2757,7 @@ async def find_related_by_entities(
         SELECT entities, sensitivity, source_class, namespace, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {label_scope.namespaces_sql(label, source_params)}
+          AND {label_scope.namespaces_sql(label, source_params, table="loom.memory")}
           AND agent = {{agent:String}}
           AND user_id = {{uid:String}}
           AND session_id = {{sid:String}}

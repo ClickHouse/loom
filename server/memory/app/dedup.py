@@ -20,7 +20,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from typing import Any, Literal
 
-from server.core import label_scope, pg, request_work
+from server.core import label_scope, pg
 from server.core.ch_params import fitting
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
@@ -49,7 +49,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.learning_access import candidate_visible
-from server.memory.app.read_receipts import note_selected, note_served_rows, row_label
+from server.memory.app.read_receipts import note_selected, note_served_rows
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
@@ -608,7 +608,7 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
     # the run's record under the namespace it is stored in, a derived shadow's with its
     # label set. A related row's receipt takes the version read here, with no hash: the
     # statement selects none.
-    request_work.note_served_row(str(source["namespace"]), **row_label(source))
+    note_served_rows([source])
     note_selected(input.namespace, rows)
     source_class = copied_of(str(source.get("source_class") or ""))
     hits: list[_MemoryRelatedHit] = []

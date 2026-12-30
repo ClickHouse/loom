@@ -111,7 +111,7 @@ _SERVED_HEADS = (
     "served, add its trust and review fields, or date it for a search window; the head may be "
     "a version written since under a label set the request does not read: `memory.related` "
     "reads it under the request's scope (`guidance_heads_in`, `guidance_heads(label=...)`), "
-    "and `memory.timeline` and search do not yet"
+    "and `memory.timeline` and search read it unscoped"
 )
 _PG_REPORT = (
     "a Postgres report head holds no label column, so there is nothing to test; the "
