@@ -14,8 +14,10 @@ import type { CorrectionRow } from "../../../api/corrections";
 import { ApiError } from "../../../lib/errors";
 import { resetNamespaceRoleCache } from "../../../lib/namespaceRole";
 import { useStore } from "../../../lib/state";
+import { countIncludes, showingFirst, SUGGESTIONS_NOT_SHOWN } from "../../../lib/worklistWords";
 import { axeViolations } from "../../../test/axe";
 import { InsightsHarness, resetInsights } from "../../../test/insights";
+import { repositoryText } from "../../../test/opNames";
 import { useChat, type Turn } from "../chatStore";
 import { cardLine, readCard } from "./cardStore";
 import { storedCard, type TurnCard } from "./types";
@@ -442,9 +444,9 @@ const suggested = (n: number): WorklistEntry[] =>
     }),
   );
 const COUNT_INCLUDES = "The count includes suggestions that name memories you cannot read or that changed since.";
-/** The cut line of 240 suggestions listed to the limit of List all. */
-const REST_EXCEPT =
-  "Showing the first 100 of 240. Settle these to list the rest, " +
+/** The cut line of `total` suggestions of which List all lists `n`. */
+const restExcept = (n: number, total: number) =>
+  `Showing the first ${n} of ${total}. Settle these to list the rest, ` +
   "except suggestions that name memories you cannot read or that changed since.";
 
 /** The line under a kind's rows on what its count holds that no list shows; null for none. */
@@ -1834,7 +1836,7 @@ describe("Assistant: the worklist card", () => {
   it("opens a link suggestion and a change request on the Suggestions tab", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
-    const suggested = (ref: string, label: string) =>
+    const suggestion = (ref: string, label: string) =>
       entry({
         kind: "link_suggestion",
         target_kind: "memory",
@@ -1853,8 +1855,8 @@ describe("Assistant: the worklist card", () => {
         kind("change_request", 1, { settle_op: "memory.change_request_decide", settle_role: "writer" }),
       ],
       entries: [
-        suggested("s-1", "supports hyp/cache"),
-        suggested("s-2", "experiment (done)"),
+        suggestion("s-1", "supports hyp/cache"),
+        suggestion("s-2", "experiment (done)"),
         entry({
           kind: "change_request",
           target_kind: "memory",
@@ -1941,13 +1943,17 @@ describe("Assistant: the worklist card", () => {
   });
 
   // Fails when the line is read off the card's first answer and not the List all answer,
-  // when an answer that ends before the limit it was asked with reads as cut there, or when
-  // one that fills the limit says that settling its rows lists every other one counted.
+  // when an answer that ends before the limit it was asked with reads as cut there, when
+  // one that fills the limit says that settling its rows lists every other one counted, or
+  // when one that ends before the limit under a count above the 500 suggestions a list read
+  // examines reads as every row a read shows: one the caller may be shown can wait past them.
   it.each<[string, number, number, string | null, string | null]>([
     ["lists fewer than it counts", 40, 30, COUNT_INCLUDES, null],
     ["lists every one it counts", 40, 40, null, null],
     ["ends before the limit, under a count above it", 240, 37, COUNT_INCLUDES, null],
-    ["fills the limit", 240, 100, null, REST_EXCEPT],
+    ["ends before the limit, under a count of all a list read examines", 500, 37, COUNT_INCLUDES, null],
+    ["ends before the limit, under a count above all a list read examines", 501, 37, null, restExcept(37, 501)],
+    ["fills the limit", 240, 100, null, restExcept(100, 240)],
   ])(
     "after List all, a suggestions answer that %s",
     async (_what, total, listed, unlisted, cutAt) => {
@@ -1975,7 +1981,8 @@ describe("Assistant: the worklist card", () => {
       });
       expect(unlistedLine(card)?.textContent ?? null).toBe(unlisted);
       expect(cutLine(card, SUGGESTED)?.textContent ?? null).toBe(cutAt);
-      expect(within(section(card, SUGGESTED)).queryByRole("button", { name: /^(List all|Retry)/ })).toBeNull();
+      // By attribute: a query by role computes the role of every node of up to a hundred rows.
+      expect(section(card, SUGGESTED).querySelector("[data-cut] button")).toBeNull();
       // A hundred rows take jsdom longer to draw than the default allows on a busy runner.
     },
     20_000,
@@ -1991,6 +1998,19 @@ describe("Assistant: the worklist card", () => {
     await waitFor(() => expect(drawn(card, "Conflicts")).toHaveLength(37));
     expect(cutLine(card, "Conflicts")?.textContent).toBe("Showing the first 37 of 250. Settle these to list the rest.");
     expect(unlistedLine(card, "Conflicts")).toBeNull();
+  });
+
+  // Fails when the dashboard page quotes the line on what the suggestions' count includes,
+  // the cut line or its ending under the suggestions in other words than the card's.
+  it("is quoted on the dashboard page in the card's words", async () => {
+    const page = await repositoryText("docs", "features/dashboard.md");
+    // A checkout without the docs tree has no page to hold.
+    if (page === null) return;
+    const said = page.replace(/\s+/g, " ");
+    expect(said).toContain(`"${countIncludes(SUGGESTIONS_NOT_SHOWN)}"`);
+    expect(said).toContain(`"${showingFirst(100, "240")}"`);
+    const cut = showingFirst(100, "240", SUGGESTIONS_NOT_SHOWN);
+    expect(said).toContain(`the sentence ends "${cut.slice(cut.indexOf("to list the rest"))}"`);
   });
 
   // Fails when a suite's row opens another page, another suite or an address that keeps
