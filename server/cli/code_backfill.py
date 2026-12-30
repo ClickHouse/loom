@@ -1425,6 +1425,20 @@ async def _first_index_commit(
     return head
 
 
+async def _other_first_index(repo: Any, cfg: Any, org: str, ns: str, head: str) -> str:
+    """The commit a first index stands part done at when it is not `head`, else "". A
+    cursor that names no commit or counted other path prefixes is not resumed, so the
+    index that follows reads every file again."""
+    from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, pinned_commit
+
+    with sequential_reads():
+        indexed = await repo.get_state(org, ns, "git_head")
+        cursor = await repo.get_state(org, ns, CURSOR_KEY)
+        pin = (await repo.state_entries([(org, ns)], HEAD_KEY)).get((org, ns)) or {}
+    pinned = pinned_commit(pin, cfg)
+    return pinned if cursor and not indexed and pinned != head else ""
+
+
 async def _run_head(
     repo: Any, cfg: Any, args: argparse.Namespace, org: str, ns: str, *, live: bool
 ) -> str:
@@ -1432,6 +1446,14 @@ async def _run_head(
     twin label, pins it and resumes only the cursor of that pin; "" refuses the run."""
     head = await _backfill_head(cfg.git_dir, cfg, args)
     if not live:
+        if pinned := await _other_first_index(repo, cfg, org, ns, head):
+            print(
+                f"backfill refused: the first index of {ns} is part done at {pinned[:12]}, and "
+                f"files of {head[:12]} would mix two commits in it. Pass --commit {pinned}, or "
+                "run this once the first index ends",
+                file=sys.stderr,
+            )
+            return ""
         return head
     return await _first_index_commit(repo, cfg, org, ns, head, args)
 

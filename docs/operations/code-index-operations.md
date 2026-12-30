@@ -2795,7 +2795,9 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 `--paths-file` is repair mode: it re-ingests only the listed paths and leaves the
 watermark alone. Files whose content is unchanged keep their chunks and embeddings;
 symbols, facets and edges are re-derived. Add `--edges-second-pass` when many files gained
-symbols at once.
+symbols at once. While a first index is part done, a repair or a run under
+`--embedding-model-suffix` at any other commit than that index's is refused with exit 1:
+the message names the commit to pass as `--commit`.
 
 **After the doc rows (migration 234).** `code_chunks.doc_lines` is the 1-indexed rows of a
 chunk's `content` that hold the unit's doc comment: the copy the chunker writes ahead of

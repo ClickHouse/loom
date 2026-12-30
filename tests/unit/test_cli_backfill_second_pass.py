@@ -926,6 +926,40 @@ def test_a_run_beside_the_worker_s_index_starts_its_owed_edge_pass_over(
     assert store.state["backfill_cursor:index"] == "2"
 
 
+@pytest.mark.parametrize(
+    "run",
+    [{"paths_file": "paths.txt"}, {"embedding_model_suffix": "-twin"}],
+    ids=["repair", "twin"],
+)
+@pytest.mark.parametrize(
+    ("state", "refused"),
+    [
+        ({"backfill_cursor:index": "2"}, True),
+        ({"backfill_cursor:index": ""}, False),  # the pin counts no file
+        ({"backfill_cursor:index": "2", "git_head": "a" * 40}, False),
+    ],
+    ids=["part-done", "no-cursor", "indexed"],
+)
+def test_a_run_at_another_commit_is_refused_beside_a_part_done_first_index(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    run: dict[str, Any],
+    state: dict[str, str],
+    refused: bool,
+) -> None:
+    """The resumed index passes over the files its cursor counted, so it would publish its
+    commit with `b.py` as another one holds it."""
+    store, plan = _harness(monkeypatch, tmp_path, ["b.py"])
+    store.state |= {"backfill_head:index": "a" * 40, **state}
+    before = dict(store.state)
+    assert _backfill(**run) == int(refused)
+    assert plan["batches"] == ([] if refused else ["b.py"])
+    if refused:
+        assert store.state == before
+        assert f"--commit {'a' * 40}" in capsys.readouterr().err
+
+
 def test_an_interrupted_first_sample_leaves_the_whole_tree_s_edge_pass_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
