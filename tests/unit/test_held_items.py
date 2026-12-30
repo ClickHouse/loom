@@ -221,11 +221,14 @@ async def test_decisions_are_read_for_every_document_at_once_and_unknown_states_
 
 async def test_the_rows_a_text_keeps_are_read_by_their_placeholder_reference() -> None:
     ch = _Client([{"match_hmac": "h1", "placeholder_ref": "h1h1h1h1"}])
-    out = await held_items.held_by_ref("acme", "eng", "docs/a.md", {"h1h1h1h1"}, ch=ch)  # type: ignore[arg-type]
+    refs = {"h1h1h1h1"}
+    out = await held_items.held_by_ref("acme", "eng", "docs/a.md", refs, scope=None, ch=ch)  # type: ignore[arg-type]
     assert out == [{"match_hmac": "h1", "placeholder_ref": "h1h1h1h1"}]
     ((_, sql, (params, query_settings)),) = ch.calls
     assert "FINAL" in sql and "state = 'held'" in sql and "placeholder_ref IN {refs" in sql
     assert params["refs"] == ["h1h1h1h1"] and query_settings
+    # a write that decides over the document as read carries every row of it
+    assert "placeholder_ref IN {refs:Array(String)} AND 1 AND removed = 0" in sql
 
 
 async def test_retiring_keeps_the_values_each_text_still_holds_in_one_statement() -> None:
@@ -285,7 +288,7 @@ async def test_a_restore_puts_the_replaced_rows_back_and_deletes_the_new_ones(
 
 async def test_a_moved_documents_rows_are_read_whole() -> None:
     ch = _Client([{"match_hmac": "h1", "state": "released"}])
-    out = await held_items.rows_of("acme", "eng", "docs/a.md", ch=ch)  # type: ignore[arg-type]
+    out = await held_items.rows_of("acme", "eng", "docs/a.md", label_set_id=7, ch=ch)  # type: ignore[arg-type]
     assert out == [{"match_hmac": "h1", "state": "released"}]
     ((_, sql, (params, query_settings)),) = ch.calls
     assert (
@@ -294,6 +297,8 @@ async def test_a_moved_documents_rows_are_read_whole() -> None:
         and "state" not in sql.split("WHERE")[1]
     )
     assert params["uri"] == "docs/a.md" and query_settings
+    # the rows of its label set and an older build's, none of another label's document
+    assert "(label_carried = 0 OR label_set_id = {set:UInt64})" in sql and params["set"] == 7
 
 
 class _Pages(_Client):
@@ -330,12 +335,12 @@ async def test_every_read_pages_past_its_bound_and_misses_no_row(
     monkeypatch.setattr(held_items, "_PAGE", 2)
     rows = _values(5) + _values(3, "docs/b.md")
     ch = _Pages(rows)
-    moved = await held_items.rows_of("acme", "eng", "docs/a.md", ch=ch)  # type: ignore[arg-type]
+    moved = await held_items.rows_of("acme", "eng", "docs/a.md", label_set_id=0, ch=ch)  # type: ignore[arg-type]
     assert [r["match_hmac"] for r in moved] == [f"h{i:03}" for i in range(5)]
     # three pages, each after the last key of the one before
     assert [c[2][0]["after_key"] for c in ch.calls] == ["", "h001", "h003"]
     refs = {r["placeholder_ref"] for r in rows}
-    kept = await held_items.held_by_ref("acme", "eng", "docs/a.md", refs, ch=ch)  # type: ignore[arg-type]
+    kept = await held_items.held_by_ref("acme", "eng", "docs/a.md", refs, scope=None, ch=ch)  # type: ignore[arg-type]
     assert len(kept) == 5
     uris = ["docs/a.md", "docs/b.md"]
     every = LabelScope(targets=("eng",))
@@ -357,17 +362,21 @@ async def test_a_move_and_a_carried_revision_keep_every_value_past_a_page(
 
     monkeypatch.setattr(held_items, "_default_client", lambda: ch)
     monkeypatch.setattr(held_items, "stored_rows", replaced)
-    doc = SimpleNamespace(org="acme", namespace="eng", source_uri="docs/a.md")
-    copy = await move._copy_held(doc, "ops", 9)  # type: ignore[arg-type]
+    doc = SimpleNamespace(org="acme", namespace="eng", source_uri="docs/a.md", label_set_id=7)
+    # a relabel's copy: the rows of label set 7 go where it goes, with its new label
+    copy = await move._copy_held(doc, {"namespace": "ops", "revision": 9, "label_set_id": 4})  # type: ignore[arg-type]
     assert [(r["match_hmac"], r["namespace"], r["revision"]) for r in copy.rows] == [
         (f"h{i:03}", "ops", 9) for i in range(5)
     ]
+    assert {
+        (r["label_set_id"], tuple(r["reach_removed"]), r["label_carried"]) for r in copy.rows
+    } == {(4, (), 1)}
     text = " ".join(f"[secret held: cloud_key {r['placeholder_ref']}]" for r in stored)
     s = screening.Screened(text, "", "", screen.NO_EDITS, (), (), (), (), 0, 0, False)
     args = {"org": "acme", "namespace": "eng", "source_uri": "docs/a.md", "revision": 4}
     label = held_items.label_of(DOC_LABEL)
     rows = await screening.held_rows(
-        s, chunk_of=lambda _: 0, author=AUTHOR, actor="sync", at=AT, label=label, **args
+        s, chunk_of=lambda _: 0, author=AUTHOR, actor="sync", at=AT, label=label, scope=None, **args
     )
     assert sorted(r["match_hmac"] for r in rows) == [f"h{i:03}" for i in range(5)]
     assert {r["revision"] for r in rows} == {4}

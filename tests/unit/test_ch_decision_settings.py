@@ -4404,6 +4404,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "docs",
         "kb://acme/notes.md",
         ["0123abcd"],
+        scope=LabelScope(targets=("docs",)),
         ch=c,  # type: ignore[arg-type]
     ),
     # A write that does not land puts these back; a move copies these where it goes.
@@ -4417,6 +4418,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         "kb://acme/notes.md",
+        label_set_id=0,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A relabel in place moves the document's held rows, and their decisions, to its label.
+    "held rows a relabel moves": lambda c: held_items.relabel(
+        "acme",
+        "docs",
+        "kb://acme/notes.md",
+        was=0,
+        label={"label_set_id": 7, "reach_removed": []},
         ch=c,  # type: ignore[arg-type]
     ),
     # A namespace admin releases or purges the held row this answers, and a purge keeps

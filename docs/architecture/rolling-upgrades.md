@@ -28212,23 +28212,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1101. **A held value's decision applies only to a writer that reads the document version
       it was made on** (`533_held_item_labels.sql` and the content shards'
-      `018_held_item_labels.sql`; no setting, no wire field; `held_items.decisions_for`).
-      The migrations add `label_set_id`, `reach_removed` and `label_carried` to
-      `knowledge_held_items`. N stores each held row with the label set and removals of
-      the document version it describes and `label_carried` 1, and a write's screen on N
-      reads a release, a purge or a hold only from a row the writer's label scope admits.
-      N-1 writes no label: a held row it stores, and a release, a purge or a restore it
-      stores again over a row N wrote, keeps `label_carried` 0. N reads such a row as no
-      decision in a derived shadow, and in a namespace only for a writer whose scope
-      leaves out none of the namespace's rows. So a value N-1 held or a person released
-      through N-1 is screened by the policy alone on N for a writer that lacks a removal
-      of the namespace, until a write on N holds it again. N-1 reads every row at the
-      address, so until it stops serving, a write it screens can still follow a decision
-      on a document its writer cannot read. Both builds read and write the table, so a
-      rollback leaves N's columns unread and needs no step, and the upgrade needs no
-      operator step. `tests/unit/test_held_decisions_scope.py` and
-      `tests/unit/test_held_items.py` check N's side; the mixed-version gate does not
-      check this rule.
+      `018_held_item_labels.sql`; no setting, no wire field; `held_items.decisions_for`,
+      `held_items.held_by_ref`). The migrations add `label_set_id`, `reach_removed` and
+      `label_carried` to `knowledge_held_items`. N stores each held row with the label set
+      and removals of the document version it describes and `label_carried` 1, moves them
+      to a document's new label on a relabel in place or a move, and a write on N reads a
+      release, a purge or a hold, and carries a row its text keeps a placeholder of, only
+      from a row the label scope it decides over the address with admits. N-1 writes no
+      label: a held row it stores or copies, and a release, a purge or a restore it stores
+      again over a row N wrote, keeps `label_carried` 0, and its relabel in place leaves the
+      rows on the old label. N reads a row with `label_carried` 0 as no decision in a
+      derived shadow, and in a namespace only for a writer whose scope leaves out none of
+      the namespace's rows; while the org's removals cannot be read, a write on N of such a
+      row's value refuses with 503 `label_state_unavailable` and stores nothing over it. So
+      a value N-1 held or a person released through N-1 is screened by the policy alone on
+      N for a writer that lacks a removal of the namespace, until a write on N holds it
+      again. N-1 reads every row at the address, so until it stops serving, a write it
+      screens can still follow a decision on a document its writer cannot read. Both builds
+      read and write the table, so a rollback leaves N's columns unread and needs no step,
+      and the upgrade needs no operator step. `tests/unit/test_held_decisions_scope.py`,
+      `tests/unit/test_held_label_writes.py` and `tests/unit/test_held_items.py` check N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

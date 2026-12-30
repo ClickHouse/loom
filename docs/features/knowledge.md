@@ -10855,15 +10855,29 @@ the purge keeps, without the sealed value or the preview.
 
 A release, a purge, or a value held at the address, applies to a later write of the same
 value only when the writer reads the document version it was made on. Each held row
-carries that version's [label](../architecture/labels.md) set and removals, and a write's
-screen reads only the rows its caller's label scope admits. A decision on another
-label's document at the address, in the namespace's derived shadow, or on a document that
-carries a removal the writer lacks, leaves the value to the policy, as if none was made:
-the answer, the stored text and the screen's statements are those of an address that
-holds no such row. A write with no caller, such as a sync or an upload's job, reads none
-in a derived shadow. A row stored before held rows carried a label is a decision in no
-derived shadow, and in a namespace only for a writer whose label scope leaves out none of
-its rows.
+carries that version's [label](../architecture/labels.md) set and removals, and a write
+reads only the rows the label scope it decides over the address with admits: the
+caller's, for `knowledge.add` and `knowledge.upsert`. A decision on another label's
+document at the address, in the namespace's derived shadow, or on a document that carries
+a removal the writer lacks, leaves the value to the policy, as if none was made: the
+answer, the stored text and the write's statements are those of an address that holds no
+such row. A placeholder of such a row in the writer's text stays text: the row is not
+carried to the new version, so a later release never writes its value there. A write
+that decides over the document at the address as read reads every row: a sync, an
+upload's job, a source worker's put, a `knowledge.bulk_add` batch and an internal
+rewrite. A relabel in place or a move gives its new label to the held rows of the
+document's label set and to those stored before held rows carried a label; a row of
+another label set at the address describes another document and is not moved.
+
+A row stored before held rows carried a label is a decision in no derived shadow, and in
+a namespace only for a writer whose label scope leaves out none of its rows. While the
+org's removals cannot be read, a write of such a row's value refuses with 503
+`label_state_unavailable`, retryable, and stores nothing over the decision.
+
+An address holds one row per value, whatever the label of the version it describes. A
+write that holds the same value at the address, by a writer who cannot read the version
+a decision was made on, stores its own row over that decision, which then applies to no
+later write: a person decides again on the value the new row holds.
 
 A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
 `CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and

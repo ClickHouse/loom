@@ -133,6 +133,27 @@ def test_a_paragraph_that_holds_a_value_is_held_apart_and_never_embedded(
     assert label == (doc["label_set_id"], doc["reach_removed"], 1)
 
 
+def test_the_held_rows_of_a_labelled_documents_version_carry_its_label(
+    world: World,  # noqa: F811
+    held: list[dict[str, Any]],
+) -> None:
+    """A version of a labelled document keeps its label, and so do the held rows of its
+    text: only its readers read their decisions. A defect: a held row of a labelled
+    version stored unlabelled, whose decision every writer at the address follows."""
+    upload = _upload(world, GUIDE, "guide.md", content_type="text/markdown", format="markdown")
+    assert _run(world, _ingest(world, upload, source_uri="repo://guide.md")) == "ready"
+    world.documents[-1].update(label_set_id=7, reach_removed=["ops#5:public"])
+    held.clear()
+    again = GUIDE + b"\nOne more line.\n"
+    upload = _upload(world, again, "guide.md", content_type="text/markdown", format="markdown")
+    assert _run(world, _ingest(world, upload, source_uri="repo://guide.md")) == "ready"
+    doc = world.documents[-1]
+    assert (doc["revision"], doc["label_set_id"], doc["reach_removed"]) == (2, 7, ["ops#5:public"])
+    (row,) = held
+    label = (row["revision"], row["label_set_id"], row["reach_removed"], row["label_carried"])
+    assert label == (2, 7, ["ops#5:public"], 1)
+
+
 def test_a_paragraph_with_a_comment_inside_is_left_out_whole_as_a_write_hides_it(
     world: World,  # noqa: F811
     held: list[dict[str, Any]],

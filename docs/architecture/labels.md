@@ -3960,9 +3960,11 @@ tombstoned one included.
   caller is not served is written over as none: the write settles, is judged, inherits
   and answers as over no document, and under the claim the head is removed unserved
   before the row is stored. The write's secret screen reads no person's decision on a
-  held value of that head either: each held row carries the label set and removals of the
-  document version it describes, and the screen reads only the rows the request's label
-  scope admits ([held values](../features/knowledge.md#held-values)). Its revision still
+  held value of that head either, and the write carries none of its held rows through a
+  placeholder its text keeps: each held row carries the label set and removals of the
+  document version it describes, and the write reads only the rows the label scope it
+  decides over the head with admits ([held values](../features/knowledge.md#held-values)).
+  Its revision still
   numbers the write's, as the side tables
   of a document are keyed by revision, and a legal hold on its source tags still refuses
   a write that changes them. `knowledge.outline`, `knowledge.citations.check` and a

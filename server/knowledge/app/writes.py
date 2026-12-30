@@ -1011,13 +1011,17 @@ async def screened_body[B: (KnowledgeAddInput, KnowledgeUpsertInput)](
     policy: screening.ScreenPolicy | None = None,
     *,
     own: screening.Screened | None = None,
+    scope: LabelScope | None = None,
 ) -> tuple[B, screening.Screened]:
     """`body` with its text, title and description as the screen stores them
     (`screening.screen_text`, under `policy`, else the deployment default). A body whose
     text was masked, held or lost a link's signature sends no original: its bytes still
     hold what the text no longer does. `own`: for a body that quotes pages after an
     item's text, the screen of that text alone, which alone decides whether the original
-    is sent (`screening.quoted`). SecretRefusedError (422) when the policy refuses."""
+    is sent (`screening.quoted`). `scope`: the label scope the write decides over the
+    document at the address with (`_seen`), under which the screen reads the decisions on
+    its held values; None for a write that decides over it as read. SecretRefusedError
+    (422) when the policy refuses."""
     s = await screening.screen_text(
         org=body.org,
         namespace=body.namespace,
@@ -1026,6 +1030,7 @@ async def screened_body[B: (KnowledgeAddInput, KnowledgeUpsertInput)](
         title=body.title,
         description=body.description,
         policy=policy,
+        scope=scope,
     )
     if own is not None:
         s = screening.quoted(s, own)
@@ -1053,10 +1058,12 @@ async def _held_rows(
     actor: str,
     at: datetime,
     doc_row: Mapping[str, Any],
+    scope: LabelScope | None,
 ) -> list[dict[str, Any]]:
     """The held rows a write's text describes (`screening.held_rows`), placed in its
-    windows, with the label of `doc_row`, the row it stores. Inserted before the document
-    row lands."""
+    windows, with the label of `doc_row`, the row it stores, carrying the rows `scope`,
+    the label scope it decides over the document at the address with, reads. Inserted
+    before the document row lands."""
     return await screening.held_rows(
         s,
         org=org,
@@ -1068,6 +1075,7 @@ async def _held_rows(
         actor=actor,
         at=at,
         label=held_items.label_of(doc_row),
+        scope=scope,
     )
 
 
@@ -2016,6 +2024,7 @@ async def commit_text(
             actor=p.stamp["actor"],
             at=p.now,
             doc_row=doc_row,
+            scope=p.scope,
         )
     )
     try:
@@ -2681,15 +2690,16 @@ async def _upsert_screened(
     policy: screening.ScreenPolicy | None,
     *,
     rewrite: bool,
+    scope: LabelScope | None,
 ) -> tuple[KnowledgeUpsertInput, screening.Screened]:
     """`input` as an upsert stores it, and its screen: `screened` when the caller already
-    screened it, else `screened_body` under `policy`, a rewrite with none under the policy
-    of the source its tags name (`screening.owner_policy`)."""
+    screened it, else `screened_body` under `policy` and `scope`, a rewrite with none
+    under the policy of the source its tags name (`screening.owner_policy`)."""
     if screened is not None:
         return input, screened
     if policy is None and rewrite:
         policy = await screening.owner_policy(input.org, input.namespace, input.tags)
-    return await screened_body(input, policy)
+    return await screened_body(input, policy, scope=scope)
 
 
 def _on_screen(
@@ -2827,7 +2837,9 @@ async def handle_knowledge_upsert(
     embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp, stated)
     input = await _building_on_draft(input, stamp)
-    input, screened = await _upsert_screened(input, screened, screen_policy, rewrite=rewrite)
+    input, screened = await _upsert_screened(
+        input, screened, screen_policy, rewrite=rewrite, scope=scope
+    )
     hidden, turn_map, unfurled = _on_screen(screened, hidden, turn_map, unfurled)
     carry_original = carry_original and not screened.drop_original
     org, ns, uri = input.org, input.namespace, input.source_uri
@@ -2920,14 +2932,17 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     """Store a document's text: chunked and embedded first (`prepare_text`), then stored
     under the source's claim over the head read there (`commit_text`); with
     `expected_revision`, only over that live revision. An earlier version at the
-    address is retired, as an upsert retires it."""
+    address is retired, as an upsert retires it. The caller's label scope of the target,
+    built once, decides over the head (`_seen`: one it does not admit is written over as
+    none) and the screen reads the decisions on its held values under it."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = authorship(input)
     embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp)
     input = await _building_on_draft(input, stamp)
-    input, screened = await screened_body(input)
+    scope = await label_scope.scope(input.org, [naming.target_of(input.namespace)])
+    input, screened = await screened_body(input, scope=scope)
     org, ns, uri = input.org, input.namespace, input.source_uri
     links = await link_targets.resolve(
         org, ns, uri, derived_from=input.derived_from, replaces=input.replaces, tags=input.tags
@@ -2941,6 +2956,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         carry_original=not screened.drop_original,
         screened=screened,
         writer_kind=writer_kind,
+        scope=scope,
     )
     r = await _commit_or_rebuild(
         p, input, links, route="knowledge.add", stamp=stamp, writer_kind=writer_kind
@@ -3502,9 +3518,10 @@ async def _store_edit(
 
 async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
     """Store `live` again with the label columns `label` in its own namespace, its
-    revision's chunks relabelled at the new version and the links, facet values and record
-    it owns after it (`item_links_write.relabel_owner`), under the source's claim: a
-    declassified document whose label still names a namespace. False, writing nothing,
+    revision's chunks relabelled at the new version and the held values (`_relabel_held`)
+    and the links, facet values and record it owns after it
+    (`item_links_write.relabel_owner`), under the source's claim: a declassified document
+    whose label still names a namespace. False, writing nothing,
     when another write has the source's claim, taken without waiting as a move takes its
     claims, or when the head moved since `live` was read. The target's regression suites
     admit the unchanged text first; a document they hold refuses."""
@@ -3535,8 +3552,26 @@ async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
             )
         except PublicationPending:  # committed: the delivery worker publishes it
             pass
+        await _relabel_held(now, label)
         await item_links_write.relabel_owner(org, ns, uri, label)
     return True
+
+
+async def _relabel_held(head: DocumentRow, label: Mapping[str, Any]) -> None:
+    """The held rows of `head`'s label set taken to `label`, the label a relabel in place
+    stored it with (`held_items.relabel`), so its decisions follow it to its new readers.
+    A failure is logged and left: the rows keep the old label, whose decisions the new
+    readers then do not read, and the relabelled head stands."""
+    try:
+        await held_items.relabel(
+            head.org, head.namespace, head.source_uri, was=head.label_set_id, label=label
+        )
+    except Exception as e:  # noqa: BLE001 — a relabelled head must not fail on its held rows
+        log.warning(
+            "held values of a relabelled document in %s keep its old label: %s",
+            head.org,
+            type(e).__name__,
+        )
 
 
 async def store_edits(
@@ -4776,6 +4811,7 @@ async def _store_bulk_under_claim(
                 actor=b.stamp["actor"],
                 at=b.now,
                 doc_row=st.doc_row,
+                scope=None,  # the batch decides over each head as read
             )
         ]
     )

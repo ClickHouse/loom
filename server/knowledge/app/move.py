@@ -753,7 +753,7 @@ async def _copy(
         )
         if not landed:
             raise _TakenBack
-        copy = replace(copy, held=await _copy_held(doc, dst, revision))
+        copy = replace(copy, held=await _copy_held(doc, row))
         await copy.held.insert()
         for catalog, table in zip(catalogs, copy.tables, strict=True):
             if not await datasets_repo.copy_snapshot(
@@ -792,13 +792,18 @@ async def _copy(
     return copy
 
 
-async def _copy_held(doc: DocumentRow, dst: str, revision: int) -> screening.HeldWrite:
-    """The document's held values and the decisions on them, as rows of its copy in `dst`
-    at `revision`: the copy's text keeps every placeholder where it stood, so each row
-    keeps its places, preview and sealed value. The source's rows go with its purge, as a
-    deleted document's do."""
-    rows = await held_items.rows_of(doc.org, doc.namespace, doc.source_uri)
-    return await screening.held_write([{**r, "namespace": dst, "revision": revision} for r in rows])
+async def _copy_held(doc: DocumentRow, row: Mapping[str, Any]) -> screening.HeldWrite:
+    """The document's held values and the decisions on them (the rows of its label set,
+    `held_items.rows_of`), as rows of its copy `row`, at its namespace and revision and
+    with its label (`held_items.label_of`), so a relabel's copy is decided by its new
+    readers: the copy's text keeps every placeholder where it stood, so each row keeps its
+    places, preview and sealed value. The source's rows go with its purge, as a deleted
+    document's do."""
+    rows = await held_items.rows_of(
+        doc.org, doc.namespace, doc.source_uri, label_set_id=doc.label_set_id
+    )
+    at = {"namespace": row["namespace"], "revision": row["revision"], **held_items.label_of(row)}
+    return await screening.held_write([{**r, **at} for r in rows])
 
 
 def _arrival(copy: _Copy | None, there: DocumentRow | None) -> WriteContext | None:

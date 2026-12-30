@@ -1591,7 +1591,8 @@ async def _insert_held(
     """The held rows of the values the version's text holds (`screening.held_rows`), put
     in before `row`, the document row, since a person's list of held values joins on its
     revision; taken back when their own insert fails. They store the author the document
-    row stores over `prior` (`_stored_author`) and its label."""
+    row stores over `prior` (`_stored_author`) and its label; a job decides over the head
+    as read, so it carries every row its text keeps a placeholder of."""
     values = await screening.held_write(
         await screening.held_rows(
             parsed.screened,
@@ -1604,6 +1605,7 @@ async def _insert_held(
             actor=str(job["actor"]),
             at=at,
             label=held_items.label_of(row),
+            scope=None,
         )
     )
     try:

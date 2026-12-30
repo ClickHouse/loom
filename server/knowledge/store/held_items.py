@@ -39,6 +39,10 @@ _CARRIED_COLUMNS = (
 )
 # Each address's floor (`carry_decisions`); an address outside the bound array has none.
 _FLOOR = "transform(source_uri, {uris:Array(String)}, {revs:Array(UInt64)}, toUInt64(0))"
+# The rows of the document of label set `{set}` at an address: its own, and those an older
+# build wrote, which carry no label. A row of another label set describes another
+# document's version there (another label's, in a shared derived shadow).
+_OF_SET = "(label_carried = 0 OR label_set_id = {set:UInt64})"
 # A version past the row it stores again, on ClickHouse's clock as `next_version` reads it.
 _NEWER = "greatest(version + 1, toUInt64(toUnixTimestamp64Nano(now64(9))))"
 # The label of the document version a row describes (`label_of`), which a write that
@@ -270,16 +274,22 @@ async def _paged(
 
 
 async def rows_of(
-    org: str, namespace: str, source_uri: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    label_set_id: int,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Every row of the document, every column but `version`: what a move copies to where
-    the document goes. A decision statement: a row it misses leaves a placeholder with no
-    value, or drops a person's decision."""
+    """Every row of the document of label set `label_set_id` at the address (`_OF_SET`),
+    every column but `version`: what a move copies to where the document goes. A
+    decision statement: a row it misses leaves a placeholder with no value, or drops a
+    person's decision."""
     return await _paged(
         ch or _default_client(),
         _ROW_COLUMNS,
-        "source_uri = {uri:String}",
-        {"org": org, "ns": namespace, "uri": source_uri},
+        f"source_uri = {{uri:String}} AND {_OF_SET}",
+        {"org": org, "ns": namespace, "uri": source_uri, "set": label_set_id},
         "knowledge.screen.moved",
     )
 
@@ -322,41 +332,50 @@ async def decisions_for(
     namespace: str,
     source_uris: Sequence[str],
     *,
-    scope: LabelScope,
+    scope: LabelScope | None,
     ch: _CHClient | None = None,
-) -> dict[str, dict[str, Decision]]:
+) -> dict[str, dict[str, Decision | None]]:
     """{source_uri: {match_hmac: state}} of the documents' values whose rows `scope`, the
-    writer's label scope of the target, admits (`_decided`): what a person decided on
-    each, or `held`; one statement for each list of addresses a parameter carries. A row
-    the scope leaves out answers as none, and the statements are those of an address that
-    holds no such row. A decision statement: what it answers lets a value back into the
-    text."""
+    label scope the write decides over the document at the address with, admits
+    (`_readable_term`); every row with no scope, as such a write decides over the document
+    as read. One statement for each list of addresses a parameter carries. A row the scope
+    leaves out answers as none, and the statements are those of an address that holds no
+    such row. While the org's removals are unread (`summary_unread`), a target's row an
+    older build wrote, which carries no label, can be neither admitted nor left out: its
+    value answers None, which the screen refuses to decide over. A decision statement:
+    what it answers lets a value back into the text."""
     client = ch or _default_client()
-    out: dict[str, dict[str, Decision]] = {}
+    out: dict[str, dict[str, Decision | None]] = {}
+    unjudged = scope is not None and scope.summary_unread and not naming.is_shadow(namespace)
     for part in ch_params.chunks(sorted(set(source_uris))):
         params: dict[str, Any] = {"org": org, "ns": namespace, "uris": part}
-        decided = _decided(namespace, scope, params)
+        readable = _readable_term(namespace, scope, params)
+        if unjudged:
+            readable = f"({readable} OR label_carried = 0)"
         rows = await _paged(
             client,
-            "source_uri, match_hmac, state",
-            f"source_uri IN {{uris:Array(String)}} AND {decided}",
+            "source_uri, match_hmac, state, label_carried",
+            f"source_uri IN {{uris:Array(String)}} AND {readable}",
             params,
             "knowledge.screen.decisions",
         )
         for r in rows:
             if r["state"] in STATES:
-                out.setdefault(str(r["source_uri"]), {})[str(r["match_hmac"])] = r["state"]
+                state = None if unjudged and not r["label_carried"] else r["state"]
+                out.setdefault(str(r["source_uri"]), {})[str(r["match_hmac"])] = state
     return out
 
 
-def _decided(namespace: str, scope: LabelScope, params: dict[str, Any]) -> str:
-    """The rows of `namespace` whose decision a writer under `scope` reads, as one term,
-    its values bound in `params`: a row that carries its version's label and that `scope`
-    admits as `label_scope.admits` admits a dependent row (in a shadow, a label set the
-    scope reads, and no removal the scope leaves out), and a row an older build wrote,
-    which carries no label, only in a target whose rows `scope` keeps whatever removals
-    they carry (`LabelScope.leaves_out`). So a decision on another label's document at the
-    address, or on one whose removal the writer lacks, is none."""
+def _readable_term(namespace: str, scope: LabelScope | None, params: dict[str, Any]) -> str:
+    """The rows of `namespace` a writer under `scope` reads, as one term, its values bound
+    in `params`: with no scope, every row; else a row that carries its version's label and
+    that `scope` admits as `label_scope.admits` admits a dependent row (in a shadow, a
+    label set the scope reads, and no removal the scope leaves out), and a row an older
+    build wrote, which carries no label, only in a target whose rows `scope` keeps
+    whatever removals they carry (`LabelScope.leaves_out`). So a decision on another
+    label's document at the address, or on one whose removal the writer lacks, is none."""
+    if scope is None:
+        return "1"
     target = naming.target_of(namespace)
     removals = label_scope.removals_and(scope, target, params, prefix="hr")
     if naming.is_shadow(namespace):
@@ -369,8 +388,6 @@ def _decided(namespace: str, scope: LabelScope, params: dict[str, Any]) -> str:
             return "0"
         params["hr_sets"] = sets
         return f"(label_carried = 1 AND label_set_id IN {{hr_sets:Array(UInt64)}}{removals})"
-    if scope.shadows_only:
-        return "0"
     if scope.leaves_out(target):
         return f"(label_carried = 1{removals})"
     return "1"
@@ -382,22 +399,27 @@ async def held_by_ref(
     source_uri: str,
     refs: Collection[str],
     *,
+    scope: LabelScope | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The document's held rows whose placeholder reference (`screen.ref`) is among
-    `refs`: the values an earlier write held that a later text of the document keeps; one
-    read for each list of references a parameter carries. A decision statement: a row it
-    misses keeps a preview of words the text lost, and its value goes with the revision
-    that last placed it."""
+    `refs` and that `scope`, the label scope the write decides over the document at the
+    address with, reads (`_readable_term`; every row with none): the values an earlier
+    write held that a later text of the document keeps; one read for each list of
+    references a parameter carries. A placeholder of a row the scope leaves out is text,
+    as one no row holds. A decision statement: a row it misses keeps a preview of words
+    the text lost, and its value goes with the revision that last placed it."""
     client = ch or _default_client()
     out: list[dict[str, Any]] = []
     for part in ch_params.chunks(sorted(refs)):
+        params: dict[str, Any] = {"org": org, "ns": namespace, "uri": source_uri, "refs": part}
+        readable = _readable_term(namespace, scope, params)
         out += await _paged(
             client,
             f"org, namespace, source_uri, item_id, {_CARRIED_COLUMNS}",
             "source_uri = {uri:String} AND state = 'held' "
-            "AND placeholder_ref IN {refs:Array(String)}",
-            {"org": org, "ns": namespace, "uri": source_uri, "refs": part},
+            f"AND placeholder_ref IN {{refs:Array(String)}} AND {readable}",
+            params,
             "knowledge.screen.carried",
         )
     return out
@@ -509,6 +531,42 @@ async def carry_decisions(
             "AND source_uri IN {uris:Array(String)} AND state != 'held' AND removed = 0 "
             f"AND revision < {_FLOOR})",
             params={"org": org, "ns": namespace, "uris": uris, "revs": [floors[u] for u in uris]},
+            settings=decision_settings(),
+        )
+
+
+async def relabel(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    was: int,
+    label: Mapping[str, Any],
+    ch: _CHClient | None = None,
+) -> None:
+    """The rows of the document of label set `was` at the address (`_OF_SET`), each
+    stored again past itself with `label`, that of the version a relabel stored in place
+    (`label_of` its row): their decisions follow the document to its new readers, and
+    leave those it no longer has. One statement, run in ClickHouse. A decision statement:
+    a row it misses keeps its decision from the document's readers."""
+    client = ch or _default_client()
+    columns = label_of(label)
+    # Sequential: a decision inserted just before, on another replica, is read too.
+    with query_tag("knowledge.held.relabel"), sequential_reads():
+        await client.execute(
+            f"INSERT INTO {TABLE} SELECT * REPLACE ({{to_set:UInt64}} AS label_set_id, "
+            "{to_removed:Array(String)} AS reach_removed, toUInt8(1) AS label_carried, "
+            f"{_NEWER} AS version) FROM (SELECT * FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            f"AND source_uri = {{uri:String}} AND removed = 0 AND {_OF_SET})",
+            params={
+                "org": org,
+                "ns": namespace,
+                "uri": source_uri,
+                "set": was,
+                "to_set": columns["label_set_id"],
+                "to_removed": columns["reach_removed"],
+            },
             settings=decision_settings(),
         )
 
