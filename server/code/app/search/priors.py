@@ -13,6 +13,7 @@ import re
 from collections import deque
 from collections.abc import Iterable
 from functools import lru_cache
+from itertools import pairwise
 from typing import Any
 
 from server.code.app import fan_in as code_fan_in
@@ -91,7 +92,7 @@ def _dir_match(path: str, recent_dirs: list[str]) -> bool:
 # drop.
 _NOISE_DIR_RE = re.compile(r"(?:^|/)(?:tests?|examples?|fuzzers|benchmarks)(?:/|$)")
 _NOISE_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx)$")
-_PROSE_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:bench|__tests__|__mocks__)(?:/|$)")
+_PROSE_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:bench|benches|__tests__|__mocks__)(?:/|$)")
 # Test runners can use any source extension. Also protect mirrored test modules.
 _TEST_SUPPORT = re.compile(
     r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
@@ -121,16 +122,17 @@ def _noise_path(path: str, *, prose: bool = False, preview_match: bool = False) 
 
 
 _LOCKFILE_RE = re.compile(
-    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|"
-    r"bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$"
+    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum|"
+    r"(?:yarn|Cargo|poetry|uv|pdm|Pipfile|composer|Gemfile|deno|flake|mix|pubspec)\.lock|"
+    r"Package\.resolved|packages\.lock\.json|gradle\.lockfile)$"
 )
 _LOCK_PENALTY = 0.1
 _AUX_PENALTY = 0.25
 _ORIENT_AUX = 0.1
 _ENTRY_LIFT = 0.2
 _SYMBOL_LIFT = 0.35
-_BENCH_INTENT = frozenset({"bench", "benchmark", "benchmarks", "benchmarking"})
-_LOCK_INTENT = frozenset({"lock", "lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
+_BENCH_INTENT = frozenset({"bench", "benches", "benchmark", "benchmarks", "benchmarking"})
+_LOCK_INTENT = frozenset({"lockfile", "lockfiles", "yarn", "pnpm", "shrinkwrap"})
 _PROJECT = r"(?:(?:this|the|our|a) )?(?:codebase|repository|repo|project)"
 _ORIENTATION_RE = re.compile(
     rf"(?:please )?(?:(?:can|could) you )?(?:"
@@ -360,12 +362,25 @@ def asks_for_docs(query: str) -> bool:
     return bool(_intent_lexemes(code_tokens(query)) & _DOC_INTENT_TOKENS)
 
 
+def _asks_for_lockfile(query: str, intent: frozenset[str]) -> bool:
+    """True for a lockfile. "lock" alone is a mutex, and "file lock" is a lock on a file."""
+    if intent & _LOCK_INTENT:
+        return True
+    if "lock" not in intent:
+        return False
+    tokens = code_tokens(query)
+    if _is_long(tokens):
+        tokens = tokens[:_INTENT_HEAD_LEXEMES]
+    return any(a == "lock" and b in {"file", "files"} for a, b in pairwise(tokens))
+
+
 def asks_for_implementation(query: str, intent: frozenset[str] | None = None) -> bool:
     """Explicit requests for a file or auxiliary code keep their order."""
     if intent is None:
         intent = _intent_lexemes(code_tokens(query))
     return not (
-        intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _LOCK_INTENT | _BENCH_INTENT)
+        intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _BENCH_INTENT)
+        or _asks_for_lockfile(query, intent)
         or query_names_file(query)
     )
 

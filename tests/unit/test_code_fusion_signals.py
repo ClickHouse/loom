@@ -437,3 +437,71 @@ def test_a_template_or_program_is_not_a_published_html_document(path: str) -> No
     from server.code.app.search.priors import is_prose_path
 
     assert not is_prose_path(path)
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["how is the write lock acquired", "how does the writer take a file lock before a flush"],
+)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Cargo.lock",
+        "uv.lock",
+        "src/test_writer.py",
+        "src/writer.test.ts",
+        ".github/workflows/a.yml",
+    ],
+)
+def test_a_question_about_a_lock_still_demotes_files_beside_the_source(
+    query: str, path: str
+) -> None:
+    source = _u("src/store/writer.py", 0.030)
+    out = _apply_fusion_signals([_u(path, 0.031), source], query)
+    assert [u.path for u in out] == [source.path, path]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "uv.lock",
+        "pdm.lock",
+        "api/Pipfile.lock",
+        "deno.lock",
+        "flake.lock",
+        "mix.lock",
+        "app/pubspec.lock",
+        "Package.resolved",
+        "src/App/packages.lock.json",
+        "gradle.lockfile",
+    ],
+)
+def test_lockfiles_of_other_package_managers_are_demoted_unless_asked_for(path: str) -> None:
+    source = _u("src/client.py", 0.030)
+    lock = _u(path, 0.031)
+    asked = "which version is pinned in the {}"
+    assert _apply_fusion_signals([lock, source], "how are requests sent")[0].path == source.path
+    for words in ("lockfile", "lock file", "lock files"):
+        assert _apply_fusion_signals([lock, source], asked.format(words))[0].path == path
+
+
+def test_a_long_report_that_opens_with_lock_file_keeps_the_lockfile() -> None:
+    report = "the lock file is stale after an upgrade " + "and the resolver prints a line " * 40
+    lock = _u("uv.lock", 0.031)
+    out = _apply_fusion_signals([lock, _u("src/resolver.py", 0.030)], report)
+    assert out[0].path == lock.path
+
+
+def test_a_lock_file_deep_in_a_long_report_does_not_ask_for_it() -> None:
+    report = "the resolver lock stalls after an upgrade " + "and prints one more line " * 40
+    source = _u("src/resolver.py", 0.030)
+    out = _apply_fusion_signals([_u("uv.lock", 0.031), source], report + "in the lock file")
+    assert out[0].path == source.path
+
+
+def test_rust_benches_are_demoted_unless_asked_for() -> None:
+    source, bench = _u("src/parser.rs", 0.030), _u("benches/parser.rs", 0.031)
+    out = _apply_fusion_signals([bench, source], "how does the parser read a token")
+    assert out[0].path == source.path
+    out = _apply_fusion_signals([bench, source], "where are the parser benches")
+    assert out[0].path == bench.path
