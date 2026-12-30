@@ -4799,7 +4799,8 @@ when the item's list admits every member, every accountable person and the perso
 acts for; `knowledge.access.explain` with `audience` says why it does not
 ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
 A binding whose accountable person is no longer an active person of the org waits in the
-worklist as `accountable_person_needed`.
+worklist as `accountable_person_needed`
+([worklist](namespaces-and-sharing.md#bindings-that-need-an-accountable-person-in-the-worklist)).
 
 ### Items a shared source already gives you
 
