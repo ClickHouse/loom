@@ -25,8 +25,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from server.core.ch import op_named
-from server.core.diagnostics import private_work
+from server.core.ch import uncounted_in_request
 from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.ttl_cache import TtlCache
@@ -120,16 +119,17 @@ async def _present_masks(org: str, repo_id: str) -> dict[StatedKey, int]:
 async def present_refs(org: str, *, op: str) -> Stated:
     """What the request's repository already states for the request's client. NOTHING
     without `X-Loom-Repo`, and when the read fails (noted as a partial answer: the memory is
-    served). The read selects refs of every namespace of the org, so it runs as private
-    work, counted in no statement total or `Server-Timing`, with the op alone in its
-    `log_comment` (`ch.op_named`); what it logs is logged once it ends. No probe of whether
+    served). The read selects refs of every namespace of the org, so it runs uncounted in
+    the request (`ch.uncounted_in_request`): in no statement total, `Server-Timing` or
+    ledger row, with the op alone in its `log_comment`, and what it logs is logged once it
+    ends. No probe of whether
     the org holds a ref gates it: whether it runs, and so whether it can fail, would
     depend on refs of namespaces the caller does not read."""
     repo_id = current_request_repo()
     if not repo_id:
         return NOTHING
     try:
-        with private_work(logs_after=True), op_named():
+        with uncounted_in_request():
             masks = await _present_masks(org, repo_id)
     except Exception as e:  # noqa: BLE001 — a failed read serves the memory, never hides it
         degradations.partial(op, "instruction_refs_unread", e)

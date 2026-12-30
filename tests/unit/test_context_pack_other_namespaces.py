@@ -347,14 +347,12 @@ def test_refs_of_a_namespace_the_caller_does_not_read_change_no_pack_and_no_coun
     monkeypatch.setattr(instruction_hide, "current_request_client", lambda: "claude-code")
 
     async def _counted() -> tuple[Any, ...]:
-        bag = request_work.begin()
-        try:
+        bag = request_work.RequestWork()
+        with request_work.http_owner({}), request_work.bind(bag):
             out = await handle_context_pack(
                 ContextPackInput(org="o", namespace=HOME, agent="a", mode="startup")
             )
             header = server_timing_header(0, 0, narrowed=False)
-        finally:
-            request_work._current.set(None)
         work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
         return out.sections, work, request_work_columns(bag), header
 

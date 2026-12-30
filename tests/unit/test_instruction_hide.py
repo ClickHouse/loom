@@ -355,14 +355,12 @@ async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
 
     monkeypatch.setattr(hide.store, "refs_for_repo", _refs)
     _from()
-    bag = request_work.begin()
-    try:
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag):
         with ch.query_tag("memory.search req-123"):
             refs = await hide.present_refs(ORG, op="memory.search")
             assert ch.query_settings()["log_comment"] == "memory.search req-123"
         request_work.note_ch_summary({"read_rows": 0, "read_bytes": 0, "elapsed_ns": 1})
-    finally:
-        request_work._current.set(None)
     assert comments == ["memory.search"]
     assert query_ids and not any(q and "req-123" in q for q in query_ids)
     assert bag.ch_statements == 1
@@ -814,12 +812,10 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_file_looku
     for shown in ([], [ref_row("session", KEY, sha8=SHA[:8])]):
         for hidden in ([], [ref_row("platform", KEY, sha8=SHA[:8])]):
             refs.hold(*shown, *hidden)
-            bag = request_work.begin()
-            try:
+            bag = request_work.RequestWork()
+            with request_work.http_owner({}), request_work.bind(bag):
                 out = await mff.handle_memory_for_file(_request(org=ORG))
                 header = server_timing_header(0, 0, narrowed=False)
-            finally:
-                request_work._current.set(None)
             answer = (
                 [h.memory_key for h in out.hits],
                 out.rendered,

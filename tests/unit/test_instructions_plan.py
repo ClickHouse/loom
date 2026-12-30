@@ -238,12 +238,10 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_n
     for mine in ([], [shown]):
         for others in ([], [hidden]):
             world.refs = {r.key: r for r in (*mine, *others)}
-            bag = request_work.begin()
-            try:
+            bag = request_work.RequestWork()
+            with request_work.http_owner({}), request_work.bind(bag):
                 out = await plan({"AGENTS.md": "# App\n"})
                 header = server_timing_header(0, 0, narrowed=False)
-            finally:
-                request_work._current.set(None)
             work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
             assert work == (1, 0, 0), (mine, others)
             columns = request_work_columns(bag)
@@ -290,12 +288,10 @@ async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comm
     monkeypatch.setattr(instructions, "label_heads_by_identity_keys", read_labels)
     _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
     world.memory(1)
-    bag = request_work.begin()
-    try:
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag):
         with ch.query_tag("memory.instructions_plan req-123"):
             await plan()
-    finally:
-        request_work._current.set(None)
     assert comments == {
         "refs": ["memory.instructions_plan"],
         "labels": ["memory.instructions_plan"],
@@ -773,12 +769,10 @@ async def test_a_marked_ref_of_a_shadow_row_the_caller_does_not_read_changes_no_
         if hidden:
             world.memory(1, ns=SHADOW, label_set_id=3, located=False)
             world.ref(1, ns=SHADOW)
-        bag = request_work.begin()
-        try:
+        bag = request_work.RequestWork()
+        with request_work.http_owner({}), request_work.bind(bag):
             out = await plan(files)
             header = server_timing_header(0, 0, narrowed=False)
-        finally:
-            request_work._current.set(None)
         work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
         seen.append((out.model_dump(), work, request_work_columns(bag), header))
         withheld.append(bag.store_parts_withheld)
