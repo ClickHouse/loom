@@ -976,8 +976,9 @@ async def principal_scope(
     `copy_rule_standing.owner_scope`): the rows of `target` less each one that carries an
     entry whose rule lapsed and whose namespace the gate admits none of them to now
     (`_gate_reads`), at the incarnation the entry names, and, while the org's removals
-    are unread, every row that carries one. An answer the gate could not verify holds
-    nothing. It holds no shadow's label set, so it reads no shadow row."""
+    are unread or past their bound, every row that carries one. An answer the gate could
+    not verify holds nothing; it and unread removals make the scope
+    `removals_unverified`. It holds no shadow's label set, so it reads no shadow row."""
 
     async def reads(namespace: str) -> bool | None:
         verdicts = [await _gate_reads(p, org, namespace) for p in principals]

@@ -42,6 +42,7 @@ import server.memory.store as memory_repo
 from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.auth.own_namespace import person_behind
 from server.auth.single_user import acting_subject, single_user_subject
 from server.core import audit_label, label_scope, leases, naming, org_quota
@@ -688,14 +689,14 @@ async def evaluated(
     trigger: str,
     now: datetime,
     ch: Any,
-    owner: LabelScope | None = None,
+    owner_label: LabelScope | None = None,
 ) -> Evaluated:
     """The one evaluation every preview and run of the rule `stored` makes, and, unless
     `dry_run`, its proposals: the answer whole, as the request is served it and as its
     audit row keeps it (`Evaluated`). A run's caller holds the rule's claim. The caller
     names who the run is for: the source is read in `scope` and the request's label scope,
-    and for a run with nobody present in `owner` too, what the rule's owner reads of the
-    source (`copy_rule_standing.owner_scope`); each proposal is stored under `actor`, and
+    and for a run with nobody present in `owner_label` too, what the rule's owner reads of
+    the source (`copy_rule_standing.owner_scope`); each proposal is stored under `actor`, and
     each proposal's audit row is written under `audit_actor` with `trigger`. The request's
     label scope decides what the caller is answered of the destination."""
     org, namespace = str(stored["org"]), str(stored["namespace"])
@@ -708,7 +709,7 @@ async def evaluated(
         conditions,
         dry_run=dry_run,
         scope=scope,
-        owner=owner,
+        owner_label=owner_label,
         now=now,
         ch=ch,
     )
@@ -770,10 +771,6 @@ async def evaluated(
                 read.append(decider)
     field = audit_label.FIELD
     served = _answer(stored, judged, shown, dry_run=dry_run, pending=judged.pending)
-    # Every answer counts each candidate, which a reader of the source whose label scope
-    # leaves it out does not read: the label of each one that carries a removal rides
-    # the audit row.
-    sources = judged.rows
     shared = frozenset(
         m.outcome.target_memory_id for m in made if m.outcome.status == "applied" and m.everyone
     )
@@ -781,8 +778,10 @@ async def evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
         served=served,
         told=served.model_copy(update={"pending": judged.shared}),
-        labels=audit_label.subject_field(*sources, *counted, *judged.stopped_labels)[field],
-        told_labels=audit_label.subject_field(*sources, *read, *judged.stopped_labels)[field],
+        labels=audit_label.subject_field(*judged.sources, *counted, *judged.stopped_labels)[field],
+        told_labels=audit_label.subject_field(*judged.sources, *read, *judged.stopped_labels)[
+            field
+        ],
         applied_shared=len(shared),
         replaced=sum(
             1
@@ -952,6 +951,11 @@ class _Evaluation(NamedTuple):
     # The label scope the source's own rows were read in, which a write reads its source
     # again in.
     label: LabelScope
+    # Every source row the candidate read returned and each head that replaced one: every
+    # answer counts them (`truncated` counts the read), and a reader of the source whose
+    # label scope leaves one out does not read it, so the label of each that carries a
+    # removal rides the audit row.
+    sources: list[Any]
 
 
 async def _evaluate(
@@ -963,13 +967,15 @@ async def _evaluate(
     *,
     dry_run: bool,
     scope: ReadFilters,
-    owner: LabelScope | None,
+    owner_label: LabelScope | None,
     now: datetime,
     ch: Any,
 ) -> _Evaluation:
     """The one evaluation a preview and a run share, reading the source's own rows in
-    `scope` and the request's label scope, and in `owner` too for a run with nobody
-    present: a row either label scope leaves out is no candidate. A run that would cover
+    `scope` and the request's label scope, and in `owner_label` too for a run with nobody
+    present: a row either label scope leaves out is no candidate. Such a run whose
+    requester's removals went unread raises `LabelStateUnavailable`: it would read fewer
+    rows and be recorded as a run that ended, so it fails. A run that would cover
     only a part of what the rule selects is refused before the destination is read. A
     rule that holds `served_to` is refused before any statement while read receipts are
     off, and otherwise keeps the candidates whose current content enough readers besides
@@ -977,8 +983,10 @@ async def _evaluate(
     _refuse_without_receipts(conditions)
     # A row of the source's derived shadow is never a candidate: a rule never copies it.
     label = label_scope.without_shadows(await label_scope.scope(org, [source]))
-    if owner is not None:
-        label = label_scope.with_removals_of(label, owner)
+    if owner_label is not None:
+        label = label_scope.with_removals_of(label, owner_label)
+        if label.removals_unverified:
+            raise LabelStateUnavailable("The removals the run's label scope reads went unread.")
 
     def still(_: Any, head: Any) -> bool:
         # The authority's newer head is judged as the row it replaces was read.
@@ -1005,7 +1013,8 @@ async def _evaluate(
             limit=MAX_CANDIDATES + 1,
             ch=ch,
         )
-        rows = (await memory_repo.current_heads(read, still))[:MAX_CANDIDATES]
+        heads = await memory_repo.current_heads(read, still)
+        rows = heads[:MAX_CANDIDATES]
         truncated = len(read) > MAX_CANDIDATES
         if truncated and not dry_run:
             raise ValidationError(
@@ -1056,6 +1065,7 @@ async def _evaluate(
         stopped_labels=mine["stopped_labels"] if stopped else [],
         shared_ids=mine["shared_ids"],
         label=label,
+        sources=[*read, *heads],
     )
 
 

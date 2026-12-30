@@ -851,6 +851,27 @@ async def test_a_newer_head_is_evaluated_while_it_still_matches(
     assert out.matched == 2
 
 
+async def test_the_audit_row_carries_the_label_of_a_row_past_the_bound_that_it_counts(
+    stubbed: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview that reads one row more than its bound answers `truncated`, which that row
+    decides though no outcome names it. So the row past the bound counts too: when it
+    carries a removal, its label rides the audit row. Fails when the row carries the labels
+    of the evaluated rows alone."""
+    from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
+
+    removal = "finance#0:default_label"
+    monkeypatch.setattr(copy_rules, "MAX_CANDIDATES", 1)
+    stubbed.read = [_memory("a"), _memory("b", reach_removed=(removal,))]
+    out = await run()
+    subject = op.audit_subject(
+        MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks"),
+        out.model_dump(mode="json"),
+    )
+    assert (subject["matched"], subject["truncated"]) == (1, True)
+    assert [e["reach_removed"] for e in subject[audit_label.FIELD]] == [[removal]]
+
+
 async def test_a_newer_head_the_caller_does_not_read_is_no_candidate(
     stubbed: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

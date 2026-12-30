@@ -14,7 +14,8 @@ no request and reads the owner's alone. Whoever asks, the bound counts every und
 of the rule, and the run record counts the undecided copies every reader reads and the
 proposals the run wrote, a proposal written over one of those once. What is left of the
 owner's authority is checked at every run (`copy_rule_standing.standing`), and a run that
-is not allowed is recorded and proposes nothing. Each run that was made leaves one row in
+is not allowed, or whose owner's reads of the source cannot be checked, is recorded and
+proposes nothing. Each run that was made leaves one row in
 `loom.memory_copy_rule_runs`, written under the rule's run claim when the run ends.
 
 The transport writes a requested run's `memory.copy_rule.run` audit row when the
@@ -37,7 +38,7 @@ from server.core.principals import actor_for
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunOutput
 from server.memory.app import copy_rules
-from server.memory.app.copy_rule_standing import owner_scope, standing
+from server.memory.app.copy_rule_standing import owner_scope, owner_standing
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
     UNATTENDED_TRIGGERS,
@@ -153,7 +154,9 @@ async def _made(
 ) -> tuple[copy_rules.Evaluated, str, str]:
     """One run of `stored`, a rule whose schedule is live: its answer (`Evaluated`), and
     the outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
-    and an owner whose standing is not `ok` end the run before a memory is read. A rule
+    and an owner whose standing is not `ok` end the run before a memory is read, and so
+    does an owner's label scope of the source that cannot be checked: the run would read
+    fewer rows and record `ran`, so it fails as an unverified standing does. A rule
     that selects more than one evaluation judges is refused, and so is one that holds
     `served_to` while read receipts are off. Any other failure of the evaluation is the
     run's, recorded `failed` for the next run to try again: `usage_unavailable` for a
@@ -163,34 +166,29 @@ async def _made(
     if not readable:
         # Never the conditions this build does know: they would select more.
         return _nothing(stored), "refused", "conditions_unreadable"
-    owner = str(stored["owner"])
-    verdict = await standing(
-        str(stored["org"]),
-        owner,
-        str(stored["from_namespace"]),
-        str(stored["namespace"]),
-        stored["schedule_consented_at"],
+    org, owner, source = str(stored["org"]), str(stored["owner"]), str(stored["from_namespace"])
+    verdict, claims = await owner_standing(
+        org, owner, source, str(stored["namespace"]), stored["schedule_consented_at"]
     )
     if verdict == "unverified":
         return _nothing(stored), "failed", "standing_unverified"
     if verdict != "ok":
         return _nothing(stored), "refused", verdict
+    # What the owner reads of the source now, under the claims its standing was read by:
+    # no row of it is copied that the owner does not read, whoever asked for the run.
+    # Removals past their bound hide every row that carries one; removals or a gate
+    # check that went unread fail the run, as an unverified standing does.
+    owner_label = await owner_scope(org, source, claims)
+    if owner_label is None or owner_label.removals_unverified:
+        return _nothing(stored), "failed", "standing_unverified"
     conditions = CopyRuleConditions.model_validate(body)
     try:
-        # What the owner reads of the source now: no row of it is copied that the owner
-        # does not read, whoever asked for the run.
-        owner_reads = await owner_scope(
-            str(stored["org"]),
-            owner,
-            str(stored["from_namespace"]),
-            stored["schedule_consented_at"],
-        )
         made = await copy_rules.evaluated(
             stored,
             conditions,
             dry_run=False,
             scope=WHOLE_NAMESPACE,
-            owner=owner_reads,
+            owner_label=owner_label,
             # The proposal names who authorized the copy, so the review that decides it
             # is never the owner's own.
             actor=actor_for(owner, is_service_account=False),

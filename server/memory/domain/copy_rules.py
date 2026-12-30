@@ -253,7 +253,7 @@ RUN_REASONS: dict[str, tuple[str, ...]] = {
         "conditions_unreadable",
     ),
     "failed": (
-        # The owner's access could not be read.
+        # The owner's access, or what the owner reads of the source, could not be read.
         "standing_unverified",
         # The read of recorded reads failed.
         "usage_unavailable",

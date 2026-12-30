@@ -21,6 +21,7 @@ import pytest
 
 from server.auth import authz, namespace_labels
 from server.auth.fail_closed import answered_unverified
+from server.auth.jwt import AuthorizationClaims
 from server.core import grant_cache, label_scope, request_work
 from server.core.errors import (
     AuthInsufficientError,
@@ -34,6 +35,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
 from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
 from server.memory.app import copy_ops, copy_rule_standing, copy_rule_unattended, copy_rules
+from server.memory.app.copy_rule_standing import OwnerStanding
 from server.memory.app.copy_rule_unattended import run_unattended
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import (
@@ -71,6 +73,14 @@ CONSENT = NOW - timedelta(days=1)
 SCHEDULER = principal("writer", subject="sa:scheduler", namespaces=(TEAM,))
 READER = principal("writer", subject="sa:reader", namespaces=(TEAM, SOURCE))
 ALICE = principal("writer", subject="alice", namespaces=(TEAM, SOURCE), service_account=False)
+
+
+def _standing(verdict: str) -> OwnerStanding:
+    """`verdict`, with the claims of `alice`, the rules' owner, where it is `ok`."""
+    claims = AuthorizationClaims(
+        subject="alice", org=ORG, namespaces=(), roles=(), is_service_account=False
+    )
+    return OwnerStanding(verdict, (claims,) if verdict == "ok" else ())
 
 
 def _scheduled(**over: Any) -> dict[str, Any]:
@@ -115,11 +125,11 @@ def world(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     async def next_run_version(org: str, namespace: str, rule_id: str) -> int:
         return len(stubbed.runs) + 1
 
-    async def standing(*asked: Any) -> str:
+    async def standing(*asked: Any) -> OwnerStanding:
         stubbed.asked_standing.append(asked)
-        return str(stubbed.standing)
+        return _standing(str(stubbed.standing))
 
-    async def owner_scope(org: str, owner: str, source: str, consented_at: Any) -> Any:
+    async def owner_scope(org: str, source: str, claims: Any) -> Any:
         # The owner reads every row of the source: `labels` installs the real one.
         return label_scope.LabelScope(targets=(source,))
 
@@ -140,7 +150,7 @@ def world(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(copy_rule_unattended.run_repo, "find", find_run)
     monkeypatch.setattr(copy_rule_unattended.run_repo, "insert", insert)
     monkeypatch.setattr(copy_rule_unattended.run_repo, "next_run_version", next_run_version)
-    monkeypatch.setattr(copy_rule_unattended, "standing", standing)
+    monkeypatch.setattr(copy_rule_unattended, "owner_standing", standing)
     monkeypatch.setattr(copy_rule_unattended, "owner_scope", owner_scope)
     monkeypatch.setattr(copy_rule_unattended, "get_client", lambda: stubbed.ch)
     monkeypatch.setattr(copy_rules.leases, "holding", holding)
@@ -614,14 +624,14 @@ async def test_a_slow_failed_attempt_is_recorded_and_not_made_again(
     clock = [0.0]
     bound = copy_rule_unattended.leases.statement_bound(copy_rules.RUN_CLAIM_TTL_S)
 
-    async def slow(*asked: Any) -> str:
+    async def slow(*asked: Any) -> OwnerStanding:
         world.asked_standing.append(asked)
         clock[0] += bound + 1
-        return "unverified"
+        return OwnerStanding("unverified")
 
     monkeypatch.setattr(copy_rule_unattended, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(copy_rule_unattended, "RETRY_WAIT_S", 0.0)
-    monkeypatch.setattr(copy_rule_unattended, "standing", slow)
+    monkeypatch.setattr(copy_rule_unattended, "owner_standing", slow)
     world.read = [_memory("a")]
     done = await run_unattended(
         world.rules["runbooks"], trigger="request", requester="sa:scheduler", now=NOW, retries=1
@@ -638,15 +648,15 @@ async def test_a_second_attempt_that_outlasts_its_bound_is_cut_and_the_failure_r
     claim. Left to run, it would be cut with the claim and nothing would be recorded."""
     never = asyncio.Event()
 
-    async def hangs_the_second_time(*asked: Any) -> str:
+    async def hangs_the_second_time(*asked: Any) -> OwnerStanding:
         world.asked_standing.append(asked)
         if len(world.asked_standing) > 1:
             await never.wait()
-        return "unverified"
+        return OwnerStanding("unverified")
 
     monkeypatch.setattr(copy_rule_unattended.leases, "statement_bound", lambda _: 0.2)
     monkeypatch.setattr(copy_rule_unattended, "RETRY_WAIT_S", 0.0)
-    monkeypatch.setattr(copy_rule_unattended, "standing", hangs_the_second_time)
+    monkeypatch.setattr(copy_rule_unattended, "owner_standing", hangs_the_second_time)
     world.read = [_memory("a")]
     done = await asyncio.wait_for(
         run_unattended(
@@ -1213,15 +1223,16 @@ STANDING = Removal(SOURCE, "q", 0, "default_label")
 @pytest.fixture
 def labels(world: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The label scope's loader installed as the server installs it, over the org's
-    removals `LAPSED` and `STANDING` (`world.removals`; None: their read fails), with the
-    gate admitting to `r9` the subjects in `world.r9_readers` and no shadow holding a
-    label set. Neither the owner nor the requester reads `r9` until a test says so."""
+    removals `LAPSED` and `STANDING` (`world.removals`; None: their read fails;
+    `past_bound`: more than one read takes), with the gate admitting to `r9` the subjects
+    in `world.r9_readers` and no shadow holding a label set. Neither the owner nor the
+    requester reads `r9` until a test says so."""
     world.removals, world.r9_readers = (LAPSED, STANDING), set()
 
-    async def load(org: str) -> tuple[Removal, ...]:
+    async def load(org: str) -> tuple[Removal, ...] | None:
         if world.removals is None:
             raise ConnectionError("the removals read failed")
-        return tuple(world.removals)
+        return None if world.removals == "past_bound" else tuple(world.removals)
 
     async def primitives(org: str, names: Any) -> Primitives:
         return Primitives(default_label={SOURCE: ("q",)})
@@ -1318,17 +1329,57 @@ async def test_a_requested_run_copies_only_the_rows_its_owner_and_its_requester_
 
 
 @needs_clickhouse
-async def test_a_run_with_nobody_present_copies_no_row_that_carries_a_removal_while_the_removals_are_unread(
+async def test_a_run_with_nobody_present_copies_no_row_that_carries_a_removal_past_their_bound(
     labels: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With the org's removals unread, a request reads no row that carries one, whether
-    its rule still holds or not; so does a run with no request. Fails when the worker's
-    run copies such a row."""
+    """With the org's removals past their bound, a request reads no row that carries one,
+    whether its rule still holds or not; so does a run with no request, which still ends.
+    Fails when the worker's run copies such a row."""
     _source_table(labels, monkeypatch)
-    labels.removals = None
+    labels.removals = "past_bound"
     labels.r9_readers.add("alice")
     done = await scheduled(labels)
-    assert (done.outcome, labels.written) == ("ran", ["a/plain"])
+    assert (done.outcome, done.reason, labels.written) == ("ran", "", ["a/plain"])
+
+
+@pytest.mark.parametrize("unread", ["removals", "gate"])
+async def test_a_run_whose_owner_reads_cannot_be_checked_fails_and_reads_no_memory(
+    labels: Any, monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """The org's removals went unread, or the gate check that holds the owner's lapsed
+    entry could not verify. The run would read fewer rows and record `ran`, waiting a
+    whole interval, so it fails as an unverified standing does, before a memory is read,
+    and is due again in an hour. Fails when such a run reads the source."""
+    labels.read = [_memory("a")]
+    if unread == "removals":
+        labels.removals = None
+    else:
+
+        async def unverified(auth: Any, org: str, namespace: str) -> bool | None:
+            return None
+
+        monkeypatch.setattr(namespace_labels, "_gate_reads", unverified)
+    done = await scheduled(labels)
+    assert (done.outcome, done.reason) == ("failed", "standing_unverified")
+    assert (labels.calls, labels.written) == ([], [])
+
+
+async def test_a_requested_run_whose_requesters_removals_went_unread_fails(
+    labels: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's label scope is checked, but the gate check that holds the requester's
+    lapsed entry could not verify. The run would read fewer rows than the rule selects and
+    be recorded as one that ended, so it is recorded `failed` and due again in an hour.
+    Fails when such a run is recorded `ran`."""
+
+    async def gate_reads(auth: Any, org: str, namespace: str) -> bool | None:
+        return True if auth.subject == "alice" else None
+
+    monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
+    labels.read = [_memory("a")]
+    out = await requested()
+    assert (out.outcome, labels.written) == ("failed", [])
+    assert [_recorded(r)[:2] for r in labels.runs] == [("failed", "error")]
 
 
 async def test_a_newer_head_that_carries_a_removal_its_owner_does_not_read_is_no_candidate(
