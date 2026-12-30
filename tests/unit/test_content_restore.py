@@ -1063,3 +1063,11 @@ def test_the_postings_presence_read_filters_by_a_prefix_of_their_key() -> None:
     sql = store.present_sql(restore.content_replay.TABLES["postings"])
     assert "AND (term, level, doc_key8) IN {leads:Array(Tuple(UInt64, UInt16, UInt64))}" in sql
     assert "content_version IN" not in sql
+
+
+def test_a_namespace_a_move_or_a_drop_runs_on_is_refused_by_its_quoted_name() -> None:
+    """A restore refuses a namespace in a state it cannot restore, and its text names the
+    org and the namespace as one quoted name (`quoted_scope`)."""
+    with pytest.raises(ShardRefused) as refused:
+        restore._check_states([_entry(), _entry(state="dropping")])
+    assert str(refused.value) == "namespace 'acme/docs' is dropping: retry after it"
