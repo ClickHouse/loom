@@ -354,6 +354,72 @@ def test_nothing_is_searched_for_a_request_served_no_copy_or_with_no_mirror(
     assert _fold(base) is base
 
 
+@pytest.mark.parametrize(
+    ("namespace", "merged", "visible"),
+    [(MIRROR, True, False), ("eng", True, True), ("eng", False, True)],
+)
+def test_only_a_private_ranking_keeps_its_notes_out_of_the_answer(
+    monkeypatch: pytest.MonkeyPatch, namespace: str, merged: bool, visible: bool
+) -> None:
+    """A search can check owners before a caller's access list has admitted a result."""
+    from server.memory.app.search import handler
+
+    async def search(inp: MemorySearchInput) -> MemorySearchOutput:
+        degradations.partial("decision_people", "owners_unjudged", TimeoutError())
+        return _output([_hit(P, 0.8, inp.namespace)])
+
+    monkeypatch.setattr(handler, "_memory_search", search)
+    inp = BASE.model_copy(update={"namespace": namespace})
+    inp._merged_into_parent = merged
+
+    async def run() -> None:
+        with degradations.scoped():
+            out = await handler.handle_memory_search(inp)
+            assert len(out.results) == 1
+            assert not degradations.keepable()
+            expected = ["decision_people: owners_unjudged (TimeoutError)"] if visible else []
+            assert degradations.current() == expected
+        with degradations.scoped():
+            degradations.partial("memory.search", "home_unread")
+            await handler.handle_memory_search(inp)
+            assert degradations.current() == ["memory.search: home_unread", *expected]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_clean_mirror_ranking_is_cacheable_and_a_failed_search_still_reports_it(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """Only the private candidate notes are isolated. The search reports a failed pass."""
+    from server.memory.app.loom_search import repo_decisions
+    from server.memory.app.search import handler
+
+    async def search(inp: MemorySearchInput) -> MemorySearchOutput:
+        if fails:
+            degradations.partial("decision_people", "owners_unjudged")
+            raise TimeoutError
+        return _output([_hit(P, 0.8, inp.namespace)])
+
+    monkeypatch.setattr(handler, "_memory_search", search)
+
+    async def run() -> None:
+        with degradations.scoped():
+            out = await repo_decisions.search_repo_decisions(
+                BASE, MIRROR, dropped=decision_mirror.DROPPED, abstains=False
+            )
+            if fails:
+                assert out == "dropped"
+                assert degradations.current() == [
+                    "loom_search: item_decisions_dropped (TimeoutError)"
+                ]
+            else:
+                assert isinstance(out, tuple)
+                assert degradations.keepable()
+
+    asyncio.run(run())
+
+
 def test_a_mirror_holding_no_decision_is_not_searched_but_its_plan_is_prepared(
     mirror: dict[str, Any],
 ) -> None:

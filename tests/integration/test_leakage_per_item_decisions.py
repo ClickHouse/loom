@@ -88,6 +88,47 @@ async def test_an_unadmitted_decision_leaves_no_trace_on_either_read(
     assert [n for n in [*named, "Restated", "Mirrored copy"] if n in dumped] == []
 
 
+@pytest.mark.parametrize("mcp", TRANSPORTS)
+async def test_a_private_ranking_timeout_names_no_decision_to_a_refused_reader(
+    unmined: ItemDecisions,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    mcp: bool,
+) -> None:
+    from server.memory.app import decision_review_rights
+
+    reads: list[int] = []
+
+    async def timeout(org: str, mirror: str, items: dict[str, str], **_: Any) -> None:
+        if org == unmined.org and mirror == unmined.mirror:
+            reads.append(len(items))
+        raise TimeoutError
+
+    monkeypatch.setattr(decision_review_rights, "reviewers", timeout)
+    await unmined.mine()
+    search = {"namespace": ENG, "query": QUERY, "sections": ["memory"]}
+
+    refused = await unmined.call("r", "search.query", search, mcp=mcp)
+    assert reads and all(reads)
+    reads.clear()
+    precedents = await unmined.precedents("r", mcp=mcp)
+    assert reads and all(reads)
+
+    assert not refused["memory"].get("results") and not precedents.get("precedents")
+    for answer in (refused, precedents):
+        assert not any("reviewers_unread" in note for note in answer.get("degraded", []))
+    # A timeout must not discard a decision its own access check admitted.
+    visible = await unmined.call("x", "search.query", search, mcp=mcp)
+    assert len(visible["memory"]["results"]) == 1
+    assert len((await unmined.precedents("x", mcp=mcp))["precedents"]) == 1
+
+    # Opening an admitted record still reports a failed review check on that record.
+    held = await unmined.decisions()
+    allowed = next(row["memory_id"] for row in held.values() if row["scope"] == CA)
+    detail = await unmined.call("x", "memory.get_by_id", {"memory_id": allowed}, mcp=mcp)
+    assert detail["found"] and not detail.get("review_actions")
+    assert any("reviewers_unread" in note for note in detail.get("degraded", []))
+
+
 async def test_a_per_item_decision_read_alone_reaches_only_a_reader_its_item_s_list_admits(
     unmined: ItemDecisions,  # noqa: F811
     mint_test_token: Any,
