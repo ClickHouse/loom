@@ -162,7 +162,7 @@ async def test_a_failing_project_holds_a_mirrored_source_s_card_and_coverage_beh
     assert (coverage.state, content["state"]) == ("behind", "behind")
     assert coverage.last_synced_at == parse_iso_aware(content["at"]) == lagging
     for admin in (False, True):
-        viewer = Viewer(namespace_admin=admin, platform_admin=False)
+        viewer = Viewer(namespace_admin=admin)
         shown = catalog._clocks(src, None, written[NS], viewer, NOW)
         assert shown is not None and shown.content is not None
         assert (shown.content.state, shown.content.at) == ("behind", lagging)

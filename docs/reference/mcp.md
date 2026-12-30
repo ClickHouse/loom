@@ -1355,7 +1355,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,545 | 39.5 | 9,886 |
-| `all`, `full` | 89 | 739,705 | 739.7 | 184,926 |
+| `all`, `full` | 89 | 739,555 | 739.6 | 184,888 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 175,839 | 175.8 | 43,959 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,512 | 97.5 | 24,378 |
@@ -1600,9 +1600,9 @@ so during a rolling upgrade only the token limits the connection: point a client
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an
   assistant answer's token is minted for one namespace, while its subject's personal
-  namespace is the one it may write. For a platform admin's own token, "may read" counts
-  what their claims and their grants and shares open, never platform reach, as for any
-  default namespace. A token whose claim names none, or none it may read, keeps the
+  namespace is the one it may write. For an org admin's own token, "may read" counts
+  what their claims and their grants and shares open, never the org admin's reach, as for
+  any default namespace. A token whose claim names none, or none it may read, keeps the
   caller's default workspace. An `audience` does not move it: a call whose audience does
   not read that namespace is refused as for a namespace that does not exist.
 - **A read names whose rows it reads.** The assistant writes nothing, so its client's own

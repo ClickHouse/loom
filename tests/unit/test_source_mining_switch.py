@@ -302,11 +302,7 @@ def test_a_writer_is_refused_before_the_answer_says_whether_the_source_may_mine(
     async def writer(org: str, namespace: str, role: Role, **_: Any) -> bool:
         return role is not Role.ADMIN
 
-    async def refused(message: str, *_: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     monkeypatch.setattr(app.authz, "row_in_scope", writer)
-    monkeypatch.setattr(app.authz, "scope_refusal", refused)
     body = KnowledgeSourceUpdateInput(
         org=src.org, namespace=src.namespace, name=src.name, mine_decisions=True
     )

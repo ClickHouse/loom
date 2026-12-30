@@ -297,11 +297,7 @@ def writer(monkeypatch: pytest.MonkeyPatch) -> None:
     async def writer_only(org: str, namespace: str, role: Role, **_: Any) -> bool:
         return role <= Role.WRITER
 
-    async def refusal(message: str, *_: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     monkeypatch.setattr(app.authz, "row_in_scope", writer_only)
-    monkeypatch.setattr(app.authz, "scope_refusal", refusal)
 
 
 def test_an_update_patches_the_stored_options(

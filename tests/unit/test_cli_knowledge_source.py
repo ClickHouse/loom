@@ -1473,8 +1473,7 @@ def test_list_unread_prints_what_each_source_s_last_full_listing_did_not_read(
         "design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1200, acl_stale=unknown",
         "orders       —                          —",
         "wiki         2026-12-02T09:30:00+00:00  none",
-        "shares       —                          "
-        "platform admins only: every item of the source is private",
+        "shares       —                          not shown: every item of the source is private",
     ]
 
 

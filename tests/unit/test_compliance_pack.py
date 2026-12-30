@@ -20,8 +20,8 @@ from server.insights.app import compliance_routes as routes
 from server.insights.domain.compliance import (
     FORMAT,
     INTEGRITY_STATEMENT,
-    MANIFEST_SENTENCES,
     SCOPE,
+    SCOPE_STATEMENT,
     ZIP_TIME,
     note_body,
 )
@@ -88,7 +88,7 @@ async def test_a_pack_holds_each_section_in_order_with_its_digest(monkeypatch, t
         "bytes": 0,
     }
     assert manifest["format"] == FORMAT and manifest["scope"] == SCOPE
-    assert manifest["scope_statement"] == MANIFEST_SENTENCES["org_admin"]
+    assert manifest["scope_statement"] == SCOPE_STATEMENT
     assert manifest["integrity_statement"] == INTEGRITY_STATEMENT
     assert manifest["window"] == {
         "since": "2026-01-01T00:00:00.000Z",
@@ -229,23 +229,21 @@ async def test_the_signature_leaves_only_after_the_audit_row(monkeypatch):
     assert [e for e, _ in got.audit] == ["compliance.exported"]
 
 
-async def test_the_scope_statement_is_the_roles_whatever_the_org(monkeypatch):
-    """The same bytes for every org of a role, whatever namespaces it holds; another
-    sentence for the other role."""
+async def test_the_role_and_its_statement_are_the_same_whatever_the_org(monkeypatch):
+    """The org admin's role and sentence, the same bytes for every org whatever namespaces
+    it holds."""
     fake_audit_key(monkeypatch)
     capture(monkeypatch)
 
-    async def statement(org: str, role) -> str:
-        data = await pack_bytes(plan_of(["erasures"], org=org, role=role), {"erasures": []})
+    async def manifest_of(org: str) -> dict[str, str]:
+        data = await pack_bytes(plan_of(["erasures"], org=org), {"erasures": []})
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             manifest = json.loads(z.read("manifest.json"))
-        assert manifest["role"] == role
-        return manifest["scope_statement"]
+        return {k: manifest[k] for k in ("role", "scope_statement")}
 
-    acme = await statement("acme", "org_admin")
-    assert acme == MANIFEST_SENTENCES["org_admin"] == await statement("globex", "org_admin")
-    platform = await statement("acme", "platform_admin")
-    assert platform == MANIFEST_SENTENCES["platform_admin"] != acme
+    acme = await manifest_of("acme")
+    assert acme == {"role": "org_admin", "scope_statement": SCOPE_STATEMENT}
+    assert await manifest_of("globex") == acme
 
 
 def test_the_note_body_names_the_format_and_the_digest() -> None:
