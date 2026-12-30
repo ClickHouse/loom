@@ -1171,8 +1171,9 @@ jobs:
     # arithmetic). The unlatched part's steps take about 40 minutes with its setup. The
     # isolation part runs its named files against its servers in turn, about 75 minutes
     # with its setup (its auth-on step about 60 of them), then the analyzer corpus and the
-    # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps add about 5
-    # to those, each under a limit of its own (16 minutes together).
+    # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps, the first
+    # of which also runs the TypeScript SDK's read for an audience, add about 5 to those,
+    # each under a limit of its own (8 and 10 minutes, 18 together).
     timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 60 }}
     strategy:
       fail-fast: false
@@ -1562,17 +1563,6 @@ jobs:
           name: pipecat-native-demo
           path: ${{ runner.temp }}/pipecat-native-demo.json
           if-no-files-found: error
-      - name: Install Rust for live SDK contracts
-        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
-        run: rustup toolchain install stable --profile minimal
-      - name: Rust SDK live contracts (auth on)
-        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
-        timeout-minutes: 6
-        env:
-          LOOM_AUTH_REQUIRED: "true"
-          LOOM_BASE_URL: http://localhost:7778
-          RUSTUP_TOOLCHAIN: stable
-        run: pytest -q tests/integration/_rust_sdk_ci.py
       # Its clients declare no session protection (`loom onboard`'s smoke test, a plugin's
       # hook), so it runs before the next step makes the first mirror on this database.
       - name: pytest isolation gates whose clients declare nothing (auth on)
@@ -1733,6 +1723,22 @@ jobs:
           tests/integration/test_audience_leakage.py::test_a_mirrored_copy_never_reaches_another_persons_audience
           tests/integration/test_audience_leakage.py::test_a_mirrored_card_is_absent_for_the_public
           tests/integration/test_audience_leakage.py::test_a_mirrored_copy_is_not_counted_for_another_persons_audience
+      # The Rust SDK's live tests against the first auth-on server. Their clients declare
+      # session protection, and the steps above have set the deployment's latch (the gates
+      # make a mirror, and the server with mirrored sources on sets it at its boot, on the
+      # same database), so that server refuses a session-content call that declares
+      # nothing: a builder that loses its declaration fails here.
+      - name: Install Rust for live SDK contracts
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        run: rustup toolchain install stable --profile minimal
+      - name: Rust SDK live contracts (auth on)
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        timeout-minutes: 6
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          RUSTUP_TOOLCHAIN: stable
+        run: pytest -q tests/integration/_rust_sdk_ci.py
       # LangChain's knowledge retriever over the mirrored copy of the per-item recall cases,
       # and its memory retriever over the rows drawn from a copy, served in this process,
       # with the SDK's langchain extra in a private target, outside the server's environment.
