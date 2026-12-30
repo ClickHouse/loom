@@ -28236,12 +28236,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `cause` `record`, or `derived_from_mirror`), and as `memory.set` refuses a label
       (503 `derivation_pending`). Over a row of the target whose label only the derived
       shadow carries, `memory.update` and `memory.update_by_id` hand the revision to
-      `memory.set`, which stores it in the shadow under the row's memory id, supersedes
-      the row, records the request's idempotency key on the version (`client_op_id`)
-      and, under Postgres, commits the key as a keyed revision does; `memory.amend`
-      refuses it (422 `amend_stored_apart`). A move that overrides `tags` or `entities`
-      without a `value` takes the mover's label and refusals as one with a `value` does
-      (rule 1100), and a move's dry run answers the label refusal its move would give.
+      `memory.set`, held to the version the revision read (503 `ADMISSION_CONTENDED`
+      over another one), which stores it in the shadow under the row's memory id,
+      supersedes the row, records the request's idempotency key on the version
+      (`client_op_id`) and, under Postgres, commits the key in its own commit, with no
+      fleet gate; `memory.amend` refuses it (422 `amend_stored_apart`). A revision N
+      stores in place now commits its key under Postgres with no fleet gate too: every
+      build after the 1.4 full stop runs migration 286, so each answers a committed
+      update key in the update's shape (`idempotency._committed_hit`). A move that
+      overrides `tags` or `entities` without a `value` takes the mover's label and
+      refusals as one with a `value` does (rule 1100), and a move's dry run answers the
+      label and redirect refusals its move would give.
       N-1 stores no label of the writer's reads for these: beside N, a revision or such a
       move that N-1 serves stores the writer's text under the row's label in place, and
       N-1's dry run previews a move N refuses, as before the upgrade. A keyed resend that

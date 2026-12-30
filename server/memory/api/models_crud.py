@@ -934,6 +934,17 @@ class MemorySetInput(
     # with no type retention or sensitive retention window started, and a restatement of
     # another row is stored as that row's duplicate, not skipped (`update.status_columns`).
     _revision: bool = PrivateAttr(default=False)
+    # Not on the wire: the (memory id, version) such a revision read and drew its unsent
+    # fields from. memory.set holds the key's write lock for it, as for `if_match_sha256`,
+    # and refuses when the version it is served is another one or none
+    # (`write._refuse_moved_revision`).
+    _revises: tuple[str, int] | None = PrivateAttr(default=None)
+    # Not on the wire: the revision was decided on that version (`update.revise_fetched_row`),
+    # so another one answers 409 PRECONDITION_FAILED, as it does in place, not 503.
+    _revises_decided: bool = PrivateAttr(default=False)
+    # Not on the wire: the columns such a revision stores as a revision in place stores
+    # them, set over the ones memory.set derives for a new text (`update._apart_columns`).
+    _kept_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
     # Not on the wire: the code concepts the row stores, a revision's (`_revision`); a
     # memory.set of its own stores none.
     _concepts: list[str] = PrivateAttr(default_factory=list)

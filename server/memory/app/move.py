@@ -288,8 +288,11 @@ def _renamed(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRo
 
 
 async def _labelled(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow) -> None:
-    """The destination's write labelled (`_destination_label`)."""
+    """The destination's write labelled (`_destination_label`), and for a move that keeps a
+    redirect its refusals at the old key (`_refuse_redirect_beside`)."""
     set_input._label, set_input._label_carried = await _destination_label(input, set_input, source)
+    if input.keep_redirect:
+        await _refuse_redirect_beside(set_input, source)
 
 
 async def _refuse_as_moved(
@@ -297,10 +300,11 @@ async def _refuse_as_moved(
 ) -> None:
     """A dry run's refusals of the destination's label, the ones the move would meet, with
     nothing stored or counted: the label computed as the move computes it (`_labelled`,
-    for a dry run, which counts no refusal and stores no item set) and settled at the new
-    key as its memory.set would settle it (`write.refuse_as_stored`), which reads the
-    key's versions under both names in one statement and splits them by the request's
-    label scope, so it answers what the move would, `row_key_held` included."""
+    for a dry run, which counts no refusal and stores no item set, with its redirect's
+    refusals at the old key) and settled at the new key as its memory.set would settle it
+    (`write.refuse_as_stored`), which reads the key's versions under both names in one
+    statement and splits them by the request's label scope, so it answers what the move
+    would, `row_key_held` included."""
     set_input.dry_run = True
     await _labelled(input, set_input, source)
     await write_mod.refuse_as_stored(set_input)
@@ -907,8 +911,6 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     set_input._states_scope = True
     with write_mod.outcome_counted(set_input):  # a refused label is counted as memory.set's
         await _labelled(input, set_input, source)
-        if input.keep_redirect:
-            await _refuse_redirect_beside(set_input, source)
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.
         set_input._carried_pin = await app_provenance.carried_pin(source)

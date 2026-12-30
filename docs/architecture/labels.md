@@ -194,8 +194,9 @@ move with none of the three carries the row's label. Either way a rename
 that adds no namespace is held to its row's width, not to a lower
 `write_label_max_namespaces` set since the row was stored (`MemorySetInput._renamed_label`).
 A move's dry run computes the new key's label as the move does, storing and counting
-nothing, and settles it at the new key as `memory.set` does (`write.refuse_as_stored`), so
-it answers the label refusal its move would give. It reads the new key's versions under
+nothing, runs its redirect's refusals at the old key (`move._refuse_redirect_beside`), and
+settles the label at the new key as `memory.set` does (`write.refuse_as_stored`), so it
+answers the label and redirect refusals its move would give. It reads the new key's versions under
 both names in one statement and splits them by the request's label scope, as the write
 does, so it answers what the move would, `row_key_held` included.
 The move removes an edge from the old key only when no other live row there rests on it:
@@ -1864,8 +1865,14 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   (`write.StoredApart`). `memory.update` and `memory.update_by_id` hand the revision to
   `memory.set` (`update._revise_apart`) once the revision's own checks passed over the head
   (its value lock, `revive` for an expired row, `if_match_sha256`) and the rule above held,
-  outside the key's lock, which `memory.set` takes itself for `if_match_sha256` and checks
-  again over the version it is served. `memory.set` stores the revised row in the derived
+  outside the key's lock. `memory.set` takes that lock and holds the write to the version
+  the revision read, from which the fields the revision did not send come: it checks
+  `if_match_sha256` again over the version it is served and, before any other check,
+  refuses with nothing stored when that version is another one, written or deleted by
+  another request since the revision's read (`write._refuse_moved_revision`): 409
+  `PRECONDITION_FAILED` for a revision decided on that version (`update.revise_fetched_row`),
+  as in place, one of the tags or a pin alone included, else 503 `ADMISSION_CONTENDED`.
+  `memory.set` stores the revised row in the derived
   shadow under the row's memory id and supersedes the row of the target
   (`labels.SUPERSEDED_TRACE`), as it does for the same text by the same writer: the search
   documents, the conflict, refused-value and blacklist checks, the audit row (under the
@@ -1878,13 +1885,20 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   the cap), the row's expiry kept, none included, so neither the type's retention nor a
   sensitive row's retention window starts, unless `revive` clears it, and a restatement of
   another row stored as that row's duplicate rather than merged into it. The columns
-  `memory.set` derives from the text are its own: the files the text names, the
-  protected-attribute tags, and the reinforcement count, which a changed text starts again
-  at 1 with no mention time. Publication is left to the commit check
-  (`review_policy.require_publication`), as a revision's is: under a review rule new text
-  is refused there rather than held as a proposal the answer cannot name. The answer is the
-  revision's (`update._apart_answer`), with `withheld` when per-item reads attributed the
-  version. `memory.amend` refuses such a correction, 422 `amend_stored_apart`
+  `memory.set` would derive for a new text are the ones a revision in place stores
+  (`update._apart_columns`): the row's source class, so an extracted or observed row is not
+  stored as the reviser's assertion, its reinforcement count and times, grade, evidence and
+  files, the entities the revision gives, with the "names none" mark for `entities: []`,
+  and the cleared grade, evidence and source of a `cited` row whose value is saved. The
+  protected-attribute tags `memory.set` adds from the text are its own. The label is
+  settled at the row's key as `memory.set` settles a write's, so beside another version
+  of the key under the row's identity in the shadow the revision is refused as
+  `memory.set` is: 422 `kept_beside_shared`, or `row_key_held` when the caller does not
+  read that version ([one row key](#kept-versions-and-sharing)). Publication is left to the commit
+  check (`review_policy.require_publication`), as a revision's is: under a review rule new
+  text is refused there rather than held as a proposal the answer cannot name. The answer
+  is the revision's (`update._apart_answer`); `memory.update_by_id`'s carries `withheld`
+  when per-item reads attributed the version. `memory.amend` refuses such a correction, 422 `amend_stored_apart`
   (`amend.refused_apart`): a corrected past span under the other name means nothing,
   since the head's text does not change, and `memory.update` stores the version instead.
   One drawn from per-item reads is counted as a refused write drawn from a mirror.
@@ -1895,8 +1909,11 @@ by `memory.set` for one it wrote. A revision that sends content adds the reads o
 label computation, the same reads `memory.set` makes, and one that stores a joined label
 adds the waited inserts of its label state; the join reads only the head the revision was
 authorized on, so neither reads a row the caller does not read. One handed to
-`memory.set` sends, after its head read and label computation, the statements
-`memory.set` sends for the same text.
+`memory.set` sends, after its head read and label computation, the statements a
+`memory.set` of the same text held to the version it read sends, the key's write lock
+included. Its settle reads the key's versions under both names as any `memory.set` by the
+caller does: a version there the caller does not read decides only the `row_key_held`
+refusal, the one-row-key exception.
 
 ## Derivation census
 
@@ -4236,7 +4253,9 @@ function under `server/` that calls `pair_of` without either.
   version it does not read, which is the one exception to a hidden version never being
   named. A caller reaches it only by writing under that version's identity (for a kept
   version, its person's own `user_id`) or at a document's address, which is one row
-  whatever its user. Storing the row would remove a version this design never removes in
+  whatever its user. `memory.update` and `memory.update_by_id` reach it too, through a
+  revision that `memory.set` stores in the shadow ([revisions](#revisions)), which writes
+  under its row's own identity and key. Storing the row would remove a version this design never removes in
   passing, and answering as stored without storing would lose the write unannounced, so
   the refusal is the narrowest answer left.
 - **Compare-and-set.** A person who reads both versions may name either one's hash in
