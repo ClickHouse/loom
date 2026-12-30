@@ -36,7 +36,6 @@ from server.cli._ch import run_connected, run_restore_step, writes
 from server.cli.restore import StepTime, timed
 from server.core import backup_points, instances, patch_parts, replicas
 from server.core.backup_groups import (
-    DESTINATION_RE,
     FULL_EVERY,
     GROUPS,
     LAYOUT,
@@ -68,6 +67,7 @@ from server.core.patch_parts import Mutation
 from server.core.replicas import FIRST_SEEN_S, REPLICA_SKEW_S
 from server.core.retention_stamps import EPOCH, read_time
 from server.settings import settings
+from server.settings.catalog import BACKUP_DESTINATION_RE
 
 log = logging.getLogger(__name__)
 
@@ -185,7 +185,7 @@ class _Failed(Exception):
 
 def _digest(path: str) -> str:
     """What `destination_digest` holds: the destination and path without naming either."""
-    m = DESTINATION_RE.fullmatch(settings.backup_destination)
+    m = BACKUP_DESTINATION_RE.fullmatch(settings.backup_destination)
     kind, name = m.groups() if m else ("", "")
     return hashlib.sha256(f"{kind}:{name}:{path}".encode()).hexdigest()
 
@@ -205,7 +205,7 @@ def _destination_check() -> tuple[str, dict[str, str], str]:
     and why the destination is missing when it counts 0; the caller names its command.
     system.named_collections lists a collection only to a user that holds SHOW NAMED
     COLLECTIONS on it."""
-    m = DESTINATION_RE.fullmatch(settings.backup_destination)
+    m = BACKUP_DESTINATION_RE.fullmatch(settings.backup_destination)
     if m is None:
         raise ValueError(NO_DESTINATION)
     kind, name = m.groups()
@@ -850,7 +850,7 @@ def restore_groups(
     else:
         raise RuntimeError("restore_groups runs with no event loop running")
     steps = timings if timings is not None else []
-    if not DESTINATION_RE.fullmatch(settings.backup_destination):
+    if not BACKUP_DESTINATION_RE.fullmatch(settings.backup_destination):
         print(f"loom backup restore: {NO_DESTINATION}", file=sys.stderr)
         return 2
     parsed, refused = restore_refusal(pairs)
