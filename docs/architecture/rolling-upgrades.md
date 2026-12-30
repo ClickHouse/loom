@@ -28156,8 +28156,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       missing. Over a kept version of the old key in the shadow, a move whose own label
       narrows the source is refused 422 `kept_beside_shared` or `row_key_held` before its
       write; one the new key's version narrows deletes the source and answers
-      `redirected: false`, and a `no_delete` source is refused 423 before the write. Its receipt names
-      the mover's writer rule, kind and declaration, the outcome is counted in
+      `redirected: false`, and a `no_delete` source is refused 423 before the write. Its
+      receipt names the mover's writer rule, kind and declaration, the outcome is counted in
       `loom.write.derived_from_mirror`, and the stored label's counters name
       `memory.move`: an implicit declaration in `loom.write.label_declared_empty`, and a
       bot's label that left out what only its token run read in
@@ -28168,8 +28168,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       before the upgrade, and redirects the old key under the source's name. Either build
       reads the rows the other stores as the labelled rows they are, a redirect in the
       shadow and the tombstone under the target included, so a rollback needs no step and
-      a row N stored keeps its label on N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py` checks
-      N's side; the mixed-version gate does not check this rule.
+      a row N stored keeps its label on N-1; no operator step is needed.
+      `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
