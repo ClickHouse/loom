@@ -15,7 +15,7 @@ import { cleanup, render, screen, within } from "../../test/rtl";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
 import { CHECK_A_LINK, Coverage } from "./Coverage";
 
-const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+const READER: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
 const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
 
 const DETAIL: KnowledgeSourceDetail = {

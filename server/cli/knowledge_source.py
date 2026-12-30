@@ -3311,7 +3311,7 @@ def _print_presentable(out: dict[str, Any]) -> None:
 
 
 # What an admin below platform admin is told of a source whose every item is private.
-PRIVATE_ONLY = "platform admins only: every item of the source is private"
+PRIVATE_ONLY = "not shown: every item of the source is private"
 
 
 def unread_counts(unread: dict[str, Any]) -> str:

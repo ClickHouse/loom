@@ -80,9 +80,9 @@ class KnowledgeSourceLocateMatch(BaseModel):
     reason: str = Field(
         default="",
         description="Why the state holds: `person` (kept out by a person erasure), an unread "
-        "reason, `acl_stale`, `unverified_copy` or `stale_copy` (a copy no worker verified in "
-        "time), `deletion` (its source's deletion clock is past its bound), a removal's cause "
-        "or `not_listed`; '' when indexed.",
+        "reason, `unverified_copy` or `stale_copy` (a copy no worker verified in time), "
+        "`deletion` (its source's deletion clock is past its bound), a removal's cause or "
+        "`not_listed`; '' when indexed.",
     )
     rule_id: str = Field(default="", description="The rule that keeps it out, when one does.")
     holders: list[KnowledgeSourceLocateHolder] = Field(

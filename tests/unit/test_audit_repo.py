@@ -228,7 +228,10 @@ async def test_a_page_never_ends_inside_one_writes_rows(monkeypatch) -> None:
     out = await h.handle_audit_list(asked)
     assert [r.subject for r in out.rows] == ["1", "2", "3"]
     assert out.next_cursor is not None
-    assert h.audit_pages.opened(h.list_scope(asked), out.next_cursor) == (_row()["ts"], "req-1")
+    assert h.audit_pages.opened(h.list_scope(asked, "audit.list"), out.next_cursor) == (
+        _row()["ts"],
+        "req-1",
+    )
     # The write is read by its (ts, request_id), with no hash comparison.
     sql, params = ch.query_all_calls[1]
     assert "AND ts = toDateTime64('2026-05-16 12:00:00.000', 3, 'UTC')" in sql

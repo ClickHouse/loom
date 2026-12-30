@@ -45,7 +45,7 @@ const ADMIN: SourceCaller = {
   subject: "admin@example.com",
   admin: true,
   writer: true,
-  platformAdmin: false,
+  orgAdmin: false,
   closed: false,
 };
 

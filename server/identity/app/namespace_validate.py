@@ -517,24 +517,20 @@ _CONTRACT: dict[str, RuleContract] = {
 def _filled(sql: str, label: label_scope.LabelScope, params: dict[str, Any]) -> str:
     """`sql`, a statement of `_CHECKS`, with `label`'s condition at each of its places,
     every value bound in `params`: rendered on loom.memory, whose own rows name their
-    writer, and at `/*embedded_label*/` on loom.memory_embeddings, whose own rows are read
-    through the memory row they embed (`label_scope.OWN_ACTOR_KEYS`). An argMax read of
-    loom.memory selects each group's newest writer at `/*newest_writer*/` while the
-    condition reads the label columns (`LabelScope.reads_labels`): its HAVING tests it of
-    an own row. The checks report on the namespace's rows, so they read no version an open
-    publication request lets in (`label_scope.without_requested`): such a version is read
-    on loom.memory alone (`label_scope.REQUESTED_TABLES`), and a check that pairs a memory
-    row with its embedding row would report it unembedded."""
+    writer, which an argMax read selects for its HAVING at `/*newest_writer*/`, and at
+    `/*embedded_label*/` on loom.memory_embeddings, whose own rows are read through the
+    memory row they embed (`label_scope.OWN_ACTOR_KEYS`). The checks report on the
+    namespace's rows, so they read no version an open publication request lets in
+    (`label_scope.without_requested`): such a version is read on loom.memory alone
+    (`label_scope.REQUESTED_TABLES`), and a check that pairs a memory row with its
+    embedding row would report it unembedded."""
     label = label_scope.without_requested(label)
     if "/*embedded_label*/" in sql:
         embedded = label_scope.namespaces_sql(
             label, params, prefix="le", table="loom.memory_embeddings"
         )
         sql = sql.replace("/*embedded_label*/", embedded)
-    writer = f", {label_scope.NEWEST_WRITER}" if label.reads_labels else ""
-    return label_scope.fill(
-        sql.replace("/*newest_writer*/", writer), label, params, table="loom.memory"
-    )
+    return label_scope.fill(sql, label, params, table="loom.memory")
 
 
 def _sql_checks(

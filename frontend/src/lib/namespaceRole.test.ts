@@ -46,7 +46,8 @@ describe("roleOnNamespace", () => {
   });
 
   it("an admin claim the server admits past its claim wins before list_mine is even read", () => {
-    expect(roleOnNamespace(user(["PLATFORM_ADMIN"]), null, "team")).toBe("admin");
+    // The platform role is no namespace's: it waits for list_mine as any token does.
+    expect(roleOnNamespace(user(["PLATFORM_ADMIN"]), null, "team")).toBeNull();
     expect(roleOnNamespace({ ...user(["org_admin"]), reads_org: true }, [row("team", "viewer")], "team")).toBe("admin");
     // A flat `*` admin claim, on a namespace with no row.
     expect(roleOnNamespace({ ...user(["ADMIN"]), namespaces: ["*"], reads_org: true }, [], "team")).toBe("admin");
@@ -166,25 +167,18 @@ describe("roleOnNamespace", () => {
   });
 
   it("reads a repository's role from its rows for a caller whose own reach alone names it", () => {
-    // `authz._reach_covers`: an org or platform admin's own reach covers no repository.
+    // `authz._reach_covers`: an org admin's own reach covers no repository.
     const orgAdmin: WhoAmI = { ...user(["ORG_ADMIN"]), reads_org: true };
-    const platform = user(["PLATFORM_ADMIN"]);
     const none = listed([], true);
     expect(roleOnRepository(orgAdmin, none, "code-app", "dev")).toBeNull();
     expect(roleOnRepository(orgAdmin, null, "code-app", "dev")).toBeNull();
-    // `authz._platform_repository_read`: a platform admin reads every repository, so it
-    // holds viewer where the rows, once read, say nothing of it. Unread rows stay unknown.
-    expect(roleOnRepository(platform, none, "code-app", "dev")).toBe("viewer");
-    expect(roleOnRepository(platform, null, "code-app", "dev")).toBeNull();
     // The gate's answer to that read on a row wins.
     const refused = listed([{ ...row("code-app", "jwt"), token_role: null }], true);
-    expect(roleOnRepository(platform, refused, "code-app", "dev")).toBe("none");
     expect(roleOnRepository(orgAdmin, refused, "code-app", "dev")).toBe("none");
     expect(roleOnRepository(orgAdmin, listed([row("code-app", "viewer")], true), "code-app", "dev")).toBe("viewer");
     expect(roleOnRepository(orgAdmin, listed([row("code-app", "admin")], true), "code-app", "dev")).toBe("admin");
     // A row the tab added for a link the reach opened says nothing of a role there.
     const reached = listed([{ ...row("code-app", "jwt"), added: true as const }], true);
-    expect(roleOnRepository(platform, reached, "code-app", "dev")).toBe("viewer");
     expect(roleOnRepository(orgAdmin, reached, "code-app", "dev")).toBeNull();
     // A token that names the repository: the gate's answer on its claim-only row.
     const named: WhoAmI = { ...orgAdmin, namespaces: ["code-app"] };
@@ -193,16 +187,16 @@ describe("roleOnNamespace", () => {
     // A `*` admin claim covers the repository at the gate's claim step, and auth off checks nothing.
     expect(roleOnRepository({ ...orgAdmin, namespaces: ["*"] }, none, "code-app", "dev")).toBe("admin");
     expect(roleOnRepository({ authenticated: false }, null, "code-app", "dev")).toBe("admin");
-    // A `*` claim covers the namespaces of its token's own org (`can_access`): in another
-    // org a platform admin opened, it adds nothing to the reach, whatever row the tab holds.
-    const star: WhoAmI = { ...platform, namespaces: ["*"] };
-    expect(roleOnRepository(star, none, "code-app", "dev")).toBe("admin");
-    expect(roleOnRepository(star, none, "code-app", "acme")).toBe("viewer");
-    expect(roleOnRepository(star, reached, "code-app", "acme")).toBe("viewer");
+    // A `*` claim covers the namespaces of its token's own org alone
+    // (`AuthorizationClaims.claims_org`): in another org the rows decide.
+    const star: WhoAmI = { ...orgAdmin, namespaces: ["*"] };
+    expect(roleOnRepository(star, none, "code-app", "acme")).toBeNull();
     expect(roleOnRepository(star, listed([row("code-app", "viewer")], true), "code-app", "acme")).toBe("viewer");
-    // A token of `*` claims every org's.
-    expect(roleOnRepository({ ...star, org: "*" }, none, "code-app", "acme")).toBe("admin");
-    // Any other caller's role there is its role on the namespace.
+    expect(roleOnRepository({ ...star, org: "*" }, none, "code-app", "acme")).toBeNull();
+    // A platform admin's claim reaches no repository, and nor does any other caller's.
+    const platform = user(["PLATFORM_ADMIN"]);
+    expect(roleOnRepository(platform, none, "code-app", "dev")).toBeNull();
+    expect(roleOnRepository(platform, listed([row("code-app", "viewer")], true), "code-app", "dev")).toBe("viewer");
     const writer = user(["WRITER"]);
     expect(roleOnRepository(writer, listed([row("code-app", "viewer")], true), "code-app", "dev")).toBe("viewer");
     expect(roleOnRepository(null, none, "code-app", "dev")).toBeNull();
