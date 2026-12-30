@@ -2027,7 +2027,8 @@ describe("Assistant: the worklist card", () => {
 
   // Fails when the link under the newest suggestions opens another tab or page, when it
   // stays a link while the card's links are off, or when the line leaves with it: the
-  // sentence names the tab for a reader who has no link.
+  // sentence names the tab for a reader who has no link. Fails too when the focus the List
+  // all button held is dropped: no row takes it there.
   it("opens the Suggestions tab where List all lists none of the newest suggestions", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
@@ -2046,6 +2047,8 @@ describe("Assistant: the worklist card", () => {
     await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: `List all: ${SUGGESTED}` }));
     await waitFor(() => expect(drawn(card)).toHaveLength(0));
     expect(unlistedLine(card)?.textContent).toBe(NEWEST_NOT_SHOWN);
+    // The link is the next stop after the heading.
+    expect(within(card).getByRole("heading", { name: SUGGESTED })).toHaveFocus();
     expect(await axeViolations(card)).toEqual([]);
     await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: OPEN_SUGGESTIONS }));
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "suggestions" } });
