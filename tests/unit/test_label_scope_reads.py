@@ -392,7 +392,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:heads_by_keys",
             "server.memory.store.pg_memory:live_key_heads",
             "server.memory.store.pg_working_memory:heads",
-            "server.memory.store.reads:_clickhouse_heads_by_ids",
+            "server.memory.store.reads:_clickhouse_rows_by_ids",
             "server.memory.store.reads:memory_rows_by_identity_keys",
         ),
         _KEYED,
@@ -524,8 +524,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:_locate_then_preview",
             "server.memory.store.reads:_rows_sql",
             "server.memory.store.record_query:_matching_records",
+            "server.memory.store.review_queue:_counted",
             "server.memory.store.review_queue:_other_ctes",
+            "server.memory.store.review_queue:_recorded",
             "server.memory.store.review_queue:_unconfirmed_ctes",
+            "server.memory.store.review_queue:marked_keys_sql",
             "server.memory.store.review_queue:queue_keys_sql",
             "server.memory.store.session_briefs:_branch_join",
             "server.memory.store.session_briefs:_listing_sql",
@@ -965,6 +968,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "reads the severity kept beside each check's statement without running the statement"
     ),
     "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
+    "server.memory.store.pg_memory:scoped_heads_by_ids": (
+        "reads the heads of ids by the names alone (`label_scope.pg_key`), with their label "
+        "fields, and `reads.heads_by_ids` judges each with `admits`, so a hidden head reads "
+        "as absent; `reads.settling_heads_by_ids` passes the plain filter, with its reason in "
+        "PLAIN_SCOPE"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.past_time:_change_range",
@@ -1398,6 +1407,13 @@ _FOR_WRITE = (
 PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.reads:_get_by_key": _FOR_WRITE,
     "server.memory.store.pg_memory:head_by_key": _FOR_WRITE,
+    "server.memory.store.reads:settling_heads_by_ids": (
+        "a change request is settled by its memory's one shared head under the names of the "
+        "namespace's key, whoever may read it, so a change is closed for every caller at "
+        "once, and stays open while both names hold one; the list, the filing and the "
+        "decision each take the newest shared head their caller reads (`readable`) and note "
+        "it, and no kept version is returned"
+    ),
     "server.memory.store.reads:kind_heads_for_write": (
         "a hypothesis's status is the namespace's: its recompute reads every row it sets and "
         "every experiment that may assess it, whoever asked"

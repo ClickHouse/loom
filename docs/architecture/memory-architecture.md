@@ -3430,26 +3430,30 @@ edges follow the records as the attestation does.
 A record names its decision by `memory_id` with the row's identity tuple, its `action`
 (`confirm`, `correct`, `reject`, `withdraw`, `cleared`, `process_checked`,
 `needs_evidence`), `via`, the case-folded `actor`, the content hashes before and after,
-the names of the fields a correction changed (never text), a reason and a note. A
-`confirm` or `correct` an agent made with a person's token names `as_agent` among its
-fields, which no read serves: `projection` puts the confirmations people made themselves
-before it, and the attestation it projects alone is marked `verified_via` `agent`. The
-person's own confirmation after it is no repeat. A `withdraw` names the record it
-undoes; one of a confirmation also undoes the earlier `as_agent` ones of the same actor
-and content. `server/memory/domain/review_state.py` holds every fold, with no I/O:
-`live_reviews`, `derive_confirmation`, `projection`, `repeat_of`, `adopted`,
-`standing_reject`, `expected_status`, `edge_moves`, `allowed_actions`.
+the version of the row it was made on (`reviewed_version`, by which a decision stored in
+a derived shadow folds its records: [labels](labels.md)), the names of the fields a
+correction changed (never text), a reason and a note. A `confirm` or `correct` an agent
+made with a person's token names `as_agent` among its fields, which no read serves:
+`projection` puts the confirmations people made themselves before it, and the attestation
+it projects alone is marked `verified_via` `agent`. The person's own confirmation after
+it is no repeat. A `withdraw` names the record it undoes; one of a confirmation also
+undoes the earlier `as_agent` ones of the same actor and content.
+`server/memory/domain/review_state.py` holds every fold, with no I/O: `live_reviews`,
+`derive_confirmation`, `projection`, `repeat_of`, `adopted`, `standing_reject`,
+`expected_status`, `edge_moves`, `allowed_actions`.
 `server/memory/store/decision_reviews.py` holds every statement, and
 `server/memory/app/decision_review.py` the writes.
 
 - **Writes.** `memory.verify` and `stewardship.review` of a decision take the decision's
   review lease (`decision_review:<org>:<memory_id>`, 15 seconds), read the records and
   the head, write the record, then the projected attestation. A repeat by an actor who
-  already stands at the current content writes no record: its `verified_at` moves to the
-  first whole second after the newest record, so an event that made the memory stale
-  reads fresh again. An agent's or a service account's call over a person's own
-  confirmation moves `confirmed_at` instead and leaves `verified_at`. A revoke decides
-  from the records, not from the column, whether anything stands.
+  already stands at the current content, among the records the answer folds (for a
+  decision stored in a derived shadow, those made on a version the caller reads:
+  [labels](labels.md)), writes no record: its `verified_at` moves to the first whole
+  second after the newest record, so an event that made the memory stale reads fresh
+  again. An agent's or a service account's call over a person's own confirmation moves
+  `confirmed_at` instead and leaves `verified_at`. A revoke decides from the records, not
+  from the column, whether anything stands.
 - **A person's review.** `decision.review` takes the same lease, reads the head, the
   records, the decision's edges, the cited meeting's facts, the caller's verified emails
   and their write and admin roles on the namespace side by side, and decides on the head

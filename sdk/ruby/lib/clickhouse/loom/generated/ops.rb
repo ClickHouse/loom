@@ -2605,7 +2605,7 @@ module ClickHouse
         end
 
         # `knowledge.bulk_delete` (writer, Idempotency-Key, experimental).
-        # Soft-delete multiple documents by source_uri, in one commit.
+        # Soft-delete multiple documents by source_uri, one commit per namespace they are stored in.
         # Required: org, namespace, source_uris.
         def bulk_delete(body = nil, request_options: nil, **fields)
           call_op("knowledge.bulk_delete", body, fields, request_options)
