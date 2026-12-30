@@ -52,6 +52,7 @@ class Source:
     namespaces: tuple[str, ...] = ()
     with_memory_history: bool = False
     with_activity: bool = False
+    with_mirrored_turns: bool = False
 
     def state(self, map_text: str) -> dict[str, Any]:
         """The record an apply checks: the dry run's source, selection and map."""
@@ -61,6 +62,7 @@ class Source:
             "namespaces": sorted(self.namespaces),
             **({"with_memory_history": True} if self.with_memory_history else {}),
             **({"with_activity": True} if self.with_activity else {}),
+            **({"with_mirrored_turns": True} if self.with_mirrored_turns else {}),
             "map_sha256": hashlib.sha256(map_text.encode()).hexdigest(),
         }
 
@@ -134,6 +136,12 @@ def add_merge_parser(isub: Any, run: Any) -> None:
         "tasks. Claimed work enters triage",
     )
     m.add_argument(
+        "--with-mirrored-turns",
+        action="store_true",
+        help="With --from-env on ClickHouse, include activity and turns restricted to "
+        "matching mirrored documents",
+    )
+    m.add_argument(
         "--map",
         type=Path,
         default=None,
@@ -178,6 +186,8 @@ def source_of(args: argparse.Namespace) -> Source:
             raise MergeRefused("--namespace selects what an export writes: a bundle holds its own")
     if kind in ("env", "url") and not orgs:
         raise MergeRefused("name the source orgs to bring with --org")
+    if args.with_mirrored_turns and kind != "env":
+        raise MergeRefused("--with-mirrored-turns needs --from-env or a source export with it")
     if (args.with_memory_history or args.with_activity) and kind != "env":
         option = "--with-activity" if args.with_activity else "--with-memory-history"
         raise MergeRefused(
@@ -192,6 +202,7 @@ def source_of(args: argparse.Namespace) -> Source:
         tuple(args.namespaces),
         args.with_memory_history,
         args.with_activity,
+        args.with_mirrored_turns,
     )
 
 
@@ -393,6 +404,8 @@ def fetch(src: Source, out: Path, token_file: Path | None) -> None:
             argv.append("--with-memory-history")
         if src.with_activity:
             argv.append("--with-activity")
+        if src.with_mirrored_turns:
+            argv.append("--with-mirrored-turns")
     argv += [f"--org={o}" for o in src.orgs] + [f"--namespace={n}" for n in src.namespaces]
     print(f"→ export from {src.where}", file=sys.stderr)
     done = subprocess.run(

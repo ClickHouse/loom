@@ -49,6 +49,11 @@ def register_instance_cli(sub: Any) -> None:
         help="Include eligible turns, saves and pending tasks on ClickHouse alone. "
         "Claimed work enters triage",
     )
+    e.add_argument(
+        "--with-mirrored-turns",
+        action="store_true",
+        help="Include activity and turns restricted to matching mirrored documents on ClickHouse",
+    )
     e.set_defaults(func=_cmd_export)
     i = isub.add_parser(
         "import",
@@ -89,6 +94,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
                 out=args.out,
                 with_memory_history=args.with_memory_history,
                 with_activity=args.with_activity,
+                with_mirrored_turns=args.with_mirrored_turns,
             )
         )
 
