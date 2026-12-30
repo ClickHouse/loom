@@ -5072,7 +5072,7 @@
           "maximum": 10000,
           "minimum": 1,
           "type": "integer",
-          "description": "How many of each leg's best a content search fuses by reciprocal rank, whatever the number of rescoring rounds (docs/architecture/content-shards.md#a-content-search)."
+          "description": "The least of each leg's best a content search fuses by reciprocal rank, whatever the number of rescoring rounds; a page main's search fuses more of (three times the page, at least 20) fuses as many (docs/architecture/content-shards.md#a-content-search)."
         },
         "knowledge_content_grep_candidates": {
           "default": 1000,

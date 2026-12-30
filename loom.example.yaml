@@ -5077,9 +5077,10 @@ settings:
   # lexical recall is measured across five namespaces. [live]
   # knowledge_content_lexical_completion_more_namespaces: 1600
 
-  # How many of each leg's best a content search fuses by reciprocal rank, whatever the
-  # number of rescoring rounds (docs/architecture/content-shards.md#a-content-search).
-  # [live]
+  # The least of each leg's best a content search fuses by reciprocal rank, whatever the
+  # number of rescoring rounds; a page main's search fuses more of (three times the
+  # page, at least 20) fuses as many
+  # (docs/architecture/content-shards.md#a-content-search). [live]
   # knowledge_content_fusion_depth: 100
 
   # Share of an org's code rows the caller's readable namespaces must hold for a

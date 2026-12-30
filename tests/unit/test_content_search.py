@@ -10,17 +10,18 @@ completion reads `chunk_terms` by the big-endian posting key and scores every qu
 the page reads each candidate's newest head, refuses what is not live, not readable, outside
 the label scope, withheld, hidden (but for a passage its head shows) or not shared, reads
 the passing page candidates' segments, and reads each table once. On fakes: C and the budget
-by the resolved scope's class, fusion over a fixed depth with ties by key, the page's margin
-and refills, hedging on a process's own p95 under the request's query ids, a losing
-statement's kill on the `ch_cluster` cluster, the answer times' window read at each call,
-each stage timed whole by its class and each cut-off setting aside the later stages' p99
-with its floor, every stage bounded by its cut-off or the deadline, a shard whose plan fails
-or runs late sent no statement, an embed past its cut-off leaving the lexical leg alone, a
-shard that fails at any later stage losing its part alone, completion's losses apart from
-the recall sample, an early page's coverage and its wait for a shard not timed, one
-statement a shard, a moved namespace's retry, a follow-up's moved or restoring namespace
-left out, a restricted reader at the planner's widening, and each namespace widened by the
-caller's share of it in a plan made off the event loop.
+by the resolved scope's class, fusion with ties by key over the setting's depth or what
+main's search fuses for a deeper page, the page's margin and refills, hedging on a process's
+own p95 under the request's query ids, a losing statement's kill on the `ch_cluster`
+cluster, the answer times' window read at each call, each stage timed whole by its class and
+each cut-off setting aside the later stages' p99 with its floor, every stage bounded by its
+cut-off or the deadline, a shard whose plan fails or runs late sent no statement, an embed
+past its cut-off leaving the lexical leg alone, a shard that fails at any later stage losing
+its part alone, completion's losses apart from the recall sample, an early page's coverage
+and its wait for a shard not timed, one statement a shard, a moved namespace's retry, a
+follow-up's moved or restoring namespace left out, a restricted reader at the planner's
+widening, and each namespace widened by the caller's share of it in a plan made off the
+event loop.
 tests/integration/test_content_search_pg.py runs a search on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -1338,9 +1339,11 @@ class _Search:
         rows = {e.ns_id: self.placed.get(e.ns_id, _placed(e)) for e in self.entries}
         return rows | (changed or {})
 
-    async def search(self, names: Sequence[str] | None = None, **kw: Any) -> app.ContentAnswer:
+    async def search(
+        self, names: Sequence[str] | None = None, *, limit: int = 20, **kw: Any
+    ) -> app.ContentAnswer:
         names = names if names is not None else [e.namespace for e in self.entries]
-        return await app.search("acme", names, "alpha beta", frozenset({ANA}), limit=20, **kw)
+        return await app.search("acme", names, "alpha beta", frozenset({ANA}), limit=limit, **kw)
 
 
 def _reasons(answer: app.ContentAnswer) -> list[tuple[str | None, str]]:
@@ -1358,6 +1361,27 @@ async def test_a_search_sends_one_statement_a_shard_and_its_class_of_c(
     answer = await five.search()
     assert sorted(s for s, _ in five.sent) == [1, 2, 3] and answer.answered == 3
     assert {p["x_keep"] for _, p in five.sent} == {1600}
+
+
+@pytest.mark.parametrize(
+    ("setting", "limit", "depth"),
+    [(100, 10, 100), (100, 33, 100), (100, 34, 102), (100, 100, 300), (400, 100, 400)],
+)
+async def test_a_search_fuses_the_settings_depth_or_three_times_a_deeper_page_as_main_does(
+    monkeypatch: pytest.MonkeyPatch, setting: int, limit: int, depth: int
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", setting)
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    fake_depths: list[int] = []
+    real = domain.fuse
+
+    def fuse(*legs: Any, depth: int, **kw: Any) -> list[Fused]:
+        fake_depths.append(depth)
+        return real(*legs, depth=depth, **kw)
+
+    monkeypatch.setattr(domain, "fuse", fuse)
+    await fakes.search(limit=limit)
+    assert fake_depths == [depth]
 
 
 @pytest.mark.parametrize("namespaces", [1, 5, 40])

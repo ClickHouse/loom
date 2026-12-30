@@ -12,11 +12,12 @@ postings ranges (`content_search.candidate_sql`). The union of the shards' vecto
 is rescored by int8 in rounds (`vector_leg.rescore_rounds`), a drained shard asked for more
 below its bound only when a round may need them; beside the rounds, the best C lexical
 candidates are completed from `chunk_terms` in one keyed statement a shard. The two legs are
-fused by reciprocal rank over a fixed depth of each, and the page alone is checked: one
-statement a shard holding one of the page's candidates or its margin's reads their heads by
-key, checks them, and reads the passing page candidates' segments; the margin replaces what
-the check refused, and a refill round reads more of the fused list only once the margin runs
-out. One Postgres statement reads the page's source keys.
+fused by reciprocal rank over a depth of each that no rescoring round lengthens: the
+setting's, or three times the page when that is more, as main's search fuses. The page alone
+is checked: one statement a shard holding one of the page's candidates or its margin's reads
+their heads by key, checks them, and reads the passing page candidates' segments; the margin
+replaces what the check refused, and a refill round reads more of the fused list only once
+the margin runs out. One Postgres statement reads the page's source keys.
 
 A statement a shard has not answered by the shard's p95 for its kind is sent again on a new
 connection to the same service, and the first answer wins (`hedged`). The search answers by
@@ -80,7 +81,7 @@ from server.knowledge.app import (
     vector_leg,
 )
 from server.knowledge.app.content_glossary import Match
-from server.knowledge.app.search_legs import read_fusion
+from server.knowledge.app.search_legs import fused_rows, read_fusion
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.vector_leg import ShardCandidates
 from server.knowledge.domain import content_glossary as glossary_domain
@@ -780,6 +781,12 @@ def completion_count(entries: Collection[Entry]) -> int:
         one=settings.knowledge_content_lexical_completion_one_namespace,
         more=settings.knowledge_content_lexical_completion_more_namespaces,
     )
+
+
+def fusion_depth(limit: int) -> int:
+    """How many of each leg's best a search for a page of `limit` fuses: the setting's, or
+    what main's search fuses (`search_legs.fused_rows`) when that is more."""
+    return max(settings.knowledge_content_fusion_depth, fused_rows(limit))
 
 
 async def _candidates(
@@ -1553,7 +1560,7 @@ async def search(
                 domain.Ranked(c.shard, c.key, c.score, c.hidden, c.hidden_passage, c.named)
                 for c in completed
             ],
-            depth=settings.knowledge_content_fusion_depth,
+            depth=fusion_depth(limit),
             k=fusion.k,
             weights=fusion.weights,
         )
@@ -1593,6 +1600,7 @@ __all__ = [
     "answer_times",
     "budget_s",
     "completion_count",
+    "fusion_depth",
     "hedged",
     "reset",
     "scope_class",

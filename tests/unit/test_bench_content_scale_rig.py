@@ -17,6 +17,7 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
 from bench import content_scale_rig as rig
 from server.core import bm25
+from server.knowledge.app import content_search
 from server.knowledge.app.search_legs import read_fusion
 from server.knowledge.domain import content_postings, content_vectors, vector_lists
 from server.knowledge.domain import content_search as search_domain
@@ -289,7 +290,7 @@ def _direct(chunks, queries, case, scopes) -> list[list[int]]:
         for t in counts:
             df[t] = df.get(t, 0) + 1
     avgdl = length / with_terms if with_terms else 1.0
-    depth = settings.knowledge_content_fusion_depth
+    depth = content_search.fusion_depth(rig.TOP)
     fusion = read_fusion(1.0)
     ids = {c.key: c.id for c in chunks}
     out = []

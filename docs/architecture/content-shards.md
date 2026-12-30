@@ -1299,9 +1299,10 @@ the ranges read, are completed from `chunk_terms`: one keyed statement a shard h
 scores each over every query term. A content version names one version of one document, so
 the statement reads by the key's lead, each candidate's content version, the rows of each
 candidate's document, and keeps its chunk's by namespace, chunk and posting key. The two
-legs are fused by reciprocal rank over each one's best `knowledge_content_fusion_depth`,
-with the cell's weights and `search_fusion_rrf_k`, equal scores by key: another rescoring
-round never lengthens the fused list.
+legs are fused by reciprocal rank over each one's best `knowledge_content_fusion_depth`, or
+over as many as main's search fuses for the page when that is more (three times the page, at
+least 20: `search_legs.fused_rows`), with the cell's weights and `search_fusion_rrf_k`,
+equal scores by key: another rescoring round never lengthens the fused list.
 
 The page is the fused order's first passing candidates. One round sends a statement to each
 shard holding one of the fused top `limit` or of the `content_page_margin` after them: it
