@@ -1183,11 +1183,11 @@ operator reaches those too, where reaching further fails closed, but a removal a
 and releases, and any member may type any address as a self-signup email: through such a tie
 a removal of that member would erase and release the namespace Loom provisioned for the
 address's owner, and revoke their tokens and grants. The `user_id` erasure of `erase_rows`
-selects by the spellings the person's account alone holds, as `erasure.request` does, and
-an email an account stores unverified is not one of them; `memories_written_left` is read
-under the verified spellings. An erasure that did not complete (`failed`, or `in_progress` when it handed what was left to recovery
-near its deadline) answers 503 before the release: the release clears the owner and the
-address its resumed steps read.
+selects by the spellings the person's account alone holds, as `erasure.request` does, and an
+email an account stores unverified is not one of them; `memories_written_left` is read under
+the verified spellings. An erasure that did not complete (`failed`, or `in_progress` when it
+handed what was left to recovery near its deadline) answers 503 before the release: the
+release clears the owner and the address its resumed steps read.
 
 **Why.** Ending a member's place took five to eight calls split across the org admin, the
 platform admin and the identity provider, and only the erasure had a receipt. One call with

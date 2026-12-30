@@ -2,12 +2,13 @@
 
 The directory and the rows are faked at the store reads the real resolution makes
 (`aliases._rows`, `alias_rows.admitted`, `namespaces.account_handle`,
-`grants.granted_spelling`, `owned_by`, `grant_spellings_in_org`), so the tests read which
-spellings and rows a removal reaches, the order the steps run in, what is refused before any
-of them, and what the answer and the audit row carry. Each step's own writes are faked at
-the helper it calls; their stores are their own tests' (`test_admin_revoke_subject.py`,
-`test_scim.py`, the erasure suites), and the integration test runs the whole call in both
-storage modes (`tests/integration/test_person_remove.py`)."""
+`grants.granted_spelling`, `owned_by`, `grant_spellings_in_org`) and at the holders read of
+the user erasure's spellings (`alias_rows.holders_of`), so the tests read which spellings
+and rows a removal reaches, the order the steps run in, what is refused before any of them,
+and what the answer and the audit row carry. Each step's own writes are faked at the helper
+it calls; their stores are their own tests' (`test_admin_revoke_subject.py`, `test_scim.py`,
+the erasure suites), and the integration test runs the whole call in both storage modes
+(`tests/integration/test_person_remove.py`)."""
 
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ from server.core.errors import (
 )
 from server.erasure.api.erasure import MemoriesWrittenLeft
 from server.erasure.app import handlers as erasure
-from server.erasure.app import namespace_purge
+from server.erasure.app import namespace_purge, saga_steps
 from server.identity.api import ops_person
 from server.identity.api.models_person import PersonRemoveInput
 from server.identity.app import grants, org_admin_changes, person_remove
@@ -103,6 +104,15 @@ class _Steps:
 
         async def admitted(org: str, pairs: Any, ch: Any, **_: Any) -> dict[tuple[str, str], str]:
             return {pair: pair[0] for pair in pairs}
+
+        async def holders_of(org: str, names: Any, ch: Any) -> dict[str, set[str]]:
+            # An account holds its handle in any state and its contact email once verified.
+            held: dict[str, set[str]] = {}
+            for a in steps.accounts:
+                for name in (a["owner_email"], a["contact_email"] if a["verified"] else ""):
+                    if name in names:
+                        held.setdefault(name, set()).add(a["owner_email"])
+            return held
 
         async def account_handle(org: str, subject: str, **_: Any) -> str | None:
             owners = sorted({o for _, o in steps.owned if o.lower() == subject.lower()})
@@ -180,6 +190,8 @@ class _Steps:
         monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
         monkeypatch.setattr(aliases, "_rows", rows)
         monkeypatch.setattr(alias_rows, "admitted", admitted)
+        monkeypatch.setattr(alias_rows, "holders_of", holders_of)
+        monkeypatch.setattr(saga_steps, "_default_client", lambda: None)
         monkeypatch.setattr(namespaces_repo, "account_handle", account_handle)
         monkeypatch.setattr(grants_repo, "granted_spelling", granted_spelling)
         monkeypatch.setattr(namespaces_repo, "owned_by", owned_by)
@@ -410,6 +422,8 @@ def test_an_address_only_an_unverified_email_ties_reaches_no_one(steps: _Steps) 
     assert ("revoke", ("bob",), "human:boss") in steps.calls
     assert [c for c in steps.calls if c[0] == "grants.revoke"] == [("grants.revoke", "bob")]
     assert ("erase_user", "bob") in steps.calls
+    # What the user erasure selects by: the address bob's account ties stays out.
+    assert asyncio.run(saga_steps.folded_spellings("acme", "bob")) == ["bob"]
     assert ("written_left", "person.remove", "bob", ("bob",)) in steps.calls
 
 
@@ -438,6 +452,7 @@ def test_a_self_signup_account_is_removed_with_erase_rows(steps: _Steps) -> None
     assert out.erased_namespaces == out.released == ["ann"]
     assert out.erasure_ids == ["e-own", "e-rows"]
     assert ("erase_user", "ann") in steps.calls
+    assert asyncio.run(saga_steps.folded_spellings("acme", "ann")) == ["ann"]
 
 
 def test_a_verified_alias_names_the_person_who_holds_it(steps: _Steps) -> None:
