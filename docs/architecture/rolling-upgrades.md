@@ -29304,6 +29304,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       of the redactions it serves; a rollback needs no step.
       `tests/unit/test_label_one_version.py`, `tests/unit/test_restore_labelled_key.py`
       and `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version
+      gate does not check this rule.
 
 1131. **A read of memory at keys or ids that can take a row its caller is not served holds
       the request's store figures back** (no migration, no setting, no stored form, no
@@ -29330,12 +29331,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` among them)
       reports other statements, rows and bytes than N-1 does: fewer for the lookup's own,
       which `cost.summary` charges to no call, and more where N-1 took a gate check, an
-      item load or the publication requests from a scope the lookup built. N also leaves
-      out what such a scope noted, which N-1 keeps: a shadow it let in on the run's record
-      of reads, a failed count in the `include_per_item` entry, a platform grant's
-      `namespace.platform_access` audit row, a handler check on the stored answer and an
-      audience cut. N reads the publication requests naming the caller before the lookup,
-      so a failed read marks the answer the server's on N where N-1 may answer it whole.
+      item load, a collection's limits or the publication requests from a scope the lookup
+      built. N also leaves out what such a scope noted, which N-1 keeps: a shadow it let in
+      on the run's record of reads, a failed count in the `include_per_item` entry, a
+      platform grant's `namespace.platform_access` audit row, a handler check on the stored
+      answer, an audience cut, a mirror mark and a degraded read. N reads the publication
+      requests naming the caller before the lookup where the request's label scopes read
+      the rows those requests let in (a per-item scope that serves admitted items and rows,
+      as the transports bind an op of no census class, a write by id among them): a caller
+      named in no open request reads none, and one named in some reads them once a request
+      whatever the id's holders, one statement and, for each request, the check of its
+      place, whose writer check notes a handler check and, under a platform grant, a
+      `namespace.platform_access` row, where N-1 read them only when a scope the lookup
+      built or a later read did. So a failed read marks the answer the server's on N where
+      N-1 may answer it whole. N marks it the server's too where the lookup left out a head
+      of a namespace the caller reaches whose scope could not verify a check, as N-1 does,
+      and leaves it unmarked where each scope that could not is one of a namespace the
+      caller does not reach, which N-1 marks. N reads no head of an id that is no UUID.
       While both builds serve, what N-1 reports and records for such a request still
       follows a version at the key or a holder of the id that the caller is not served. A
       rollback needs no step.

@@ -20,11 +20,15 @@ that follows whether the read found a row; a `memory.get_by_id`, `memory.update_
 `memory.dedup_resolve` or Postgres `memory.record.write` whose figures tell a row its
 caller is not served from no row; a check of a namespace an in-process caller named that
 counts in nothing; a failure of a gate check of the org-wide scope or of the publication
-requests read that leaves the request unmarked as answered unverified; a scope the lookup
+requests read that leaves the request unmarked as answered unverified; a lookup that
+reads those requests for a caller whose scopes read no requested row; a scope the lookup
 builds for a holder that fills the request's memos (a gate check, an item load and its
-charge to the item-row bound, an item's collection) or notes on it a served shadow, a
-failed count, a platform grant, a handler check or an audience cut; and a check such a
-scope could not verify that its caller hears.
+charge to the item-row bound, an item's collection, a collection's limits) or notes on it
+a served shadow, a failed count, a platform grant, a handler check, an audience cut, a
+degraded read or a mirror mark; a holder's reach check that fills them (a creator's
+grant); a check such a scope could not verify that its caller hears, or that marks the
+request where the caller does not reach the holder; and a head such a failure left out in
+a namespace the caller reaches that leaves the request unmarked.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ import tempfile
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -49,7 +54,8 @@ from server.core.naming import shadow_of
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.ttl_cache import clear_all
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import item_check
+from server.identity.store import namespaces as namespaces_repo
+from server.knowledge.app import item_check, source_access
 from server.knowledge.store import mirrors as mirrors_repo
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import (
@@ -59,7 +65,15 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_graph import MemoryDedupResolveInput
 from server.memory.api.models_records import MemoryRecordWriteInput
-from server.memory.app import dedup, handlers, id_namespace, labels, query, record_publish
+from server.memory.app import (
+    dedup,
+    handlers,
+    id_namespace,
+    labels,
+    publish_requests,
+    query,
+    record_publish,
+)
 from server.memory.app import provenance as app_provenance
 from server.memory.app import records as records_app
 from server.memory.app import update as memory_update
@@ -68,7 +82,7 @@ from server.memory.store import past_time as past_time_store
 from server.memory.store import pg_memory, pg_records, records
 from server.memory.store.reads import kind_heads_for_write
 from server.memory.store.rows import IdHead
-from server.observability import audit
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.transport.http import server_timing_header
 from tests.unit import principals
@@ -615,6 +629,49 @@ async def test_the_reach_check_of_a_holder_the_caller_cannot_reach_runs_uncounte
 
 
 @pytest.mark.usefixtures("by_id")
+async def test_the_reach_checks_of_the_holders_fill_no_memo_of_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real reach check of each holder of MID, NS and a namespace holding a restored
+    copy, by a token another principal made for its subject: the check of NS, which the
+    token names, reads the creator's grant there once per request
+    (`authz.creator_grant`), as a check the request makes itself shows. The creator holds
+    no grant there, so no holder is reached. Fails when the holders' checks, which run on
+    copies of the request's memos, leave that grant in the request's memo: a later check
+    of the request would take it and run a statement fewer for a lookup whose holders
+    follow rows the caller may not read."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(authz, "row_reach", _ROW_REACH)
+    auth = AuthInfo(
+        subject="user:ada",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+        creator="user:bo",
+    )
+    ch = _CountedCH(HOLDERS["beside a copy it cannot reach"])
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+    async def checked(check: Awaitable[Any]) -> tuple[Any, dict[Any, Any]]:
+        """What `check` answers in a request on cold caches, and the creator grants the
+        request keeps."""
+        grant_cache.clear()
+        clear_all()
+        context.set_current_auth(auth)
+        try:
+            memo = context.creator_grant_memo.get()
+            with _request():
+                return await check, dict(memo or {})
+        finally:
+            context.set_current_auth(None)
+
+    assert await checked(authz.row_reach(ORG, NS)) == (False, {(ORG, NS, "user:bo"): None})
+    assert await checked(id_namespace.namespace_for_id(ORG, MID, strong=True)) == (None, {})
+
+
+@pytest.mark.usefixtures("by_id")
 async def test_a_namespace_an_in_process_caller_names_is_checked_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -690,16 +747,18 @@ async def test_a_failed_request_read_in_the_holder_lookup_marks_the_request(
     """MID's head is a per-item row in NS's shadow, so the holder lookup reads it again
     under NS's scope, apart from the request, and that scope reads the open publication
     requests naming the caller, as a scope of a shadow holding a set that carries items
-    reads them. The read fails, and a failed read is kept nowhere: the lookup reads the
-    requests counted before it, which marks the request answered unverified, the lookup
-    reads them again, and so does the counted read after it, the point read's scope where
-    the caller reaches NS and the requested-holder check where it does not."""
+    reads them for a read that serves admitted items and rows. The read fails, and a failed
+    read is kept nowhere: the lookup reads the requests counted before it, which marks the
+    request answered unverified, the lookup reads them again, and so does the counted read
+    after it, the point read's scope where the caller reaches NS and the requested-holder
+    check where it does not."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     reads: list[str] = []
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         if targets is None:
             return LabelScope(targets=None)
+        assert namespace_labels.scopes_read_requested()
         await namespace_labels.requested_rows(org)
         return LabelScope(targets=targets, shadows={SHADOW: (7,)}, org=ORG)
 
@@ -735,20 +794,28 @@ async def test_a_failed_request_read_in_the_holder_lookup_marks_the_request(
     assert len(reads) == 3
 
 
+# A write over HTTP: an op of no census class, whose input sends no per-item field.
+_HTTP_WRITE = per_item_scope.resolve(
+    None, None, per_item_scope.RequestFacts(op="memory.update_by_id", transport="http")
+)
+
+
 @pytest.mark.usefixtures("by_id")
 async def test_a_failed_request_read_marks_a_lookup_nothing_counted_follows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A write by id looks up MID, whose only head is a row in NS's shadow that the caller
-    reads under an open publication request naming it. The requests cannot be read, so the
-    lookup finds no holder and the write reads nothing after it. The lookup read the
-    requests counted before its private block, so the request is marked answered
-    unverified all the same."""
+    """A write by id over HTTP, which `per_item_scope.resolve` binds to serve admitted
+    items and rows, so its scopes read the rows open publication requests naming the
+    caller let it read, looks up MID, whose only head is a row in NS's shadow that the
+    caller reads under such a request. The requests cannot be read, so the lookup finds no
+    holder and the write reads nothing after it. The lookup read the requests counted
+    before its private block, so the request is marked answered unverified all the same."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         if targets is None:
             return LabelScope(targets=None)
+        assert namespace_labels.scopes_read_requested()
         rows = await namespace_labels.requested_rows(org)
         return LabelScope(
             targets=targets, shadows={SHADOW: (7,)} if SHADOW in rows else {}, org=ORG
@@ -769,6 +836,7 @@ async def test_a_failed_request_read_marks_a_lookup_nothing_counted_follows(
         roles=(Role.WRITER,),
         is_service_account=False,
     )
+    per_item_scope.bind(_HTTP_WRITE)
     context.set_current_auth(auth)
     try:
         with _request() as work:
@@ -802,6 +870,14 @@ _LABEL_SETS: dict[str, list[tuple[int, tuple[str, ...], int]]] = {
 _ITEM_SETS = {111: _items("a1", "a2"), 121: _items("b1", "b2")}
 _ADMITTED_ITEMS = frozenset(_ITEM_SETS[121])
 _COLLECTION = "docs"
+# A read that serves the items the caller's check admits and counts what it leaves out.
+_SERVES_ITEMS = PerItemScope(Items.ADMITTED, Rows.ADMITTED, counts=True)
+# An automatic `include_per_item: true` read by id, which the recall limit clamps.
+_AUTOMATIC = per_item_scope.resolve(
+    per_item_scope.CensusClass.READ,
+    True,
+    per_item_scope.RequestFacts(op="memory.get_by_id", transport="http", automatic=True),
+)
 
 
 @pytest.fixture
@@ -891,14 +967,19 @@ def labelled(monkeypatch: pytest.MonkeyPatch, by_id: None) -> list[tuple[str, An
 
 
 async def _labelled_get_by_id(
-    monkeypatch: pytest.MonkeyPatch, heads: list[tuple[str, int]]
+    monkeypatch: pytest.MonkeyPatch,
+    heads: list[tuple[str, int]],
+    scope: PerItemScope = _SERVES_ITEMS,
 ) -> dict[str, Any]:
     """memory.get_by_id of MID, whose heads are `heads`, in a recorded request under an
-    audience, on cold caches: its answer, its store figures and whether it holds them back,
-    what it served, whether a count failed, and the platform grants, handler checks and
-    audience cuts it noted."""
+    audience and the per-item `scope`, on cold caches: its answer, its store figures and
+    whether it holds them back, what it served, whether a count failed, the platform
+    grants, handler checks and audience cuts it noted, whether it answered unverified, its
+    degraded reads and its mirror marks."""
     grant_cache.clear()
     clear_all()
+    # As the transport binds a request's scope, so no read of an earlier call is taken.
+    per_item_scope.bind(scope)
     ch = _RowCH(heads)
     monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
@@ -913,8 +994,8 @@ async def _labelled_get_by_id(
     try:
         with (
             _request() as work,
+            degradations.scoped(),
             auth_reach.bound(auth_reach.Reach(org=ORG), metered=False),
-            per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED, counts=True)),
             request_work.collect_served() as served,
         ):
             work.noting_handler_checks, work.handler_checks = True, {}
@@ -926,6 +1007,7 @@ async def _labelled_get_by_id(
                 request_work.handler_checks(),
                 sorted(auth_reach.withheld_namespaces()),
             )
+            degraded = degradations.current()
     finally:
         context.set_current_auth(None)
     return {
@@ -935,6 +1017,9 @@ async def _labelled_get_by_id(
         "served": served,
         "uncounted": uncounted,
         "notes": notes,
+        "unverified": work.answered_unverified,
+        "degraded": degraded,
+        "mirrored": (work.mirror_marked, work.mirror_marks),
     }
 
 
@@ -1030,6 +1115,174 @@ async def test_a_check_a_holders_scope_could_not_verify_is_heard_by_no_caller(
             id_namespace.namespace_for_id(ORG, MID, strong=True)
         )
     assert (found, heard, work.answered_unverified) == (NS, False, False)
+
+
+@pytest.mark.parametrize("http", [False, True], ids=["in process", "over HTTP"])
+async def test_a_write_by_id_reads_the_requests_naming_its_caller_where_its_scopes_do(
+    http: bool, labelled: list[tuple[str, Any, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write by id looks up MID, held in NS alone, for a caller named in one open
+    publication request, whose place in it the real test checks
+    (`publish_requests.still_holds`). The lookup reads the requests counted before its
+    private block only where the scopes built inside read the rows they let in
+    (`namespace_labels.scopes_read_requested`): not for a call in process, bound to no
+    per-item scope, which counts no statement; over HTTP, where the write serves admitted
+    items and rows, it reads them and checks the request, whose first test, writer on its
+    target, the caller fails. Neither notes a handler check or a platform grant."""
+    monkeypatch.setattr(namespace_labels, "_request_check", publish_requests.still_holds)
+    ch = _RowCH([(NS, 0)])
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    auth = AuthInfo(
+        subject="user:ada",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+    if http:
+        per_item_scope.bind(_HTTP_WRITE)
+    else:
+        per_item_scope.clear()
+    context.set_current_auth(auth)
+    try:
+        with _request() as work:
+            work.noting_handler_checks, work.handler_checks = True, {}
+            found = await id_namespace.namespace_for_id(ORG, MID, Role.WRITER, strong=True)
+            notes = sorted(work.platform_access), request_work.handler_checks()
+    finally:
+        context.set_current_auth(None)
+    counted = [(what, of) for what, of, inside in labelled if inside]
+    assert found == NS
+    assert counted == ([("requests", "user:ada"), ("reach", "elsewhere")] if http else [])
+    assert work.ch_statements == len(counted)
+    assert notes == ([], {}) and not work.answered_unverified
+
+
+class _Plan:
+    """A mirror plan whose check admits each item it is asked about, or one that could not
+    read its evidence (`unread`)."""
+
+    failed = False
+
+    def __init__(self, *, unread: bool = False) -> None:
+        self.unread = unread
+
+    async def check(self, docs: list[dict[str, Any]], *, chunks: bool) -> list[Any]:
+        return [SimpleNamespace(document=d) for d in docs]
+
+
+def _knowledge_check(
+    monkeypatch: pytest.MonkeyPatch, labelled: list[tuple[str, Any, bool]], fails: str
+) -> None:
+    """Install the knowledge plane's item check (`item_check.check`) in the `labelled`
+    world: the caller reaches the items' collection, each mirror plan admits every item,
+    and the collection sets no limit, so the deployment's default admits every caller.
+    Inside private work, where the holder lookup builds the other namespace's scope, the
+    read `fails` names fails: the collection's limits, or the mirror plan, which notes a
+    degraded read and marks the request mirrored as `source_access.prepare` does."""
+
+    def read(what: str, of: Any) -> bool:
+        inside = request_work.current() is not None
+        labelled.append((what, of, inside))
+        request_work.note_ch_summary(_summary(1))
+        return inside
+
+    async def reach_among(org: str, namespaces: Any, *_: Any) -> set[str]:
+        return set(namespaces)
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> _Plan:
+        if not read("plan", tuple(namespaces)) and fails == "plan":
+            degradations.partial("knowledge", "mirror_unread")
+            request_work.mark_mirrored()
+            return _Plan(unread=True)
+        return _Plan()
+
+    async def limits(org: str, collections: Any, **_: Any) -> dict[str, dict[str, str]]:
+        if not read("limits", tuple(collections)) and fails == "limits":
+            raise ConnectionError("per-item limits unreachable")
+        return {}
+
+    monkeypatch.setattr(label_scope, "_item_check", item_check.check)
+    monkeypatch.setattr(authz, "reach_among", reach_among)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(namespaces_repo, "per_item_limits", limits)
+
+
+@pytest.mark.parametrize("fails", ["", "limits", "plan"], ids=["", "limits fail", "plan fails"])
+async def test_a_clamped_read_by_id_beside_a_copy_in_a_shadow_reads_what_it_reads_alone(
+    fails: str, labelled: list[tuple[str, Any, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An automatic `include_per_item: true` read of MID's row in NS, which the recall
+    limit clamps, under the knowledge plane's item check: NS's scope admits its shadow's
+    items, then reads their collection's limits. Beside a copy in the other namespace's
+    shadow, the holder lookup builds that namespace's scope, whose check of its items
+    plans their mirror and reads the same collection's limits apart from the request.
+    Fails when the read of NS's row takes those limits and runs a statement fewer, or fails
+    on them where they failed, or when a failed plan in the lookup lists a degraded read
+    or marks the request mirrored: the answer, its figures and its notes are those of the
+    read alone."""
+    _knowledge_check(monkeypatch, labelled, fails)
+    got, reads = {}, {}
+    for case, heads in {
+        "alone": [(NS, 0)],
+        "beside a copy in a shadow": [(NS, 0), (shadow_of(OTHER), 21)],
+    }.items():
+        labelled.clear()
+        got[case] = await _labelled_get_by_id(monkeypatch, heads, _AUTOMATIC)
+        reads[case] = {(w, inside) for w, _, inside in labelled if w in ("plan", "limits")}
+    alone = got["alone"]
+    assert alone["answer"] == (True, NS, (ORG, NS))
+    assert (alone["uncounted"], alone["unverified"]) == (False, False)
+    assert (alone["degraded"], alone["mirrored"]) == ([], (False, 0))
+    assert reads["alone"] == {("plan", True), ("limits", True)}
+    apart = {("plan", False)} if fails == "plan" else {("plan", False), ("limits", False)}
+    assert reads["beside a copy in a shadow"] == reads["alone"] | apart
+    assert got["beside a copy in a shadow"] == alone
+
+
+# Each case of a head an unverified gate check leaves out: MID's heads, the namespace whose
+# check could not verify, the heads of the read it answers as, and whether it is marked.
+_UNVERIFIED_HOLDERS = {
+    "reached": ([(SHADOW, 11)], GATE, [], True),
+    "not reached": ([(shadow_of(OTHER), 21)], GATE, [], False),
+    "not reached beside a reached one": (
+        [(SHADOW, 99), (shadow_of(OTHER), 21)],
+        PLATFORM,
+        [(SHADOW, 99)],
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_UNVERIFIED_HOLDERS))
+async def test_a_head_an_unverified_check_left_out_marks_only_a_reached_holder(
+    case: str, labelled: list[tuple[str, Any, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MID's heads are in shadows, under sets that name a namespace whose gate check could
+    not verify, so the holder's scope the lookup builds leaves them out and memory.get_by_id
+    answers a miss. Where the holder is NS, which the caller reaches, through a set naming
+    GATE, the miss may be the server's, and the request is marked answered unverified, as a
+    scope the request built would mark it. Where it is the other namespace, which the
+    caller does not reach, nothing is marked, alone or beside a head in NS's shadow under a
+    set NS's scope does not read (99), which the lookup judges by one scope of both: the
+    miss reads as the read without that head."""
+    heads, unverified, alone, marked = _UNVERIFIED_HOLDERS[case]
+    labelled_reach = authz.row_reach
+
+    async def reach(org: str, namespace: str, *args: Any, **kw: Any) -> bool | None:
+        found = await labelled_reach(org, namespace, *args, **kw)
+        return None if namespace == unverified else found
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+    got = await _labelled_get_by_id(monkeypatch, heads)
+    without = await _labelled_get_by_id(monkeypatch, alone)
+    assert got["answer"] == without["answer"] == (False, "", None)
+    assert without["unverified"] is False
+    if marked:
+        assert got["unverified"] is True
+    else:
+        assert got == without
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
