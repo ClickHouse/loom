@@ -25,6 +25,7 @@ from server.memory.app import blacklist_guard
 from server.memory.app import namespace_rollback as memory_rollback
 from server.memory.domain import rollback as svc
 from server.memory.store import pg_memory
+from server.memory.store.pg_memory import HeadChangedError
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_rollback_readable_totals import (
     _NS,
@@ -369,11 +370,11 @@ async def test_a_namespace_head_written_between_the_applys_read_and_its_write_is
     """The apply, of the call or of the pass, of two keys of the namespace to reinstate or
     to remove for a caller a removal hides rows from: the first key's head is written,
     carrying the removal or not, after the batch read it, and the commit refuses the batch
-    over that head, or a required suite refuses it at admission. Fails when that head is
-    written over, when the refusal reaches the caller or ends the apply rather than the
-    batch reading its heads again, which leaves that key, or when the key is not counted
-    as written since: as for the shadow, nothing the call writes or counts may depend on
-    what that head carries."""
+    over that head (`HeadChangedError`), or a required suite refuses it at admission while
+    that head is moved. Fails when that head is written over, when the refusal reaches the
+    caller or ends the apply rather than the batch reading its heads again, which leaves
+    that key, or when the key is not counted as written since: as for the shadow, nothing
+    the call writes or counts may depend on what that head carries."""
     world = _Applied(monkeypatch)
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_HIDES))
     then = 200 if action == "reinstate" else 0
@@ -387,8 +388,10 @@ async def test_a_namespace_head_written_between_the_applys_read_and_its_write_is
     since_head = _row(_NS, "raced", 301, "raced since")
     since_head = _carries(since_head) if since else since_head
     commits: list[list[str]] = []
+    refusals: list[type[Exception]] = []
     if refused == "by-the-commit":
         read = store.memory_rows_by_identity_keys
+        insert = store.insert_versions_over_heads
 
         async def _raced(keys: list, **k: object) -> dict:
             # The batch's read, then a write of the key before the write's fenced check.
@@ -396,7 +399,15 @@ async def test_a_namespace_head_written_between_the_applys_read_and_its_write_is
             world.heads["raced"] = since_head
             return found
 
+        async def _checked(*a: Any, **k: Any) -> int:
+            try:
+                return await insert(*a, **k)
+            except Exception as e:
+                refusals.append(type(e))
+                raise
+
         monkeypatch.setattr(store, "memory_rows_by_identity_keys", _raced)
+        monkeypatch.setattr(store, "insert_versions_over_heads", _checked)
     else:
 
         async def _commit(rows: list, read: list, *, landed: Any, on_commit: Any, **_k: Any) -> int:
@@ -425,11 +436,63 @@ async def test_a_namespace_head_written_between_the_applys_read_and_its_write_is
     assert world.heads["raced"] == since_head
     if refused == "by-a-suite":
         assert commits == [["raced", "later"], ["later"]]
+    else:
+        assert refusals == [HeadChangedError]
     if then:
         assert (applied.reinstated, applied.reinstate_moved) == (1, 1)
     else:
         assert (applied.removed, applied.reinstate_moved) == (1, 0)
     assert applied.labels == []
+
+
+@pytest.mark.parametrize("refusal", ["head", "policy", "head-once-landed"])
+async def test_a_namespace_batch_is_read_again_only_for_a_head_moved_before_it_landed(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """The call's apply of two keys of the namespace to reinstate, for a caller a removal
+    hides rows from, whose commit is refused at every read: for a head moved since the read
+    (`HeadChangedError`), for a write policy changed since its check, or for a moved head
+    once the batch is in. Fails when a moved head is read again other than
+    LOOM_PG_ADMISSION_ROUNDS times past the first, when a changed policy, which no read
+    clears, or a batch in already is committed a second time, or when the refusal does not
+    reach the caller as 503 `ADMISSION_CONTENDED`."""
+    from server.settings import settings
+
+    world = _Applied(monkeypatch)
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_HIDES))
+    plan = svc.RollbackPlan()
+    for key in ("raced", "later"):
+        world.versions[key, 200] = _row(_NS, key, 200, f"{key} then")
+        world.heads[key] = _row(_NS, key, 300, f"{key} now")
+        plan.reinstate.append(svc.RollbackAction("a", "-", "-", key, "reinstate", 300, 200))
+    commits: list[list[str]] = []
+
+    async def _commit(rows: list, read: list, *, on_commit: Any, **_k: Any) -> int:
+        commits.append([r["memory_key"] for r in rows])
+        if refusal == "policy":
+            raise pg_memory.AdmissionContendedError("the write policy changed while it was checked")
+        if refusal == "head-once-landed":
+            on_commit()
+        raise HeadChangedError("the memory changed while it was read")
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    with pytest.raises(pg_memory.AdmissionContendedError) as refused:
+        await memory_rollback.apply_rollback(
+            "o",
+            _NS,
+            plan,
+            applied_at=datetime(2026, 2, 1),
+            ch=world.ch,
+            applied=memory_rollback.Applied(labels=[]),
+            checked=memory_rollback.Checked({}, 0),
+        )
+    runs = 1 + settings.pg_admission_rounds if refusal == "head" else 1
+    assert commits == [["raced", "later"]] * runs
+    assert world.inserted == []
+    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (
+        503,
+        "ADMISSION_CONTENDED",
+    )
 
 
 @_SINCE
