@@ -935,7 +935,9 @@ restates a retired value is masked unless it also states the current one
 (`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps both as
 former values ([replaced facts](#replaced-facts)). A question whose premise no memory
 records is answered with that fact first (per request `presupposition_rule`). Cited keys
-get a `used_cited` usage event, so ranking follows use.
+get a `used_cited` usage event, so ranking follows use. An ask whose knowledge read
+plans a [mirrored source](../../architecture/document-sources.md#the-mirror) writes
+none, and no `contradicted` event either, for the namespace's own rows too.
 
 When the retrieved memories hold a definition whose name another definition of the
 namespace also holds, the answering model is told to state each definition it is given

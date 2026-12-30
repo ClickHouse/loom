@@ -238,7 +238,8 @@ def test_a_marked_section_credits_recall_for_its_own_rows_and_none_from_the_mirr
     """Fails when the memory section of a request marked as reading the namespace's mirror
     credits recall for the decision it serves from the mirror (Q) or for one the mirror's
     search ranked (P), or credits none for the namespace's own row served beside them,
-    which is credited as any search's rows are. Both searches are the real memory.search."""
+    which is credited while the request is marked, as any search's rows are. Both searches
+    are the real memory.search."""
     from server.memory.app.loom_search import repo_decisions
     from server.memory.app.search import handle_memory_search, telemetry
     from server.memory.domain.search_types import SearchHit
@@ -265,30 +266,32 @@ def test_a_marked_section_credits_recall_for_its_own_rows_and_none_from_the_mirr
     async def closes_the_loop(inp: Any) -> Any:
         return SimpleNamespace(credited=True, disclosure=None)
 
-    credited: list[tuple[str, list[str]]] = []
+    credited: list[tuple[str, list[str], bool]] = []
+
+    def credit(inp: Any, hits: list[Any]) -> None:
+        keys = [h.memory_key for h in hits]
+        credited.append((inp.namespace, keys, request_work.mirror_marked()))
+
     monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
     monkeypatch.setattr(
         item_decisions, "search_repo_decisions", repo_decisions.search_repo_decisions
     )
     monkeypatch.setattr(telemetry, "_recall_credit_decision", closes_the_loop)
-    monkeypatch.setattr(
-        telemetry,
-        "_schedule_recall_credit",
-        lambda inp, hits: credited.append((inp.namespace, [h.memory_key for h in hits])),
-    )
+    monkeypatch.setattr(telemetry, "_schedule_recall_credit", credit)
 
-    async def section() -> tuple[MemorySearchOutput, bool]:
+    async def section() -> MemorySearchOutput:
         with request_work.bind(request_work.RequestWork()):
-            out = await item_decisions.with_item_decisions(BASE, handle_memory_search(BASE))
-            return out, request_work.mirror_marked()
+            # Marked before the home search starts, as by the request's knowledge leg, so
+            # its credit is written while the request is marked.
+            assert request_work.mark_mirrored()
+            return await item_decisions.with_item_decisions(BASE, handle_memory_search(BASE))
 
-    out, marked = asyncio.run(section())
-    assert marked
+    out = asyncio.run(section())
     assert [(h.memory_key, h.access) for h in out.results] == [
         ("decision:a", ""),
         (Q, "per_item"),
     ]
-    assert credited == [("eng", ["decision:a"])]
+    assert credited == [("eng", ["decision:a"], True)]
 
 
 def test_each_admitted_decision_is_noted_as_a_read_of_its_item(mirror: dict[str, Any]) -> None:

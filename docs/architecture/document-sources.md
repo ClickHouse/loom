@@ -4015,17 +4015,18 @@ the public fallback. No reranking provider receives the provisional pools.
   since a decision row is a memory every reader of the namespace reads and a dataset is
   read by `knowledge.query` without the check.
 - **A request that touches a mirror is marked.** Nothing a marked request writes outside
-  the mirror depends on what the mirror holds, except as exception 2 allows: no cache
-  shared across readers (the repository-docs listing cache, `memory.ask`'s precedents,
-  the provider response and embedding caches) is read or written with text a mirror leg
-  gave, and no field or row of its `agent_events`, trace, exposure, metric or span
-  records, of recall credit (no mirror read writes to `loom.memory_usage_events`), nor a
-  generation's captured text, depends on the mirror. Every request that runs a mirror
-  leg is marked, whether or not anything was admitted, since marking on admission would
-  tell existence. A count of the copies a call's per-item scope leaves out reads the
-  mirror and is no mirror leg: it serves no copy, counts only copies the caller's own
-  check admits, runs as private work, and its number reaches the answer's `applied`
-  entry alone, so it leaves the request unmarked whatever the mirror holds
+  the mirror depends on what the mirror holds, except as exception 2 and the costs
+  below allow: no cache shared across readers (the repository-docs listing cache,
+  `memory.ask`'s precedents, the provider response and embedding caches) is read or
+  written with text a mirror leg gave, and no field or row of its `agent_events`,
+  trace, exposure, metric or span records, of recall credit (no mirror read writes
+  to `loom.memory_usage_events`), nor a generation's captured text, depends on the
+  mirror. Every request that runs a mirror leg is marked, whether or not anything
+  was admitted, since marking on admission would tell existence. A count of the
+  copies a call's per-item scope leaves out reads the mirror and is no mirror leg:
+  it serves no copy, counts only copies the caller's own check admits, runs as
+  private work, and its number reaches the answer's `applied` entry alone, so it
+  leaves the request unmarked whatever the mirror holds
   ([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
   Nor is the check of a row's per-item entries for a request that answers with no row
   another writer drew from a copy (`include_per_item: "own"` or `false`, the scope a
@@ -4044,9 +4045,16 @@ the public fallback. No reranking provider receives the provisional pools.
     and `agent`;
   - what a marked request read in a mirror is credited no recall, so the usage signals
     (`recall_count`, `last_recalled_at`, the usage totals) leave it out, while the other
-    memory rows its searches served are credited as an unmarked search's are; its
-    exposure rows name none of what it read in a mirror either: they hold the other keys
-    it served, and it may file none;
+    memory rows its searches served are credited as an unmarked search's are; a
+    `memory.ask` whose knowledge read plans a mirrored source writes no `used_cited`
+    credit and no `contradicted` event, for its namespace's own rows too, and runs no
+    deferred consistency verdict;
+  - a marked request's exposure rows name none of what it read in a mirror: they hold
+    the other keys it served, and one that served no other key files none. A
+    `memory.list` page that folds per-item decisions in holds at most `limit` rows
+    across the collection and its mirror, so which of the collection's rows its exposure
+    row names, and the `acted` credits the usage fold derives from that row, depend on
+    the decisions it folds in;
   - a marked request, and a call made inside one, records no
     [knowledge-gap miss](knowledge-gaps.md#recording-misses), so the gaps of a namespace
     with an active mirrored source form from the `memory.search` calls a caller invokes;
@@ -4247,15 +4255,15 @@ History predicates cannot use a marked call's outcome or projected arguments. A
 potentially matching marked event in a rule's identity, operation and time scope makes
 that leaf unknown before success or argument filters run. This includes an unresolved
 argument reference and a negated condition. Breadth rules check marked participation
-because a marked read's exposure rows name none of what it read in a mirror, and it may
-file none: a leaf keyed by `actor` under the same principal pin, and a leaf keyed by
-agent, user or session under the label the judged call's exposure rows carry and the
-label its ledger row is filed under. The compiler reads coarse participation and the
-ordinary aggregate in one statement. Protected unknown carries one fixed reason and no
-count or timestamp; every affected enforcing operation refuses, reads included. Shadow
-rules retain their non-enforcing behavior. `policy.check` uses the same
-protected-history decision. Ordinary trace-backend errors keep their existing
-read-availability policy.
+because a marked read's exposure rows name none of what it read in a mirror, and one
+that served no other key files none: a leaf keyed by `actor` under the same principal
+pin, and a leaf keyed by agent, user or session under the label the judged call's
+exposure rows carry and the label its ledger row is filed under. The compiler reads
+coarse participation and the ordinary aggregate in one statement. Protected unknown
+carries one fixed reason and no count or timestamp; every affected enforcing operation
+refuses, reads included. Shadow rules retain their non-enforcing behavior.
+`policy.check` uses the same protected-history decision. Ordinary trace-backend errors
+keep their existing read-availability policy.
 
 A checked answer retains its access proofs through required policy witnesses and
 other work that must finish before publication. All provider work for its complete

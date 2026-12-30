@@ -66,11 +66,18 @@ def _mirror_of(monkeypatch: pytest.MonkeyPatch, mirror: str = MIRROR) -> list[st
 
 
 def _admitting(
-    monkeypatch: pytest.MonkeyPatch, admitted: set[str], *, binds: bool = True
+    monkeypatch: pytest.MonkeyPatch,
+    admitted: set[str],
+    *,
+    binds: bool = True,
+    marks: bool = False,
 ) -> list[tuple[Any, ...]]:
     """The caller is admitted to the per-item decisions at `admitted`, by key
     (`admitted_keys`) or in a leg (`read_leg`), under a read plan that binds a source unless
-    `binds` is false; each check's collection, mirror, keys and whether it counted."""
+    `binds` is false; each check's collection, mirror, keys and whether it counted. With
+    `marks` only the copies' lists are faked (`_open_keys`), so the check runs as served
+    and marks the request once it admits a decision; its count flag is then not known
+    (None)."""
     calls: list[tuple[Any, ...]] = []
 
     async def admitted_keys(
@@ -91,10 +98,17 @@ def _admitting(
         calls.append((collection, mirror, list(items), counting))
         return {k for k in items if k in admitted}
 
-    monkeypatch.setattr(decision_mirror, "admitted_keys", admitted_keys)
+    async def opened(plan: object, collection: str, mirror: str, items: Any) -> set[str]:
+        calls.append((collection, mirror, list(items), None))
+        return {k for k in items if k in admitted}
+
     monkeypatch.setattr(decision_mirror, "_plan", plan)
     monkeypatch.setattr(decision_mirror, "_records", records)
-    monkeypatch.setattr(decision_mirror, "_admitted", checked)
+    if marks:
+        monkeypatch.setattr(decision_mirror, "_open_keys", opened)
+    else:
+        monkeypatch.setattr(decision_mirror, "admitted_keys", admitted_keys)
+        monkeypatch.setattr(decision_mirror, "_admitted", checked)
     return calls
 
 
@@ -1068,23 +1082,11 @@ async def test_a_marked_lists_exposure_rows_name_none_of_what_it_read_in_the_mir
     from server.memory.app import exposure_ledger, query
     from server.settings import settings
 
-    async def plan(org: str, collection: str, *, counting: bool) -> object:
-        return SimpleNamespace(sources={("s1", MIRROR): COLLECTION}, **READ)
-
-    async def records(org: str, mirror: str, keys: list[str]) -> dict[str, dict[str, str]]:
-        return {k: {"scope": "C0456", "origin_item": f"item-{k}"} for k in keys}
-
-    async def opened(plan: object, collection: str, mirror: str, items: Any) -> set[str]:
-        return {k for k in items if k == KEY}
-
     written: list[dict[str, Any]] = []
     monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
     monkeypatch.setattr(exposure_ledger.EXPOSURES, "enqueue", written.extend)
     monkeypatch.setattr(query, "_cap_viewer_list_limit", lambda i: i)
-    # The check runs as served: only the copies' lists are faked, so admitting KEY marks.
-    monkeypatch.setattr(decision_mirror, "_plan", plan)
-    monkeypatch.setattr(decision_mirror, "_records", records)
-    monkeypatch.setattr(decision_mirror, "_open_keys", opened)
+    _admitting(monkeypatch, {KEY}, marks=True)
     _folding_list(monkeypatch, own=own)
     with request_work.bind(request_work.RequestWork()):
         out = await query.handle_memory_list(_list(mirror_cursor=""))
