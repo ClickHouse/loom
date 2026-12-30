@@ -2141,6 +2141,11 @@ _UNNOTED_CALLERS = {
         "decides which shadow rows a read shows (`_admission`), not a namespace the call acts "
         "on, and keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
     ),
+    ("server/insights/app/audit_pages.py", "decided"): (
+        "decides which of the rows an audit page reads it serves, not a namespace the call "
+        "acts on, and keeps none of its checks (`handler_checks_unnoted`); the page's answer "
+        "checks the rows it serves again"
+    ),
     ("server/auth/namespace_labels.py", "_readable_lapsing"): (
         "decides which places a lapse preview lists, not a namespace the call acts on, and "
         "keeps none of its checks (`handler_checks_unnoted`); it admits nobody"

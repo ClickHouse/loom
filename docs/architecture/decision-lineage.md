@@ -1849,9 +1849,11 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   (`decision_mirror.admitted_item_hmacs`, which reads the records of a page's decisions
   in a mirror together), so a viewer of the collection the item's list leaves out is
   served neither the row nor the decision's key or id, and a decision purged or moved out
-  of the mirror serves it to nobody. A page of `audit.list` is still paged by
-  the rows it read, such a row among them, as the paging rule of
-  [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says.
+  of the mirror serves it to nobody. A check that could not verify its answer serves the
+  row to nobody and marks the answer the server's. Such a row takes no place on a page of
+  `audit.list`: the page reads on past it, as the paging rule of
+  [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says, and the
+  answer is marked as one that read a mirror only when a row it serves names an item.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the

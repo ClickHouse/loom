@@ -5600,6 +5600,16 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "rows are sealed under, stored wrapped under the org's wrap key; no content; an "
         "address whose keys were deleted keeps its last row keyless as its count."
     ),
+    "loom.content_hold_keys": (
+        "wrapped key material: one key per legal hold on content namespaces, stored wrapped "
+        "under the org's wrap key; no content; the release leg deletes it with the hold's "
+        "source keys once the erasure the hold delayed has run."
+    ),
+    "loom.content_hold_source_keys": (
+        "wrapped key material: the source keys that seal the versions a legal hold keeps, "
+        "re-wrapped under the hold's key when their own row is deleted; no content; deleted "
+        "with the hold's key."
+    ),
     "loom.content_speaker_keys": (
         "wrapped key material: the org's speaker key, which keys the HMACs of the speaker "
         "keys on its content shards, stored wrapped under the org's wrap key; no content."

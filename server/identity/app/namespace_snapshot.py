@@ -10,7 +10,7 @@ from typing import Any, NamedTuple
 
 from server.auth import field_access, identity_index, namespace_rows
 from server.auth.grant_claims import account_change
-from server.core import audit_label, grant_cache, org_quota, pg, pg_namespace_types, pg_registry
+from server.core import grant_cache, org_quota, pg, pg_namespace_types, pg_registry
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds, to_naive_utc, to_naive_utc_second
 from server.core.field_classes import check_defined
@@ -67,6 +67,7 @@ async def handle_namespace_snapshot(
     every row carries the deployment's seal."""
     import uuid as _uuid
 
+    from server.insights.app.audit import namespace_tail
     from server.memory.app.namespace_types import list_type_configs
 
     ch = get_client()
@@ -114,29 +115,16 @@ async def handle_namespace_snapshot(
         for g in grant_rows
     ]
 
-    # Audit tail. Bounded by include_audit_tail_n.
+    # Audit tail: the newest include_audit_tail_n rows whose labels the caller's label scope
+    # admits, as the memories hold only the rows it admits, read on past those it does not
+    # so the count tells nothing of them.
     audit_rows: list[dict[str, Any]] = []
     if input.include_audit_tail_n > 0:
-        audit_rows = await ch.query_all(
-            """
-            SELECT ts, event_type, actor, subject AS subject_json
-            FROM loom.audit_log
-            WHERE org = {org:String} AND namespace = {ns:String}
-            ORDER BY ts DESC
-            LIMIT {n:UInt32}
-            """,
-            params={
-                "org": input.org,
-                "ns": input.namespace,
-                "n": input.include_audit_tail_n,
-            },
-        )
-    # A row that names a labelled row only when the caller's label scope admits its label,
-    # as the memories hold only the rows it admits.
-    shown = await audit_label.served(
-        input.org, [str(a.get("subject_json") or "") for a in audit_rows]
-    )
-    audit_rows = [a for a, kept in zip(audit_rows, shown, strict=True) if kept]
+        tail = await namespace_tail(input.org, input.namespace, input.include_audit_tail_n, ch=ch)
+        audit_rows = [
+            {"ts": a.ts, "event_type": a.event_type, "actor": a.actor, "subject_json": a.subject}
+            for a in tail
+        ]
     events = [(str(a["event_type"]), str(a.get("subject_json") or "")) for a in audit_rows]
     # A copy's source is named only to a reader of it, in a row's lineage and in the audit
     # tail alike, with one check per source: for any other caller the row carries no
