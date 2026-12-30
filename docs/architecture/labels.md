@@ -1707,16 +1707,25 @@ declaration: each entry sends its own.
   the batch answers per entry as the batch answers it, listed where the batch lists it
   (`skipped_pinned`, `rejected_pinned`, `skipped_protected`, `skipped_locked`,
   `skipped_blacklisted`, `skipped_checks_required`, `skipped_review_required`), any other
-  on `memory.bulk_set` as `write_refused` with the code in `next`, on `memory.import` as a
-  `refused` result with reason `write_refused` and the code in `message`, and on
-  `knowledge.bulk_add` as a `refused` outcome with its code and message. An entry body the
-  single write rejects answers the same way, naming the field. A stored entry is listed as
-  the batch lists its verdict (`proposed`, `merged`, `duplicates`, `conflicted`,
-  `retyped`), the list then in request order, each key placed by its first entry in the
-  request; `knowledge.bulk_add` lists every `skipped_checks_required` entry in request
-  order. A 5xx fails the call once the batch and every other key's writes alone have
-  ended, the later entries of its key unwritten; a retry with the same entries restates
-  them.
+  on `memory.bulk_set` as `write_refused` with the code in `next`, on `memory.import` as
+  a `refused` result with reason `write_refused` and the code in `message`, and on
+  `knowledge.bulk_add` as a `refused` outcome with its code and message. An entry body
+  the single write rejects answers the same way, naming the field. A stored entry is
+  listed as the batch lists its verdict (`proposed`, `merged`, `duplicates`,
+  `conflicted`, `retyped`), the list then in request order, each key placed by its first
+  entry in the request; `knowledge.bulk_add` lists every `skipped_checks_required` entry
+  in request order. A 5xx fails the call once the batch and every other key's writes
+  alone have ended, the later entries of its key unwritten; a retry runs the call again
+  ([what it restates](storage-authority.md#publication)). A `memory.bulk_set` call with
+  an idempotency key under the Postgres authority is the exception once it has committed
+  a row, since a retry under that key answers what was committed and writes nothing: it
+  answers an entry that failed before its commit, and the later ones of its key, as
+  `write_refused`, with the code of the 5xx in `next`, to be sent again under another
+  key, and one whose commit's answer was lost as `write_refused` too, with `next` saying
+  that it may be stored. A write alone that is committed but not yet published stops no
+  other entry: the call answers its `PUBLICATION_PENDING` once all are written, with the
+  entries refused in `refused_entries`
+  ([the write path](storage-authority.md#publication)).
 - **Answered.** Each result carries `label_checked` and `input_namespaces`, empty where
   the entry stored no row, and each op answers `labels_applied`, how many entries sent
   `labels` and had their label computed from them (an entry then refused for its write or

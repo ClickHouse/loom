@@ -1339,7 +1339,96 @@ their due time and the commit's return, then every 25 ms for two lane passes, wi
 lane usually sends them, and then twice as long after each read, up to a pass, until they
 owe nothing but a deleted decision's record (`pg_publish.publish`). It answers
 `PUBLICATION_PENDING` when they still do `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit
-started. A write is in ClickHouse about one lane pass and one insert after its commit. On a
+started.
+
+A caller told not to repeat a write must not lose what follows it, so an op that answers
+`PUBLICATION_PENDING` does its other work first:
+
+- `memory.set_from_messages` writes its evidence links, raw-turn chunks, session summary,
+  typed record, user corrections and link suggestions. A step that fails is handled as it
+  is after a published batch.
+- `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` write the entries that are
+  written one at a time for their labels. `memory.import` links its categories: when the
+  refusal does not say what the write stored, it reads its keys again and links those that
+  hold their item. `knowledge.bulk_add` writes the batch's audit row and applies the links of
+  the entries it left `unchanged`.
+
+Two things are still left out for a document that is not yet published, whether
+`knowledge.bulk_add` or a single write stored it: its own `derived_from` and `replaces` links,
+with the other effects of its write, and, when it is written alone for its label, its audit
+row and the retirement of the document it replaces under the other name.
+
+An entry written alone that fails with a 5xx answers its own error instead, since a retry
+runs the call again. `memory.bulk_set` then restates the committed entries, `memory.import`
+leaves them `unchanged`, and `knowledge.bulk_add` leaves them `unchanged` with `replace` and
+otherwise stores them again as new revisions. A `knowledge.bulk_add` that fails to apply the
+links of an `unchanged` entry answers that error too: the batch's audit row and the labelled
+entries are written first, and a repeat applies the links. Until ClickHouse holds the
+committed rows, a repeat is refused with 409 `head_unpublished`.
+
+A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
+row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The
+commit notes its rows on the request (`idempotency.committed`), and once there is one the
+call answers no 5xx for an entry, but its result:
+
+- An entry that failed before its commit, and the later ones of its key, which the call did
+  not try, are `write_refused` with the code of the 5xx, in the results or, beside a write
+  not yet published, in `refused_entries`. The caller sends those again under another key,
+  as `next` says.
+- An entry whose row is in and that failed in a later step is answered with the version and
+  id of that row, `next` naming the code.
+- When a later step of the batch itself fails, its entries are answered in the same way and
+  what the batch refused as ever, and the entries written alone are still written.
+- An entry whose commit's answer was lost may be stored. It is `write_refused`, `next` says
+  so, and its `reason` in `refused_entries` is `outcome_unknown`: the caller reads the key
+  before it sends the entry again. When that commit is the call's only one and holds every
+  entry not known to be stored, the call answers `POSTGRES_UNAVAILABLE` instead: a repeat
+  answers the commit if it landed, and runs the call if it did not. The later entries of
+  that key are not written: `write_refused` with the `reason` `not_tried`.
+
+The refusal of these three ops lists in `refused_entries` every entry the call did not store,
+or cannot say it stored, and the delivery will not bring, empty for none: each entry's
+`index` in the request, its `key` as sent (`memory_key`, `source_uri`, or the import's
+derived key) and the `reason`, one word: the verdict it has in a 200 answer (`conflict` for a
+document whose `expected_revision` is not live), or for a write refused with another error
+that error's `reason` where the server chose it, else its code (`labels.refusal_word`). The
+caller sends those again on their own once it has dealt with the reason. The list holds no
+message, which can name what another writer stored, and no reason a person wrote (a lock's).
+`memory.bulk_set` answers the list in full also when a step after the commit failed.
+`memory.import` leaves it out then: the caller reads the keys, and a repeat of the import
+runs again.
+
+The answer can take long. Each write not yet published waits up to
+`LOOM_PG_PUBLISH_LEASE_SECONDS` (5) from its commit, and up to 200 entries are written alone,
+four keys at once: about 255 seconds with the batch when every write waits it out. Entries of
+one key are written one after another, so a `memory.bulk_set` with many of one key can reach
+the call's write deadline, 600 seconds after its admission (`server/core/write_deadline.py`).
+No write starts after it: the next entry fails with 504 `REQUEST_DEADLINE`, the later ones of
+its key are not tried, and the call answers as for any 5xx, above.
+
+A 200 answered past that deadline is not stored under the call's key
+(`server/transport/post_rows.py`), nor is one whose store failed (`idempotency._pg_store`).
+A repeat under that key then answers the committed rows alone and does not name what was
+left out.
+
+The Python and TypeScript SDKs wait 300 seconds for the answer of `memory.bulk_set`
+(`Operation.client_timeout_s`) unless their caller sets a timeout. A caller that stops
+waiting first, or loses the answer another way, does not learn what `refused_entries` held:
+it reads the keys it sent.
+
+A repeat under the same idempotency key does not answer the refusal again. `memory.bulk_set`
+answers 200 `idempotent_replay: committed` with the rows it committed and no
+`refused_entries`. `memory.import` and `knowledge.bulk_add` run again: each refused entry is
+answered in the result, an import leaves the stored ones `unchanged`, and a bulk add without
+`replace` stores its documents again as new revisions.
+
+A replay of a deferred `memory.set_from_messages`, or of a session's observations, has no
+caller to answer: rows committed with a known result are written, so it is done
+(`handler.replay_extraction`), and a row stored under a run closed with `demote` or `expire`
+takes that mode from the head in Postgres. When the result is not known the replay is a
+failed attempt and runs again.
+
+A write is in ClickHouse about one lane pass and one insert after its commit. On a
 replicated ClickHouse a write also waits for its lane's confirm, up to
 `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, since the lane clears its memory rows and search
 documents only after it
@@ -3394,7 +3483,8 @@ ClickHouse under either authority; then:
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
    the head's alone), then deletes the delivery under its token. A writer stopped after
-   the commit answers 503 `PUBLICATION_PENDING`; the `knowledge_pg_delivery` worker takes
+   the commit answers 503 `PUBLICATION_PENDING` ([a bulk add](#publication) once its other
+   entries are written); the `knowledge_pg_delivery` worker takes
    the delivery once its lease ran out and publishes it from the stored row, parking it
    after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);

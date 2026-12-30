@@ -765,6 +765,7 @@ async def _imported(
     *,
     erase: bool = False,
     erase_org: str = "t",
+    refuse_during: str = "",
     suspend_at_hold: bool = False,
     **inp: Any,
 ) -> dict[str, Any]:
@@ -778,12 +779,17 @@ async def _imported(
 
     async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
         assert bundle.manifest["orgs"] == ["a"] and rules.orgs == {"a": "t"}
-        if erase:
+        if erase or refuse_during == "plan":
             ledger.erase("e1", orgs=[erase_org])
+        if refuse_during == "plan":
+            raise TransferRefused("destination erasure")
         return planned
 
     async def apply(ch: Any, bundle: Any, p: Any, targets: Any) -> dict[str, Any]:
         assert held == ["t"]  # the target orgs are admitted first
+        if refuse_during == "apply":
+            ledger.erase("e1", orgs=[erase_org])
+            raise TransferRefused("destination erasure")
         return {"namespaces": 1}
 
     async def ensure_held(org: str, auth: Any) -> None:
@@ -869,6 +875,29 @@ async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
     # Nor an older version holding the map; the outcome itself stays.
     assert ledger.pruned[row["id"]] == row["version"] and row["id"] not in ledger.mapped
     assert ledger.rows[row["bundle_id"]]["status"] == "ready"  # it holds no target org
+
+
+@pytest.mark.parametrize("phase", ["plan", "apply"])
+async def test_a_destination_refusal_still_drops_the_map_and_warns_about_partial_writes(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog, phase: str
+) -> None:
+    row = await _imported(
+        ledger,
+        monkeypatch,
+        tmp_path,
+        _planned([]),
+        refuse_during=phase,
+        apply=True,
+        expect_plan="d1" * 8,
+    )
+    assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
+    assert row["id"] not in ledger.mapped
+    assert "(e1)" in row["error"]
+    if phase == "apply":
+        assert "request them again" in caplog.text
+        assert "rows already written" in row["error"]
+    else:
+        assert "request them again" not in caplog.text
 
 
 async def test_an_import_an_erasure_of_its_source_ended_drops_the_bundle_too(

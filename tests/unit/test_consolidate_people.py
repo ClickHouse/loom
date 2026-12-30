@@ -272,6 +272,52 @@ def test_an_unverified_address_can_only_rekey_an_existing_identifier(origin, mon
         people.translate("org_identity_people", {"address_sha256": "unmatched"})
 
 
+@pytest.mark.parametrize("email", [EMAIL, "", "other@example.test"])
+def test_a_participants_own_key_can_confirm_an_address_for_rekeying_only(email, monkeypatch):
+    from server.cli import consolidate_people
+
+    before = keyed_hash.person_key(
+        person_hash.person_hash("source", "email", EMAIL), entity_key=OLD
+    )
+    after = keyed_hash.person_key(person_hash.person_hash("target", "email", EMAIL), entity_key=NEW)
+    participant = dict(email=email, email_verified=False, person_keys=[before])
+    turns = [
+        json.dumps([dict(person_keys=[before])]),
+        json.dumps([participant, dict(email=EMAIL, email_verified=False, person_keys=[])]),
+    ]
+
+    def rows(src, org, table, columns, where="1", *, first=False):
+        if table == "discussion_turns":
+            if first:
+                yield (1,)
+                return
+            for raw in turns:
+                if columns == "participants":
+                    yield (raw,)
+                elif columns.endswith("notEmpty(person_keys)"):
+                    yield raw, True
+                else:
+                    yield raw, [before]
+        elif table in ("entity_pairs", "decision_sources"):
+            yield ([before],)
+
+    monkeypatch.setattr(consolidate_people, "_rows", rows)
+    monkeypatch.setattr(consolidate_people, "_entity_key", lambda store, seal: OLD if seal else NEW)
+    people = People()
+    args = ((None, "loom"), (None, "loom"), "source", "target", lambda purpose, value: value)
+    if email != EMAIL:
+        with pytest.raises(MoveRefused, match="cannot translate"):
+            people.prepare(*args)
+        return
+    people.prepare(*args)
+    assert people.keys == {before: after}
+    assert not people.addresses and not people.titles and not people.forms
+    row = {"participants": turns[1], "person_keys": [before]}
+    people.translate("discussion_turns", row)
+    assert json.loads(row["participants"])[0] == dict(participant, person_keys=[after])
+    assert row["person_keys"] == [after]
+
+
 def test_a_renamed_preview_keeps_its_evidence_but_cannot_authorize_another_request():
     people = _directory()
     for kind in (
