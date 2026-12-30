@@ -42,7 +42,7 @@ async def post_op(
     r = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=body, headers=headers))
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
     answer = dict(r.json())
-    assert "ignored_args" not in answer, answer["ignored_args"]
+    assert not answer.get("ignored_args"), answer["ignored_args"]
     return answer
 
 

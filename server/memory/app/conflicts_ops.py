@@ -328,7 +328,9 @@ async def handle_conflicts_list(
     with sequential_reads() if input.fresh else nullcontext():
         await _attach_claim_order(input, served, out_rows)
     # The review queue answers within its budget: a decision's trust read gets 40 ms, and
-    # joins its record's class to the row's (`decision_trust.class_with_people`).
+    # joins its record's class to the row's (`decision_trust.class_with_people`). A high
+    # row, listed without its value, takes no people, no check flag and no class of its
+    # record: the listing writes no audit row.
     await apply_page_trust(
         input.org,
         [(o, {**r, "namespace": input.namespace}) for o, r in zip(out_rows, served, strict=True)],

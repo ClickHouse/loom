@@ -2446,7 +2446,7 @@ and in every scope.
   (`review_record`), the label of a secret the sensitivity sweep's detector reads
   (`sensitivity`), an erasure and its replay after a restore, a redaction, a memory's own
   expiry (`retention`), the import of an exported instance (`restore`) and the removal of
-  a source (`source_purge`).
+  a source, with an admin's purge of a collection's orphaned decisions (`source_purge`).
 - **Every writing op has a class.** `protection.ROUTES` names what the rule does in each op
   that can change a memory (`checked`, `skips_and_counts`, `exempt`) and lists the modules
   that skip or are exempt. `tests/unit/test_memory_protection_routes.py` fails for an op
@@ -5275,7 +5275,9 @@ no search leg returns it. The other reads that could serve its value follow thre
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
   (an empty excerpt for a `high` end, and an empty reason and quote when either end is
-  `high`), and the preview of a `memory.move` dry run.
+  `high`), and the preview of a `memory.move` dry run. A `high` decision that a read serves
+  without its value carries no people field and no check flag either
+  ([who decided, who owns it](../features/tasks-and-decisions.md#who-decided-who-owns-it)).
 - Read by key and audited: `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
   `memory.history` (one row per version it serves of a row with any `high` version, since
   the version before a sweep labelled the row holds the same value unlabelled; a redacted

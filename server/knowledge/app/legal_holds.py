@@ -49,7 +49,7 @@ from server.core.errors import (
 from server.core.field_classes import MASKED
 from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, target_of
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
 from server.knowledge.api.models_legal_holds import (
     HeldDocument,
@@ -1935,15 +1935,17 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
 
 
 async def admin_held_sets(org: str, namespaces: Iterable[str]) -> dict[str, HeldSet]:
-    """The held set of each namespace of `namespaces` the caller administers, from one
-    read of their active holds; none for a request narrowed to an audience, whoever the
-    caller and the audience are, as the hold ops answer no such request
-    (`NARROW_REFUSED_PREFIXES`). A namespace whose holds could not be read (all of them
-    when the read fails) is left out, logged and noted in `degraded`: a read never fails
-    on holds."""
+    """The held set of each namespace of `namespaces` whose target the caller administers,
+    keyed by the name asked, from one read of their targets' active holds: a target's
+    holds cover its documents under its derived shadow too, as a delete judges them. None
+    for a request narrowed to an audience, whoever the caller and the audience are, as the
+    hold ops answer no such request (`NARROW_REFUSED_PREFIXES`). A namespace whose holds
+    could not be read (all of them when the read fails) is left out, logged and noted in
+    `degraded`: a read never fails on holds."""
     if reach.narrowed():
         return {}
-    names = list(dict.fromkeys(namespaces))
+    asked = list(dict.fromkeys(namespaces))
+    names = list(dict.fromkeys(target_of(ns) for ns in asked))
     admin = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
     mine = [n for n, ok in zip(names, admin, strict=True) if ok]
     if not mine:
@@ -1963,7 +1965,7 @@ async def admin_held_sets(org: str, namespaces: Iterable[str]) -> dict[str, Held
             out[ns] = held_set_of(_holds_of(ns_rows))
         except HoldsUnreadable as e:
             _hold_fields_unread(ns, e)
-    return out
+    return {ns: out[target_of(ns)] for ns in asked if target_of(ns) in out}
 
 
 def _hold_fields_unread(namespaces: str, why: object) -> None:
@@ -1986,9 +1988,9 @@ async def fill_document_rows(
     org: str, rows: Sequence[Any], *, namespace: str | None = None
 ) -> None:
     """Set `on_hold` and `hold_ids` on each row (its `namespace`, or `namespace`, its
-    `source_uri` and `tags`) of a namespace the caller administers, on a request not
-    narrowed to an audience (`admin_held_sets`): at most one admin check and one held set
-    per namespace of the page."""
+    `source_uri` and `tags`) of a namespace whose target the caller administers, on a
+    request not narrowed to an audience (`admin_held_sets`): at most one admin check and
+    one held set per target of the page."""
     if not rows:
         return
     held = await admin_held_sets(org, [namespace or r.namespace for r in rows])

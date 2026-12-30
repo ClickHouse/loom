@@ -109,7 +109,9 @@ async def test_violations_get_grouped_by_ns_and_op(control_plane_url: str, ch_cl
 
 
 @pytest.mark.asyncio
-async def test_org_filter_scopes_results(control_plane_url: str, ch_client) -> None:
+async def test_org_filter_scopes_results(
+    control_plane_url: str, ch_client, mint_test_token
+) -> None:
     """An org filter excludes rows from other orgs."""
     from loom import Agent
 
@@ -125,7 +127,11 @@ async def test_org_filter_scopes_results(control_plane_url: str, ch_client) -> N
             ) as a:
                 await a.memory.set("k", {"v": 1}, memory_type="semantic")
             async with Agent(
-                org=other_org, namespace=ns_drop, agent="w", base_url=control_plane_url
+                org=other_org,
+                namespace=ns_drop,
+                agent="w",
+                base_url=control_plane_url,
+                api_key=mint_test_token(org=other_org),
             ) as a:
                 await a.memory.set("k", {"v": 1}, memory_type="semantic")
             await _wait_for_violation(ch_client, ns_keep, "memory.set")
