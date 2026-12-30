@@ -69,6 +69,16 @@ describe("NamespacePicker withdraw", () => {
   });
   afterEach(() => cleanup());
 
+  it("keeps the picker available when a grants-only account loses its list", async () => {
+    useStore.setState({
+      whoami: { ...whoami, roles: ["WRITER"], namespaces: [], reads_org: false },
+      myNamespaces: null,
+    });
+    render(<NamespacePicker />);
+    fireEvent.click(screen.getByRole("button", { name: /team/ }));
+    await waitFor(() => expect(useStore.getState().myNamespaces?.[0].role).toBe("viewer"));
+  });
+
   it("keeps the picker available when a wildcard sign-in reaches a namespace but the list fails", async () => {
     const here: MyNamespaceEntry = { ...pending, role: "jwt", added: true, pending_role: null };
     useStore.setState({

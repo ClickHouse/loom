@@ -121,13 +121,19 @@ function restricted(who: WhoAmI, rows: MineRows): Set<string> {
   return names;
 }
 
+/** Only the names of earlier restrictions can cross a change of credentials. */
+export function roleLimits(org: string, who: WhoAmI, rows: MineRows | null): Set<string> {
+  if (rows) return restricted(who, rows);
+  const prior = limits.get(who);
+  return new Set(prior?.org === org ? prior.names : []);
+}
+
 /** Only a new answer for this namespace can lift an earlier restriction.
  *  A list can be complete and still omit a formerly listed namespace. */
 export function keepRoleLimits(org: string, who: WhoAmI, rows: MineRows, confirmed?: string) {
   const now = useStore.getState();
   if (now.whoami !== who || now.identity?.org !== org || now.sessionExpired) return;
-  const prior = limits.get(who);
-  const blocked = now.myNamespaces ? restricted(who, now.myNamespaces) : new Set(prior?.org === org ? prior.names : []);
+  const blocked = roleLimits(org, who, now.myNamespaces);
   if (now.reachRefused) blocked.add(now.reachRefused);
   const grantOnly = new Set(rows.grantOnly);
   for (const row of rows) {

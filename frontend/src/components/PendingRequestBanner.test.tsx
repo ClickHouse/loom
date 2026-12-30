@@ -68,6 +68,26 @@ describe("PendingRequestBanner", () => {
     expect(listMine).toHaveBeenCalledTimes(2);
   });
 
+  it("withdraws the same request after a switch and still shows its successor", async () => {
+    const here = { org: "dev", namespace: "other", agent: "loom-ui" };
+    const first = { ...pending, pending_since: "2021-01-01T00:00:00Z" };
+    const next = { ...first, pending_since: "2021-01-02T00:00:00Z" };
+    vi.mocked(confirmAction).mockResolvedValue(true);
+    vi.mocked(cancelNamespaceRequest).mockResolvedValue({ cancelled: true } as never);
+    vi.mocked(listMine).mockResolvedValue([{ ...first }]);
+    useStore.setState({ identity: here, myNamespaces: [first] });
+    render(<PendingRequestBanner />);
+    await settle();
+    invalidateShared("mine:dev");
+    act(() => useStore.getState().setIdentity({ ...here, namespace: "alerts" }));
+    await settle();
+    await userEvent.click(screen.getByRole("button", { name: "Withdraw request" }));
+    await settle();
+    expect(withdraw()).toBeNull();
+    act(() => useStore.getState().setMyNamespaces([next]));
+    expect(await screen.findByRole("button", { name: "Withdraw request" })).toBeVisible();
+  });
+
   it("drops the old request after a membership refresh", async () => {
     vi.mocked(listMine).mockResolvedValue([pending]);
     render(<PendingRequestBanner />);

@@ -2,13 +2,15 @@
 // ships in the session card's chunk (which App fetches as it loads), not the shell's.
 import { type MyNamespaceEntry, ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
 import { openedOrg } from "./openedOrg";
-import { keepRoleLimits } from "./namespaceRole";
+import { keepRoleLimits, roleLimits } from "./namespaceRole";
 import { checkingRoles, hasOwnReach, readsOrg } from "./role";
 import { reloadPage } from "./navigation";
 import { endSession, sessionEndedNote, whoamiWhenReady } from "./session";
 import { currentMine, pauseMemberships, sharedMine } from "./sharedReads";
 import { pageNamespace, useStore } from "./state";
 
+// A second renewal can interrupt the first before the grants arrive.
+const checkingLimits = new WeakMap<WhoAmI, ReadonlySet<string>>();
 let recheck: { timer: ReturnType<typeof setTimeout>; run: () => Promise<void> } | undefined;
 
 /** Retry a failed identity check before reading grants for the new sign-in. */
@@ -47,6 +49,12 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   // Keep the page mounted without the previous sign-in's claims or grants.
   // The same person can now be using a token with less access.
   const checking: WhoAmI = { authenticated: true, subject: before.subject, org: before.org, ns_roles: checkingRoles };
+  const refused = s().reachRefused;
+  const earlier = checkingLimits.get(before);
+  const limited = earlier
+    ? new Set(earlier)
+    : roleLimits(s().identity?.org ?? before.org ?? "dev", before, s().myNamespaces);
+  checkingLimits.set(checking, limited);
   const pending = () => s().whoami === checking;
   pauseMemberships(pending);
   s().setMyNamespaces(null);
@@ -83,6 +91,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   // Even a named claim may have no access to a restricted namespace.
   // A refused URL can name a different namespace than the saved landing page.
   const linked = pageNamespace();
+  if (refused && readsOrg(now)) limited.add(refused);
   let reached: MyNamespaceEntry | null = null;
   let denied = false;
   if (linked && readsOrg(now)) {
@@ -101,14 +110,21 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
       // Reloading could reopen the refused link on a claim or saved pick.
       // Keep the original address, but leave no selected namespace behind it.
       s().bootIdentity({ org, namespace: "", agent: "loom-ui" }, linked);
-      s().setMyNamespaces(Object.assign([], { denied: new Set([linked]) }));
+      limited.add(linked);
       denied = true;
     }
   }
   // A successful read of a restricted namespace confirms access, not an
   // org-wide admin role. Keep actions unavailable until its own grant arrives.
-  if (reached?.restricted) {
-    s().setMyNamespaces(Object.assign([], { denied: new Set([linked]), token_roles_read: false }));
+  if (reached?.restricted) limited.add(linked);
+  if (limited.size) {
+    s().setMyNamespaces(
+      Object.assign([], {
+        denied: limited,
+        token_roles_read: false,
+        reachUnread: reached?.restricted ? linked : undefined,
+      }),
+    );
   }
   const pendingRows = s().myNamespaces;
   s().setWhoami(now);
@@ -127,7 +143,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
       const request = sharedMine(org);
       const rows = await request;
       if (current() && currentMine(org, request) && s().myNamespaces === pendingRows) {
-        if (reached?.restricted) keepRoleLimits(org, now, rows);
+        keepRoleLimits(org, now, rows);
         s().setMyNamespaces(rows);
       }
     } catch {

@@ -170,8 +170,10 @@ export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamesp
  *  (`MineRows`): every copy of stored rows goes through it, since a copy that dropped
  *  `token_roles_read` would read a role the server answered as none as unknown (`rowRole`). */
 export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceEntry[]): MineRows {
-  const { completes_registration, token_roles_read, denied, grantOnly, reachUnread } = rows as MineRows;
-  return Object.assign(copy, { completes_registration, token_roles_read, denied, grantOnly, reachUnread });
+  for (const key of ["completes_registration", "token_roles_read", "denied", "grantOnly", "reachUnread"] as const) {
+    Object.assign(copy, { [key]: (rows as MineRows)[key] });
+  }
+  return copy;
 }
 
 /** Whether a link may open `namespace`, from what the picker lists: a claim names it, or an

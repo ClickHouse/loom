@@ -65,7 +65,8 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
       arriveAt();
       return;
     }
-    if (!identity || !refused) return window.location.reload();
+    const uncheckedLink = (useStore.getState().myNamespaces as MineRows | null)?.reachUnread === namespace;
+    if (!identity || (!refused && !uncheckedLink)) return window.location.reload();
     setChecking(true);
     try {
       forgetUnreadRoles(identity.org);

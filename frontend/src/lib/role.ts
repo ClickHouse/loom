@@ -180,9 +180,13 @@ export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry, mine: readonly My
   if ((mine as MineRows).denied?.has(row.namespace)) return "none";
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;
-  if ((mine as MineRows).grantOnly?.has(row.namespace)) return row.added || row.role === "jwt" ? "none" : row.role;
   const own = rolePerRow(whoami);
   const claim = own ? null : flatClaim(whoami);
+  if ((mine as MineRows).grantOnly?.has(row.namespace)) {
+    // A restricted namespace requires both the token role and a direct grant.
+    if (!claim || row.added || row.role === "jwt") return "none";
+    return claim === "viewer" || row.role === "admin" ? claim : row.role;
+  }
   // The claim's role where a `*` claim covers the row's namespace.
   const star = starOnly(whoami, row.namespace) && !isCollectionName(row.namespace) ? claim : null;
   if (row.added) return star;
