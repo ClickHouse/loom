@@ -2217,7 +2217,8 @@ repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
 The ops that read a row with no label condition note it only when the request's label
 scope admits it (`audit_label.note_admitted`): `memory.outcome_run`, `memory.restore`
 under ClickHouse, `memory.redact`, whose scrub writes no version row,
-`knowledge.update_metadata`, `knowledge.dedup_resolve`, and `stewardship.assign` and
+`knowledge.dedup_resolve` at an address where `document_pair` serves no document, whose
+newest deleted one it judges, and `stewardship.assign` and
 `stewardship.review`, whose head read notes the rows their target is judged by (an assign
 that reads no head notes them from its label read alone): its live rows under the namespace
 and its shadow, else its newest deleted one, each read with its label columns whatever the
@@ -3584,7 +3585,15 @@ tombstoned one included.
   would be served next: a hold placed since the check keeps it (423), as do holds that
   cannot be read (503), a head that moved since its read or one ClickHouse does not hold
   (409, [storage authority](storage-authority.md#knowledge-documents)) and a failure
-  removing it. A document
+  removing it. `knowledge.update_metadata` edits the served document under the name it is
+  stored under, judged by the target's rules and held by the target's required suites,
+  and answers a document the caller is not served as missing; an edit of one stored in
+  the shadow that sends `replaces` is refused 422, as a labelled write is.
+  `knowledge.dedup_resolve` retires the served document under the name it is stored
+  under, and leaves a live document the caller is not served as it is. A list reads the
+  parse records and open marks of its documents, which hold no label column, under
+  `label_scope.read_names`, keeps a mark only when the condition admits its document, and
+  matches protection rules and `protected_prefix` by the document's target. A document
   write's prior and compare read the head under the name the write lands in, under the
   claim: that head also carries the document's sticky columns, original, marks and
   reusable chunks, which a write under the other name does not inherit. A head there the
