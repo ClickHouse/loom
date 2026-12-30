@@ -175,7 +175,7 @@ does: a search whose query could not be embedded lists `cut`.
 
 | Gap reason                | When it is listed                                                                                                                                                                           | What a caller does                                                      |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `before_retained_history` | The record time is older than the oldest version the namespace holds.                                                                                                                       | Ask about a time at or after `retained_from`.                           |
+| `before_retained_history` | The record time is older than the oldest version of the namespace the caller may read.                                                                                                      | Ask about a time at or after `retained_from`.                           |
 | `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.                                                                                  | Nothing: the versions were removed with their keys.                     |
 | `not_recorded`            | History of this kind, or of an item in the answer, was never recorded: a document restored with no recorded delete time, a run's served item with no retained revision.                     | Treat the item as unknown for that time.                                |
 | `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                                                                                          | Ask again once the [settle window](#consistency) has passed.            |
@@ -198,15 +198,24 @@ rows differ in what a filter of the request tests: `memory_type`, `tags`,
 `source_trace` or `pinned_only`. The key is then judged as a read of it is, never by
 either row alone.
 
-`retained_from` is the time of the oldest version the namespace holds. Computing it reads
-the namespace's whole version range, so a read of content reports it only with
+`retained_from` is the time of the oldest version of the namespace the caller may read.
+A version its labels leave out, a version of the derived shadow kept for another person
+or a row carrying a removal the caller does not hold, starts no history: the answer is
+the one a namespace without that version gives. Computing it reads the namespace's whole
+version range, so a read of content reports it only with
 `LOOM_PAST_TIME_RETAINED_FROM=true`; by default it is null and the read only checks
 whether the history reaches the record time, which decides `before_retained_history`
 either way. `namespace.history_coverage` always reports it
-([what can be answered](#what-can-be-answered)). A read that found a version of a key it asked for skips the check. Otherwise
-the check reads the namespace's versions in key order up to the first key that held one
-by the record time: one granule for a recent time, and up to the namespace's whole
-version range for a time near the start of its history.
+([what can be answered](#what-can-be-answered)). A read that found a version it may read
+of a key it asked for skips the check. Otherwise the check reads the namespace's versions
+in key order up to the first key that held one the caller may read by the record time,
+and when none did, up to the first key that held one the caller may read at all. For a
+caller who may read most of the namespace that is one granule for a recent time, and up
+to the versions written by the record time for a time near the start of its history. For
+a caller who may not read most of it, such as one who lacks a removal most rows carry,
+the check passes over those rows: with nine keys in ten under such a removal, a time
+before its readable history read 1.1 million of 4 million versions in two statements
+taking 156 ms, where one granule answers a caller who may read them.
 
 ## What a past-time read never returns
 
@@ -1007,8 +1016,9 @@ its derived shadow, was recorded: one aggregate each, with no text. A caller who
 write to the namespace is dated from the oldest `publish` act, since the time of a draft
 is its writers' to read. A caller who may not read the namespace is given neither.
 
-The bounds and the counts are read under the caller's read scope: a token bounded to
-one user learns where that user's rows start, not where the namespace's do. While an
+The bounds and the counts are read under the caller's read scope and labels: a token
+bounded to one user learns where that user's rows start, not where the namespace's do,
+and no caller learns where a version it may not read starts the history. While an
 erasure that may reach the namespace is unfinished, the answer is the one the
 namespace gives without the rows the erasure may reach, and nothing in it says an
 erasure is pending. The op writes nothing: no receipt, no exposure-ledger row and no
@@ -1016,8 +1026,14 @@ usage event.
 
 An instant reads the oldest version of the namespace, one aggregate over its version
 range: on 250,000 keys with ten versions each it answers in 108 ms at the median and
-187 ms at the 95th percentile, inside its 500 ms budget. A period adds the counts pass
-of the change list and is held to that list's budget of 1.5 s.
+187 ms at the 95th percentile, inside its 500 ms budget. A caller who reads a label set
+of the derived shadow has the aggregate read `label_set_id` over the shadow's range, and
+one who lacks a removal the namespace's rows carry has it read `reach_removed` over the
+whole range. At that size, with one key in ten in the shadow, it reads 21 MiB for a
+caller with neither, 26 MiB with a shadow set alone, 41 MiB with a missing removal alone
+and 47 MiB with both, where it takes 40 ms against 22 ms for a caller with neither,
+inside the same budget. A period adds the counts pass of the change list and is held to
+that list's budget of 1.5 s.
 
 ```bash
 LOOM_PAST_TIME_KEYS=250000 python -m pytest tests/integration/test_history_coverage.py -m slow -s
@@ -1051,11 +1067,11 @@ sets "As recorded at" to the start of the history.
 
 Every code above is a 422. Three more refusals are not about the request's fields:
 
-| Code                  | Status | When                                                                                                                                                                                      |
-| --------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VALIDATION_FAILED`   | 422    | A read needs more rows, time or memory than the deployment allows one request ([limits](#limits)). The message says how to narrow it.                                                     |
-| `PROJECTION_BEHIND`   | 503    | Under the Postgres memory authority, ClickHouse does not yet hold every revision the namespace committed and the wait at the barrier ran out. Retryable.                                  |
-| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable. |
+| Code                  | Status | When                                                                                                                                                                                                                                                                                                                                       |
+| --------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `VALIDATION_FAILED`   | 422    | A read needs more rows, time or memory than the deployment allows one request ([limits](#limits)). The message says how to narrow it.                                                                                                                                                                                                      |
+| `PROJECTION_BEHIND`   | 503    | Under the Postgres memory authority, ClickHouse does not yet hold every revision the namespace committed and the wait at the barrier ran out. Retryable. A `memory.record.query` that waits there also answers it while a memory delivery of the namespace is parked, and a retry answers the same until an operator restores publication. |
+| `BACKEND_UNAVAILABLE` | 503    | The erasure ledger changed during each reading one request makes of it, as while erasures keep arriving in the org. Nothing is served on an erasure check that did not settle. Retryable.                                                                                                                                                  |
 
 `memory.bulk_get` with a time field reads each key under the identity the request names,
 without the fallback to the user's other sessions that today's read applies.
@@ -1082,7 +1098,12 @@ page lists; `namespace.history_coverage` leaves nothing.
   barrier until ClickHouse holds every revision the namespace committed, or answers 503
   `PROJECTION_BEHIND`. Content then comes from ClickHouse's version history, and the
   head check and the refusal check read the authority's own heads
-  ([storage authority](../../architecture/storage-authority.md)).
+  ([storage authority](../../architecture/storage-authority.md)). A past-time
+  `memory.record.query` waits only before it reads where its record history starts, and
+  only for a caller whose label condition leaves out a removal: that statement judges
+  each record by ClickHouse's copy of its writer's memory row. It waits for every memory
+  row the namespace committed, and answers 503 `PROJECTION_BEHIND` while a memory
+  delivery of the namespace is parked.
 - **An older build.** A server that does not read the time fields serves today's state
   with no past-time `coverage` and names the field in `ignored_args`. Every SDK turns
   that answer into an error ([a client checks the coverage](#a-client-checks-the-coverage)).
