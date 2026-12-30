@@ -24,6 +24,9 @@ import {
 
 const fixture = JSON.parse(readFileSync(new URL("../lib/instructions-lint-fixture.json", import.meta.url), "utf8"));
 
+const commit = "a".repeat(40);
+const treeUrl = `https://api.github.com/repos/acme/widgets/git/trees/${commit}?recursive=1`;
+
 function asRef(ref) {
   return { kind: ref.kind, value: ref.value, line: ref.line, in_code_block: ref.inCodeBlock };
 }
@@ -92,8 +95,9 @@ test("a directory after the branch is not part of the branch name", async () => 
       const href = String(url);
       fetches.push(href);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
-      if (href.includes("/git/trees/main%2Fdocs")) return jsonResponse(404, { message: "Not Found" });
-      if (href.includes("/git/trees/main?")) {
+      if (href.includes("/commits?sha=main%2Fdocs")) return jsonResponse(404, { message: "Not Found" });
+      if (href.endsWith("/commits?sha=main&per_page=1")) return jsonResponse(200, [{ sha: commit }]);
+      if (href === treeUrl) {
         return jsonResponse(200, {
           truncated: false,
           tree: [
@@ -108,17 +112,21 @@ test("a directory after the branch is not part of the branch name", async () => 
   });
   assert.equal(result.ok, true);
   assert.equal(result.report.branch, "main");
-  assert.equal(fetches.filter((href) => href.includes("/git/trees/")).length, 2);
+  assert.equal(fetches.filter((href) => href.includes("/commits?")).length, 2);
+  assert.deepEqual(fetches.slice(-2), [treeUrl, `https://raw.githubusercontent.com/acme/widgets/${commit}/CLAUDE.md`]);
 });
 
 test("a branch that contains a slash is requested whole before a shorter prefix", async () => {
-  const trees = [];
+  const refs = [];
   const result = await checkRepository("https://github.com/acme/widgets/tree/release/1.2", {
     fetch: async (url) => {
       const href = String(url);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
-      if (href.includes("/git/trees/")) {
-        trees.push(href);
+      if (href.includes("/commits?")) {
+        refs.push(href);
+        return jsonResponse(200, [{ sha: commit }]);
+      }
+      if (href === treeUrl) {
         return jsonResponse(200, {
           truncated: false,
           tree: [{ path: "CLAUDE.md", type: "blob", mode: "100644" }],
@@ -130,14 +138,27 @@ test("a branch that contains a slash is requested whole before a shorter prefix"
   });
   assert.equal(result.ok, true);
   assert.equal(result.report.branch, "release/1.2");
-  assert.deepEqual(trees, ["https://api.github.com/repos/acme/widgets/git/trees/release%2F1.2?recursive=1"]);
+  assert.deepEqual(refs, ["https://api.github.com/repos/acme/widgets/commits?sha=release%2F1.2&per_page=1"]);
 });
 
 test("a tree reply that cannot be read is an error, and an abort is not a result", async () => {
+  for (const malformed of [{}, { tree: null }, { tree: "no files" }]) {
+    const result = await checkRepository("acme/widgets", {
+      fetch: async (url) => {
+        if (url.endsWith("/repos/acme/widgets")) return jsonResponse(200, { default_branch: "main" });
+        if (url.includes("/commits?")) return jsonResponse(200, [{ sha: commit }]);
+        return jsonResponse(200, malformed);
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.kind, "github");
+  }
+
   const unread = await checkRepository("acme/widgets", {
     fetch: async (url) => {
       const href = String(url);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      if (href.includes("/commits?")) return jsonResponse(200, [{ sha: commit }]);
       return {
         ok: true,
         status: 200,
@@ -158,6 +179,7 @@ test("a tree reply that cannot be read is an error, and an abort is not a result
       fetch: async (url) => {
         const href = String(url);
         if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+        if (href.includes("/commits?")) return jsonResponse(200, [{ sha: commit }]);
         return {
           ok: true,
           status: 200,
@@ -225,8 +247,9 @@ test("a missing slash branch is not replaced by a shorter branch", async () => {
     fetch: async (url) => {
       const href = String(url);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
-      if (href.includes("/git/trees/release%2F1.2")) return jsonResponse(404, { message: "Not Found" });
-      if (href.includes("/git/trees/release?")) {
+      if (href.includes("/commits?sha=release%2F1.2")) return jsonResponse(404, { message: "Not Found" });
+      if (href.includes("/commits?sha=release&")) return jsonResponse(200, [{ sha: commit }]);
+      if (href === treeUrl) {
         return jsonResponse(200, {
           truncated: false,
           tree: [{ path: "CLAUDE.md", type: "blob", mode: "100644" }],
@@ -245,7 +268,7 @@ test("a branch that does not exist says so", async () => {
     fetch: async (url) => {
       const href = String(url);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
-      if (href.includes("/git/trees/missing")) return jsonResponse(404, { message: "Not Found" });
+      if (href.includes("/commits?sha=missing")) return jsonResponse(404, { message: "Not Found" });
       throw new Error(`unexpected fetch ${href}`);
     },
   });
@@ -254,36 +277,29 @@ test("a branch that does not exist says so", async () => {
 });
 
 test("the longest real branch is kept when the extra path is missing", async () => {
-  const trees = [];
+  const refs = [];
   const result = await checkRepository("https://github.com/acme/widgets/tree/release/1.2/docs", {
     fetch: async (url) => {
       const href = String(url);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
-      if (href.includes("/git/trees/")) {
-        trees.push(href);
-        if (href.includes("/git/trees/release%2F1.2%2Fdocs")) return jsonResponse(404, { message: "Not Found" });
-        if (href.includes("/git/trees/release%2F1.2?")) {
-          return jsonResponse(200, {
-            truncated: false,
-            tree: [{ path: "CLAUDE.md", type: "blob", mode: "100644" }],
-          });
-        }
-        if (href.includes("/git/trees/release?")) {
-          return jsonResponse(200, {
-            truncated: false,
-            tree: [{ path: "1.2/docs/guide.md", type: "blob", mode: "100644" }],
-          });
-        }
+      if (href.includes("/commits?")) {
+        refs.push(href);
+        if (href.includes("sha=release%2F1.2%2Fdocs&")) return jsonResponse(404, { message: "Not Found" });
+        if (href.includes("sha=release%2F1.2&")) return jsonResponse(200, [{ sha: commit }]);
+        if (href.includes("sha=release&")) return jsonResponse(200, [{ sha: "b".repeat(40) }]);
       }
+      if (href === treeUrl) return jsonResponse(200, { tree: [{ path: "CLAUDE.md", type: "blob" }] });
+      if (href.includes("/git/trees/b"))
+        return jsonResponse(200, { tree: [{ path: "1.2/docs/guide.md", type: "blob" }] });
       throw new Error(`unexpected fetch ${href}`);
     },
   });
   assert.equal(result.ok, false);
   assert.equal(result.kind, "missing");
   assert.equal(result.message, "That branch was found. The rest of the URL is not in its tree.");
-  assert.deepEqual(trees, [
-    "https://api.github.com/repos/acme/widgets/git/trees/release%2F1.2%2Fdocs?recursive=1",
-    "https://api.github.com/repos/acme/widgets/git/trees/release%2F1.2?recursive=1",
+  assert.deepEqual(refs, [
+    "https://api.github.com/repos/acme/widgets/commits?sha=release%2F1.2%2Fdocs&per_page=1",
+    "https://api.github.com/repos/acme/widgets/commits?sha=release%2F1.2&per_page=1",
   ]);
 });
 
@@ -326,8 +342,8 @@ test("a stale path, a long CLAUDE.md, and one repeated line are the only finding
     fetch: async (url) => {
       const href = String(url);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
-      if (href.includes("/git/trees/")) {
-        assert.equal(href, "https://api.github.com/repos/acme/widgets/git/trees/main?recursive=1");
+      if (href.endsWith("/commits?sha=main&per_page=1")) return jsonResponse(200, [{ sha: commit }]);
+      if (href === treeUrl) {
         return jsonResponse(200, { truncated: false, tree });
       }
       if (href.endsWith("/CLAUDE.md")) return textResponse(claude);
@@ -370,6 +386,7 @@ test("a cut-off tree is not checked, and a used-up rate limit names the reset", 
     fetch: async (url) => {
       fetches.push(String(url));
       if (String(url).endsWith("/repos/acme/widgets")) return jsonResponse(200, { default_branch: "main" });
+      if (String(url).includes("/commits?")) return jsonResponse(200, [{ sha: commit }]);
       return jsonResponse(200, { truncated: true, tree: [{ path: "CLAUDE.md", type: "blob" }] });
     },
   });
@@ -399,7 +416,8 @@ test("root instruction files are read before nested ones", async () => {
     fetch: async (url) => {
       const href = String(url);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { default_branch: "main" });
-      if (href.includes("/git/trees/")) {
+      if (href.endsWith("/commits?sha=main&per_page=1")) return jsonResponse(200, [{ sha: commit }]);
+      if (href === treeUrl) {
         return jsonResponse(200, {
           tree: [
             ...nested.map((path) => ({ path, type: "blob" })),
@@ -432,7 +450,8 @@ test("a private or missing repository is one message, and extra files stay unrea
       const href = String(url);
       fetched.push(href);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { default_branch: "main" });
-      if (href.includes("/git/trees/")) {
+      if (href.endsWith("/commits?sha=main&per_page=1")) return jsonResponse(200, [{ sha: commit }]);
+      if (href === treeUrl) {
         return jsonResponse(200, {
           truncated: false,
           tree: [
@@ -485,4 +504,25 @@ test("pasting one file checks length and repeated lines, not paths", () => {
   assert.equal(other.report.files[0].overGuidance, false);
   assert.match(reportMarkdown(other.report), /201 lines\. The 200 line guidance is for CLAUDE\.md\./);
   assert.equal(reportMarkdown(other.report).includes("target under 200 lines"), false);
+});
+
+test("a line with several stale paths appears once in the report", async () => {
+  const line = "Read src/missing.py and src/other.py";
+  const result = await checkRepository("acme/widgets", {
+    fetch: async (url) => {
+      if (url.endsWith("/repos/acme/widgets")) return jsonResponse(200, { default_branch: "main" });
+      if (url.includes("/commits?")) return jsonResponse(200, [{ sha: commit }]);
+      if (url.includes("/git/trees/")) {
+        return jsonResponse(200, {
+          tree: [
+            { path: "AGENTS.md", type: "blob" },
+            { path: "src/real.py", type: "blob" },
+          ],
+        });
+      }
+      return textResponse(line);
+    },
+  });
+  assert.equal(result.report.summary.missingPaths, 2);
+  assert.equal(reportMarkdown(result.report).split(line).length - 1, 1);
 });

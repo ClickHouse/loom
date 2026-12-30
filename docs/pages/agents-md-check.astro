@@ -100,8 +100,9 @@ const guidance = "https://code.claude.com/docs/en/memory";
       </Text>
       <ul>
         <li><code>GET /repos/{"{owner}"}/{"{repo}"}</code> reads the default branch.</li>
-        <li><code>GET /repos/{"{owner}"}/{"{repo}"}/git/trees/{"{branch}"}?recursive=1</code> reads every path. A link that continues into a directory, such as <code>/tree/main/docs</code>, still checks the branch.</li>
-        <li>Up to 20 matching files come from <code>raw.githubusercontent.com</code>, root files before nested ones. Those reads are not part of the API limit.</li>
+        <li><code>GET /repos/{"{owner}"}/{"{repo}"}/commits?sha={"{branch}"}&amp;per_page=1</code> finds the branch tip. A directory link such as <code>/tree/main/docs</code> still checks the branch.</li>
+        <li><code>GET /repos/{"{owner}"}/{"{repo}"}/git/trees/{"{commit}"}?recursive=1</code> lists the paths at that commit.</li>
+        <li>Up to 20 matching files at that commit come from <code>raw.githubusercontent.com</code>, root files before nested ones. Those reads are not part of the API limit.</li>
       </ul>
       <Text>It reads these files when they are in the tree:</Text>
       <ul>
@@ -159,15 +160,16 @@ const guidance = "https://code.claude.com/docs/en/memory";
       markdown = reportMarkdown(result.report);
       copyRow.hidden = false;
       status.textContent = "";
+      const url = new URL(location.href);
+      url.searchParams.delete("repo");
+      url.searchParams.delete("branch");
       if (!result.report.paste) {
-        const url = new URL(location.href);
-        url.search = "";
         url.searchParams.set("repo", `${result.report.owner}/${result.report.repo}`);
         if (result.report.branch && result.report.branch !== result.report.defaultBranch) {
           url.searchParams.set("branch", result.report.branch);
         }
-        history.replaceState(null, "", url);
       }
+      history.replaceState(null, "", url);
     };
 
     const runRepo = async (value: string) => {
@@ -239,7 +241,9 @@ const guidance = "https://code.claude.com/docs/en/memory";
   .check,
   .questions {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
+    overflow-wrap: anywhere;
     margin-top: 1.5rem;
   }
   .questions {
@@ -300,6 +304,7 @@ const guidance = "https://code.claude.com/docs/en/memory";
   }
   #report {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.75rem;
   }
   #report:empty {
@@ -334,11 +339,5 @@ const guidance = "https://code.claude.com/docs/en/memory";
   }
   #report :global(.loom-line) {
     margin-top: 0.4rem;
-  }
-  @media (max-width: 50rem) {
-    .check,
-    .questions {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
 </style>

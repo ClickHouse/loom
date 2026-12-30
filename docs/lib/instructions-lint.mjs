@@ -317,7 +317,11 @@ function analyze(path, text, tree) {
   const report = lintText(path, text, tree);
   const stale = report.stale
     .filter((finding) => finding.kind === "path")
-    .map((finding) => ({ ...finding, lineText: lines[finding.line - 1] ?? "" }));
+    .map((finding, index, all) => ({
+      ...finding,
+      // Repeating the whole line for every path can make the report quadratic.
+      lineText: all[index - 1]?.line === finding.line ? "" : lines[finding.line - 1],
+    }));
   return {
     path,
     lines: lines.length,
@@ -584,9 +588,9 @@ function pathInTree(entries, leftover) {
   );
 }
 
-function rawUrl(owner, repo, branch, path) {
+function rawUrl(owner, repo, commit, path) {
   const file = path.split("/").map(encodeURIComponent).join("/");
-  return `${RAW}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}/${file}`;
+  return `${RAW}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${commit}/${file}`;
 }
 
 async function mapLimit(items, limit, fn) {
@@ -622,42 +626,37 @@ export async function checkRepository(input, options = {}) {
     return { ok: false, kind: "github", message: "GitHub did not name a branch for this repository." };
   }
   const branch = parsed.branch || defaultBranch;
-  // /tree/main/docs is a branch plus a directory. A named ref is tried whole
-  // first. The first ref that exists wins: if the rest of the URL is not in
-  // that tree, a shorter branch is not used. GitHub would keep release/1.2
-  // and ignore a shorter release.
+  // A /tree/ URL can name a branch with slashes and a directory. Keep the
+  // longest ref that exists and read its tree and files at the same commit.
   const segments = branch.split("/");
-  let tree = null;
   let resolved = branch;
+  let commit;
   for (let length = segments.length; length >= 1; length -= 1) {
-    const candidate = segments.slice(0, length).join("/");
-    const treeUrl = `${API}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/trees/${encodeURIComponent(candidate)}?recursive=1`;
-    const attempt = await githubJson(fetchImpl, treeUrl, signal);
+    resolved = segments.slice(0, length).join("/");
+    const url = `${repoUrl}/commits?sha=${encodeURIComponent(resolved)}&per_page=1`;
+    const attempt = await githubJson(fetchImpl, url, signal);
     if (attempt.ok) {
-      if (attempt.body?.truncated) return { ok: false, kind: "truncated", message: TRUNCATED };
-      const leftover = segments.slice(length).join("/");
-      const entries = Array.isArray(attempt.body?.tree) ? attempt.body.tree : [];
-      if (leftover && !pathInTree(entries, leftover)) {
-        return {
-          ok: false,
-          kind: "missing",
-          message: "That branch was found. The rest of the URL is not in its tree.",
-        };
+      commit = attempt.body[0]?.sha;
+      if (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit)) {
+        return { ok: false, kind: "github", message: "GitHub did not return a commit for this branch." };
       }
-      tree = attempt;
-      resolved = candidate;
       break;
     }
-    const peel = Boolean(parsed.branch) && attempt.kind === "missing" && length > 1;
-    if (!peel) {
-      if (attempt.kind === "missing") {
-        return { ok: false, kind: "missing", message: "That branch was not found on this repository." };
-      }
-      return attempt;
-    }
+    if (attempt.kind !== "missing") return attempt;
+    if (!parsed.branch) break;
   }
-  if (!tree) return { ok: false, kind: "missing", message: "That branch was not found on this repository." };
-  const entries = Array.isArray(tree.body?.tree) ? tree.body.tree : [];
+  if (!commit) return { ok: false, kind: "missing", message: "That branch was not found on this repository." };
+  const tree = await githubJson(fetchImpl, `${repoUrl}/git/trees/${commit}?recursive=1`, signal);
+  if (!tree.ok) return tree;
+  if (tree.body.truncated) return { ok: false, kind: "truncated", message: TRUNCATED };
+  const entries = tree.body.tree;
+  if (!Array.isArray(entries)) {
+    return { ok: false, kind: "github", message: "GitHub did not return a file list for this commit." };
+  }
+  const leftover = branch.slice(resolved.length + 1);
+  if (leftover && !pathInTree(entries, leftover)) {
+    return { ok: false, kind: "missing", message: "That branch was found. The rest of the URL is not in its tree." };
+  }
   const blobs = entries.filter((entry) => entry && entry.type === "blob" && typeof entry.path === "string");
   const paths = new Set(blobs.map((entry) => entry.path));
   const modes = new Map(blobs.map((entry) => [entry.path, String(entry.mode ?? "")]));
@@ -673,7 +672,7 @@ export async function checkRepository(input, options = {}) {
   onProgress?.(chosen.length ? "Reading instruction files." : "No instruction file matched.");
   const fetched = await mapLimit(chosen, 6, async (path) => {
     if (modes.get(path) === LINK_MODE) return { path, skipped: "symbolic link", text: "" };
-    const sent = await githubSend(fetchImpl, rawUrl(parsed.owner, parsed.repo, resolved, path), signal);
+    const sent = await githubSend(fetchImpl, rawUrl(parsed.owner, parsed.repo, commit, path), signal);
     if (sent.failure) return { path, failure: sent.failure };
     const limited = rateLimit(sent.response);
     if (limited) return { path, failure: limited };
