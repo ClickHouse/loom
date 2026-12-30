@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _Terms = Callable[[str], Iterator[bytes]]
+_RUNTIME_INPUT = object()
 
 
 class Site(NamedTuple):
@@ -232,7 +233,8 @@ def _blocked(
         if left or right:
             # An earlier exit on the same field could explain the failure.
             earlier.include(step.test)
-            if all(node.id in known for node in ast.walk(step.test) if isinstance(node, ast.Name)):
+            names = {node.id for node in ast.walk(step.test) if isinstance(node, ast.Name)}
+            if names <= known.keys() or any(isinstance(known.get(n), ast.expr) for n in names):
                 return True
             known.clear()
             known.update(no if left else yes)
@@ -247,6 +249,15 @@ def _blocked(
             else:
                 known[key] = step.test
     return False
+
+
+def _only_field_reads(value: ast.expr, source: str) -> bool:
+    """A container or another local could expose the whole input to a later call."""
+    return not isinstance(value, ast.Name) and all(
+        isinstance(node, ast.Attribute)
+        for node in ast.walk(value)
+        if any(_name(child) == source for child in ast.iter_child_nodes(node))
+    )
 
 
 def _setup(
@@ -268,14 +279,14 @@ def _setup(
             return None
         reads += _name(node) == flag
         methods += isinstance(node, ast.Attribute) and node.attr == method
-    flags = {key for key, value in values.items() if isinstance(value, bool)}
-    known = {k: v for k, v in values.items() if not isinstance(v, ast.expr)}
+    # A fixed default outside the supported literal forms cannot stand for live input.
+    known = {k: v for k, v in values.items() if v is not _RUNTIME_INPUT}
     earlier = _ExitReads(set(), set(), known, [])
     body = _body(fn)[: -2 if receiver else -1]
     if (
         fn.decorator_list
         or fn.args.posonlyargs
-        or any(writes[n] != 1 for n in flags)
+        or any(writes[k] != 1 for k, v in values.items() if isinstance(v, bool))
         or (receiver and writes[receiver] != 1)
         or (method and methods != 1)
         or reads != 1
@@ -293,8 +304,9 @@ def _setup(
                 pending.extend(no)
                 value = test
             case ast.Assign([target], value) | ast.AnnAssign(target, _, value):
-                if not isinstance(target, (ast.Name, ast.Attribute)):
-                    return None
+                if isinstance(target, ast.Attribute) and value and writes[source]:
+                    # A later call can change the forwarded input through this attribute.
+                    earlier.include(value)
                 if isinstance(target, ast.Name) and value:
                     earlier.assignments.append((target.id, value))
                     if target.id in exposed and isinstance(
@@ -327,12 +339,14 @@ def _setup(
                 members.add(node.attr)
             if isinstance(node, ast.Name) and node.id == source:
                 uses_input = True
-        if uses_input and (calls or isinstance(value, ast.Name)):
+        if uses_input and (
+            calls or value is not constructor and not _only_field_reads(value, source)
+        ):
             return None
         if calls:
             # A call can change its receiver or any argument through a local alias.
             exposed.update(n.id for n in ast.walk(value) if isinstance(n, ast.Name))
-    earlier.names.update(exposed & values.keys())
+    earlier.names.update(exposed if writes[source] else exposed & values.keys())
     return earlier
 
 
@@ -490,7 +504,7 @@ def _forwarded_values(
         actual = (
             argument.value
             if isinstance(argument, ast.Constant)
-            else known.get(_name(argument), argument)
+            else known.get(_name(argument), _RUNTIME_INPUT)
         )
         if (
             key != flag
@@ -634,10 +648,12 @@ def _imports(trees: Mapping[str, ast.Module], path: str, owner: _Declaration) ->
     )
 
 
-def _initializer_fields(cls: ast.ClassDef, call: ast.Call) -> set[str] | None:
+def _initializer_fields(cls: ast.ClassDef, call: ast.Call, module: ast.Module) -> set[str] | None:
     """Only plain initializers can take the input without sending it to unknown code."""
     names = _bindings(cls, namespace_only=True)
-    if cls.bases and (call.args or call.keywords):
+    if cls.bases and (
+        len(cls.bases) != 1 or _name(cls.bases[0]) != "object" or _bindings(module)["object"]
+    ):
         return None
     if cls.keywords or cls.decorator_list or names["__new__"] or names["__setattr__"]:
         return None
@@ -673,16 +689,20 @@ def _initializer_fields(cls: ast.ClassDef, call: ast.Call) -> set[str] | None:
     return None
 
 
+def _constructor_name(func: ast.expr) -> tuple[str, str]:
+    if isinstance(func, ast.Attribute):
+        return _name(func.value), func.attr
+    return _name(func), ""
+
+
 def _constructed(
-    trees: Mapping[str, ast.Module], path: str, owner: _Declaration, constructor: ast.Call
+    trees: Mapping[str, ast.Module], path: str, owner: _Declaration, receiver: str, attr: str
 ) -> bool:
-    if isinstance(constructor.func, ast.Name):
-        return constructor.func.id == owner.name
-    if not isinstance(constructor.func, ast.Attribute) or not _name(constructor.func.value):
+    if not attr:
+        return receiver == owner.name
+    if not receiver:
         return False
-    receiver = _name(constructor.func.value)
     # A configurable factory needs an unambiguous class default as well as the annotation.
-    attr = constructor.func.attr
     if any(_bindings(tree)[attr] or attr in _scope(tree).redirected for tree in trees.values()):
         return False
     providers = [
@@ -1146,8 +1166,7 @@ def sites(
             file_local_calls.source_tree(path, sources, trees)
     except (SyntaxError, ValueError, RecursionError, OverflowError):
         return ()
-    # Keep the cache local to this checkout. Expression identities distinguish
-    # different literal arguments even when their Python values compare equal.
+    # Share factory resolution by name. Keep each call's arguments separate.
     construction_check = cache(partial(_constructed, trees))
     initializer_fields = cache(_initializer_fields)
     delegate_check = cache(partial(_delegate, catalog, trees))
@@ -1175,7 +1194,7 @@ def sites(
             or not _unique(trees[owner.path], cls.name)
             or _bindings(trees[owner.path])["len"]
             or not _imports(trees, outer.path, owner)
-            or not construction_check(outer.path, owner, constructor)
+            or not construction_check(outer.path, owner, *_constructor_name(constructor.func))
             or arguments.imported
             and not _imported_input(trees, inner.path, arguments.imported)
             or not (rejection := delegate_check(row.path, method, frozenset(bound), items))
@@ -1216,7 +1235,7 @@ def sites(
                     or isinstance(constructor.func, ast.Name)
                     or not (constructor.args or constructor.keywords)
                 ):
-                    writes = initializer_fields(cls, constructor)
+                    writes = initializer_fields(cls, constructor, trees[owner.path])
                     if writes is None or not watched_fields.isdisjoint(writes):
                         continue
                 pending.append((site, (outer, inner, row, delegate), bindings, watched_fields))

@@ -1197,10 +1197,12 @@ suggest the file that forwards a different boolean default and the file
 that rejects the collection size. It checks the return type and requires
 one method that accepts the arguments.
 
-The client follows simple assignments and conditional exits. When the
-constructor receives the input, the client skips inherited or custom
-construction and calls that pass a field or a local alias. An earlier
-method check needs a visible path through independent fields or
+The client follows simple assignments and conditional exits. For a direct
+call to a named class, it skips subclasses with a base other than the
+built-in `object`, even when the call has no arguments. It also skips
+constructors it cannot verify and calls that pass an input field or a
+local alias to the constructor. An earlier method check needs a visible
+path through independent fields or
 membership tests. The client skips checks that require a call it cannot
 trace. Inspect other control flow and runtime overrides of the returned
 class separately.

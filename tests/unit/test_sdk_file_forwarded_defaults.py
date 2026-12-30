@@ -299,22 +299,21 @@ def test_an_undeclared_sibling_can_patch_any_step(change: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "base,expected",
+    "base",
     [
-        ("def __init__(self): self.weight = 0", _PAIR),
-        ("def __init__(self): self.inspect = replacement", ()),
-        ("def __init__(self): self.validate = replacement", ()),
-        ("def __getattribute__(self, name): return replacement", ()),
+        "def __init__(self): self.weight = 0",
+        "def __init__(self, order): pass",
+        "def __init__(self): self.inspect = replacement",
+        "def __init__(self): self.validate = replacement",
+        "def __getattribute__(self, name): return replacement",
     ],
 )
-def test_check_inherited_writes_through_an_import_alias(
-    base: str, expected: tuple[str, ...]
-) -> None:
+def test_an_imported_base_cannot_verify_named_construction(base: str) -> None:
     receiver = "from freight.base import Box as Crate\n" + _PLAIN_RECEIVER.replace(
         "class Parcel:", "class Parcel(Crate):"
     )
     files = {"freight/base.py": f"class Box:\n    {base}\n"}
-    _verify(_SOURCE.replace("Parcel(order)", "Parcel()"), receiver, expected=expected, **files)
+    _verify(_SOURCE.replace("Parcel(order)", "Parcel()"), receiver, **files)
     _verify(_SOURCE, receiver, **files)
 
 
@@ -597,11 +596,21 @@ def test_another_default_can_change_through_a_renamed_argument(
     _check_bindings(source, expected=expected)
 
 
-def test_wrappers_sharing_one_call_check_the_delegate_once() -> None:
+@pytest.mark.parametrize("shared", [False, True])
+def test_wrappers_sharing_a_factory_check_it_once(shared: bool) -> None:
     prefix, direct = _SOURCE.split("def ship_order")
     wrapper = prefix[prefix.index("def ship_by_manifest") :]
-    wrappers = "".join(wrapper.replace("manifest", suffix) for suffix in "abcdefghijklmnop")
-    source = "from .parcel import Parcel\n" + wrappers + "def ship_order" + direct
+    names = "abcdefghijklmnop"
+    wrappers = "".join(
+        wrapper.replace("manifest", suffix).replace(
+            "ship_order", "ship_order" + ("" if shared else suffix)
+        )
+        for suffix in names
+    )
+    calls = "".join(
+        "def ship_order" + suffix + direct + "\n" for suffix in ([""] if shared else names)
+    )
+    source = "from .parcel import Parcel\n" + wrappers + calls
     source = "from .globals import shop\n" + source.replace("= Parcel(", "= shop.parcel_class(")
     files = {
         _PAIR[0]: source,
@@ -616,11 +625,17 @@ def test_wrappers_sharing_one_call_check_the_delegate_once() -> None:
         patch.object(
             file_forwarded_defaults, "_constructed", wraps=file_forwarded_defaults._constructed
         ) as construction,
+        patch.object(
+            file_forwarded_defaults,
+            "_initializer_fields",
+            wraps=file_forwarded_defaults._initializer_fields,
+        ) as initializer,
     ):
         eager = catalog.with_sources(files, expected_commit=_REV)
     assert eager
-    check.assert_called_once()
     construction.assert_called_once()
+    assert check.call_count == (1 if shared else 16)
+    assert initializer.call_count == (1 if shared else 16)
 
 
 def test_boolean_and_integer_literals_must_not_share_a_converter_result() -> None:
@@ -1560,7 +1575,12 @@ def test_a_subclass_can_supply_its_own_constructor(
 ) -> None:
     receiver = _PLAIN_RECEIVER.replace("class Parcel:", f"class Parcel({base}):\n    {initializer}")
     source = _SOURCE.replace("Parcel(order)", f"Parcel({argument})")
-    _check_bindings(source, receiver=receiver, constructor_body=None, expected=expected)
+    _check_bindings(
+        source,
+        receiver=receiver,
+        constructor_body=None,
+        expected=expected if base == "object" else (),
+    )
 
 
 @pytest.mark.parametrize(
@@ -1600,3 +1620,67 @@ def test_a_helper_can_receive_a_collection_named_in_the_wrapper(
     _check_bindings(
         source.replace("return ship_order", setup + "return ship_order"), expected=expected
     )
+
+
+@pytest.mark.parametrize(
+    "base,initializer",
+    [
+        ("Container", "def __init__(self, order): pass"),
+        ("Container", "def __new__(cls, order): pass"),
+        ("object", "def __init__(self, order): pass"),
+    ],
+)
+def test_a_named_base_can_change_the_constructor_signature(base: str, initializer: str) -> None:
+    receiver = _PLAIN_RECEIVER.replace("class Container:", f"class {base}:\n    {initializer}")
+    receiver = receiver.replace("class Parcel:", f"class Parcel({base}):")
+    _check_bindings(_SOURCE.replace("Parcel(order)", "Parcel()"), receiver=receiver)
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "parcel.pending = order.labels",
+        "parcel.pending: list = order.labels",
+        "items = order.labels\n    parcel.pending = items",
+        "items = order.labels\n    copy = items\n    parcel.pending = copy",
+    ],
+)
+def test_an_attribute_can_store_the_collection_before_a_call(setup: str) -> None:
+    source = _SOURCE.replace(
+        "if verify:", f"{setup}\n    result = parcel.pending.clear()\n    if verify:"
+    )
+    _check_bindings(source, query=_REPORT.replace("several", "two"))
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "items = order.labels or []\n    result = items.clear()",
+        "items = [order.labels]\n    result = items[0].clear()",
+        "parcel.pending = [order]\n    result = parcel.pending[0].labels.clear()",
+    ],
+)
+def test_an_expression_can_hide_an_input_passed_to_a_call(setup: str) -> None:
+    _check_bindings(_SOURCE.replace("if verify:", setup + "\n    if verify:"))
+
+
+@pytest.mark.parametrize("wrapper", [True, False])
+@pytest.mark.parametrize(
+    "default,condition",
+    [
+        ("threshold=-1", "threshold == -1"),
+        ("threshold=-1", "threshold == -1 or order.active"),
+        ("flags=()", "not flags"),
+        ("flags=[]", "not flags"),
+    ],
+)
+def test_an_unsupported_default_cannot_prove_an_exit_is_open(
+    wrapper: bool, default: str, condition: str
+) -> None:
+    flag, point = (
+        ("verify=True", "return ship_order") if wrapper else ("verify=False", "if verify:")
+    )
+    source = _SOURCE.replace(flag, f"{flag}, {default}").replace(
+        point, f"if {condition}: raise ValueError\n    {point}"
+    )
+    _check_bindings(source)
