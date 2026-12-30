@@ -26,9 +26,9 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz, context, reach, service_accounts
+from server.auth import alias_rows, aliases, authz, context, pg_alias_rows, reach, service_accounts
 from server.auth.jwt import AuthInfo
-from server.core import ch, diagnostics, grant_cache, registry_snapshots, request_work
+from server.core import ch, diagnostics, grant_cache, pg, registry_snapshots, request_work
 from server.identity.api.models import NamespaceJoinInput
 from server.identity.app import (
     namespace_classification,
@@ -326,7 +326,7 @@ async def test_a_namespaces_grant_read_counts_no_work_on_the_request(
     assert crowded.comments and set(crowded.comments) == {OP}
 
 
-# Each path to a read of the account registry: a reviewer's own aliases
+# Paths to a read of the account registry: a reviewer's own aliases
 # (`reviewers.personal_subjects`, behind `skill_approvals.reviews_for`), the login handle a
 # connected-account check folds an address onto (`reach.login_handle`), the spellings a
 # join reads the caller's rows under (`namespace_membership._row_spellings`), an inheriting
@@ -550,5 +550,48 @@ async def test_a_registry_snapshot_read_is_private_work_in_a_request(
     ):
         snapshot = await snapshots.snapshot(ORG)
     assert snapshot.rows == {"mine": 1 if read == "cold" else 2}
+    counted = (bag.ch_statements, bag.ch_read_rows, bag.pg_statements)
+    assert counted == ((0, 0, 0) if request_bound else (1, 500, 1))
+
+
+async def _pg_account_handle() -> Any:
+    return await aliases.account_handle(ORG, CALLER)
+
+
+async def _pg_alias_admission() -> Any:
+    return await alias_rows.admitted(ORG, [(CALLER, "eve@mail.example.com")], None)
+
+
+@pytest.mark.parametrize("request_bound", [True, False], ids=["request", "pass"])
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [(_pg_account_handle, None), (_pg_alias_admission, {})],
+    ids=["account handle", "alias admission"],
+)
+async def test_an_account_registry_read_under_postgres_is_private_work_in_a_request(
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[], Awaitable[Any]],
+    answer: Any,
+    request_bound: bool,
+) -> None:
+    """Fails when the Postgres arm of an account registry read counts on the request that
+    makes it (`aliases._handles_in_postgres`, `pg_alias_rows.accounts`): each sits in a
+    private block of its own, apart from the ClickHouse arm's. A pass counts the read where
+    it counts its work."""
+
+    async def rows(*_: Any) -> list[dict[str, Any]]:
+        await _noted_read()
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(aliases, "_handles_in_postgres", rows)
+    monkeypatch.setattr(pg_alias_rows, "accounts", rows)
+    bag = request_work.RequestWork()
+    with (
+        request_work.http_owner({}) if request_bound else nullcontext(),
+        request_work.bind(bag),
+        ch.query_tag(TAG),
+    ):
+        assert await read() == answer
     counted = (bag.ch_statements, bag.ch_read_rows, bag.pg_statements)
     assert counted == ((0, 0, 0) if request_bound else (1, 500, 1))
