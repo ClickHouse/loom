@@ -3326,20 +3326,21 @@ async def key_heads_across_sessions(
 async def head_versions_at_keys(
     org: str, namespace: str, memory_keys: Sequence[str], *, scope: Any, label: LabelScope
 ) -> list[dict[str, Any]]:
-    """The identity, `memory_id`, version and label fields of every head at `memory_keys`
-    inside `scope`, deleted heads included: what the history must hold for a reader of the
-    keys' versions to be caught up. The namespace is read by `label`'s names alone
-    (`label_scope.pg_key`), so a head `label` hides is read too, for the caller to judge
-    (`upstream_reads.pg_head_versions`)."""
+    """The identity, `memory_id`, version, writer and label fields of every head at
+    `memory_keys` inside `scope`, deleted heads included: what the history must hold for a
+    reader of the keys' versions to be caught up. The namespace is read by `label`'s names
+    alone (`label_scope.pg_key`), so a head `label` hides is read too, for the caller to
+    judge (`upstream_reads.pg_head_versions`)."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(namespace):
         return []
     args: list[Any] = [org, keys]
+    names = label_scope.pg_key(label, label_scope.binder(args), table="loom.memory")
     rows = await pg.fetch(
         "SELECT namespace, agent, user_id, session_id, memory_key, "
-        f"memory_id::text AS memory_id, version, {_LABEL_FIELDS} "
+        f"memory_id::text AS memory_id, version, row->>'actor' AS actor, {_LABEL_FIELDS} "
         "FROM loom.memory_current WHERE org = $1 AND memory_key = ANY($2::text[]) "
-        f"AND {label_scope.pg_key(label, label_scope.binder(args))}{pg_scope_and(scope, args)}",
+        f"AND {names}{pg_scope_and(scope, args)}",
         *args,
     )
     return [dict(r) for r in rows]
@@ -4001,7 +4002,9 @@ async def live_versions_by_ids(
         return {}
     args: list[Any] = [ids, org]
     where = "memory_id = ANY($1::uuid[]) AND org = $2"
-    where += " AND " + await label_scope.where_pg(args, org=org, targets=[namespace])
+    where += " AND " + await label_scope.where_pg(
+        args, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     rows = await pg.fetch(
         "SELECT DISTINCT ON (memory_id) memory_id, version, "
@@ -5397,7 +5400,12 @@ async def live_keys(
     live = "" if deleted else " AND c.row->>'tombstoned_at' IS NULL"
     args: list[Any] = [org, list(namespaces), wanted]
     if label is not None:
-        live += " AND " + label_scope.pg_namespaces(label, label_scope.binder(args), alias="c")
+        live += " AND " + label_scope.pg_namespaces(
+            label_scope.without_requested(label),
+            label_scope.binder(args),
+            alias="c",
+            table="loom.memory",
+        )
     rows = await pg.fetch(
         "SELECT w.memory_key FROM unnest($3::text[]) AS w(memory_key) WHERE EXISTS ("
         "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
@@ -5505,7 +5513,9 @@ async def holds_readable_fact(org: str, namespace: str, memory_key: str) -> bool
     if pg.unstorable((org, namespace, memory_key)):
         return False  # no head holds what Postgres cannot store
     args: list[Any] = [org, memory_key, list(LIVE_STATUSES)]
-    admitted = await label_scope.where_pg(args, org=org, targets=[namespace])
+    admitted = await label_scope.where_pg(
+        args, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     return bool(
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.memory_current WHERE org = $1"
@@ -5625,7 +5635,9 @@ async def update_key_candidates(
         if value is not None:
             args.append(value)
             where += f" AND {column} = ${len(args)}"
-    where += " AND " + await label_scope.where_pg(args, org=org, targets=[namespace])
+    where += " AND " + await label_scope.where_pg(
+        args, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     where += pg_scope_and(scope, args)
     rows = await pg.fetch(
         "SELECT memory_id, agent, user_id, session_id, version, "

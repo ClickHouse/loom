@@ -371,7 +371,7 @@ async def test_the_query_vector_is_none_when_the_embedder_fails_or_words_are_ask
 _LABEL = LabelScope(targets=("n",))
 
 
-def _as_of(**fields: Any) -> store.AsOfSet:
+def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
     search = SearchSet(
         query=ScopeQuery(org="o", namespace="n", agent="*", user_id="*", session_id="*"),
         served=fields.pop("served", ("active", "conflicted")),
@@ -387,7 +387,7 @@ def _as_of(**fields: Any) -> store.AsOfSet:
         search,
         1_900_000_000_000_000_000,
         scope=WHOLE_NAMESPACE,
-        label=_LABEL,
+        label=label,
         since_s=0,
         margin_s=0,
     )
@@ -451,14 +451,22 @@ _SHADOW = naming.shadow_of("n")
 _SHADOWED = LabelScope(targets=("n",), unheld={"n": ("gone",)}, shadows={_SHADOW: (7,)})
 
 
-def test_the_vector_leg_ranks_none_of_the_readers_own_per_item_rows() -> None:
-    """Fails when a search at another time ranks the vector of a row the caller wrote
-    under a set it reads on its own rows alone: the as-of set and the leg's other
-    statements serve none of them, so such a row would take a candidate's place, be
-    dropped, and cost a read of the shadow's memory rows."""
+def test_a_search_at_another_time_reads_the_readers_own_rows() -> None:
+    """Fails when a search at another time leaves out the rows the caller wrote under a set
+    it reads on its own rows alone, which a read of the key at that time serves: the as-of
+    set reads the shadow by its name, the vector leg and the stored vectors let a document
+    in by the writer of its memory row, as today's fact leg does, and the words leg tests
+    the writer of each version."""
     own = LabelScope(targets=("n",), own_only={_SHADOW: frozenset({8})}, own_actor="sa:x")
-    sql, params = store.vector_leg(_as_of(), "o", "n", "m", [0.1, 0.2], 60, label=own)
-    assert "FROM loom.memory FINAL" not in sql and _SHADOW not in params.values()
+    as_of = _as_of(label=own)
+    assert _SHADOW in as_of.params["lk_n"]
+    sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60, label=own)
+    assert "FROM loom.memory FINAL" in sql and params["ls_o"] == "sa:x"
+    words, params = store.words_leg(as_of, "1", 10, label=own)
+    assert "actor = {ls_o:String}" in words and params["ls_o"] == "sa:x"
+    held = [(("a", "-", "-", "k"), "s1")]
+    stored, params = store.stored_vectors("o", "m", [0.1], held, label=own)
+    assert "FROM loom.memory FINAL" in stored and params["ls_o"] == "sa:x"
     # Today's fact leg lets the same rows in, by their memory row.
     today = SearchQuery(
         org="o",

@@ -411,7 +411,7 @@ def judge(
     gaps = {"cut"} if decision.cut else set()
     row = decision.row
     decider = row if row is not None else decision.withheld
-    if decider is not None and not label_scope.admits(decider, label):
+    if decider is not None and not label_scope.admits(decider, label, table="loom.memory_versions"):
         return absent()
     if row is None:
         return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps), newest=newest)

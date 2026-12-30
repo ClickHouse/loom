@@ -2298,10 +2298,10 @@ then the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get
 `memory.bulk_get` pick the same row, under either authority, and `memory.related` picks
 its source row the same way, under the same label condition (the sets the caller reads on
 its own rows alone and the versions a publication request lets in included), leaving out a
-row past its `expires_at` as `memory.get` does. `memory.lineage` of a memory never promoted
-names the same row of those its scope reads with no requested version, and leaves out a
-row past its `expires_at` too. A past-time read by key, `memory.history`
-and `memory.changes` judge the key by that row too (`past_time._HEAD_BY_KEY`, and
+row past its `expires_at` as `memory.get` does. `memory.lineage` of a memory never
+promoted names the same row of those its scope reads with no requested version, and leaves
+out a row past its `expires_at` too. A past-time read by key, `memory.history` and
+`memory.changes` judge the key by that row too (`past_time._HEAD_BY_KEY`, and
 `pg_memory.served_key_heads` under the Postgres authority), so `memory.changes` lists and
 counts the key once.
 
@@ -2858,15 +2858,22 @@ leaves its rows out, and its read of the names alone (`key_sql`, `read_names`) w
 table prunes a shadow that only those rows, or a requested version, are read in; an
 `argMax` read that tests the condition after its grouping selects the newest version's
 writer (`/*newest_writer*/`) beside its label columns. A read of one of those tables that
-names none reads fewer rows than the caller may read, never more.
+names none reads fewer rows than the caller may read, never more. The history
+(`loom.memory_versions`) names each version's writer as the heads do, so its reads render
+the own term too and judge each version by its own writer: `memory.history`, the reads at
+another time and `memory.changes`, the upstream ladder, and a search at another time,
+whose as-of set, words leg and vector legs read the reader's own rows as today's legs do.
 `tests/unit/test_memory_label_table.py` checks each condition rendered in the function that
-holds the read's `FROM`, or in a helper of it that reads no labelled table itself, and lists
-each one that still names none with why (the history and as-of reads, the Postgres heads
-and the reads paired with them, a write's reads of its peers, and the rest still to
-convert); a helper is listed with each read that calls it, so a new caller is checked. It
-does not see a condition rendered in a function that the read's own function does not
-call, such as one a handler renders and passes to a store function, nor a helper called as
-a method (`self._x()`), which its call graph does not resolve. An answer
+holds the read's `FROM`, or in a helper of it that reads no labelled table itself. It
+lists as naming no table only the reads of the promoted copies (`loom.shared`) and their
+vectors, which carry no label and no writer, and each helper that renders for another
+table than its caller's read with each read that calls it, so a new caller is checked. A
+function that renders a condition another function's statement runs, or judges rows
+another read fetched (`admits`), is listed with the table it renders for. It does not
+see any other such function, nor a helper called as a method (`self._x()`), which its
+call graph does not resolve. Two reads render one condition for the memory rows and a
+table that names no writer, and so for neither: the heads of the items a labelled output
+cites, and the review queue's decision rows and records. An answer
 that could not be verified, a check that fails and a process with no check installed admit
 nothing, and an unverified answer marks the reply the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
@@ -3899,8 +3906,9 @@ tombstoned one included.
   when nothing is served.
 - **Own writer.** `memory.update_by_id`, `memory.delete` and `memory.unpin` also admit the
   caller's own versions (`label_scope.OWN_ACTOR_COLUMNS`: the `actor` column of
-  `loom.memory`), so the writer of a row its reach no longer admits may revise or delete
-  it. Reads never take this clause: the writer still cannot read the row.
+  `loom.memory` and of its history), so the writer of a row its reach no longer admits
+  may revise or delete it. Reads never take this clause: the writer still cannot read the
+  row.
 - **Ids.** `namespace_for_id` maps each stored namespace to its target, authorizes the
   target and returns it, so an id held under both names resolves to one namespace; the
   fetch then applies the label condition.
@@ -4022,7 +4030,8 @@ function under `server/` that calls `pair_of` without either.
   the identity of the shared one is a revision of that memory and keeps its `memory_id`,
   so `memory.get_by_id` serves each reader the version of the id it is served, as
   `memory.get` does by key. `memory.list`, its count and `memory.keys` name such a key
-  once: for a request that reads a kept set (`label_scope.kept_read`), a key with a live
+  once: for a request that reads a kept set, a readable one, one read on the reader's own
+  rows alone or a requested version's (`label_scope.kept_read`), a key with a live
   version of one keeps the version `memory.get` serves among its live versions under each
   identity, before any filter, and the other is left out (`ORDER BY` the served order,
   `LIMIT 1, 1 BY` the identity and key). Every other key's rows are listed as they are,
@@ -4632,37 +4641,38 @@ the person, the holders and the state, `open`, `declined`, `published`, `withdra
 `gone`. While it is open, each holder reads that version alone: `LabelScope.requested`
 carries its (memory id, label set, content hash) triple, which a read under `admitted` of
 the live heads, `loom.memory`, renders as one more term of the shadow
-(`label_scope.REQUESTED_TABLES`); a ClickHouse read of heads by id (`reads.live_heads`), which
-resolves each key's head before it tests it, selects the head's content hash while the scope
-holds a requested row. The triple is bound as `Array(Tuple(UUID, UInt64,
-FixedString(64)))` in ClickHouse and as `unnest(uuid[], bigint[], text[])` in Postgres. No
-other version of the row, no older version a rollback brings back under the same label set
-with other content, no other row of its label set, no history read, no search and no read
-that leaves per-item rows out serves it. A read that reports on a namespace's rows or reads
-beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
-lessons, the memory heads a hit's code links and the out-of-date marks are read from,
+(`label_scope.REQUESTED_TABLES`); a ClickHouse read of heads by id (`reads.live_heads`),
+which resolves each key's head before it tests it, selects the head's content hash while
+the scope holds a requested row. The triple is bound as
+`Array(Tuple(UUID, UInt64, FixedString(64)))` in ClickHouse and as
+`unnest(uuid[], bigint[], text[])` in Postgres. No other version of the row, no older
+version a rollback brings back under the same label set with other content, no other row
+of its label set, no history read, no search and no read that leaves per-item rows out
+serves it. A read that reports on a namespace's rows or reads beside a code answer
+(`namespace.validate`'s checks, a finding's evidence, a code answer's lessons, the memory
+heads a hit's code links and the out-of-date marks are read from,
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
 (`label_scope.without_requested`). The worklist's stale verifications and duplicates, and
 `memory.dedup_list`, report on the namespace's rows too, and list no requested version,
 and `memory.dedup_resolve` settles none. `memory.inspect`, `memory.lineage`, the curator's
 and the mentor's reads, a namespace's summary, taxonomy and tuning reads, `memory.ask`'s
-lookups and `memory.aggregate` read no requested version either, nor does a read that picks
-rows to delete, to check a write against, or to cite as evidence. The triples are read once per request
-(`namespace_labels.requested_rows`), and each open request is checked again against the
-holder's grants, lists and sources before it admits anyone
+lookups and `memory.aggregate` read no requested version either, nor does a read that
+picks rows to delete, to check a write against, or to cite as evidence. The triples are
+read once per request (`namespace_labels.requested_rows`), and each open request is
+checked again against the holder's grants, lists and sources before it admits anyone
 (`publish_requests.still_holds`), so a holder who loses one of them stops reading the row
 while the request stays open. A caller named in no request issues no statement for them:
 the org's open requests by holder are one value of the grant cache
 (`grant_cache.PUBLICATION_REQUESTS`), which opening or closing a request drops in its
-process and moves the watermark of for every other, with no grant map dropped and no policy
-moved. `memory.get_by_id` and the disclosure
-read of `memory.update_by_id` find the row by its id through the request
-(`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
-reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
-other op addressed by id, an as-of read among them, answers the row as missing. Like every
-op by id, the lookup through the request leaves out a soft-deleted namespace, whose
-shadow's requests `namespace.delete` leaves open. A read of the requests or a check of a
-holder that fails admits no one, and marks the reply the server's.
+process and moves the watermark of for every other, with no grant map dropped and no
+policy moved. `memory.get_by_id` and the disclosure read of `memory.update_by_id` find the
+row by its id through the request (`namespace_for_id(..., via_request=True)`), then serve
+it only when a grant of the caller reaches its namespace or it is the requested version
+(`id_namespace.requested_only`); every other op addressed by id, an as-of read among them,
+answers the row as missing. Like every op by id, the lookup through the request leaves out
+a soft-deleted namespace, whose shadow's requests `namespace.delete` leaves open. A read
+of the requests or a check of a holder that fails admits no one, and marks the reply the
+server's.
 
 `/v1/whoami` answers `publication_requests`, the open requests naming the caller (at most
 100), and leaves `declassifies` as it is, so a holder who is only a writer of the target

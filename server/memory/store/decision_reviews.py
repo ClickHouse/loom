@@ -288,7 +288,9 @@ async def corrected_in_review(
         "n": len(quads),
     }
     targets = {c.namespace for c in read}
-    sql = await label_scope.filled(_CORRECTED_SQL, params, org=org, targets=targets)
+    sql = await label_scope.filled(
+        _CORRECTED_SQL, params, org=org, targets=targets, table="loom.memory_versions"
+    )
     rows = await (ch or _default_client()).query_all(sql, params)
     return {named[str(r["mid"])] for r in rows if str(r["mid"]) in named}
 

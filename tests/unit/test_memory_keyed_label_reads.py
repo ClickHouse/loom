@@ -561,15 +561,18 @@ def test_every_peer_statement_carries_the_condition_where_versions_are_resolved(
     params: dict[str, Any] = {}
     stage_a = label_scope.fill(conflict_candidates._peer_candidates_sql(32), HIDING, params)
     stage_b = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, HIDING, params)
-    pinned = label_scope.fill(conflict_candidates.pinned_peers_sql(), HIDING, params)
+    pinned = conflict_candidates.fill_pinned_peers(
+        conflict_candidates.pinned_peers_sql(), HIDING, params
+    )
     for sql in (stage_a, stage_b, pinned):
         assert "/*" not in sql and "{ns:String}" not in sql
     assert TESTS in stage_a
     before, after = stage_b.split("PREWHERE", 1)[1].split("WHERE", 1)
     assert NAMES in before and "reach_removed" not in before and TESTS in after
     assert pinned.count("NOT hasAny(m.reach_removed, {ls_u0:Array(String)})") == 2
-    assert TESTS in pinned  # the pinned rows' vectors
-    assert params["ls_u0"] == [ENTRY] and params["lk_n"] == [NS]
+    # The pinned rows' vectors, under their own table's condition.
+    assert "NOT hasAny(reach_removed, {lv_u0:Array(String)})" in pinned
+    assert params["ls_u0"] == params["lv_u0"] == [ENTRY] and params["lk_n"] == [NS]
 
 
 async def test_a_shared_copy_check_prunes_by_names_and_tests_the_vectors(
@@ -1132,15 +1135,17 @@ async def test_an_update_by_key_reads_its_candidates_under_the_condition(
 
 
 async def test_a_plain_scope_selects_no_label_column() -> None:
-    """Fails when a read that resolves versions with argMax selects the label columns for a
-    scope that tests none of them, or leaves them out for one that does."""
+    """Fails when a read that resolves versions with argMax selects the label columns, and
+    the newest version's writer, for a scope that tests none of them, or leaves them out
+    for one that does."""
     for label, selected in ((LabelScope(targets=(NS,)), False), (HIDING, True)):
         for sql in (
             memory_reads._STATUSES_SQL,
             memory_reads._LIVE_VERSIONS_SQL,
         ):
-            rendered = label_scope.fill(sql, label, {})
+            rendered = label_scope.fill(sql, label, {}, table="loom.memory")
             assert ("argMax(reach_removed" in rendered) is selected
+            assert ("argMax(actor, version) AS actor" in rendered) is selected
             assert "/*newest_label*/" not in rendered and "/*key*/" not in rendered
         for scope in (label, replace(label, targets=None)):
             rendered = memory_reads._live_heads_sql(scope, {})

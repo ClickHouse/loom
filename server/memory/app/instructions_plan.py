@@ -504,6 +504,11 @@ class _Planner:
     def _holds(self) -> str:
         return "holds" if len(self.namespaces) == 1 else "hold"
 
+    async def _label(self) -> label_scope.LabelScope:
+        """The request's label scope of the plan's namespaces with no requested version, as
+        the locate reads them (`locate_repo_keys`)."""
+        return label_scope.without_requested(await label_scope.scope(self.org, self.namespaces))
+
     async def read_refs(self) -> None:
         """The repository's refs under the names the locate reads, watermark rows left
         out: the plan's namespaces and their readable derived shadows, since a ref is
@@ -511,7 +516,7 @@ class _Planner:
         that user's: a ref copies its memory's identity, so another user's memory never
         shapes this plan."""
         stored = await store.refs_for_repo(self.org, self.tag.removeprefix("repo:"))
-        names = label_scope.read_names(await label_scope.scope(self.org, self.namespaces))
+        names = label_scope.read_names(await self._label(), table="loom.memory")
         for key, ref in stored.items():
             if (
                 key[0] in names
@@ -533,7 +538,7 @@ class _Planner:
         included (`label_heads_by_identity_keys`): the plan reads in full only the heads
         it serves (`read_heads`). A scope that reads no label column holds of every
         version of a key alike, so it leaves out no head and nothing is read."""
-        label = await label_scope.scope(self.org, self.namespaces)
+        label = await self._label()
         if not label.reads_labels:
             return
         marked = self.files.marked
@@ -547,7 +552,11 @@ class _Planner:
             # statement, which would grow with the keys the locate returned.
             for part in chunks(list(dict.fromkeys(keys))):
                 found = await label_heads_by_identity_keys(part, include_tombstoned=True)
-                hidden |= {k for k, head in found.items() if not label_scope.admits(head, label)}
+                hidden |= {
+                    k
+                    for k, head in found.items()
+                    if not label_scope.admits(head, label, table="loom.memory")
+                }
         self.located = [r for r in self.located if _identity(self.org, r) not in hidden]
         self.refs = {
             key: ref for key, ref in self.refs.items() if _identity(self.org, ref) not in hidden
@@ -774,8 +783,8 @@ class _Planner:
         keys = list(dict.fromkeys(m.identity for m in wanted if m.identity not in self.heads))
         with traced("instructions.heads"):
             found = await memory_rows_by_identity_keys(keys, include_tombstoned=True)
-        label = await label_scope.scope(self.org, self.namespaces)
-        if not all(label_scope.admits(head, label) for head in found.values()):
+        label = await self._label()
+        if not all(label_scope.admits(head, label, table="loom.memory") for head in found.values()):
             return False
         self.heads |= found
         return True
@@ -803,12 +812,16 @@ class _Planner:
             return
         with traced("instructions.moved"):
             stored = await label_heads_by_identity_keys(list(moved))
-            label = await label_scope.scope(self.org, self.namespaces)
-            readable = [key for key, row in stored.items() if label_scope.admits(row, label)]
+            label = await self._label()
+            readable = [
+                key
+                for key, row in stored.items()
+                if label_scope.admits(row, label, table="loom.memory")
+            ]
             found = await memory_rows_by_identity_keys(readable) if readable else {}
         for key in stored:
             row = found.get(key)
-            if row is not None and label_scope.admits(row, label):
+            if row is not None and label_scope.admits(row, label, table="loom.memory"):
                 self.heads[moved[key]] = row
             else:
                 self.moved.add(moved[key])

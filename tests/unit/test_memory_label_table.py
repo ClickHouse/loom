@@ -1,7 +1,8 @@
 """Every `label_scope` call of `server/` that renders the label condition of a read of
-`loom.memory`, of its Postgres heads (`memory_current`) or of its search documents
-(`loom.memory_embeddings`, `loom.memory_chunks`), or the names that condition reads, names
-the table it renders for (`table="loom.memory"`, ...).
+`loom.memory`, of its history (`loom.memory_versions`), of its Postgres heads
+(`memory_current`) or of its search documents (`loom.memory_embeddings`,
+`loom.memory_chunks`), or the names that condition reads, names the table it renders for
+(`table="loom.memory"`, ...).
 
 The own-row term of a label condition lets in the caller's own rows of a set read on those
 rows alone (`LabelScope.own_only`) and, under per-item `own`, of a set that carries items.
@@ -13,24 +14,28 @@ rows alone. The requested versions of open publication requests render on `loom.
 alone, under the same rule.
 
 A function reads one of those tables as `label_reads` finds it (the statement strings it
-builds and the module strings they name). Each call of `where`, `where_stored`, `terms`,
-`fill`, `filled`, `namespaces_sql`, `key_sql`, `read_names`, `reads_shadows`, `where_pg`
-or `pg_namespaces` in its own body, or in the body of a helper it calls that reads no
-labelled table itself (a condition helper, followed through helpers it calls in turn),
-passes `table` as a table the function reads, spelled out or as a module constant. Or
-the function is listed in `NO_TABLE`, or the helper in `HELPERS_NO_TABLE` with that
-function among its callers, or in `PASSED` when the caller names the table, so a new
-caller of a listed helper fails. An entry no longer found naming no table fails the
-census, so the lists only shrink. The census does not see a statement built in one
-function and run by a caller that holds no `FROM` of it either (a condition handed to a
-store function), a helper called as a method (`self._x()`, which `label_reads.callees`
-never resolves), nor a row filter (`admits`) applied to rows already fetched.
+builds, the module strings they name, and the statements of the builders it calls,
+`BUILDERS`). Each call of `where`, `where_stored`, `terms`, `fill`, `filled`,
+`namespaces_sql`, `key_sql`, `read_names`, `reads_shadows`, `where_pg`, `pg_namespaces` or
+`pg_key` in its own body, or in the body of a helper it calls that reads no labelled table
+itself (a condition helper, followed through helpers it calls in turn), passes `table` as a
+labelled table the function reads (`loom.memory` for a read of its Postgres heads), spelled
+out or as a module constant: a read of `loom.memory` and of a table that names no writer
+renders each one's condition for its own table. Or the function is listed in `NO_TABLE`, or
+the helper in `PASSED` with that function among its callers when the caller names the
+table, so a new caller of a listed helper fails. An entry no longer found naming no table
+fails the census, so the lists only shrink. A function that renders the condition of a
+statement another function runs, or judges rows another read fetched (`admits`), is listed
+in `HANDED` with the table it renders for, and each of its calls names that table. The
+census does not see any other such function, a helper called as a method (`self._x()`,
+which `label_reads.callees` never resolves), nor a render that names another table the
+function reads than the one its statement reads.
 """
 
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from pathlib import Path
 
 import pytest
@@ -55,6 +60,7 @@ RENDERS = frozenset(
         "reads_shadows",
         "where_pg",
         "pg_namespaces",
+        "pg_key",
     }
 )
 
@@ -64,92 +70,35 @@ TABLES = frozenset(
     t.removeprefix("loom.") for t in (*label_scope.OWN_ACTOR_COLUMNS, *label_scope.OWN_ACTOR_KEYS)
 ) | {"memory_current"}
 
-# The functions whose calls still name no table, so each leaves out the caller's own rows
-# of a set read on those rows alone. Each names the table in a change of its own.
-NO_TABLE: frozenset[str] = frozenset(
+# Statement builders a caller hands the condition it renders (`label_reads.analyse`): the
+# conflict check's pinned peers, over the memory rows and their vectors, and its nearest
+# vectors.
+BUILDERS = frozenset(
     {
-        # The as-of reads judge the heads beside the history, `loom.memory_versions`, whose
-        # reads render no own-row term (`OWN_ACTOR_COLUMNS` names `loom.memory` alone): they
-        # take their table with those reads.
-        # `memory.history` judges a key's history by its head and its `high` versions through
-        # those reads (`past_time.scope_filled`, `reads.high_memory_ids`), so the listing
-        # takes its table with them.
-        "server.memory.store.history:list_history",
-        "server.memory.store.past_time:_changes",
-        "server.memory.store.past_time:heads_behind",
-        "server.memory.store.past_time_search:shared_stored_vectors",
-        "server.memory.store.past_time_search:shared_vector_leg",
-        "server.memory.store.past_time_search:stored_vectors",
-        # The Postgres authority's reads of the heads, and the ClickHouse reads that pair
-        # with one of them (a write's guard, a decision record's head), take their table
-        # together so both authorities read the same rows.
-        "server.memory.store.pg_memory:holds_readable_fact",
-        "server.memory.store.pg_memory:live_keys",
-        "server.memory.store.pg_memory:live_versions_by_ids",
-        "server.memory.store.pg_memory:update_key_candidates",
-        "server.memory.store.pg_records:_hidden",
-        "server.memory.store.reads:key_holds_established_fact",
-        "server.memory.store.records:active_decision_records",
-        # A write's reads of the rows it is judged beside, which take the label set of the
-        # write (`label_scope.beside_write`) and its own-writer clause.
-        "server.memory.app.bulk_set:_bulk_identity_dupes",
-        "server.memory.app.conflicts:check_against_shared",
-        "server.memory.app.conflicts:nearest_peer_rows",
-        "server.memory.app.update:live_rows_for_key",
-        "server.memory.store.conflict_candidates:pinned_key_holders",
-        # One condition over both `loom.memory` and its vectors, which needs a render of
-        # each table.
-        "server.identity.app.namespace_audit:__init__",
-        # `memory.instructions` judges each located head again and reads its refs by the
-        # names alone (`instructions_plan`), so the locate takes its table with them.
-        "server.memory.store.instructions:locate_repo_keys",
-        # Reads still to convert: an argMax read among them also selects the newest
-        # version's writer (`/*newest_writer*/`) when it names the table.
-        "server.memory.app.evidence_reads:_key_head",
-        "server.memory.app.retrieval.derived:_live_operands",
-        "server.memory.app.retrieval.derived:_resolve_operand_event_date",
-        "server.memory.app.retrieval.derived:fetch_current_state_observation",
-        "server.memory.store.decision_owners:count_by_owner",
-        "server.memory.store.decision_owners:open_owned_rows",
-        "server.memory.store.reads:_kind_heads",
-        "server.memory.store.reads:_one_version_per_key",
-        "server.memory.store.reads:actors_by_key",
-        "server.memory.store.reads:find_related_by_entities",
-        "server.memory.store.reads:heads_at_keys",
-        "server.memory.store.reads:identity_tally",
-        "server.memory.store.reads:live_tally",
-        "server.memory.store.reads:rows_at_keys",
-        "server.memory.store.reads:served_heads_holding",
-        "server.memory.store.reads:whole_rows",
-        "server.memory.store.upstream_reads:decision_lapses_since",
+        "server.memory.store.conflict_candidates:pinned_peers_sql",
+        "server.memory.store.conflict_candidates:_peer_candidates_sql",
     }
 )
 
-# Condition helpers with no `FROM` of their own whose calls name no table, each with the
-# reads that call it, in the groups of `NO_TABLE`.
-HELPERS_NO_TABLE: dict[str, tuple[str, ...]] = {
-    # The as-of reads.
-    "server.memory.store.past_time:_change_range": ("server.memory.store.past_time:_changes",),
-    "server.memory.store.past_time:scope_filled": (
-        "server.memory.store.past_time:bounds_and_heads",
-        "server.memory.store.past_time:rows_today",
-        "server.memory.store.past_time:version_rows",
-        "server.memory.store.past_time:versions_at",
-        "server.memory.store.upstream_reads:holds_state_rows",
-        "server.memory.store.upstream_reads:keys_of_ids",
-    ),
-    # A write's reads of the rows it is judged beside.
-    "server.memory.app.conflicts:_foreign_pinned_rows": (
-        "server.memory.workers.profile_consolidation:run_pass",
-    ),
-    "server.memory.app.conflicts:_indexed_keys": ("server.memory.app.conflicts:nearest_peer_rows",),
-    "server.memory.app.conflicts:_pinned_past": ("server.memory.app.conflicts:nearest_peer_rows",),
-    "server.memory.store.conflict_candidates:peer_candidates": (
-        "server.memory.app.conflicts:nearest_peer_rows",
-    ),
-    # Reads still to convert.
+# The functions whose calls name no table, each with why no own row is read.
+NO_TABLE: frozenset[str] = frozenset(
+    {
+        # The promotion check and a search at another time's legs over the shared copies
+        # read the promoted copies (`loom.shared`) and their vectors, which carry no label
+        # and no writer: promotion copies no labelled row, so no shadow row is read.
+        "server.memory.app.conflicts:check_against_shared",
+        "server.memory.store.past_time_search:shared_stored_vectors",
+        "server.memory.store.past_time_search:shared_vector_leg",
+    }
+)
+
+# Helpers that render the condition for another table than their caller's read, each with
+# the reads that call it: the search legs' condition over the table their caller hands them
+# (`table`), their names alone over the embeddings, which a read of the chunks takes too,
+# and a decision filter's origin over the names a read of the memory rows reads, the widest
+# of their tables', which a read of their vectors takes too.
+PASSED: dict[str, tuple[str, ...]] = {
     "server.memory.domain.decision_filters:origin_sql": (
-        "server.memory.app.query:_list_by_score",
         "server.memory.app.retrieval.pool:_recency_backfill",
         "server.memory.app.retrieval.pool:read_set_rows",
         "server.memory.app.retrieval.search:vector_search_trace",
@@ -157,39 +106,10 @@ HELPERS_NO_TABLE: dict[str, tuple[str, ...]] = {
         "server.memory.app.search.sql:named_key_sql",
         "server.memory.store.past_time_search:vector_leg",
         "server.memory.store.query_spellings:spelling_rows",
-        "server.memory.store.reads:_content_where",
     ),
-    "server.memory.store.reads:_judged": (
-        "server.memory.store.reads:hidden_keys",
-        "server.memory.store.reads:keys_held_in_scope",
-        "server.memory.store.reads:withheld_writer_keys",
-    ),
-    "server.memory.store.reads:_live_rows_where": (
-        "server.memory.store.reads:live_row_count",
-        "server.memory.store.reads:live_row_counts_by_writer",
-    ),
-    "server.memory.store.reads:_newest_by_ids_sql": (
-        "server.memory.store.reads:statuses_by_ids",
-        "server.memory.store.reads:versions_by_ids",
-    ),
-    "server.memory.store.records:_in_scope": (
-        "server.memory.store.records:decision_rows_in_scope",
-        "server.memory.store.records:key_row_facts",
-    ),
-}
-
-# Helpers that render the condition for the table their caller hands them, each with the
-# reads that call it: the search legs' condition over the fact or chunk table (`table`),
-# and its names alone over the embeddings, or over none for a search at another time
-# (`fact_table`).
-PASSED: dict[str, tuple[str, ...]] = {
     "server.memory.domain.search_sql:names_key_sql": (
         "server.memory.app.retrieval.chunks:_chunk_neighbor_sql",
         "server.memory.app.retrieval.chunks:_neighbour_parent_keys",
-        "server.memory.app.retrieval.fact_sql:_fact_leg_sql",
-        "server.memory.app.retrieval.pool:read_set_rows",
-        "server.memory.app.search.sql:named_key_sql",
-        "server.memory.store.past_time_search:vector_leg",
     ),
     "server.memory.domain.search_sql:names_sql": (
         "server.memory.app.retrieval.chunks:_chunk_neighbor_sql",
@@ -209,19 +129,37 @@ PASSED: dict[str, tuple[str, ...]] = {
 # The census's keys of every listed function and of every listed helper by its caller
 # (`census`).
 LISTED = NO_TABLE | {
-    f"{helper} for {caller}"
-    for helpers in (HELPERS_NO_TABLE, PASSED)
-    for helper, callers in helpers.items()
-    for caller in callers
+    f"{helper} for {caller}" for helper, callers in PASSED.items() for caller in callers
+}
+
+# Functions that render the condition of a statement another function runs, or judge rows
+# another read fetched, with the table those rows are of: `memory.instructions` reads its
+# refs by the names the locate reads and judges each located head and cited memory, a
+# finding's evidence keeps the samples whose head the Postgres authority holds, a read of
+# the past judges the version that decides a key and today's Postgres heads, and the
+# upstream ladder judges each version it lists and each Postgres head beside it.
+HANDED: dict[str, str] = {
+    "server.memory.app.finding_evidence:keys_held": "loom.memory",
+    "server.memory.app.instructions_plan:read_refs": "loom.memory",
+    "server.memory.app.instructions_plan:forget_unreadable": "loom.memory",
+    "server.memory.app.instructions_plan:read_heads": "loom.memory",
+    "server.memory.app.instructions_plan:read_moved": "loom.memory",
+    "server.memory.app.past_time:judge": "loom.memory_versions",
+    "server.memory.store.past_time:rows_today": "loom.memory",
+    "server.memory.store.upstream_reads:_ladder": "loom.memory_versions",
+    "server.memory.store.upstream_reads:pg_head_versions": "loom.memory",
 }
 
 # Reads that name the table, which the census must keep seeing, one or more of each call
 # and table: `where` (the ask precedent's evidence, a key's lineage, the ask's vector
-# lookups, the ask's identity predicate for its reader), `where_stored` (a hit's code link heads), `terms` (the ask's chunk lookup),
-# `fill` (the conflict peers' ids), `filled` (the curator's queue and printed lengths, the
-# vectors' entity spellings), `namespaces_sql` and `key_sql` (memory.inspect, the mentor's
-# indexed writes), `read_names` (a snapshot under Postgres) and `where_pg` and
-# `pg_namespaces` (the Postgres heads by key).
+# lookups, the ask's identity predicate for its reader, a key's history), `where_stored` (a
+# hit's code link heads), `terms` (the ask's chunk lookup), `fill` (the conflict peers'
+# ids, the pinned peers' filler, a window's changes), `filled` (the curator's queue and
+# printed lengths, the vectors' entity spellings, a key's `high` versions, a key's versions
+# at a time, the heads the history lacks, the repository keys `memory.instructions`
+# locates), `namespaces_sql` and `key_sql` (memory.inspect, the mentor's indexed writes),
+# `read_names` (a snapshot under Postgres) and `where_pg` and `pg_namespaces` (the Postgres
+# heads by key).
 NAMED = (
     "server.memory.store.ask_precedents:evidence_for",
     "server.memory.app.ask.identity:memory_identity_where for server.memory.app.ask.reader:_trusted_in_pool",
@@ -247,11 +185,19 @@ NAMED = (
     "server.memory.app.snapshot_rows:_namespace_rows",
     "server.memory.store.pg_memory:head_by_key",
     "server.memory.store.pg_memory:live_heads_of_key",
+    "server.memory.store.history:list_history",
+    "server.memory.store.reads:high_memory_ids",
+    "server.memory.store.conflict_candidates:fill_pinned_peers"
+    " for server.memory.app.conflicts:_pinned_past",
+    "server.memory.store.past_time:scope_filled for server.memory.store.past_time:versions_at",
+    "server.memory.store.past_time:_changes",
+    "server.memory.store.past_time:heads_behind",
+    "server.memory.store.instructions:locate_repo_keys",
 )
 
 
-def _renders(fn: Function, module: Module) -> list[ast.Call]:
-    """The `label_scope` calls of `RENDERS` in `fn`'s own body, not in a function nested
+def _renders(fn: Function, module: Module, renders: frozenset[str] = RENDERS) -> list[ast.Call]:
+    """The `label_scope` calls of `renders` in `fn`'s own body, not in a function nested
     in it."""
     calls: list[ast.Call] = []
     todo = list(ast.iter_child_nodes(fn.node))
@@ -269,12 +215,14 @@ def _renders(fn: Function, module: Module) -> list[ast.Call]:
             target, name = module.imported.get(node.func.id, ("", node.func.id))
         else:
             continue
-        if name in RENDERS and target.endswith("label_scope"):
+        if name in renders and target.endswith("label_scope"):
             calls.append(node)
     return calls
 
 
-def _names_table(call: ast.Call, module: Module, index: dict[str, Module], reads: set[str]) -> bool:
+def _names_table(
+    call: ast.Call, module: Module, index: dict[str, Module], reads: Collection[str]
+) -> bool:
     """Whether `call` passes `table` as one of `reads`, the tables its read reads: a string,
     or a module constant of `module` or one it imports. An empty table, a computed one and
     keywords it does not spell out (`**kw`) name none."""
@@ -294,12 +242,14 @@ def _names_table(call: ast.Call, module: Module, index: dict[str, Module], reads
     return False
 
 
-def census(modules: Iterable[Module]) -> dict[str, list[tuple[str, bool]]]:
+def census(
+    modules: Iterable[Module], builders: Collection[str] = BUILDERS
+) -> dict[str, list[tuple[str, bool]]]:
     """Each function that renders a label condition for a read of a table of `TABLES`, by
     key: the read's own function (`module:function`), or a helper of it that reads no
     labelled table itself, by the read that calls it (`helper for function`); each call's
-    place and whether it names a table the read reads."""
-    index = label_reads.analyse(modules)
+    place and whether it names a labelled table the read reads, through `builders` too."""
+    index = label_reads.analyse(modules, builders)
     by_key: dict[tuple[str, str], list[Function]] = {}
     held: dict[int, Module] = {}
     for m in index.values():
@@ -309,13 +259,13 @@ def census(modules: Iterable[Module]) -> dict[str, list[tuple[str, bool]]]:
     out: dict[str, set[tuple[str, bool]]] = {}
     for m in index.values():
         for fn in m.functions:
-            reads = fn.tables & TABLES
-            if not reads:
+            if not fn.tables & TABLES:
                 continue
-            if "memory_current" in reads:
+            reads = fn.tables - {"memory_current"}
+            if "memory_current" in fn.tables:
                 # The Postgres heads render for the table they hold the heads of, which
                 # names the writer column (`OWN_ACTOR_COLUMNS`).
-                reads = (reads - {"memory_current"}) | {"memory"}
+                reads |= {"memory"}
             todo, seen = [fn], set[int]()
             while todo:
                 g = todo.pop()
@@ -329,6 +279,24 @@ def census(modules: Iterable[Module]) -> dict[str, list[tuple[str, bool]]]:
                     out.setdefault(key, set()).add((f"{at.path}:{call.lineno}", named))
                 todo += [h for h in label_reads.callees(g, by_key) if not h.tables]
     return {key: sorted(calls) for key, calls in out.items()}
+
+
+def handed(modules: Iterable[Module]) -> dict[str, list[tuple[str, bool]]]:
+    """Each function of `HANDED` found among `modules`, by key: each `label_scope` call of
+    `RENDERS` or `admits` in its own body, its place and whether it names the table the
+    function's entry names."""
+    index = label_reads.analyse(modules)
+    out: dict[str, list[tuple[str, bool]]] = {}
+    for m in index.values():
+        for fn in m.functions:
+            if fn.key not in HANDED:
+                continue
+            table = HANDED[fn.key].removeprefix("loom.")
+            out[fn.key] = sorted(
+                (f"{m.path}:{call.lineno}", _names_table(call, m, index, {table}))
+                for call in _renders(fn, m, RENDERS | {"admits"})
+            )
+    return out
 
 
 def _unnamed(reads: dict[str, list[tuple[str, bool]]], listed: Iterable[str] = LISTED) -> list[str]:
@@ -351,13 +319,14 @@ def memory_reads() -> dict[str, list[tuple[str, bool]]]:
 def test_every_label_read_of_a_table_with_own_rows_names_the_table(
     memory_reads: dict[str, list[tuple[str, bool]]],
 ) -> None:
-    """Fails when a function reads `loom.memory`, its Postgres heads or its search
-    documents with a label condition, or the names it reads, that names no table and is
-    not listed in NO_TABLE: under that condition the caller's own rows of a set read on
+    """Fails when a function reads `loom.memory`, its history, its Postgres heads or its
+    search documents with a label condition, or the names it reads, that names no table and
+    is not listed in NO_TABLE: under that condition the caller's own rows of a set read on
     those rows alone are never read."""
     assert _unnamed(memory_reads) == [], (
         'pass the table the condition is rendered for (table="loom.memory", '
-        '"loom.memory_embeddings", "loom.memory_chunks"), with requested=False '
+        '"loom.memory_versions", "loom.memory_embeddings", "loom.memory_chunks"), with '
+        "requested=False "
         "(label_scope.without_requested for a scope) for a read that reports on the "
         "namespace, searches, or reads beside an answer"
     )
@@ -367,9 +336,12 @@ def test_a_read_that_names_no_table_it_reads_fails_the_census() -> None:
     """Each read that names no table it reads is found: a `filled` with no table, an empty
     one, keywords it does not spell out, the chunks' table, a parameter or a computed name;
     the vectors' names alone with no table; a Postgres read of the heads that names their
-    own table, which names no writer column; and a new caller of a listed helper that
-    renders with no table. The reads that name their table, spelled out, as a module
-    constant of their own or an imported one, are not, nor is the listed caller."""
+    own table, which names no writer column; a new caller of a listed helper that renders
+    with no table; a read of the memory rows and the records that renders the records'
+    condition with no table; and a caller of a builder that renders with no table. The
+    reads that name their table, spelled out, as a module constant of their own or an
+    imported one, are not, nor is the listed caller, the read that renders each of its
+    tables' conditions for that table, nor the caller of a builder that names it."""
     tables = label_reads.parse(
         "server.memory.domain.example_tables", "tables.py", 'MEMORY = "loom.memory"\n'
     )
@@ -426,10 +398,36 @@ async def by_import(org, ns, params):
 async def pg_heads(args, org, ns):
     where = await label_scope.where_pg(args, org=org, targets=[ns], table="loom.memory")
     return "SELECT 1 FROM loom.memory_current WHERE " + where
+
+_RECORDS = (
+    "SELECT 1 FROM loom.memory_records WHERE /*label*/ AND (k) IN"
+    " (SELECT k FROM loom.memory WHERE /*rows_label*/)"
+)
+
+def records_unnamed(scope, params):
+    rows = label_scope.namespaces_sql(scope, params, table="loom.memory")
+    return label_scope.fill(_RECORDS.replace("/*rows_label*/", rows), scope, params)
+
+def records_named(scope, params):
+    rows = label_scope.namespaces_sql(scope, params, table="loom.memory")
+    sql = _RECORDS.replace("/*rows_label*/", rows)
+    return label_scope.fill(sql, scope, params, table="loom.memory_records")
+
+def peers_sql(condition):
+    return "SELECT 1 FROM loom.memory WHERE " + condition
+
+def builder_unnamed(scope, params):
+    return peers_sql(label_scope.namespaces_sql(scope, params))
+
+def builder_named(scope, params):
+    return peers_sql(label_scope.namespaces_sql(scope, params, table="loom.memory"))
 """
     module = label_reads.parse("server.memory.store.example", "example.py", source)
     ex = "server.memory.store.example"
-    found = _unnamed(census([module, tables]), listed={f"{ex}:_condition for {ex}:listed_caller"})
+    found = _unnamed(
+        census([module, tables], builders={f"{ex}:peers_sql"}),
+        listed={f"{ex}:_condition for {ex}:listed_caller"},
+    )
     assert found == [
         f"example.py:12 {ex}:empty",
         f"example.py:15 {ex}:spread",
@@ -439,6 +437,8 @@ async def pg_heads(args, org, ns):
         f"example.py:27 {ex}:vectors",
         f"example.py:30 {ex}:heads",
         f"example.py:34 {ex}:_condition for {ex}:new_caller",
+        f"example.py:62 {ex}:records_unnamed",
+        f"example.py:73 {ex}:builder_unnamed",
         f"example.py:9 {ex}:rows",
     ]
 
@@ -446,9 +446,9 @@ async def pg_heads(args, org, ns):
 def test_every_listed_read_still_names_no_table(
     memory_reads: dict[str, list[tuple[str, bool]]],
 ) -> None:
-    """Fails on an entry of NO_TABLE, or a helper and caller of HELPERS_NO_TABLE or
-    PASSED, that no longer renders a condition naming no table: a converted, renamed or
-    deleted function, or a caller that no longer calls the helper, leaves the list."""
+    """Fails on an entry of NO_TABLE, or a helper and caller of PASSED, that no longer
+    renders a condition naming no table: a converted, renamed or deleted function, or a
+    caller that no longer calls the helper, leaves the list."""
     unnamed = {key for key, calls in memory_reads.items() if not all(n for _, n in calls)}
     assert sorted(LISTED - unnamed) == []
 
@@ -461,3 +461,25 @@ def test_the_census_sees_the_reads_that_name_the_table(
     for key in NAMED:
         assert memory_reads.get(key), key
         assert all(named for _, named in memory_reads[key]), key
+
+
+def test_every_handed_render_names_its_table() -> None:
+    """Fails when a function of `HANDED` is no longer found, or renders a condition or
+    judges a row (`admits`) without naming the table its rows are of."""
+    found = handed(label_reads.server_modules(ROOT))
+    assert sorted(found) == sorted(HANDED)
+    assert {
+        key: [place for place, named in calls if not named] for key, calls in found.items()
+    } == {key: [] for key in HANDED}
+    assert all(found.values())
+
+
+def test_the_history_of_a_table_that_names_its_writer_names_it_too() -> None:
+    """A read of the history beside its head (`memory.history`, a read at another time)
+    renders the own-row term as a read of the head does. Fails when the history of a table
+    of `OWN_ACTOR_COLUMNS` does not name its writer by the same column."""
+    for history, head in label_scope.LABELLED_HISTORY.items():
+        if head in label_scope.OWN_ACTOR_COLUMNS:
+            assert (
+                label_scope.OWN_ACTOR_COLUMNS.get(history) == (label_scope.OWN_ACTOR_COLUMNS[head])
+            ), history

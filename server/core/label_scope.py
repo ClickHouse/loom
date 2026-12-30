@@ -261,10 +261,13 @@ DEPENDENT_COLUMNS: Final[Mapping[str, Any]] = MappingProxyType(
 DEPENDENT_COLUMNS_DDL: Final = (
     "`label_set_id` UInt64 DEFAULT 0, `reach_removed` Array(String) DEFAULT []"
 )
-# The tables whose rows carry their writer, by the column that names it. A write that
+# The tables whose rows carry their writer, by the column that names it: the memory rows,
+# and their history, whose every version names the writer of that version. A write that
 # revises or deletes a row (never a read) passes its writer as `own_actor`, so the writer
 # of a shadow row it can no longer read may still revise or delete it.
-OWN_ACTOR_COLUMNS: Final[Mapping[str, str]] = MappingProxyType({"loom.memory": "actor"})
+OWN_ACTOR_COLUMNS: Final[Mapping[str, str]] = MappingProxyType(
+    {"loom.memory": "actor", "loom.memory_versions": "actor"}
+)
 
 
 class DocumentKey(NamedTuple):
@@ -402,9 +405,9 @@ def newest_label(order: str = "version") -> str:
     return ", ".join(f"argMax({c}, {order}) AS {c}" for c in ("reach_removed", "label_set_id"))
 
 
-# The writer of a group's newest version of `loom.memory`, the one table that names it
-# (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests the
-# condition rendered on `loom.memory` selects it beside `newest_label`, where an own-row
+# The writer of a group's newest version of `loom.memory` or its history, the tables that
+# name it (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests
+# the condition rendered on one of them selects it beside `newest_label`, where an own-row
 # term tests it, as `fill` renders it at `/*newest_writer*/`.
 NEWEST_WRITER: Final = (
     f"argMax({OWN_ACTOR_COLUMNS['loom.memory']}, version) AS {OWN_ACTOR_COLUMNS['loom.memory']}"
@@ -1859,12 +1862,20 @@ def reads_shadows(
 def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
     """The kept sets of `target`'s shadow the request reads: a key with a version of one
     may hold two versions the request reads under one identity, its person's kept version
-    and the shared one. None when the shadow's sets were read short (`capped`), so its
-    term may admit a kept set the loader did not reach."""
+    and the shared one. Those of its readable sets, those it reads on the reader's own
+    rows alone (`LabelScope.own_only`) and those of the versions open publication requests
+    let in (`requested`) among them, whichever a read's table and mode render. None when
+    the shadow's sets were read short (`capped`), so its term may admit a kept set the
+    loader did not reach."""
     shadow = naming.shadow_of(target)
     if shadow in scope.capped:
         return None
-    return scope.kept.get(shadow, frozenset()).intersection(scope.shadows.get(shadow, ()))
+    read = {
+        *scope.shadows.get(shadow, ()),
+        *scope.own_only.get(shadow, ()),
+        *(r.label_set_id for r in scope.requested.get(shadow, ())),
+    }
+    return scope.kept.get(shadow, frozenset()).intersection(read)
 
 
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole

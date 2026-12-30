@@ -261,9 +261,24 @@ async def scope_filled(
     sql: str, scope: ReadFilters, params: dict[str, Any], *, org: str, namespace: str
 ) -> str:
     """`sql` with the caller's read scope at `/*scope*/` and the request's label condition
-    of `namespace` at its places (`label_scope.filled`)."""
+    of `namespace` at its places (`label_scope.filled`), for a read of the history: every
+    version names its writer, so the reader's own rows of a set read on those rows alone
+    are read. A statement that reads the heads beside the history renders them alike."""
     sql = sql.replace(_SCOPE, scope_and(scope, params))
-    return await label_scope.filled(sql, params, org=org, targets=[namespace])
+    return await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory_versions"
+    )
+
+
+async def heads_filled(
+    sql: str, scope: ReadFilters, params: dict[str, Any], *, org: str, namespace: str
+) -> str:
+    """`scope_filled` for a read of the heads alone, by key: with no version an open
+    publication request lets in, as the history's reads render none."""
+    sql = sql.replace(_SCOPE, scope_and(scope, params))
+    return await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
 
 
 async def versions_at(
@@ -454,11 +469,12 @@ async def rows_today(
         return {
             (r.agent, r.user_id, r.session_id, r.memory_key): r
             for r in rows
-            if row_in_read_scope(scope, r.user_id, r.session_id) and label_scope.admits(r, label)
+            if row_in_read_scope(scope, r.user_id, r.session_id)
+            and label_scope.admits(r, label, table="loom.memory")
         }
     ch = ch or _default_client()
     params = _base(org, ids)
-    sql = await scope_filled(_TODAY_SQL, scope, params, org=org, namespace=namespace)
+    sql = await heads_filled(_TODAY_SQL, scope, params, org=org, namespace=namespace)
     return {_key_id(r): _hydrate(r) for r in await query_all_sliced(ch, sql, params, "ids")}
 
 
@@ -798,7 +814,7 @@ def scope_reduction(
         ORDER BY {_KEY_COLS}
         LIMIT {{page:UInt32}}
         """
-    return label_scope.fill(sql, label, params), params
+    return label_scope.fill(sql, label, params, table="loom.memory_versions"), params
 
 
 @dataclass(frozen=True, slots=True)
@@ -902,7 +918,9 @@ async def heads_behind(
         LIMIT {{page:UInt32}}
         SETTINGS use_index_for_in_with_subqueries = 0
         """
-    sql = await label_scope.filled(sql, params, org=query.org, targets=[query.namespace])
+    sql = await label_scope.filled(
+        sql, params, org=query.org, targets=[query.namespace], table="loom.memory", requested=False
+    )
     rows = await ch.query_all(sql, params)
     return {_key_id(r): _head(r) for r in rows if keeps is None or keeps(r)}
 
@@ -987,7 +1005,7 @@ async def holders_at(
                    argMax({SERVED_ROWS} AND (expires_at IS NULL
                           OR toUInt64(toUnixTimestamp(expires_at)) * 1000000000 > {{k:UInt64}}),
                           version) AS served,
-                   argMax(tombstoned_at IS NULL, version) AS kept/*newest_label*/
+                   argMax(tombstoned_at IS NULL, version) AS kept/*newest_label*//*newest_writer*/
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND /*key*/
               AND memory_key IN {{keys:Array(String)}}{identity_clause}{scope_and(scope, params)}
@@ -997,7 +1015,9 @@ async def holders_at(
         )
         GROUP BY memory_key
         """
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory_versions"
+    )
     rows = await query_all_sliced(ch, sql, params, "keys")
     out: dict[str, KeyId] = {}
     for r in rows:
@@ -1033,7 +1053,9 @@ async def before_retained_history(
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND /*key*/{scope_and(scope, params)}"""
     held += fenced_and(fenced_users, params)
-    held = await label_scope.filled(held, params, org=org, targets=[namespace])
+    held = await label_scope.filled(
+        held, params, org=org, targets=[namespace], table="loom.memory_versions"
+    )
     first = " LIMIT 1 SETTINGS max_threads = 1, max_block_size = 8192"
     if await ch.query_one(held + " AND version <= {k:UInt64}" + first, params=params):
         return False
@@ -1063,7 +1085,9 @@ async def key_of_id(
         ORDER BY version DESC
         LIMIT 1
         """
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory_versions"
+    )
     row = await ch.query_one(sql, params=params)
     return None if row is None else _key_id(row)
 
@@ -1087,6 +1111,7 @@ async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = N
         params,
         org=org,
         targets=None,
+        table="loom.memory_versions",
     )
     rows = await ch.query_all(sql, params=params)
     if len(rows) >= NAMESPACES_PER_ID:
@@ -1214,7 +1239,8 @@ def _change_range(
         params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
     where += fenced_and(query.fenced_users, params)
     where += extractor_fenced_and(query.fenced_extractor, params)
-    return label_scope.fill(f"org = {{org:String}} AND /*key*/{where}", label, params), params
+    in_range = f"org = {{org:String}} AND /*key*/{where}"
+    return label_scope.fill(in_range, label, params, table="loom.memory_versions"), params
 
 
 def _changes(
@@ -1344,7 +1370,7 @@ def _changes(
           AND (NOT head_deleted OR head_version = held_delete)
           AND (NOT held_high OR head_expires_at IS NULL
                OR head_expires_at > {judged_at}){head_due}"""
-    return label_scope.fill(sql, label, params), params
+    return label_scope.fill(sql, label, params, table="loom.memory_versions"), params
 
 
 async def _span_end(
@@ -1401,7 +1427,7 @@ async def _change_details(
         "org": query.org,
         "ids": [(*key, int(version)) for key, version in versions],
     }
-    sql = label_scope.fill(_CHANGE_DETAILS_SQL, label, params)
+    sql = label_scope.fill(_CHANGE_DETAILS_SQL, label, params, table="loom.memory_versions")
     rows = await query_all_sliced(ch, sql, params, "ids")
     return {(_key_id(r), int(r["version"])): r for r in rows}
 

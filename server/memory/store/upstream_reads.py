@@ -75,7 +75,7 @@ from server.memory.domain.upstream import (
     merge_change_reads,
 )
 from server.memory.store import pg_memory
-from server.memory.store.past_time import LADDER_VERSIONS, KeyId, scope_filled
+from server.memory.store.past_time import LADDER_VERSIONS, KeyId, heads_filled, scope_filled
 from server.memory.store.rows import version_time
 
 _SCOPE = "/*scope*/"
@@ -309,13 +309,15 @@ async def _ladder(
     sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
     if by_name:
         sql = sql.replace(_LABEL_COLUMNS, f", {', '.join(label_scope.DEPENDENT_COLUMNS)}")
-    reads = [query_all_sliced(ch, label_scope.fill(sql, label, params), params, "keys")]
+    sql = label_scope.fill(sql, label, params, table="loom.memory_versions")
+    reads = [query_all_sliced(ch, sql, params, "keys")]
     if by_name:
         # Read on every call, whatever the lists hold: the statements a read sends never
         # hang on how many hidden versions a list holds.
         first: dict[str, Any] = {"org": org, "keys": params["keys"]}
         first_sql = _OLDEST_ADMITTED_SQL.replace(_SCOPE, scope_and(scope, first))
-        reads.append(query_all_sliced(ch, label_scope.fill(first_sql, label, first), first, "keys"))
+        first_sql = label_scope.fill(first_sql, label, first, table="loom.memory_versions")
+        reads.append(query_all_sliced(ch, first_sql, first, "keys"))
     rows, *firsts = await gather_or_cancel(*reads)
     judged = label.reads_labels
     listed: dict[tuple[str, KeyId], int] = {}
@@ -329,7 +331,8 @@ async def _ladder(
         held = (str(r["namespace"]) if by_name else "", key_id)
         if held in cut:
             continue
-        if listed.get(held, 0) >= LADDER_VERSIONS or (judged and not label_scope.admits(r, label)):
+        hidden = judged and not label_scope.admits(r, label, table="loom.memory_versions")
+        if listed.get(held, 0) >= LADDER_VERSIONS or hidden:
             cut.add(held)
             continue
         listed[held] = listed.get(held, 0) + 1
@@ -411,6 +414,8 @@ async def pg_head_versions(
         return {}, set()
     if label is None:
         label = await label_scope.scope(org, [namespace])
+    # The heads the history's versions are of: not a version a publication request lets in.
+    label = label_scope.without_requested(label)
     heads: dict[KeyId, tuple[str, int]] = {}
     hidden: set[KeyId] = set()
     for r in await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope, label=label):
@@ -420,7 +425,7 @@ async def pg_head_versions(
             str(r["session_id"]),
             str(r["memory_key"]),
         )
-        if label_scope.admits(r, label):
+        if label_scope.admits(r, label, table="loom.memory"):
             heads[key_id] = (str(r["memory_id"]), int(r["version"]))
         else:
             hidden.add(key_id)
@@ -569,7 +574,7 @@ def _changed_sql(states: bool, label: LabelScope, params: dict[str, Any]) -> str
             + ") GROUP BY memory_key"
             + _NEWEST_FIRST
         )
-    return label_scope.fill(sql, label, params)
+    return label_scope.fill(sql, label, params, table="loom.memory_versions")
 
 
 async def holds_state_rows(
@@ -583,7 +588,7 @@ async def holds_state_rows(
         "ndk": sorted(NON_DECISION_KINDS),
         "aside": list(SET_ASIDE_TAGS),
     }
-    sql = await scope_filled(_HOLDS_STATE_ROWS_SQL, scope, params, org=org, namespace=namespace)
+    sql = await heads_filled(_HOLDS_STATE_ROWS_SQL, scope, params, org=org, namespace=namespace)
     return bool(await (ch or _default_client()).query_all(sql, params))
 
 
@@ -659,7 +664,7 @@ async def keys_of_ids(
     if not wanted:
         return {}
     params: dict[str, Any] = {"org": org, "ids": wanted}
-    sql = await scope_filled(_ID_KEYS_SQL, scope, params, org=org, namespace=namespace)
+    sql = await heads_filled(_ID_KEYS_SQL, scope, params, org=org, namespace=namespace)
     rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]): str(r["memory_key"]) for r in rows}
 
@@ -770,8 +775,14 @@ async def decision_changes_since(
         "limit": limit,
     }
     label = await label_scope.scope(org, [namespace])
-    rows_sql = label_scope.fill(_DECISION_ROW_CHANGES_SQL, label, params)
-    records_sql = label_scope.fill(_DECISION_RECORD_CHANGES_SQL, label, params)
+    rows_sql = label_scope.fill(
+        _DECISION_ROW_CHANGES_SQL, label, params, table="loom.memory_versions"
+    )
+    # A record version names no writer: the reader's own records of a set read on those
+    # rows alone are not read.
+    records_sql = label_scope.fill(
+        _DECISION_RECORD_CHANGES_SQL, label, params, table="loom.memory_record_versions"
+    )
     reads = await gather_or_cancel(
         ch.query_all(rows_sql, params | {"prefix": f"{SCHEMA_NAME}:"}),
         ch.query_all(records_sql, params | {"schema": SCHEMA_NAME}),
@@ -810,9 +821,10 @@ async def decision_lapses_since(
         "until": to_naive_utc_second(until),
         "limit": limit,
     }
-    label = await label_scope.scope(org, [namespace])
-    lapses_sql = label_scope.fill(_DECISION_LAPSES_SQL, label, params)
-    ahead_sql = label_scope.fill(_DECISION_LAPSE_AHEAD_SQL, label, params)
+    # The namespace's rows, not a version a publication request lets in.
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    lapses_sql = label_scope.fill(_DECISION_LAPSES_SQL, label, params, table="loom.memory")
+    ahead_sql = label_scope.fill(_DECISION_LAPSE_AHEAD_SQL, label, params, table="loom.memory")
     rows, ahead = await gather_or_cancel(
         ch.query_all(lapses_sql, params),
         ch.query_all(ahead_sql, params),

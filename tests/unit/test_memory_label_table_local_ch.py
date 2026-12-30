@@ -1,23 +1,29 @@
-"""Reads of `loom.memory` and of its search documents that render the label condition for
-the table they read, on clickhouse-local. A reader whose shadow set is read on its own rows
-alone (`own_only`, or a set that carries items under per-item `own`) is served its own row
-of that set, never another writer's, and none of these reads serves the version an open
-publication request names."""
+"""Reads of `loom.memory`, of its history and of its search documents that render the
+label condition for the table they read, on clickhouse-local. A reader whose shadow set is
+read on its own rows alone (`own_only`, or a set that carries items under per-item `own`)
+is served its own row of that set, never another writer's, and none of these reads serves
+the version an open publication request names. A list names a key once where the reader
+reads its person's kept version and the shared one under one identity."""
 
 from __future__ import annotations
 
+import time
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import ch as core_ch
-from server.core import label_scope, naming
+from server.core import label_scope, naming, per_item_scope
 from server.core.label_scope import LabelScope, RequestedRow
+from server.core.per_item_scope import Items, PerItemScope, Rows
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_graph import MemoryLineageInput
 from server.memory.app import dedup
-from server.memory.store import curator, lookups
+from server.memory.store import curator, history, lookups, past_time, reads
+from server.memory.store.rows import Identity
 from tests.unit._own_row_readers import LABEL_SET, ORG, OWN_MODES, TARGET, WRITER, own_reader
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 
@@ -248,3 +254,158 @@ async def test_a_lineage_names_no_row_past_its_expiry(
     )
     lineage = await dedup._lineage_from_memory_tags(_lineage(monkeypatch, kept))
     assert lineage.source_resource_id == "live"
+
+
+async def _versions(kept: KeptCH, *rows: dict[str, str]) -> None:
+    """`rows` in the history too, in one insert, as the history's view copies a write."""
+    values = ", ".join(f"({', '.join(r.values())})" for r in rows)
+    await kept.execute(f"INSERT INTO loom.memory_versions ({', '.join(rows[0])}) VALUES {values}")
+
+
+async def _statuses(kept: KeptCH) -> Any:
+    found = await reads.statuses_by_ids(ORG, TARGET, [MINE, THEIRS], scope=WHOLE_NAMESPACE, ch=kept)
+    return sorted(r["memory_id"] for r in found)
+
+
+async def _newest_versions(kept: KeptCH) -> Any:
+    return sorted(
+        await reads.versions_by_ids(ORG, TARGET, [MINE, THEIRS], scope=WHOLE_NAMESPACE, ch=kept)
+    )
+
+
+async def _heads(kept: KeptCH) -> Any:
+    heads = await reads.heads_at_keys(ORG, [TARGET], ["k"], ch=kept)
+    return sorted(h.memory_id for held in heads.values() for h in held)
+
+
+async def _served_heads(kept: KeptCH) -> Any:
+    rows = await reads.served_heads_holding(ORG, TARGET, [("k", TEXT)], ch=kept)
+    return sorted(str(r["memory_id"]) for r in rows)
+
+
+async def _tally(kept: KeptCH) -> Any:
+    return (await reads.live_tally(ORG, TARGET, scope=WHOLE_NAMESPACE, ch=kept))[0]
+
+
+async def _writers(kept: KeptCH) -> Any:
+    tally = await reads.identity_tally(
+        ORG, TARGET, "agent", scope=WHOLE_NAMESPACE, limit=5, ch=kept
+    )
+    return tally[1]
+
+
+async def _live_rows(kept: KeptCH) -> Any:
+    return await reads.live_row_count(ORG, TARGET, ch=kept)
+
+
+async def _actors(kept: KeptCH) -> Any:
+    found = await reads.actors_by_key(ORG, [(SHADOW, "k")], scope=WHOLE_NAMESPACE, ch=kept)
+    return [r["actor"] for r in found.get((SHADOW, "k"), [])]
+
+
+async def _fact_guard(kept: KeptCH) -> Any:
+    return await reads.key_holds_established_fact(ORG, TARGET, "k", ch=kept)
+
+
+async def _history(kept: KeptCH) -> Any:
+    every = Identity(org=ORG, namespace=TARGET, agent="*")
+    listed = await history.list_history(every, "k", scope=WHOLE_NAMESPACE, ch=kept)
+    return sorted(v.memory_id for v in listed)
+
+
+async def _holder(kept: KeptCH) -> Any:
+    return await past_time.holders_at(
+        ORG, TARGET, ["k"], 2**62, user_id=None, scope=WHOLE_NAMESPACE, ch=kept
+    )
+
+
+async def _key_of_mine(kept: KeptCH) -> Any:
+    return await past_time.key_of_id(ORG, TARGET, MINE, scope=WHOLE_NAMESPACE, ch=kept)
+
+
+async def _changes(kept: KeptCH) -> Any:
+    query = past_time.ChangeQuery(
+        org=ORG,
+        namespace=TARGET,
+        agent=None,
+        user_id=None,
+        session_id=None,
+        since_ns=0,
+        until_ns=time.time_ns(),
+        now_s=int(time.time()),
+    )
+    return await past_time.change_counts(query, scope=WHOLE_NAMESPACE, ch=kept)
+
+
+# Reads of the namespace's memory rows or their history, each with what it answers when it
+# serves the reader's own row of the set and not the other writer's.
+OWN_ROW_READS: dict[str, tuple[Callable[[KeptCH], Awaitable[Any]], Any]] = {
+    "statuses_by_ids": (_statuses, [MINE]),
+    "versions_by_ids": (_newest_versions, [MINE]),
+    "heads_at_keys": (_heads, [MINE]),
+    "served_heads_holding": (_served_heads, [MINE]),
+    "live_tally": (_tally, 1),
+    "identity_tally": (_writers, [("a", 1)]),
+    "live_row_count": (_live_rows, 1),
+    "actors_by_key": (_actors, [WRITER]),
+    "key_holds_established_fact": (_fact_guard, True),
+    "list_history": (_history, [MINE]),
+    "holders_at": (_holder, {"k": ("a", "-", "-", "k")}),
+    "key_of_id": (_key_of_mine, ("a", "-", "-", "k")),
+    "change_counts": (_changes, {"added": 1}),
+}
+
+
+@pytest.mark.parametrize("read", sorted(OWN_ROW_READS))
+@pytest.mark.parametrize("own", OWN_MODES)
+async def test_a_read_of_the_rows_serves_the_readers_own_row_of_the_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str, read: str
+) -> None:
+    """Each read answers for the reader's own row of the set and not for the other
+    writer's. Fails when the read renders its condition, or the names it reads, for no
+    table, where a set read on the reader's own rows reads as none."""
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
+    mine = _row(MINE, actor=WRITER, agent="a")
+    theirs = _row(THEIRS, actor="other", agent="b")
+    await _insert(kept, mine, theirs)
+    await _versions(kept, mine, theirs)
+    reader, block = own_reader(own)
+    _install(monkeypatch, reader)
+    run, expected = OWN_ROW_READS[read]
+    with block:
+        assert await run(kept) == expected
+
+
+# The label set of the reader's person's kept version of the key.
+KEPT_SET = 11
+
+
+@pytest.mark.parametrize("item_rows", [Rows.ADMITTED, Rows.OWN])
+async def test_a_list_names_a_key_once_where_the_kept_version_is_read_on_own_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, item_rows: Rows
+) -> None:
+    """The target holds the shared row of the key and its shadow the reader's kept version
+    under the same identity, of a kept set read on the reader's own rows alone: the list
+    and its count name the key once, by the version `memory.get` serves, the kept one.
+    Fails when the condition that keeps one version of a key reads no set read on the
+    reader's own rows, and the list serves both versions."""
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _insert(
+        kept,
+        _target_row(THEIRS, agent="a", version=1),
+        _row(MINE, actor=WRITER, agent="a", version=2, label_set=KEPT_SET),
+    )
+    reader = LabelScope(
+        targets=(TARGET,),
+        org=ORG,
+        own_only={SHADOW: frozenset({KEPT_SET})},
+        own_actor=WRITER,
+        kept={SHADOW: frozenset({KEPT_SET})},
+    )
+    _install(monkeypatch, reader)
+    identity = Identity(org=ORG, namespace=TARGET, agent="a")
+    with per_item_scope.bound(PerItemScope(Items.NONE, item_rows, own_actor=WRITER)):
+        listed = await reads.list_by_namespace(identity, scope=WHOLE_NAMESPACE, ch=kept)
+        counted = await reads.count_by_namespace(identity, scope=WHOLE_NAMESPACE, ch=kept)
+    assert [(r.namespace, r.version) for r in listed] == [(SHADOW, 2)]
+    assert counted == 1
