@@ -302,6 +302,29 @@ async def test_forget_drops_org_entries(store: _Store) -> None:
     assert store.repo_reads == 2
 
 
+async def test_a_read_a_sync_forgets_while_it_runs_is_not_kept(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sync on this replica can write a ref and `forget` the org while a cold read of the
+    repository's refs runs: what the read saw predates the write. The read serves its
+    request and keeps nothing, so the next request reads again and hides the memory.
+    Fails when the read is kept for the TTL."""
+    _from()
+    read = store._refs_for_repo
+
+    async def written_during(org: str, repo_id: str, **kw: Any) -> dict[Any, RefRow]:
+        found = await read(org, repo_id, **kw)
+        store.refs = [_ref()]
+        hide.forget(ORG)
+        return found
+
+    monkeypatch.setattr(hide.store, "refs_for_repo", written_during)
+    assert await _served([_hit()]) == [KEY]
+    monkeypatch.setattr(hide.store, "refs_for_repo", read)
+    assert await _served([_hit()]) == []
+    assert store.repo_reads == 2
+
+
 async def test_the_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
     store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

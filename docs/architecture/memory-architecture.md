@@ -3933,27 +3933,28 @@ through `guidance_heads`, which reads Postgres heads there.
   `label_scope.admits`, live or deleted, or the head under the other name when the one
   under the ref's name is the version a move left. A key with no head to judge admits
   nothing, and a head read or label scope load that fails fails the call before it writes.
-  Any other ref is not there for the call: its marker stays unmatched, the commit applies
-  to it counted nowhere, its undo is unmatched, and it names no namespace in
-  `unwritable_namespaces`, where an id whose every ref is hidden is looked up as one no
-  ref knows and a failed head read, after the writes, names no namespace from a ref and
-  notes a partial answer. Such a ref still holds its id: its marker is not looked up, as
-  one whose refs sit in another namespace is not, so no lookup writes a second ref of the
-  id (another version of the key, or a restored namespace's copy) that would leave the
-  marker resolving nowhere for every caller. A caller who reads another memory of the id,
-  one no served ref of the call names, sees its marker unmatched where a call without the
-  hidden ref would resolve it, as a ref of any other namespace already causes. A hidden
-  ref does not count toward the several refs that leave a marker unmatched: beside one
-  served ref of the id, the marker resolves to it. The statements a sync runs still depend
-  on refs the caller does not read (the head read runs whenever the namespaces it names
-  hold a ref, and a hidden ref's marker is not looked up), so every sync's answer leaves
-  its statement count and bytes read out of `Server-Timing`
-  (`request_work.withhold_store_parts`); its ledger row and compute still count them. The
-  read of the repository's refs selects every namespace's, so it runs as private work,
-  counted nowhere in the request, as `memory.instructions_plan`'s read of them does. The
-  head read binds two identity keys per ref, a form field of them per statement (about 780
-  keys of common length): a repository's 5,000 refs take about 13 statements, each a
-  primary-key lookup.
+  Any other ref is not there for the call: a marker, decline, keep or undo of its id stays
+  unmatched unless one served ref of the call shares the id (below), the commit applies to
+  it counted nowhere, and it names no namespace in `unwritable_namespaces`, where an id
+  whose every ref is hidden is looked up as one no ref knows and a failed head read, after
+  the writes, names no namespace from a ref and notes a partial answer. Such a ref still
+  holds its id: its marker is not looked up, as one whose refs sit in another namespace is
+  not, so no lookup writes a second ref of the id (another version of the key, or a
+  restored namespace's copy) that would leave the marker resolving nowhere for every
+  caller. A caller who reads another memory of the id, one no served ref of the call
+  names, sees its marker unmatched where a call without the hidden ref would resolve it,
+  as a ref of any other namespace already causes. A hidden ref does not count toward the
+  several refs that leave an id unmatched: beside one served ref of the id, a marker,
+  decline, keep or undo of the id resolves to that ref, as it would without the hidden
+  one. The statements a sync runs still depend on refs the caller does not read (the head
+  read runs whenever the namespaces it names hold a ref, and a hidden ref's marker is not
+  looked up), so every sync's answer leaves its statement count and bytes read out of
+  `Server-Timing` (`request_work.withhold_store_parts`); its ledger row and compute still
+  count them. The read of the repository's refs selects every namespace's, so it runs as
+  private work, counted nowhere in the request, as `memory.instructions_plan`'s read of
+  them does. The head read binds two identity keys per ref, a form field of them per
+  statement (about 780 keys of common length): a repository's 5,000 refs take about 13
+  statements, each a primary-key lookup.
 - **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in sort-key
   order, at most 5,000, so a namespace that keeps any row past the cap keeps its
   watermark. No read filters `state` under `FINAL`: ClickHouse may move that predicate to
@@ -4053,18 +4054,22 @@ through `guidance_heads`, which reads Postgres heads there.
   `FINAL`, in an org that holds no ref too: no probe of whether the org holds one gates
   the read, since whether it ran, and so whether it could fail, would depend on refs of
   namespaces the caller does not read. A sync drops its replica's cache at once, and
-  another replica serves the old answer for at most a minute. The read selects refs of
-  every namespace of the org, including those the caller does not read, so it runs as
-  private work: the request counts it in neither its statements nor its `Server-Timing`,
-  its `log_comment` names the op alone, and what it logs is logged once it ends. A failed
-  read serves every memory and notes a partial answer (`instruction_refs_unread`). A ref
-  in a namespace the caller does not read still changes the request's time, by the rows
-  the read selects: `app` and `handler` in `Server-Timing`, the ledger row's duration,
-  and the waits of its other statements for a share slot. The read keeps at most 5,000
-  refs of the repository in sort-key order, by namespace and memory id, so refs of
-  namespaces that sort first can push the caller's out of it; their memories are then
-  served. The dashboard, the SDKs and a plain MCP client send no header and see every
-  memory.
+  another replica serves the old answer for at most a minute; a read under way when a sync
+  drops the cache serves its request and is not kept. The cache holds at most 4,096
+  repositories and 500,000 refs per replica (`process_cache_entries` resizes it by its
+  name, `memory.instruction_refs_present`): past them the least recently used entry is
+  dropped and read again at its next request, so requests that name many repositories cost
+  reads, never an answer. The read selects refs of every namespace of the org, including
+  those the caller does not read, so it runs as private work: the request counts it in
+  neither its statements nor its `Server-Timing`, its `log_comment` names the op alone,
+  and what it logs is logged once it ends. A failed read serves every memory and notes a
+  partial answer (`instruction_refs_unread`). A ref in a namespace the caller does not
+  read still changes the request's time, by the rows the read selects: `app` and `handler`
+  in `Server-Timing`, the ledger row's duration, and the waits of its other statements for
+  a share slot. The read keeps at most 5,000 refs of the repository in sort-key order, by
+  namespace and memory id, so refs of namespaces that sort first can push the caller's out
+  of it; their memories are then served. The dashboard, the SDKs and a plain MCP client
+  send no header and see every memory.
   `memory.for_file`'s documents (`include_documents`) read the same `X-Loom-Client`: no
   section of a repository file the client loads by itself is offered, by the table of
   those files in `server/memory/domain/instruction_lines.py` (`HOST_LOADED`), which the
@@ -4094,15 +4099,22 @@ through `guidance_heads`, which reads Postgres heads there.
   scope leaves out. A forgotten key took a place among the locate's 20,000 keys, so the key
   just past the cap is not scanned, `scanned.repo_tagged` is lower by one, and
   `scanned.truncated` is set. The locate's row ceiling, the cap on a repository's refs and
-  the cap on the event refs of the out-of-date check count rows and refs the request may not
-  read too. The text match that marks a stated rule is one way and admits only a few filler
-  words around the rule's words; an embedding match lists the pair as close and never adds or
-  marks, since a cosine cannot tell a paraphrase from a contradiction. A block
-  `loom instructions sync` generated is read and never edited: its lines state rules and its
-  markers count, and the learned section ends at its header or is added above it, so a plan
-  leaves the copy current and below the lesson lines. The pure line logic (parse,
-  restatement, edits, diff) is `server/memory/domain/instruction_lines.py`; file text is
-  never logged or stored.
+  the cap on the event refs of the out-of-date check count rows and refs the request may
+  not read too. The read of the repository's refs selects every namespace's, so it runs as
+  private work, counted nowhere in the request, with the op alone in its `log_comment`. It
+  keeps the refs of each readable shadow name, a row under a label set the caller does not
+  read included, until the read of label columns forgets them, and a marker of such a ref
+  adds its key to that read: whether the read runs, and how many rows it reads, depend on
+  a row the caller does not read. So every plan's answer leaves its statement count and
+  bytes read out of `Server-Timing` (`request_work.withhold_store_parts`), as the sync's
+  does; its ledger row and compute still count them. The text match that marks a stated
+  rule is one way and admits only a few filler words around the rule's words; an embedding
+  match lists the pair as close and never adds or marks, since a cosine cannot tell a
+  paraphrase from a contradiction. A block `loom instructions sync` generated is read and
+  never edited: its lines state rules and its markers count, and the learned section ends
+  at its header or is added above it, so a plan leaves the copy current and below the
+  lesson lines. The pure line logic (parse, restatement, edits, diff) is
+  `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that

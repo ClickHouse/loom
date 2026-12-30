@@ -1,5 +1,6 @@
 """Leaving out of a served answer the memories a repository's instruction file already
-carries, and the per-replica caches of the refs that decide it.
+carries, through a per-replica cache of the refs that decide it, and a per-replica answer
+of whether an org holds any ref, which memory reads ask.
 
 A request names its repository with `X-Loom-Repo` and its client with `X-Loom-Client`
 (`server.memory.domain.request_repo`). A memory is hidden from it while a `present` or
@@ -94,9 +95,11 @@ async def org_has_refs_cached(org: str) -> bool:
 async def _present_masks(org: str, repo_id: str) -> dict[StatedKey, int]:
     """The repository's present and kept refs, each with the bits of the clients that
     load its file, cached 60 s per replica. A watermark row, a declined row and a row no
-    client loads hide nothing, so they are left out."""
+    client loads hide nothing, so they are left out. A sync's `forget` while the read runs
+    keeps what it read out of the cache: it may predate the sync's write."""
     masks = _PRESENT.get((org, repo_id))
     if masks is None:
+        generation = _PRESENT.generation
         masks = {}
         for ref in (await store.refs_for_repo(org, repo_id)).values():
             bits = client_mask(ref.loaded_by)
@@ -110,7 +113,7 @@ async def _present_masks(org: str, repo_id: str) -> dict[StatedKey, int]:
                     ref.content_sha8,
                 )
                 masks[key] = masks.get(key, 0) | bits
-        _PRESENT.put((org, repo_id), masks)
+        _PRESENT.put((org, repo_id), masks, generation=generation)
     return masks
 
 

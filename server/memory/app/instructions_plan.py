@@ -38,7 +38,7 @@ import numpy as np
 
 from server.auth import namespace_labels
 from server.code.app.index.instructions_lint import is_instruction_file
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client, op_named
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -536,7 +536,8 @@ class _Planner:
         the name it is stored under, live or deleted; a key with no head is left to the
         plan's read of every head it serves (`read_heads`), which reads in full only the
         heads it serves. A scope that reads no label column reads nothing: it holds of
-        every version of a key alike."""
+        every version of a key alike. A marked ref of a row the scope leaves out joins the
+        read, so the plan withholds its store parts (`handle_instructions_plan`)."""
         label = await label_scope.scope(self.org, self.namespaces)
         if not label.reads_labels:
             return
@@ -1412,6 +1413,10 @@ def _outcome(out: InstructionsPlanOutput) -> str:
 
 
 async def handle_instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOutput:
+    # The statements a plan runs depend on refs of memories the caller is not served: a
+    # marked ref of a readable shadow's row under a label set the caller does not read
+    # joins the read of label columns (`_Planner.forget_unreadable`).
+    request_work.withhold_store_parts()
     # The plan's text lands in a repository file, read by whoever reads the repository,
     # whom no item's check ran for: it reads no row whose label carries items.
     with label_scope.per_item_ceiling(Rows.NONE):

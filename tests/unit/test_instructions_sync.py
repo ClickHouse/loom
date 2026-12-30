@@ -1153,27 +1153,47 @@ async def test_a_commit_leaves_a_hidden_ref_whose_marker_is_not_its_alone(
 
 
 @pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-a-hidden-ref"])
+@pytest.mark.parametrize("act", ["marker", "decline", "keep", "undo"])
 async def test_a_served_ref_resolves_its_marker_beside_a_hidden_ref_of_the_id(
-    world: World, beside: bool
+    world: World, act: str, beside: bool
 ) -> None:
-    """A served ref of P (memory 101, whose id shares memory 1's 12 hex digits) resolves the
-    marker, and, in one case, a hidden ref of memory 1 in P's shadow (set 21, which the
-    caller does not read) shares the digits. The served ref resolves the marker with or
-    without the hidden one, and the commit leaves the hidden ref as it is. Fails when a
-    hidden ref counts toward the several refs that leave a marker unmatched."""
+    """A served ref of P (memory 101, whose id shares memory 1's 12 hex digits) and, in one
+    case, a hidden ref of memory 1 in P's shadow (set 21, which the caller does not read)
+    that shares the digits. A marker the commit holds, a decline, a keep and an undo of the
+    id each resolve to the served ref with or without the hidden one, look nothing up, and
+    leave the hidden ref as it is. Fails when a hidden ref counts toward the several refs
+    that leave the id unmatched."""
     world.read_sets = {SHADOW: (22,)}
     world.memory(101, memory_id=TWIN)
-    world.ref(101, "P", memory_id=TWIN, state="present", loaded_by=("codex",))
+    world.ref(
+        101,
+        "P",
+        memory_id=TWIN,
+        state="present",
+        loaded_by=("codex",),
+        declined_sha8=H2 if act == "undo" else "",
+    )
     if beside:
         world.memory(1, SHADOW, label=21)
         hidden = world.ref(1, SHADOW, state="present", loaded_by=("codex",))
     world.watermark("P", T1)
-    out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
-    assert (out.present, out.unmatched, world.locates) == (1, 0, [])
-    assert (world.row(101, memory_id=TWIN).commit, world.row(101, memory_id=TWIN).loaded_by) == (
-        C2,
-        BOTH,
-    )
+    if act == "marker":
+        out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
+        written = (out.present, "commit", C2)
+    elif act == "decline":
+        out = await sync(declined=[marker(1, sha=H2)])
+        written = (out.declined, "declined_sha8", H2)
+    elif act == "keep":
+        out = await sync(kept=[marker(1)])
+        written = (out.kept, "state", "kept")
+    else:
+        out = await sync(undeclined=[id12(mid(1))])
+        written = (out.undeclined, "declined_sha8", "")
+    counted, column, value = written
+    row = world.row(101, memory_id=TWIN)
+    assert (counted, out.unmatched, world.locates, getattr(row, column)) == (1, 0, [], value)
+    if act == "marker":
+        assert row.loaded_by == BOTH
     if beside:
         assert world.row(1, SHADOW) == hidden
 

@@ -709,6 +709,52 @@ async def test_cited_line_of_a_derived_shadow_row_the_request_may_not_read_stays
     assert (out.removed, out.updated, out.edits, out.new_text) == ([], [], [], None)
 
 
+@pytest.mark.parametrize("located", [False, True], ids=["alone", "beside-a-located-memory"])
+async def test_a_marked_ref_of_a_shadow_row_the_caller_does_not_read_changes_no_timing(
+    world: World, monkeypatch: pytest.MonkeyPatch, located: bool
+) -> None:
+    """A ref stored under a readable shadow's name whose memory sits under a label set the
+    caller does not read (set 3, where it reads set 1) is kept by the refs read, and the
+    file's marker of it adds its key to the plan's read of label columns: alone it decides
+    whether that read runs, beside a located memory how many rows it reads. Each read of
+    label columns is noted as one statement of 2 kB a key. The answer and the
+    `Server-Timing` are the same with or without the ref, and the request is marked as
+    withholding its store parts. Fails when the plan's `Server-Timing` shows them."""
+    from server.core import request_work
+    from server.transport.http import server_timing_header
+
+    label_heads = instructions.label_heads_by_identity_keys
+
+    async def counted(keys: list[tuple[str, ...]], **kw: Any) -> Any:
+        heads = await label_heads(keys, **kw)
+        request_work.note_ch_summary(
+            {"read_rows": len(keys), "read_bytes": 2048 * len(keys), "elapsed_ns": 1}
+        )
+        return heads
+
+    monkeypatch.setattr(instructions, "label_heads_by_identity_keys", counted)
+    _label_scope(monkeypatch, shadows={SHADOW: (1,)})
+    if located:
+        world.memory(2, "Keep migrations additive.")
+    files = {"AGENTS.md": f"# App\n{line(1, RULE)}\n"}
+    seen: list[tuple[Any, ...]] = []
+    withheld: list[bool] = []
+    for hidden in (False, True):
+        if hidden:
+            world.memory(1, ns=SHADOW, label_set_id=3, located=False)
+            world.ref(1, ns=SHADOW)
+        bag = request_work.begin()
+        try:
+            out = await plan(files)
+            header = server_timing_header(0, 0, narrowed=False)
+        finally:
+            request_work._current.set(None)
+        seen.append((out.model_dump(), header))
+        withheld.append(bag.store_parts_withheld)
+    assert seen[0] == seen[1]
+    assert withheld == [True, True]
+
+
 def _admitted(
     monkeypatch: pytest.MonkeyPatch,
     found: dict[str, frozenset[int]],
