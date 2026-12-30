@@ -263,7 +263,7 @@ const STATES: Record<
     badge: "Schedule off",
     tone: "neutral",
     say: () =>
-      "Only scheduled reviews are off. The findings on this page refresh whenever you open it. In namespace settings, Findings only records regular counts without using a model.",
+      "Findings refresh when you open this page. Only shared memory namespaces can schedule reviews. An admin can choose Findings only in namespace settings to save counts without a model. This also resumes any saved publication rule.",
   },
   deployment_off: {
     badge: "Not running",

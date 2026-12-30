@@ -1385,7 +1385,7 @@ describe("CuratorPanel's scheduled pass", () => {
     {
       state: "off",
       badge: "Schedule off",
-      says: /^Only scheduled reviews are off\. The findings on this page refresh whenever you open it\./,
+      says: /^Findings refresh when you open this page\. Only shared memory namespaces can schedule reviews\..*resumes any saved publication rule\.$/,
       due: null,
       pass: null,
     },

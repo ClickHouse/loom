@@ -4960,7 +4960,9 @@ says **Nothing to do**.
 
 Open **Full report** and check **Scheduled reviews** to see when Curator last ran and when it is due.
 [Setup requirements](../architecture/curator.md#what-the-curator-needs) explain who can unblock a review.
-If the namespace schedule is off, a namespace admin can choose **Findings only** to save counts without model calls.
+Only shared memory namespaces can schedule reviews. A namespace admin can choose **Findings only**
+to save counts without model calls. Check the publication rule first. Enabling either mode resumes
+any saved rule, so matching copies can go live after passing grades.
 If the deployment has scheduling disabled, ask the operator to check `LOOM_CURATOR_ENABLED`.
 During an upgrade the operator may need to check server readiness. For a restricted namespace, the operator
 can check worker access. Current findings refresh when you open Curator even while scheduled reviews are blocked.
