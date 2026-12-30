@@ -7,6 +7,9 @@ import json
 import math
 from collections import Counter
 
+# The result subtype Claude Code writes when --max-budget-usd ends a session.
+BUDGET_STOP = "error_max_budget_usd"
+
 SOURCE_COUNTERS = (
     ("source_chars", "loom_source_chars_main"),
     ("match_chars", "loom_match_chars_main"),
@@ -120,6 +123,7 @@ def summarize(trial):
     output = {
         "metrics": summary,
         "calls": [],
+        "budget_stopped": None,
         "source_sha256": None,
         "scope": (
             "Main CLI stream only; native Harbor trajectory remains authoritative "
@@ -169,6 +173,10 @@ def summarize(trial):
                 )
             elif block.get("type") == "tool_result":
                 replies.setdefault(block["tool_use_id"], (event_index, block))
+    # After a budget stop, a request with no result is kept but not counted as a call.
+    if final is not None:
+        output["budget_stopped"] = final.get("subtype") == BUDGET_STOP
+    unrun = set(calls) - set(replies) if output["budget_stopped"] else set()
     summary.update(dict.fromkeys(COUNTERS, 0))
     summary["model_turns_main"] = len(responses)
     groups, seen, fresh_events, source_events = Counter(), set(), [], []
@@ -187,6 +195,7 @@ def summarize(trial):
             ("mcp__loom__", "mcp__plugin_clickhouse-loom_loom__", "mcp__plugin_loom_loom__")
         )
         result_event, reply = replies.get(identifier, (None, None))
+        call_counted = identifier not in unrun
         content = reply.get("content") if reply else None
         chars = (
             len(content)
@@ -198,14 +207,15 @@ def summarize(trial):
         observed = {
             **call,
             "result_observed": reply is not None,
+            "call_counted": call_counted,
             "result_event": result_event,
             "is_error": bool(reply.get("is_error", False)) if reply else None,
             "result_chars": chars,
         }
         groups[call["model_response_id"]] += 1
         summary["tool_result_chars_main"] += chars or 0
-        summary["tool_discovery_calls_main"] += name == "ToolSearch"
-        if loom:
+        summary["tool_discovery_calls_main"] += name == "ToolSearch" and call_counted
+        if loom and call_counted:
             summary["loom_calls_main"] += 1
             summary["loom_errors_main"] += observed["is_error"] is True
             summary["loom_result_chars_main"] += chars or 0
@@ -231,7 +241,7 @@ def summarize(trial):
     else:
         summary["first_fresh_linked_lesson_result_event_main"] = min(fresh_events, default=None)
     summary["first_loom_source_result_event_main"] = min(source_events, default=None)
-    summary["tool_calls_main"] = len(calls)
+    summary["tool_calls_main"] = len(calls) - len(unrun)
     summary["parallel_tool_groups_main"] = sum(size > 1 for size in groups.values())
     for source, target in (
         ("duration_ms", "claude_cli_time_s"),

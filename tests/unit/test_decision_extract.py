@@ -463,7 +463,9 @@ class _World:
         the two alike."""
         r = self.add(key, **row)
         stored = getattr(r, "source_class", "derived")
-        writer = WriterRecord(r.agent, r.user_id, r.session_id, json.dumps(fields), None, stored)  # type: ignore[arg-type]
+        writer = WriterRecord(
+            r.agent, r.user_id, r.session_id, json.dumps(fields), None, stored, "rec-1", 1
+        )  # type: ignore[arg-type]
         self.records[key] = (writer, fields)
 
     def _patch(self, mp: pytest.MonkeyPatch) -> None:
@@ -639,9 +641,12 @@ class _World:
                 world.add(key, source_resource_id=inp.source_resource_id, version=9)
             return SimpleNamespace(memory_key=key)
 
-        async def mem_update(inp, *, in_namespace):
-            # The write names the namespace of the row the run read.
-            assert in_namespace in {r.namespace for r in world.rows if r.memory_id == inp.memory_id}
+        async def mem_update(inp, *, in_namespace, at_key):
+            assert (in_namespace, *at_key) in {
+                (r.namespace, r.agent, r.user_id, r.session_id, r.memory_key)
+                for r in world.rows
+                if r.memory_id == inp.memory_id
+            }
             if world.refuse_update:
                 raise world.refuse_update
             if inp.memory_id in world.value_moved:
@@ -6237,7 +6242,7 @@ async def test_a_writer_record_whose_row_is_deleted_between_the_reads_is_a_race(
     # The record's writer has no row (deleted between the reads); another identity's row
     # holds the key.
     fields = json.dumps(_same_fields(c))
-    writer = WriterRecord(de.EXTRACTOR_AGENT, "-", "-", fields, None, "derived")  # type: ignore[arg-type]
+    writer = WriterRecord(de.EXTRACTOR_AGENT, "-", "-", fields, None, "derived", "rec-1", 1)  # type: ignore[arg-type]
     world.records[_key(c)] = (writer, _same_fields(c))
     world.add(_key(c), agent="claude")
     report = await _run()

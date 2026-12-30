@@ -547,7 +547,8 @@ async def test_invisible_rows_never_fill_a_page(
     the reader cannot read, ahead of 3 readable links in key order, would end a read that
     wants 2 links at its first page of 11 rows. Fails too when a key's next page starts
     past the row that arrived last rather than the furthest: a page sent last first
-    would be read again from its second row."""
+    would be read again from its second row. Holding more links than it wants, the read
+    is bounded, as a read of the 3 readable rows alone is."""
     monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
     world.last_first = last_first
     names = sorted((f"t/{i:02d}.md" for i in range(33)), key=lambda t: key(ORG, t))
@@ -559,7 +560,7 @@ async def test_invisible_rows_never_fill_a_page(
     got = await links_of(scope, seed, 2)
 
     assert sorted(link.other_address for link in got.links) == sorted(names[30:])
-    assert got.degree == 3 and not got.degree_bounded
+    assert got.degree == 3 and got.degree_bounded
     assert [p.rows for p in world.pages] == [11, 11, 11, 0]
     # Each page starts past the last row of the page before.
     positions = [p.after[seed.node_key] for p in world.pages[1:]]
@@ -1395,6 +1396,9 @@ async def test_links_past_the_block_follow_in_key_order(
     tail = served(pages[3:])
     by_key = sorted(tail, key=lambda t: key(ORG, t))
     assert tail == by_key  # the tail in key order
+    # The first tail page reads up to the hub degree past its cursor, as an expansion
+    # does, so it counts the 150 links past the block and names those it leaves.
+    assert pages[3]["nodes"][0]["cut"]["remaining"] == 110
     # A tail page counts from its position, so it names no degree, the last one included.
     assert all(not {"degree", "degree_bounded"} & p["nodes"][0].keys() for p in pages[3:]), [
         p["nodes"][0] for p in pages[3:]
@@ -1457,7 +1461,7 @@ async def test_node_links_carries_a_link_across_pages(
         world.link(SEED, SEED, f"docs/s{i}.md", relation="mentions")
     scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
 
-    got = await links_of(scope, seed, 5)
+    got = await links_of(scope, seed, 7)  # every link it holds
 
     assert len(got.links) == 7 and not got.degree_bounded
     long = next(link for link in got.links if link.other_address == "docs/long.md")

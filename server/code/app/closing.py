@@ -10,7 +10,8 @@ excerpt, or from the full description read again when the excerpt was cut. The r
 stored authority, and for a caller also the strong `fixes` links a `github` source states
 in the namespaces the caller reads, under the one authority rule; a link whose owner the
 caller cannot read is dropped and counted nowhere. A closure a source's link adds to is
-that caller's, and no cache keeps what is built on it. `attach` sets each ledger row's
+that caller's, no cache keeps what is built on it, and the run's record of the caller's
+reads holds the row of each item asserting the link. `attach` sets each ledger row's
 `linked_issues` from them, so every reader of that key renders closure from links.
 """
 
@@ -394,16 +395,21 @@ class LinkScopes:
         return self._scopes[org, ns]
 
 
+# A source's link a closure reads: its other end as stored, and the rows of the items
+# asserting it (`item_links_read.asserting_rows`), which an answer it adds a number to notes.
+SourceEnd = tuple[str, tuple[item_links_read.ServedRow, ...]]
+
+
 async def _readable(
     org: str,
     ns: str,
     addresses: Sequence[str],
     direction: Literal["out", "in"],
     scopes: LinkScopes,
-) -> dict[str, list[str]]:
-    """The other end, as stored, of each strong `fixes` link at each of `addresses` in
-    `direction` that the caller reads: in the scope of a links read addressed to `ns`,
-    under the one authority rule, whose owner the caller may read, the seeds
+) -> dict[str, list[SourceEnd]]:
+    """Each strong `fixes` link at each of `addresses` in `direction` that the caller
+    reads (`SourceEnd`): in the scope of a links read addressed to `ns`, under the one
+    authority rule, whose owner the caller may read, the seeds
     `knowledge_links_traverse_max_seeds` a read. {} with no scope (`LinkScopes.scope`)
     and when the read fails, which is noted."""
     if not addresses or (scope := await scopes.scope(org, ns)) is None:
@@ -435,7 +441,12 @@ async def _readable(
     except Exception as e:  # noqa: BLE001 — a source's links add to the code plane's own
         _unread(e)
         return {}
-    return {seed.address: [link.other_address for link in nl.links] for seed, nl in got.items()}
+    return {
+        seed.address: [
+            (link.other_address, item_links_read.asserting_rows(nl, link)) for link in nl.links
+        ]
+        for seed, nl in got.items()
+    }
 
 
 async def _closure(
@@ -451,7 +462,10 @@ async def _closure(
     a source's it reads, the two read together. Empty lists for a namespace with no
     repository. A source's link that adds a number keeps what the request builds out of
     every cache (`degradations.unkeepable`): the code plane's own links are the same for
-    every reader of the namespace, a source's only for those who read it."""
+    every reader of the namespace, a source's only for those who read it. Its asserting
+    items' rows are noted on the run's record of its reads (`item_links_read.note_served`),
+    so a write drawn from the answer carries a labelled row's label set; a source's link
+    that adds no number is drawn on by nothing served and noted nowhere."""
     wanted = list(dict.fromkeys(int(n) for n in numbers if int(n) > 0))
     entry = repo_for_namespace(org, ns)
     if not wanted or entry is None or not pr_links.closable(entry.remote_repo):
@@ -473,15 +487,21 @@ async def _closure(
     )
     out: dict[int, list[int]] = {}
     added = False
+    drawn: list[item_links_read.ServedRow] = []
     for end, n in ends.items():
         mine = pr_links.numbers_in(
             (e.other_address for e in own.get(end, ())), entry.remote_repo, changes=at_issue
         )
-        every = mine | pr_links.numbers_in(theirs.get(end, ()), entry.remote_repo, changes=at_issue)
+        every = set(mine)
+        for other, rows in theirs.get(end, ()):
+            if adds := pr_links.numbers_in([other], entry.remote_repo, changes=at_issue) - mine:
+                every |= adds
+                drawn += rows
         added = added or every != mine
         out[n] = sorted(every)
     if added:
         degradations.unkeepable()
+    item_links_read.note_served(drawn)
     return out
 
 

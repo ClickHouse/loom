@@ -46,6 +46,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.app.set_entities import revision_entities, stored_entities
 from server.memory.app.update import (
     ambiguous_key,
+    candidate_key,
     check_update_precondition,
     enforce_char_limit,
     live_rows_for_key,
@@ -204,7 +205,8 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     head = await memory_repo.get_by_id(
         memory_id,
         org=input.org,
-        namespace=input.namespace,
+        namespace=str(candidates[0]["namespace"]),
+        at_key=candidate_key(candidates[0], input.memory_key),
         fresh=True,
         strong=True,  # the head feeds a write
         scope=WHOLE_NAMESPACE,

@@ -216,7 +216,7 @@ async def test_a_history_version_keeps_the_ordinal_and_is_stitched_by_said_time(
 ) -> None:
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     row = _decision_row()
-    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived")
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived", "rec-3", 3)
     inp = DecisionRecordInput(
         org="o",
         namespace="ns",
@@ -250,7 +250,7 @@ async def test_a_history_version_over_a_moved_version_before_it_writes_nothing(
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     reads.moved = True
     row = _decision_row()
-    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived")
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived", "rec-3", 3)
     with pytest.raises(PreconditionFailedError):
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert len(reads.restamps) == 1 and reads.closed == []
@@ -278,7 +278,7 @@ async def test_a_history_version_carries_the_removals_of_the_decisions_row(
     decision's row carries: its record holds the decision's category and scenario, which a
     record read would then serve to a reader the removals leave out."""
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
-    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived")
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived", "rec-3", 3)
     row = _decision_row(reach_removed=("h#1:hr",))
     await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert reads.closed_removals == [("h#1:hr",)]
@@ -304,7 +304,7 @@ async def test_a_history_version_in_a_mirror_keeps_an_owner_its_list_refuses_as_
         return {**payload, **to_record(named)}
 
     monkeypatch.setattr(decision_review_rights, "owner_for_write", owner_for_write)
-    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived")
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived", "rec-3", 3)
     mirror = "acl-" + "ab" * 12
     row = _decision_row()
     row.namespace = mirror
@@ -372,7 +372,7 @@ async def test_a_current_version_supersedes_at_its_said_time_with_its_people(
         entities=["hash join", "v1", "acme"],
         source_class="derived",
     )
-    writer = WriterRecord(*ME, reads_record("v1"), _at(1), "derived")
+    writer = WriterRecord(*ME, reads_record("v1"), _at(1), "derived", "rec-1", 1)
     rid = await decision.write_version(
         row, writer, _inp(), _people(), said_at=_at(2), history=False, names=["spill"]
     )
@@ -742,7 +742,7 @@ async def test_a_history_version_the_blacklist_refuses_writes_nothing(
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     reads.blacklisted = {"half the limit"}
     row = _decision_row()
-    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived")
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived", "rec-3", 3)
     with pytest.raises(HTTPException) as refused:
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert refused.value.status_code == 422

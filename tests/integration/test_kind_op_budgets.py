@@ -3,16 +3,15 @@ memory.delete shapes that set a hypothesis's status, against a live server.
 
 Each case times 200 sequential calls after 20 warm-ups (`_op_timing`) and asserts their
 p99 within the op's budget. On ClickHouse it also counts the statements each call ran
-from `system.query_log`, leaving out the flushes of queued inserts and the reads that
-refresh a process's registries: a case with a base asserts the median count over the
-base's median, a case without one the median itself, and no call may run more than the
-median and the namespace's cached reads (more is a retry or a path the case did not
-mean). A repeated call is not the priced path, since a status already set writes
-nothing, so every call changes its rationale, a hypothesis call alternates its stated
-status, and a set-aside call sets aside a hypothesis of its own, since only a row not set
-aside yet reads the notes it settles. Under the Postgres authority
-only p99 is asserted: the Postgres commit is not in `query_log`. Needs LOOM_BASE_URL
-(skips otherwise).
+from `system.query_log`, leaving out the flushes of queued inserts, the reads that
+refresh a process's registries and the step a memory write leaves after its answer: a case with a
+base asserts the median count over the base's median, a case without one the median itself, and no
+call may run more than the median and the namespace's cached reads (more is a retry or a path the
+case did not mean). A repeated call is not the priced path, since a status already set writes
+nothing, so every call changes its rationale, a hypothesis call alternates its stated status, and a
+set-aside call sets aside a hypothesis of its own, since only a row not set aside yet reads the
+notes it settles. Under the Postgres authority only p99 is asserted: the Postgres commit is not in
+`query_log`. Needs LOOM_BASE_URL (skips otherwise).
 """
 
 from __future__ import annotations
@@ -26,6 +25,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.app.set_after_answer import VERDICT_STEP
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 from tests.integration._op_timing import (
@@ -36,7 +36,11 @@ from tests.integration._op_timing import (
     statements_by_call,
     time_op,
 )
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._resources import (
+    past_admission_contention,
+    past_rate_limit,
+    unique_org,
+)
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.slow]
 
@@ -61,16 +65,18 @@ ADDED = {
     ("memory.link", "evidence"): 3 + RECOMPUTE,
     # The liveness hook's gate read and its read of the experiment's evidence edges; the
     # status mirror's refusal check also reads the anchors of the refusal rows the earlier
-    # deletes left in the namespace.
-    ("memory.delete", "kinds"): 3 + RECOMPUTE,
-    ("memory.delete", "webhook_kinds"): 3 + RECOMPUTE,
+    # deletes left in the namespace; a delete's inserts wait for a quorum, so the version
+    # insert and its mirror each read their table's replica count.
+    ("memory.delete", "kinds"): 5 + RECOMPUTE,
+    ("memory.delete", "webhook_kinds"): 5 + RECOMPUTE,
 }
 SEEDED = WARM_UP + MEASURED  # one key a timed call
 # requirement.record with one depends_on and one derived_from, on ClickHouse: the kinds
 # gate's fleet read (1); the writer's head (1); the edge check's reads of the edges out
 # of the key and of the upstream keys' history and live rows (3), and of the state of the
-# requirement versions that history holds (1); the kind schema check (1); the memory
-# write, as memory.set's (31); the record write: the schema and its fields, the writer's
+# requirement versions that history holds (1); the kind schema check (1); the memory write
+# of a key's next value up to its answer, with the stub of its search document and the graph
+# work beside it (33); the record write: the schema and its fields, the writer's
 # active record, the record, its fields and conflicts, and the supersede (8); the two edge
 # inserts (2); the read-back (1); the audit row (1).
 # memory.set_aside of a hypothesis resting on a fact, on ClickHouse: the kinds gate's fleet
@@ -78,7 +84,7 @@ SEEDED = WARM_UP + MEASURED  # one key a timed call
 # of the key, the history of the key and the fact (the ladder), and the state of the
 # hypothesis versions it read (3); the version write of the set-aside tags and its
 # vector-row mirror, as in a writing recompute (20); the audit row (1).
-STATEMENTS = {("requirement.record", ""): 50, ("memory.set_aside", ""): 26}
+STATEMENTS = {("requirement.record", ""): 52, ("memory.set_aside", ""): 26}
 # Registries a process reads again once its copy is older than a period, by whichever
 # request comes first after it: no statement of the op.
 REFRESH_READS = (
@@ -106,10 +112,10 @@ class _Writer:
 
     async def call(self, op: str, **body: Any) -> httpx.Response:
         sent = {**self.ident, **body}
-        r = await past_rate_limit(
-            lambda: self.c.post(
-                f"/v1/{op}", json=sent, headers={"Authorization": f"Bearer {self.token}"}
-            )
+        headers = {"Authorization": f"Bearer {self.token}"}
+        # A row's verdict lands after its write answered, and refuses a write it lands under.
+        r = await past_admission_contention(
+            lambda: past_rate_limit(lambda: self.c.post(f"/v1/{op}", json=sent, headers=headers))
         )
         assert r.status_code == 200, (op, r.status_code, r.text[:400])
         return r
@@ -129,13 +135,16 @@ async def writer(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[
 
 def _counts(by_call: dict[str, list[Statement]]) -> list[int]:
     """Each call's statements, without the flushes of queued inserts (a flush holds the
-    rows of whichever requests queued before it, under the tag of one of them) and the
-    registry refreshes."""
+    rows of whichever requests queued before it, under the tag of one of them), the
+    registry refreshes, and the step a memory write leaves after its answer (its vectors
+    and conflict verdict), which the call's caller does not wait for."""
     return [
         sum(
             1
             for s in stmts
-            if s.kind != "AsyncInsertFlush" and not s.query.lstrip().startswith(REFRESH_READS)
+            if s.kind != "AsyncInsertFlush"
+            and VERDICT_STEP not in s.steps
+            and not s.query.lstrip().startswith(REFRESH_READS)
         )
         for stmts in by_call.values()
     ]

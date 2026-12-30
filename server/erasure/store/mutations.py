@@ -859,11 +859,15 @@ async def tombstone_scoped(
     scope_where: str,
     params: dict[str, Any],
     ch: _CHClient | None,
+    final: bool = True,
 ) -> int:
     """Stamp `tombstoned_at` on the scope's live rows of a version table. An erasure
     deletes every row it reaches; a user erasure stamps the user's `loom.memory` rows
     first so no read serves them while its later steps still find the user's keys in
-    them, and `memory.retire` deletes them."""
+    them, and `memory.retire` deletes them. A row step of a user erasure stamps the rows
+    its stamp names, among those it deletes, before it reads their keys, with
+    `final=False`: its count is of the stored rows the stamp would change, as
+    `delete_scoped` counts its own, and it only decides whether the stamp is sent."""
     where = f"org = {{org:String}} AND tombstoned_at IS NULL AND {scope_where}"
     return await count_then_mutate(
         table,
@@ -871,6 +875,7 @@ async def tombstone_scoped(
         mutation="UPDATE tombstoned_at = {now:DateTime}",
         mutation_where=where,
         params={"org": org, **params},
+        final=final,
         ch=ch,
     )
 

@@ -539,9 +539,12 @@ async def test_pending_evidence_reads_the_identity_s_open_jobs(
         held_out=True,
         agent="*",
         user_id="-",
+        session_id=None,
+        session_ids=[],
     )
     scoped = {"agent": None, "user_id": None, "scope": WHOLE_NAMESPACE, "reach": reach}
-    assert asked == [{**scoped, "held_out": True, "limit": 20}]
+    unbounded = {"session_id": None, "session_ids": []}
+    assert asked == [{**scoped, **unbounded, "held_out": True, "limit": 20}]
     assert got == [
         {
             "queue_id": JOB_ID.hex,
@@ -585,6 +588,8 @@ async def test_the_pending_read_chooses_jobs_inside_the_read_scope_and_the_sessi
                 agent=None,
                 user_id="u1",
                 held_out=True,
+                session_id=None,
+                session_ids=[],
             )
     assert read == []
     ((statement, args),) = sent
@@ -597,6 +602,50 @@ async def test_the_pending_read_chooses_jobs_inside_the_read_scope_and_the_sessi
     assert _compared(chosen, args, "j.namespace") == ["n", every, own]
     assert _compared(chosen, args, owner) == [[me]]
     assert f"{owner} <> ''" in chosen
+
+
+async def test_the_pending_read_chooses_jobs_of_the_sessions_the_ask_is_bounded_to(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The statement that chooses an ask's waiting jobs compares a job's session with the
+    session and the set of sessions the ask is bounded to, as the ClickHouse authority's
+    does, and with neither for an ask bounded to none. A set none of whose sessions
+    Postgres can store chooses no job and sends no statement. Fails when an ask bounded to
+    a session chooses another session's waiting jobs."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def _fetch(statement: str, *args: Any) -> list[Any]:
+        sent.append((statement, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+
+    async def chosen(session_id: str | None, session_ids: list[str]) -> list[Any]:
+        sent.clear()
+        read = await pending_evidence.pending_evidence_for(
+            "Which week was Lisbon",
+            org="o",
+            namespace="n",
+            agent=None,
+            user_id="u1",
+            session_id=session_id,
+            session_ids=session_ids,
+            held_out=True,
+        )
+        assert read == []
+        if not sent:
+            return ["no statement"]
+        ((statement, args),) = sent
+        where = statement.split("(SELECT j.org, j.id FROM loom.jobs j WHERE ", 1)[1]
+        return _compared(where.split(" ORDER BY ", 1)[0], args, "j.session_id")
+
+    with reader_of(monkeypatch, "o", "n", recording=True):
+        assert await chosen(None, []) == []
+        assert await chosen("s1", []) == ["s1"]
+        assert await chosen(None, ["s1", "s2"]) == [["s1", "s2"]]
+        assert await chosen("s1", ["s1", "s2", "s\x00"]) == ["s1", ["s1", "s2"]]
+        assert await chosen(None, ["s\x00"]) == ["no statement"]
+        assert await chosen("s\x00", []) == ["no statement"]
 
 
 @pytest.mark.parametrize("held", [True, False], ids=["hold_on", "hold_off"])
@@ -623,6 +672,8 @@ async def test_the_pending_read_chooses_no_job_that_declared_external_under_the_
             agent=None,
             user_id="u1",
             held_out=held,
+            session_id=None,
+            session_ids=[],
         )
     assert read == []
     (statement,) = sent
@@ -662,6 +713,8 @@ async def test_the_pending_read_chooses_no_job_enqueued_before_the_retention_win
         reach=kept_since(everyone("n"), floor_s),
         held_out=False,
         limit=20,
+        session_id=None,
+        session_ids=[],
     )
     ((statement, args),) = sent
     chosen = statement.split("(SELECT j.org, j.id FROM loom.jobs j WHERE ", 1)[1]
@@ -709,6 +762,8 @@ async def test_a_writer_postgres_cannot_store_owns_no_waiting_job(
         reach=reach,
         held_out=False,
         limit=20,
+        session_id=None,
+        session_ids=[],
     )
     ((*_, every, own, writers, _limit),) = sent
     assert (every, own, writers) == bound
@@ -801,6 +856,8 @@ async def test_a_filter_postgres_cannot_store_reads_nothing(
             scope=WHOLE_NAMESPACE,
             reach=everyone("n"),
             held_out=True,
+            session_id=None,
+            session_ids=[],
             **named,
         )
         assert waiting == []

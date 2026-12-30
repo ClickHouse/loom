@@ -91,7 +91,7 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.worklist import CHANGE_REQUEST, Caller, Entry
 from server.memory.store import change_requests as store
 from server.memory.store import history, reads, refusals
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import MemoryRow, key_in_namespace
 from server.observability import audit, invocation
 from server.operations.base import Role
 
@@ -252,14 +252,22 @@ async def _head_at_key(org: str, namespace: str, memory_key: str) -> MemoryRow |
     """The head the caller may read at `memory_key`: of several, the one that is pinned or
     protected. 409 AMBIGUOUS_KEY when more than one is."""
     from server.memory.api.models_crud import MemoryUpdateInput
-    from server.memory.app.update import ambiguous_key, live_rows_for_key
+    from server.memory.app.update import ambiguous_key, candidate_key, live_rows_for_key
 
     asked = MemoryUpdateInput(org=org, namespace=namespace, memory_key=memory_key)
     rows = await live_rows_for_key(asked, get_client())
     ids = [str(r["memory_id"]) for r in rows]
     heads = await reads.heads_by_ids(org, namespace, ids, strong=True)
     readable = await _readable(org, namespace)
-    held = [head for head in heads.values() if readable(head)]
+    # A request follows the ID. Do not file it for another copy after a restore.
+    candidates = {
+        (str(row["memory_id"]), row["namespace"], candidate_key(row, memory_key)) for row in rows
+    }
+    held = [
+        head
+        for mid, head in heads.items()
+        if (mid, head.namespace, key_in_namespace(head)) in candidates and readable(head)
+    ]
     guarded = [head for head in held if _guarded(head)]
     if len(guarded) > 1:
         raise ambiguous_key(

@@ -22,6 +22,8 @@ import { must } from "../../test/must";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { queueRow } from "../../test/reviewQueue";
+import { repositoryText } from "../../test/opNames";
+import { worklistKindLabel } from "../assistant/cards/WorklistBody";
 import { decidedLine, onlyAnswerReports, OTHER_KINDS, ReviewQueue, useConflictDecisions } from "./ReviewQueue";
 import { useFactResolves } from "./CuratorDraftReview";
 import { ApiError } from "../../lib/errors";
@@ -717,6 +719,11 @@ describe("ReviewQueue", () => {
       },
       /Check the subject and dates/,
     ],
+    [{ action: "nothing", reason: "low_confidence", confidence: 0.42 }, /confidence was too low/i],
+    [{ action: "nothing", reason: "different_sessions" }, /separate anonymous sessions/i],
+    [{ action: "nothing", reason: "different_fact", same_entity: false }, /updates the same fact/],
+    [{ action: "nothing", reason: "low_confidence", peer_sha256: "changed" }, /changed since the comparison/],
+    [{ action: "nothing", reason: "different_sessions", memory_sha256: undefined }, /cannot verify both versions/],
     [{ action: "nothing", reason: "different_measures" }, /a count and a duration/],
     [{ action: "nothing", reason: "different_targets" }, /Check each claim.*Allow both only if all the claims/],
     [{ action: "flag", reason: "different_targets" }, /Check each claim.*Allow both only if all the claims/],
@@ -4355,7 +4362,13 @@ describe("ReviewQueue", () => {
       if (missing === "hidden" || missing === "capped") {
         expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
       } else {
-        const list = missing === "both" ? "" : missing === "links" ? " (links and kinds)" : " (change requests)";
+        // A list is named as the tab heads it.
+        const list =
+          missing === "both"
+            ? ""
+            : missing === "links"
+              ? " (Kinds and links Loom suggested)"
+              : " (Changes agents ask for)";
         expect(screen.getByText(/Counts unavailable for/)).toHaveTextContent(
           `Counts unavailable for Suggestions${list}. Open the list to check for work.`,
         );
@@ -4504,9 +4517,9 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(tabNames()).toEqual(["Other2"]), WAIT);
   });
 
-  // Fails when a kind with no tab of its own waits unseen, or its rows do not say why they
-  // wait and open where they are settled.
-  it("lists what waits with no tab of its own under Other, each row opening where it is settled", async () => {
+  // Fails when a kind the queue counts with no tab of its own waits unseen, or its rows do
+  // not say why they wait and open where they are settled.
+  it("lists what it counts with no tab of its own under Other, each row opening where it is settled", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(readReviewWork).mockResolvedValue(counted({ review: 1 }, "writer"));
     vi.mocked(namespaceWorklist).mockResolvedValue({
@@ -4548,6 +4561,18 @@ describe("ReviewQueue", () => {
     expect(vi.mocked(namespaceWorklist).mock.calls[0][1]).toMatchObject({ kinds: OTHER_KINDS, limit: 20 });
     await userEvent.click(screen.getByRole("button", { name: "Open refund_window in the Review queue" }));
     await waitFor(() => selected(/Owners & review dates/), WAIT);
+  });
+
+  // Fails when Other lists a kind whose section the Other bullet of the dashboard page does
+  // not name by its heading, or the bullet names a section Other does not list. The kinds
+  // and their headings are read as the page reads them, whatever form declares them.
+  it("is named section by section in the Other bullet of the dashboard page", async () => {
+    const page = await repositoryText("docs", "features/dashboard.md");
+    // A checkout without the docs tree has no page to hold.
+    if (page === null) return;
+    const bullet = /^- \*\*Other\*\*: [^(]*\(([^)]*)\)/m.exec(page);
+    const named = (bullet?.[1] ?? "").replace(/\s+/g, " ").split(/, | and /);
+    expect(named.sort()).toEqual(OTHER_KINDS.map(worklistKindLabel).sort());
   });
 
   // Fails when the Review queue stops counting the Slack channels that wait for their
@@ -4669,7 +4694,7 @@ describe("ReviewQueue", () => {
     expect(screen.getByRole("heading", { name: "Still open after the resolver pass" })).toBeVisible();
     expect(
       screen.getByText(
-        "These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories, reach its retry limit or leave no saved comparison when confidence is low. Bulk updates need a saved comparison of both current values.",
+        "These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories or reach its retry limit. Open a pair to see any saved explanation. Bulk updates need a verified comparison of both current values.",
       ),
     ).toBeVisible();
     expect(screen.queryByText(/caller-written|Cosine-only|backlog/i)).toBeNull();

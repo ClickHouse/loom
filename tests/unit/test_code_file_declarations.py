@@ -936,20 +936,25 @@ async def test_a_compiler_row_cannot_hide_a_second_owner_of_a_parser_id(connecte
 
 
 @pytest.mark.parametrize(
-    ("listed", "age", "budget_ms", "edge_ms", "owner_ms", "keep"),
+    ("listed", "age", "budget_ms", "edge_ms", "owner_ms", "keep", "scale", "limit_ms"),
     [
-        (20, 0, 400, 65, 65, True),
-        (150, 0, 400, 75, 70, True),
-        (150, 0, 400, 75, 80, False),
-        (0, 150, 400, 75, 80, False),
-        (20, 0, 240, 65, 65, False),
-        (20, 0, 0, 45, 45, True),
-        (20, 0, 0, 55, 55, False),
-        (0, 0, 4000, 95, 110, False),
+        (20, 0, 400, 65, 65, True, 1, 100),
+        (150, 0, 400, 75, 70, True, 1, 100),
+        (150, 0, 400, 75, 80, False, 1, 100),
+        (0, 150, 400, 75, 80, False, 1, 100),
+        (20, 0, 240, 65, 65, False, 1, 100),
+        (20, 0, 0, 45, 45, True, 1, 100),
+        (20, 0, 0, 55, 55, False, 1, 100),
+        (0, 0, 4000, 95, 110, False, 1, 100),
+        (20, 0, 600, 120, 130, True, 1.5, 150),
+        (20, 0, 800, 190, 190, True, 2, 200),
+        (20, 0, 8000, 190, 211, False, 20, 200),
+        (0, 560, 800, 60, 85, False, 2, 140),
+        (0, 710, 800, 55, 55, False, 2, 100),
     ],
 )
 async def test_file_links_share_spare_listing_time(
-    connected, monkeypatch, listed, age, budget_ms, edge_ms, owner_ms, keep
+    connected, monkeypatch, listed, age, budget_ms, edge_ms, owner_ms, keep, scale, limit_ms
 ):
     from server.core import ch, request_work
     from server.observability import budgets
@@ -961,6 +966,7 @@ async def test_file_links_share_spare_listing_time(
     monkeypatch.setattr(file_links, "time", clock)
     monkeypatch.setattr(request_work, "age_s", lambda: age / 1000)
     monkeypatch.setattr(budgets, "effective_budget_ms", lambda *_: budget_ms)
+    monkeypatch.setattr(settings, "latency_budget_multiplier", scale)
 
     async def paths(*args, **kwargs):
         clock.advance(listed / 1000)
@@ -981,7 +987,7 @@ async def test_file_links_share_spare_listing_time(
     repo.edges_for_symbols.side_effect = edges
     repo.chunk_tag_owners.side_effect = owners
     out = await _call(include_declarations=True, include_links=True)
-    assert limits == [0.1]
+    assert limits == pytest.approx([limit_ms / 1000])
     if keep:
         assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
     else:

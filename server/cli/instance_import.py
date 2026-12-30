@@ -42,6 +42,8 @@ from server.cli.instance_bundle import (
     SECTIONS,
     Bundle,
     BundleError,
+    DestinationErasure,
+    ImportBusy,
     TransferRefused,
     carries_activity,
     carries_history,
@@ -52,6 +54,7 @@ from server.cli.instance_export import (
     org_revoked,
     revocations,
     revoked_among,
+    target_erasures,
 )
 from server.cli.instance_plan import (
     NsDecision,
@@ -70,6 +73,7 @@ from server.cli.instance_plan import (
 from server.core import (
     absorbs_here,
     governance_journal,
+    leases,
     pg,
     pg_grants,
     pg_namespace_types,
@@ -1846,7 +1850,7 @@ async def _backfill(run: _Run, d: NsDecision, rows: list[dict[str, Any]]) -> Non
                 "loom.memory_versions", missing, settings=committed_insert_settings()
             )
     await _verify_history(run.ch, rows, retry=False)
-    run.count(d, "memory_revisions", len(missing))
+    run.count(d, "revisions", len(missing))
 
 
 async def _merged_history(run: _Run) -> None:
@@ -2091,6 +2095,7 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
         if not (entries := await _not_forgotten(run, d, entries, policy)):
             continue
         entries.sort(key=lambda e: to_naive_utc(e["valid_at"]) or run.now)  # stable
+        landed = "memories"
         try:
             out = await handle_memory_bulk_set(
                 MemoryBulkSetInput.model_validate(
@@ -2099,11 +2104,14 @@ async def _merge_memories(run: _Run, d: NsDecision, memories: list[Any]) -> None
                 conflict_check_cap=len(entries),
                 reinforce=False,
             )
-        except PublicationPending:  # committed, its answer lost; the worker publishes it
-            run.count(d, "memories_publication_pending", len(entries))
-            continue
+        except PublicationPending as e:  # committed; the worker publishes it
+            landed = "memories_publication_pending"
+            if e.answer is None:  # what it stored is not known
+                run.count(d, landed, len(entries))
+                continue
+            out = e.answer
         written = sum(1 for w in out.written if w.version)
-        run.count(d, "memories", written)
+        run.count(d, landed, written)
         # Held by a required regression suite of the target until it has passing results.
         if refused := len(out.skipped_checks_required):
             run.count(d, "memories_checks_required", refused)
@@ -2379,6 +2387,11 @@ def _content_lines(bundle: Bundle) -> list[str]:
 def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> list[str]:
     """The plan as the dry run prints it, and the transfer worker stores it."""
     lines = _content_lines(bundle)
+    for (org, ns), turns in sorted(p.deferred.items()):
+        lines.append(
+            f"  {org}/{ns}: defer {len(turns)} restricted turn(s) with wider access. "
+            "Keep the bundle and retry after correcting the destination grants."
+        )
     content = carried(bundle)
     owners = {
         (r["org"], r["namespace"]): str(r.get("owner_email") or "")
@@ -2614,7 +2627,30 @@ def check_source_version(source: Mapping[str, Any]) -> None:
         raise TransferRefused(why)
 
 
-async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
+def receiving_orgs(p: Plan) -> list[str]:
+    return sorted({d.target_org for d in p.namespaces if d.action != "skip"})
+
+
+async def _destination_erasures(ch: Any, p: Plan) -> set[tuple[str, str]]:
+    if pg.enabled():
+        return set()
+    orgs = receiving_orgs(p)
+    return await target_erasures(ch, orgs) if orgs else set()
+
+
+async def _check_erasures(ch: Any, p: Plan, *, written: bool = False) -> None:
+    if await _destination_erasures(ch, p) - p.erasures:
+        # An older worker can complete a request without waiting for our lease.
+        check = "Check any rows already written and review" if written else "Review"
+        raise TransferRefused(
+            "an erasure was requested on the destination since the import was planned. "
+            f"{check} the bundle before planning again"
+        )
+
+
+async def plan_import(
+    ch: Any, bundle: Bundle, rules: MapFile, *, defer_wider_access: bool = False
+) -> Planned:
     """The plan of importing `bundle` by `rules`, checked against the target: the CLI's
     and the transfer worker's, which write it with `apply`."""
     check_source_version(bundle.manifest["source"])
@@ -2627,6 +2663,8 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     targets, signs_in = await load_target(ch, orgs)
     # A scan of the bundle's sections, which holds no await: off the event loop.
     p = await in_thread(build_plan, bundle, rules, targets, signs_in)
+    p.defer_wider_access = defer_wider_access
+    p.erasures = await _destination_erasures(ch, p)
     await check(ch, bundle, p, targets)
     if carries_activity(bundle.manifest):
         from server.cli import instance_activity
@@ -2653,11 +2691,25 @@ async def apply(
     the store, as the CLI on chDB is, so no server runs the reconcile pass
     (`_await_clauses`). Its governance rows and deleted versions land unjournalled: they
     are another instance's rows, and the receipt is their record."""
-    with (
-        governance_journal.ungoverned("an instance import"),
-        governance_journal.not_journalled("instance.import"),
-    ):
-        return await _apply(ch, bundle, p, targets, owns_store=owns_store)
+    from server.erasure.app import import_guard
+
+    try:
+        async with import_guard.writing(ch, receiving_orgs(p)):
+            with (
+                governance_journal.ungoverned("an instance import"),
+                governance_journal.not_journalled("instance.import"),
+            ):
+                try:
+                    return await _apply(ch, bundle, p, targets, owns_store=owns_store)
+                except DestinationErasure as e:
+                    # This check runs between completed stages. Release the lease now
+                    # so the waiting erasure can count the rows those stages wrote.
+                    stopped = e
+    except import_guard.ImportBusy as e:
+        raise ImportBusy("another import holds a destination org. Retry after it ends") from e
+    except leases.LeaseLost as e:
+        raise TransferRefused("the import lost its lease. Review a fresh plan to resume") from e
+    raise stopped
 
 
 async def _apply(
@@ -2681,6 +2733,7 @@ async def _apply(
         todo.append(d)
     run.by_source = {(d.source_org, d.source): d for d in todo}
     content = carried(bundle)
+    await _check_erasures(ch, p)
     landed: list[tuple[NsDecision, int]] = []  # created namespaces with content, own retention
     for d in todo:  # every landing and its refusals before any content
         with _for(d):
@@ -2698,6 +2751,7 @@ async def _apply(
     await _await_clauses(
         run, landed, owns_store=owns_store, activity=carries_activity(bundle.manifest)
     )
+    await _check_erasures(ch, p, written=True)
     await _load_labels(run, bump=True)
     await _memories(run)
     await _merged_history(run)
@@ -2707,8 +2761,9 @@ async def _apply(
 
         await instance_activity.transfer(run, dry=False)
     await _deletion_refusals(run)
+    await _check_erasures(ch, p, written=True)
     for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
-        if (d.source_org, d.source) in content:
+        if (d.source_org, d.source) in content and (d.source_org, d.source) not in p.deferred:
             await run.audit(DONE, d.target_org, d.target, run.key(d.source_org, d.source))
     await _reindex(sorted({d.target_org for d in todo}))
     return {

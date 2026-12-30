@@ -1,0 +1,314 @@
+"""Choose a bounded local read after a host has selected implementation files."""
+
+from __future__ import annotations
+
+import math
+from collections import Counter, defaultdict
+from collections.abc import Iterator, Mapping
+from itertools import groupby
+from typing import TYPE_CHECKING, NamedTuple
+
+from loom.file_options import _nodes, _text
+from loom.file_passage_terms import _ROUTINES, _invocation, _root, _tokens
+from loom.file_selection import repository_path
+from loom.file_sources import _FILE_BYTES
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
+
+_LINES = 96
+_BYTES = 4800
+
+
+class ReadingRange(NamedTuple):
+    """One continuous span in the supplied file. Both ends are one-based and inclusive."""
+
+    path: str
+    start_line: int
+    end_line: int
+
+
+class _Window(NamedTuple):
+    path: str
+    lines: tuple[int, ...]
+    weights: dict[str, float]
+    anchor: int
+    declaration: int | None = None
+
+
+def _ranges(path: str, numbers: set[int]) -> Iterator[ReadingRange]:
+    for _, rows in groupby(enumerate(sorted(numbers)), key=lambda pair: pair[1] - pair[0]):
+        run = [i for _, i in rows]
+        yield ReadingRange(path, run[0] + 1, run[-1] + 1)
+
+
+def _docstring(node: Node, lines: list[str]) -> range:
+    body = node.child_by_field_name("body")
+    if body is None or not body.named_child_count:
+        return range(0)
+    first = body.named_child(0)
+    if first is None or first.type != "expression_statement":
+        return range(0)
+    value = first.named_child(0)
+    if value is None or value.type != "string":
+        return range(0)
+    # An interpolated string can execute calls inside its braces.
+    if any(child.type == "interpolation" for child in value.named_children):
+        return range(0)
+    lo, hi = value.start_point.row, value.end_point.row
+    # Leave the lines alone when either boundary shares a line with code.
+    if (
+        lines[lo].encode()[: value.start_point.column].strip()
+        or lines[hi].encode()[value.end_point.column :].strip()
+    ):
+        return range(0)
+    return range(lo, hi + 1)
+
+
+class _Section(NamedTuple):
+    first: int
+    end: int
+    declaration: int | None = None
+    omit: range = range(0)
+
+
+def _sections(path: str, root: Node | None, lines: list[str]) -> Iterator[_Section]:
+    cursor = 0
+    if root is not None:
+        stack = [root]
+        while stack:
+            node = stack.pop()
+            if node.type not in _ROUTINES:
+                stack.extend(reversed(node.named_children))
+                continue
+            a, b = node.start_point.row, node.end_point.row + 1
+            if a < cursor or b > len(lines):
+                continue
+            # Adjacent documentation can describe an action in different words.
+            start = a
+            while (
+                start > cursor
+                and a - start < 4
+                and lines[start - 1].lstrip().startswith(("//", "#"))
+            ):
+                start -= 1
+            if cursor < start:
+                yield _Section(cursor, start)
+            yield _Section(
+                start, b, a, _docstring(node, lines) if path.endswith(".py") else range(0)
+            )
+            cursor = b
+    if cursor < len(lines):
+        yield _Section(cursor, len(lines))
+
+
+def _words(line: str) -> set[str]:
+    return {word for word, _ in _tokens(line, {})}
+
+
+def _related(roots: dict[str, Node | None], matches: dict[str, list[set[str]]]) -> None:
+    """Use a unique spelling to find lines to inspect. It cannot prove dispatch."""
+    defs: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    calls: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    for path, root in roots.items():
+        if root is None:
+            continue
+        for node in _nodes(
+            root,
+            *_ROUTINES,
+            "identifier",
+            "property_identifier",
+            "field_identifier",
+            "type_identifier",
+        ):
+            if node.type in _ROUTINES:
+                name = _text(node.child_by_field_name("name"))
+                if name:
+                    defs[name].append((path, node.start_point.row))
+            elif _invocation(node):
+                calls[_text(node)].append((path, node.start_point.row))
+    # Only carry original query evidence by one hop.
+    hints = set()
+    for name, sites in calls.items():
+        if len(defs.get(name, ())) != 1 or len(sites) > 8:
+            continue
+        target, n = defs[name][0]
+        for caller, i in sites:
+            if caller == target:
+                continue
+            if any(matches[target][n : n + 12]) or any(matches[caller][max(0, i - 6) : i + 7]):
+                hints.add((caller, i, name))
+                hints.add((target, n, name))
+    for path, line, name in hints:
+        if line < len(matches[path]):
+            matches[path][line].add("call:" + name)
+
+
+def _windows(
+    path: str, root: Node | None, lines: list[str], matches: list[set[str]], *, whole: bool
+) -> Iterator[_Window]:
+    if whole:
+        terms = {term for part in matches for term in part}
+        yield _Window(
+            path,
+            tuple(range(len(lines))),
+            dict.fromkeys(terms, 1.0),
+            max(range(len(lines)), key=lambda n: len(matches[n])),
+        )
+        return
+    for first, end, declaration, omit in _sections(path, root, lines):
+        indexes = [i for i in range(first, end) if i not in omit]
+        if not indexes:
+            continue
+        # A match in the description should lead to the implementation.
+        summary = {term for i in omit for term in matches[i]}
+        for start in range(0, len(indexes), 9):
+            ns = indexes[start : start + 23] if len(indexes) > 32 else indexes
+            hits: dict[str, float] = {}
+            for n in ns:
+                weight = 0.35 if lines[n].lstrip().startswith(("#", "//", "/*")) else 1.0
+                for word in matches[n]:
+                    hits[word] = hits.get(word, 0.0) + weight
+            if not start:
+                for word in summary:
+                    hits[word] = hits.get(word, 0.0) + 0.6
+            if hits:
+                peak = max(ns, key=lambda n: len(matches[n]))
+                if declaration is not None and declaration not in ns:
+                    ns = [declaration, *ns]
+                yield _Window(path, tuple(ns), hits, peak, declaration)
+            if ns[-1] == indexes[-1]:
+                break
+
+
+def _score(w: _Window, values: dict[str, float], seen: dict[str, set[str]]) -> float:
+    score = 0.0
+    for term, freq in sorted(w.weights.items()):
+        # A second mention usually adds little. With just one end of a possible
+        # call in view, prefer the opposite end over another mention here.
+        paths = seen.get(term, set())
+        weight = (
+            2.0
+            if term.startswith("call:") and paths and w.path not in paths
+            else 1 / (1 + len(paths))
+        )
+        score += values[term] * freq / (freq + 1) * weight
+    return score / (1 + 0.012 * len(w.lines))
+
+
+def _size(path: str, extra: set[int], sizes: list[int]) -> int:
+    return sum(sizes[i] for i in extra) + 4 * sum(1 for _ in _ranges(path, extra))
+
+
+def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count: int) -> set[int]:
+    # Charge a separator for every span. Two overlapping reads share their lines.
+    extra = set(window.lines) - chosen
+    if not count or not extra or len(extra) * 2 < len(window.lines):
+        return set()
+    if window.anchor in extra and sizes[window.anchor] + 4 > space:
+        return set()
+    while extra:
+        if len(extra) <= count and _size(window.path, extra, sizes) <= space:
+            return extra
+        # When both fit, keep the declaration with a distant match.
+        drop = max(
+            extra,
+            key=lambda i: (i != window.anchor, i != window.declaration, abs(i - window.anchor), i),
+        )
+        extra.remove(drop)
+    return set()
+
+
+def _plan(
+    roots: dict[str, Node | None], lines: dict[str, list[str]], matches: dict[str, list[set[str]]]
+) -> tuple[ReadingRange, ...]:
+    sizes = {
+        p: [len(s.encode()) + len(str(i + 1)) + 2 for i, s in enumerate(src)]
+        for p, src in lines.items()
+    }
+    chosen: dict[str, set[int]] = {p: set() for p in lines}
+    space = _BYTES - sum(len(p.encode()) + 1 for p in lines)
+    count = _LINES
+    # A short file may spend its entire share on a description before the body.
+    windows: list[_Window] = []
+    for p, src in lines.items():
+        whole = len(src) <= min(36, count // len(lines)) and sum(sizes[p]) + 4 <= space // len(
+            lines
+        )
+        windows.extend(_windows(p, roots[p], src, matches[p], whole=whole))
+    freqs = Counter(w for part in windows for w in part.weights)
+    values = {
+        w: math.log1p(len(windows) / n)
+        * (2.0 if w.startswith("call:") else 1.5 if w.startswith("@") else 1.0)
+        for w, n in freqs.items()
+    }
+    seen: dict[str, set[str]] = defaultdict(set)
+    # Reserve a turn for each file before spending the balance on new terms.
+    for turn, path in enumerate([*lines, None, None, None, None]):
+        if path is None and (not count or space < 7):
+            break
+        remaining = max(1, len(lines) - turn)
+        options = [
+            w
+            for w in windows
+            if w.path == path or path is None and any(w.path not in seen[t] for t in w.weights)
+        ]
+        for w in sorted(options, key=lambda w: _score(w, values, seen), reverse=True):
+            extra = _fit(w, sizes[w.path], chosen[w.path], space // remaining, count // remaining)
+            if extra:
+                chosen[w.path].update(extra)
+                for i in extra:
+                    for term in matches[w.path][i]:
+                        seen[term].add(w.path)
+                space -= _size(w.path, extra, sizes[w.path])
+                count -= len(extra)
+                break
+        else:
+            if path is not None:
+                return ()
+            break
+    return tuple(r for p, numbers in chosen.items() for r in _ranges(p, numbers))
+
+
+def reading_ranges(question: str, sources: Mapping[str, str]) -> tuple[ReadingRange, ...]:
+    """Suggest lines in up to three files the caller has already chosen and read.
+
+    Use authorized text from one revision. This pure calculation opens no path and
+    checks no revision. Keep gaps visible when presenting separate source ranges.
+    An empty result leaves the read to the caller.
+    """
+    if (
+        type(question) is not str
+        or not 1 <= len(question) <= 256
+        or not question.isprintable()
+        or not isinstance(sources, Mapping)
+        or not 1 <= len(sources) <= 3
+    ):
+        return ()
+    terms = _words(question)
+    if not terms:
+        return ()
+    rows: dict[str, list[str]] = {}
+    trees: dict[str, Node | None] = {}
+    for path, text in sources.items():
+        if (
+            type(path) is not str
+            or len(path) > 512
+            or not repository_path(path)
+            or type(text) is not str
+            or not 0 < len(text) <= _FILE_BYTES
+            or "\0" in text
+            or not text.strip()
+        ):
+            return ()
+        try:
+            if len(text.encode()) > _FILE_BYTES or text.count("\n") > 16000:
+                return ()
+        except UnicodeEncodeError:
+            return ()
+        rows[path] = text.removesuffix("\n").split("\n")
+        trees[path] = _root(path, text.encode())
+    matches = {p: [_words(line) & terms for line in lines] for p, lines in rows.items()}
+    if len(trees) > 1:
+        _related(trees, matches)
+    return _plan(trees, rows, matches)

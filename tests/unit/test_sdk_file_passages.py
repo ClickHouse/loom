@@ -28,6 +28,15 @@ _SOURCES = {
 }
 
 
+def test_a_missing_result_is_a_symptom_and_keeps_the_search_open() -> None:
+    question = _REPORT.replace("credits only the original amount", "is omitted from the result")
+    catalog = _catalog(_SOURCES)
+    deferred = catalog.defer_sources(lambda *_: _SOURCES, expected_commit=_COMMIT)
+    assert deferred and deferred.shortlist(question, expected_commit=_COMMIT) == (
+        "src/payments.py",
+    )
+
+
 @pytest.mark.parametrize("newlines", ["\n", "\r\n"])
 def test_report_reads_the_exact_checkout_once_and_keeps_locations(newlines: str) -> None:
     texts = {p: s.replace("\n", newlines) for p, s in _SOURCES.items()}

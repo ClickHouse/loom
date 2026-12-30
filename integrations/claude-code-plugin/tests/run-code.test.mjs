@@ -334,10 +334,12 @@ test("the cap counts the run's commits alone, under the address the commit holds
   // A .mailmap that maps the checkout's committer elsewhere changes nothing.
   fs.writeFileSync(path.join(repo.dir, ".mailmap"), "Other <other@example.com> <t@example.com>\n");
   // HEAD is theirs, so the read leaves its ref names out: the branch is read apart.
+  // Four git reads share the time, more than the default leaves a slow runner.
+  const timeoutMs = 15_000;
   const shaBranch = (commits) => commits.map(({ sha, branch }) => ({ sha, branch }));
-  const own = (opts) => shaBranch(commitsSince(repo.dir, start, { by: ["t@example.com"], ...opts }));
+  const own = (opts) => shaBranch(commitsSince(repo.dir, start, { by: ["t@example.com"], timeoutMs, ...opts }));
   assert.deepEqual(own({ max: 1 }), [{ sha: ours, branch: "fix/parser" }]);
-  assert.deepEqual(shaBranch(ownCommitsSince(repo.dir, start)), [{ sha: ours, branch: "fix/parser" }]);
+  assert.deepEqual(shaBranch(ownCommitsSince(repo.dir, start, { timeoutMs })), [{ sha: ours, branch: "fix/parser" }]);
   // A detached HEAD is on no branch.
   repo.g(["checkout", "-q", "--detach"]);
   assert.deepEqual(own({ max: 1 }), [{ sha: ours, branch: "" }]);
