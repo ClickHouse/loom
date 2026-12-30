@@ -206,7 +206,7 @@ class Space:
             "SELECT count() FROM system.query_log WHERE type = 'QueryFinish'"
             " AND startsWith(log_comment, {op:String}) AND position(query, {org:String}) > 0"
             " AND position(query, 'loom.documents') > 0"
-            " AND (position(query, 'content.size AS text_bytes') > 0"
+            " AND (position(query, 'content.size AS content_bytes') > 0"
             " OR position(query, 'source_uri, doc_id, title') > 0)",
             parameters={"op": f"{op} ", "org": self.org},
         ).result_rows

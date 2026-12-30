@@ -403,13 +403,17 @@ def test_every_leg_gives_the_same_answer(
     body = {**asked, "org": parity.org} if "org" in asked else dict(asked)
     if op == "memory.get_by_id":
         body["memory_id"] = parity.note_id
-    if op == "knowledge.search":
+    if op in {"knowledge.search", "memory.search"}:
         # An MCP connection is served the rows an item admits; a client that names no
         # build asks for them.
         body["include_per_item"] = True
     volatile = vector.get("volatile", [])
     monkeypatch.setenv("LOOM_API_KEY", parity.viewer)
 
+    if op == "context.pack":
+        # A cold health audit can finish after the other sections of the first pack.
+        status, health = _http(parity, op, {**body, "only_sections": ["namespace_health"]})
+        assert status == 200, health
     if op == "knowledge.catalog":
         # The first read starts the count of the pushed sets and answers without it.
         wait_until(
