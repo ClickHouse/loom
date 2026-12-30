@@ -1,6 +1,7 @@
 """A world for memory.import_evidence: a target that keeps the rows inserted into it by
 table and answers that no deletion refuses a text, an embedder that answers `VECTOR` for
-each text, and a blacklist that refuses a text holding `SECRET`.
+each text, a blacklist that refuses a text holding `SECRET`, and a caller whose runs read
+nothing, so its chunks take no label (`test_import_evidence_label.py` computes one).
 
     from tests.unit.evidence_import_world import wired as wired  # the fixture
 
@@ -14,6 +15,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
+from server.memory.domain.labels import LabelSet
 
 SECRET = "sk-live-canary"
 VECTOR = [0.1, 0.2, 0.3]
@@ -77,7 +80,11 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> tuple[ImportCH, list[str]]:
     async def _note_hit(pattern_id: str) -> None:
         hits.append(pattern_id)
 
+    async def _read_nothing(input: Any, chunks: Any, user: str | None) -> Any:
+        return LabelSet((), (), "bot", "agent", declaration="implicit"), user
+
     monkeypatch.setattr(mod, "get_client", lambda: ch)
+    monkeypatch.setattr(mod, "_chunk_label", _read_nothing)
     monkeypatch.setattr(embedding, "get_embedder", lambda: Embedder())
     monkeypatch.setattr(blacklist, "find_match", _find_match)
     monkeypatch.setattr(blacklist, "note_hit", _note_hit)

@@ -1217,10 +1217,11 @@ than recount a part.
 write's label once, in the op's wire handler, before any lock or retry
 (`server/memory/app/labels.py`, with the pure rules in `server/memory/domain/labels.py`);
 `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` compute one per entry ([each
-entry of a bulk write](#each-entry-of-a-bulk-write)), and an ingest op one per item it
-stores ([ingest writes](#ingest-writes)). Internal callers of the same write paths compute
-none. Which ops, workers and statements store content, and how each labels it, is held by
-the [derivation census](#derivation-census).
+entry of a bulk write](#each-entry-of-a-bulk-write)), an ingest op one per item it
+stores ([ingest writes](#ingest-writes)), and `memory.import_evidence` one per call for the
+chunks it stores ([evidence imports](#evidence-imports)). Internal callers of the same write
+paths compute none. Which ops, workers and statements store content, and how each labels
+it, is held by the [derivation census](#derivation-census).
 
 ### Writer rules
 
@@ -1577,6 +1578,61 @@ label rests on (`labels.count_stored`). The record a `memory.set_from_messages`
 extraction projects is written in process with no label of its own, as that op stores its
 memories ([derivation census](#derivation-census)).
 
+### Evidence imports
+
+`memory.import_evidence` stores the raw chunks of a bundle `memory.export_evidence` served.
+The export serves a labelled chunk to a reader its label admits and notes the chunk in the
+run's record, and the bundle names no label. So the import labels its chunks from that
+record (`evidence_transfer._chunk_label`), once per call, before the blacklist reads a
+chunk and before any chunk is embedded or written. It takes no `labels`: its label is
+computed as an ingest write's implicit `labels: []` is ([ingest writes](#ingest-writes)),
+under the [writer rules](#writer-rules). The reads of the request's run and the runs it
+continues, or of a bot's token run, label the chunks; a person's run labels them only in a
+target that labels people's writes; and a call whose runs read nothing stores them as
+content from outside Loom, so a bot's import of a bundle file is not refused
+`derivation_required`. A chunk a run exported from a restricted namespace and imports
+again is stored for that namespace's readers alone:
+
+- A label that names a namespace or a person stores the chunks in the target's derived
+  shadow with its `label_set_id` (`labels.store_namespace`), and a removal rides them in
+  the target in `reach_removed`. The label set and removal entries are stored first
+  (`labels.record_write`), and each labelled chunk is noted for the request's audit and
+  ledger rows before it is sent (`audit_label.note`). A chunk's links to memory keys are
+  stored under the chunk's own name, the shadow for a labelled one, and an export reads a
+  served chunk's links under the name the chunk is stored in
+  (`chunk_links.chunk_memory_keys`).
+- A chunk stored in the shadow is checked against the refusals of the shadow and of the
+  target (`refusals.raw_content_policy_rows`), before the embedder and in the insert's
+  fence: a text its writer deleted in the target is left out and named in
+  `forgotten_chunks`, as it is for a chunk stored in the target, and an unfinished erasure
+  of the target holds the call back.
+- A label with a person entry stores the chunks as that person's, under their login handle
+  (`labels.person_user`). An import that names another user, or with no user pinned or
+  named, a chunk that names another user, is refused 422 `person_entry_user`.
+- Chunks per-item reads attribute are refused 422 `derived_from_mirror`
+  (`labels.refuse_drawn_from_items`, `evidence_transfer.IMPORT_FROM_ITEMS_TEXT`), as a
+  decision's text is: an imported chunk is served to every reader its label admits, never
+  through an item's access list.
+- A label that names more namespaces than `write_label_max_namespaces` refuses the call
+  422 `label_too_wide`. A record or label state that cannot be read refuses it 503
+  `derivation_pending`, and a label that names or drops a namespace while a live build does
+  not store labels refuses it 503 `rollout_incomplete`, as any labelled write is refused.
+  Nothing is stored in any of these cases.
+
+The import's audit row carries the label fields of the chunks' label
+(`evidence_transfer.import_audit_subject`, `labels.audit_fields`), and a call that stores a
+chunk is counted by what its label rests on (`labels.count_stored`). A user erasure deletes
+a chunk stored with no user, and its links, under the shadow's name or under the target's,
+where the row of its parent key can be held (`predicates.USER_CHUNKS`,
+`predicates.chunk_source_user`); a capture's chunk a label stores in the shadow is matched
+the same way.
+
+A digest takes no label: it is written only where it repeats its source rows exactly, and
+served only to a reader of every one of them (`resolves_source`, [derived
+rows](#derived-rows)). A call that sends no chunk to write computes none. A chunk keeps its
+label across an export and an import only when the import's runs recorded that export: a
+bundle file imported by a run that read nothing is stored as content from outside Loom.
+
 ## Derivation census
 
 `tests/unit/test_label_derivation_census.py` holds every path content takes into a
@@ -1597,9 +1653,12 @@ account of its label:
   rewrites or tombstones rows it read with their label columns, it stores a conversation
   turn (`stores_turns`) with the per-item outcome alone, it stores content without a
   computed label yet (one of these marked `per_item_only` still takes the outcome its
-  item reads settle, [outcomes](#outcomes)), or it computes a label and stores its row in
+  item reads settle, [outcomes](#outcomes)), it computes a label and stores its row in
   the namespace itself, refusing a label that names a namespace (`IN_NAMESPACE`:
-  `memory.record.write`, [typed records](#typed-records)). An op may take content when
+  `memory.record.write`, [typed records](#typed-records)), or it stores content a client
+  carries in, labelled from what its caller's runs read and refusing text per-item reads
+  attribute (`CALLER_READS`: `memory.import_evidence`, [evidence
+  imports](#evidence-imports)). An op may take content when
   its input has a field a tag or name rule calls content (`content_fields`), a string
   field no rule classifies (`unclassified`: input models need not classify their fields,
   so a text field under any other name counts), or when a hook sends it session text
@@ -2233,9 +2292,10 @@ under another root secret, serve the row to nobody.
 
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The
-memory and document builders, `memory.set`, `memory.pin` and a version delete note each
-labelled row they write. The reads that serve a request its rows note each labelled row they
-serve, a writer's own shadow row (`own_actor`) among them: the memory store's `get_by_key`,
+memory and document builders, `memory.set`, `memory.pin`, a version delete and
+`memory.import_evidence`, of the chunks it stores, note each labelled row they write. The
+reads that serve a request its rows note each labelled row they serve, a writer's own
+shadow row (`own_actor`) among them: the memory store's `get_by_key`,
 `get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the version a key
 pair serves (`labels.split_key`), the documents `document_pair`, `served_document` and
 `served_documents` serve, and the chunk read `knowledge.synthesize` serves. So an op that

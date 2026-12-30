@@ -9631,6 +9631,7 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             return [
                 {
+                    "namespace": "n",
                     "session_id": "s",
                     "import_user_id": "",
                     "chunk_index": 0,
@@ -9638,6 +9639,7 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
                     "embedding_dim": 2,
                 },
                 {
+                    "namespace": "n",
                     "session_id": "s",
                     "import_user_id": "",
                     "chunk_index": 1,
@@ -9645,6 +9647,7 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
                     "embedding_dim": 2,
                 },
                 {
+                    "namespace": "n",
                     "session_id": "s",
                     "import_user_id": "",
                     "chunk_index": 2,
@@ -9654,11 +9657,11 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
                 },
             ]
 
-    async def links(_ch: Any, **_: Any) -> dict[tuple[str, int, str, str], list[str]]:
+    async def links(_ch: Any, **_: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
         return {
-            ("s", 0, "", ""): ["copied"],
-            ("s", 1, "", ""): ["ours"],
-            ("s", 2, "", ""): ["ours"],
+            ("n", "s", 0, "", ""): ["copied"],
+            ("n", "s", 1, "", ""): ["ours"],
+            ("n", "s", 2, "", ""): ["ours"],
         }
 
     async def marks(_org: str, _ns: str, keys: Any, **_: Any) -> Any:

@@ -257,8 +257,66 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
         "source_class": "imported",
         "created_at": rows[0]["created_at"],
         "tombstoned_at": None,
+        "label_set_id": 0,
+        "reach_removed": [],
     }
     assert ch.stored(SOURCES_TABLE, "memory_key") == ["user_parade", "user_other"]
+
+
+class _DeletedInTarget(_Target):
+    """A target whose writer deleted each of `values` in `ns` itself: a read of another
+    name's policy, the derived shadow's, finds none. Keeps each name a policy read binds."""
+
+    def __init__(self, *values: Any) -> None:
+        super().__init__(*values)
+        self.names: set[str] = set()
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        name = (params or {}).get("ns")
+        if "memory_refusals" in sql and name is not None:
+            self.names.add(name)
+            if name != "ns":
+                return []
+        return await super().query_all(sql, params)
+
+
+@pytest.mark.deleted_value_check
+async def test_a_chunk_a_label_stores_in_the_shadow_is_refused_by_a_deletion_in_the_target(
+    wired: tuple[ImportCH, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a chunk stored in the derived shadow is checked against the shadow's
+    refusals alone: a text its writer deleted in the target would be stored again, through
+    a run that exported it before the deletion, for the readers of its label. The policy
+    of both names is read, before the embedder and in the insert's fence."""
+    from server import embedding
+    from server.memory.app import evidence_transfer as mod
+    from server.memory.app import labels
+    from server.memory.domain.labels import LabelSet
+
+    ch, embedder = _DeletedInTarget(DELETED), Embedder()
+    vault = LabelSet(("vault#0",), (), "bot", "service_account")
+
+    async def labelled(input: Any, chunks: Any, user: str | None) -> Any:
+        return vault, user
+
+    async def recorded(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mod, "get_client", lambda: ch)
+    monkeypatch.setattr(mod, "_chunk_label", labelled)
+    monkeypatch.setattr(labels, "record_write", recorded)
+    monkeypatch.setattr(embedding, "get_embedder", lambda: embedder)
+    out = await _import(
+        chunks=[
+            _chunk("s1", 0, "the parade was fun", "user_parade"),
+            _chunk("s1", 1, QUOTED, "user_phrase"),
+        ]
+    )
+    assert (out.chunks_written, out.skipped, out.forgotten_chunks) == (1, 1, ["s1:1"])
+    assert embedder.seen == ["the parade was fun"]
+    stored = ch.inserts["loom.memory_chunks"]
+    assert [(r["namespace"], r["chunk_index"]) for r in stored] == [("ns~derived", 0)]
+    assert ch.names == {"ns", "ns~derived"}
 
 
 @pytest.mark.deleted_value_check

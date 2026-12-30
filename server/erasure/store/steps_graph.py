@@ -22,6 +22,7 @@ from server.erasure.store.predicates import (
     COMMUNITY_ROWS_IN,
     CONFLICT_RECORD_IDS_IN,
     CONSOLIDATED_IN,
+    KEYS_PARAM,
     MEMORY_KEYS_IN,
     NS_EQ,
     NS_IN,
@@ -109,7 +110,7 @@ async def delete_source_links_by_user(
             total += await delete_scoped(
                 t,
                 org=org,
-                scope_where=chunk_source_user(PARENT_KEYS_IN) if chunk_links else PARENT_KEYS_IN,
+                scope_where=chunk_source_user(KEYS_PARAM) if chunk_links else PARENT_KEYS_IN,
                 params={"keys": part, "uid": user_id},
                 tombstoned_by=tombstoned_by,
                 ch=ch,
