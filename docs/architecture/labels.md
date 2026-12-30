@@ -1795,7 +1795,9 @@ memories ([derivation census](#derivation-census)).
 
 `memory.update_by_id`, `memory.update` and `memory.amend` write the caller's text over a
 stored row in place: the revision keeps the row's name, `user_id` and memory id, and an
-amend's correction of a past span is written beside the row's head. A revision that sends
+amend's correction of a past span is written beside the row's head. A revision of a row of
+the target whose label only the derived shadow carries is `memory.set`'s write there,
+under the same memory id, or an amend's refusal (below). A revision that sends
 content (`value`, `tags`, `concepts`, `entities`, `entity_types` or `relations`; every
 amend) computes the writer's label in its wire handler, before any lock, as `memory.set`
 computes a write's (`write.revision_label`): from the request's run, its token's run and
@@ -1825,39 +1827,62 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   otherwise), is stored in place of the row's, its label set, item set and removal entries
   stored right before the row (`labels.record_write`) under either authority, and held to
   the width of the row's label as `memory.set` holds a revision.
-- A revision stays where its row is, so a label only the derived shadow carries is refused
-  over a row of the target itself: 422 `label_too_wide` with `cause: revision` and
-  `limit: 0`, naming the namespaces and persons, or 422 `derived_from_mirror` for one that
-  carries items, counted as a refused write drawn from a mirror. A kind row (a decision,
-  requirement, hypothesis or experiment) of the namespace itself keeps its record only
-  beside a row of that namespace, so over one such a label is refused in a kind row's
-  words (`write.REVISION_KIND_LABEL_TEXT` with `cause: record`,
-  `write.REVISION_KIND_FROM_ITEMS_TEXT`), as `memory.record.write` refuses a record's label
-  and `memory.move` a kind row's value.
 - A revision never moves its row to the other side of its key. It follows a move's rule
   (`labels.same_readers`), which compares the user the row is filed under and its kept
   entries, a person's or a writer identity's: they decide whether the row is kept for
   someone or is the version every other reader reads. A joined label whose kept entries
   differ from the row's, or whose person entry files the row under another user, is
-  refused 422 (`write.REVISION_OUTCOME_TEXT`) with nothing stored, and a person entry that
-  names another user than a named row's is refused 422 `person_entry_user` in a
-  revision's words (`write.REVISION_PERSON_ENTRY_USER_TEXT`), which point at
-  `memory.set`, since `memory.update_by_id` and `memory.amend` take no `user_id`. The
-  joined namespace entries, the items and a person entry (`user:<person>/<family>`) are
-  not compared: they only narrow who among the row's readers is served it, as any label
-  does. So a bot reading for x revises x's own row of the derived shadow in place, the
-  entry joined, and readers other than x and x's bots are no longer served it. A shared
-  row a bot revises while reading for one person would be filed under that person, and
-  one withheld for the bot past `write_label_max_items` would become one writer's, in
-  place of the version every other reader reads. The message points at `memory.set`,
-  which stores such text beside that version.
+  refused 422 `renamed_readers` (`write.REVISION_OUTCOME_TEXT`) with nothing stored, and a
+  person entry that names another user than a named row's is refused 422
+  `person_entry_user` in a revision's words (`write.REVISION_PERSON_ENTRY_USER_TEXT`),
+  which point at `memory.set`, since `memory.update_by_id` and `memory.amend` take no
+  `user_id`. The joined namespace entries, the items and a person entry
+  (`user:<person>/<family>`) are not compared: they only narrow who among the row's
+  readers is served it, as any label does. So a bot reading for x revises x's own row of
+  the derived shadow in place, the entry joined, and readers other than x and x's bots are
+  no longer served it. A shared row a bot revises while reading for one person would be
+  filed under that person, and one withheld for the bot past `write_label_max_items` would
+  become one writer's, in place of the version every other reader reads. The message
+  points at `memory.set`, which stores such text beside that version.
+- A kind row (a decision, requirement, hypothesis or experiment) of the namespace itself
+  keeps its record only beside a row of that namespace, so over one a label only the
+  derived shadow carries is refused in a kind row's words (`write.REVISION_KIND_LABEL_TEXT`
+  with `cause: record`, `write.REVISION_KIND_FROM_ITEMS_TEXT`), as `memory.record.write`
+  refuses a record's label and `memory.move` a kind row's value.
+- Over any other row of the target itself, such a label cannot be stored in place
+  (`write.StoredApart`). `memory.update` and `memory.update_by_id` hand the revision to
+  `memory.set` (`update._revise_apart`) once the revision's own checks passed over the head
+  (its value lock, `revive` for an expired row, `if_match_sha256`) and the rule above held,
+  outside the key's lock, which `memory.set` takes itself for `if_match_sha256` and checks
+  again over the version it is served. `memory.set` stores the revised row in the derived
+  shadow under the row's memory id and supersedes the row of the target
+  (`labels.SUPERSEDED_TRACE`), as it does for the same text by the same writer: the search
+  documents, the conflict, refused-value and blacklist checks, the audit row (under the
+  revision's op), the webhook event and the Postgres commit are `memory.set`'s. So is the
+  request's idempotency key: the version records it as the revision's own does
+  (`client_op_id`), so a resend under ClickHouse answers that version, and under Postgres
+  the commit marks the key committed. The fields keep a revision's meaning
+  (`update._apart_input`, `MemorySetInput._revision`): the tags, concepts, entities,
+  confidence, run and evidence class the revision gives, `char_limit` as sent (none drops
+  the cap), the row's expiry kept, none included, so no type retention starts, unless
+  `revive` clears it, and a restatement of another row stored as that row's duplicate
+  rather than merged into it. Publication is left to the commit check
+  (`review_policy.require_publication`), as a revision's is: under a review rule new text
+  is refused there rather than held as a proposal the answer cannot name. The answer is the
+  revision's (`update._apart_answer`), with `withheld` when per-item reads attributed the
+  version. `memory.amend` refuses such a correction, 422 `amend_stored_apart`
+  (`amend.refused_apart`): a corrected past span under the other name means nothing,
+  since the head's text does not change, and `memory.update` stores the version instead.
+  One drawn from per-item reads is counted as a refused write drawn from a mirror.
 
 The revision's audit row keeps the label's fields (`labels.audit_fields`), and a stored
-revision is counted by what its label rests on under its own op (`labels.count_stored`).
-A revision that sends content adds the reads of its label computation, the same reads
-`memory.set` makes, and one that stores a joined label adds the waited inserts of its
-label state; the join reads only the head the revision was authorized on, so neither
-reads a row the caller does not read.
+revision is counted by what its label rests on under its own op (`labels.count_stored`),
+by `memory.set` for one it wrote. A revision that sends content adds the reads of its
+label computation, the same reads `memory.set` makes, and one that stores a joined label
+adds the waited inserts of its label state; the join reads only the head the revision was
+authorized on, so neither reads a row the caller does not read. One handed to
+`memory.set` sends, after its head read and label computation, the statements
+`memory.set` sends for the same text.
 
 ## Derivation census
 

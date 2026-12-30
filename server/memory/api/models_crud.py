@@ -926,8 +926,17 @@ class MemorySetInput(
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)
     # Not on the wire: the op its audit row names; a bulk write's entry written alone for
-    # its label is audited as the bulk op.
+    # its label is audited as the bulk op, a revision handed to memory.set as its own.
     _audited_as: str = PrivateAttr(default="memory.set")
+    # Not on the wire: a revision of the version the write is served that memory.update or
+    # memory.update_by_id hands to memory.set (`update._revise_apart`), which keeps a
+    # revision's meaning: the version's expiry stays unless `clear_expiry` (its `revive`),
+    # and a restatement of another row is stored as that row's duplicate, not skipped
+    # (`update.status_columns`).
+    _revision: bool = PrivateAttr(default=False)
+    # Not on the wire: the code concepts the row stores, a revision's (`_revision`); a
+    # memory.set of its own stores none.
+    _concepts: list[str] = PrivateAttr(default_factory=list)
     # The user the request named, before a label that names a person filed the row under
     # that person (`labels.file_under_person`, `write._kept_beside`).
     _asked_user: str = PrivateAttr(default="")

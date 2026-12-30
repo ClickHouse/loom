@@ -15,10 +15,13 @@ stored there, whatever its label set.
 
 A revision that sends content (memory.update, memory.update_by_id, memory.amend's
 correction) and a move that overrides the value, tags or entities store the writer's
-label joined with the row's, refused where memory.set refuses it; a revision stays in
-place, so one its row's name cannot carry is refused. A move's dry run answers the
-refusal its move would give, with nothing stored or counted, and a version at the new key
-the caller does not read answers as none.
+label joined with the row's, refused where memory.set refuses it or where it would change
+who reads the row. A revision of a row of the target whose label only the shadow carries
+is memory.set's write of the text by memory.update and memory.update_by_id, with the
+statements, rows, receipt and keyed resend of memory.set's and the revision's answer and
+field meanings, and is refused by memory.amend. A move's dry run answers the refusal its
+move would give, with nothing stored or counted, and a version at the new key the caller
+does not read answers as none.
 
 The rows live in the in-process loom.memory (`tests.unit.memory_store`), read back after
 each call, under a label scope that serves every label set of the shadow named here but
@@ -84,11 +87,18 @@ from server.memory.app import (
 from server.memory.app import move as mv
 from server.memory.app import update as update_mod
 from server.memory.app.key_supersession import same_key_victims
+from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.delete_marks import move_trace, moved_from
 from server.memory.domain.labels import ItemEntry, ItemEvidence, LabelSet
 from server.memory.domain.run_reads import RunReads
 from server.memory.domain.upstream import Edge, Version
-from server.memory.store import key_write_lock, operator_edges, pg_memory, upstream_reads
+from server.memory.store import (
+    graph_projections,
+    key_write_lock,
+    operator_edges,
+    pg_memory,
+    upstream_reads,
+)
 from server.memory.store import reads as memory_reads
 from server.memory.store import webhooks as webhook_store
 from server.observability import audit, metrics, run_context
@@ -2167,31 +2177,229 @@ async def test_a_revision_takes_the_label_of_what_its_run_read(
     }
 
 
+# The columns two writes of the same row at different times differ in: the version and
+# its write and reinforcement times, and a deleted version's deletion time.
+WRITE_TIMES = {"version", "updated_at", "last_reinforced_at", "tombstoned_at", "created_at"}
+
+
+@dataclasses.dataclass
+class _Written:
+    """What a write stored: each insert's table and rows in order, without `WRITE_TIMES`,
+    the statements it sent, and its audit receipts, without the op each names (`ops`)."""
+
+    inserts: list[tuple[str, list[dict[str, Any]]]]
+    statements: list[str]
+    receipts: list[dict[str, Any]]
+    ops: list[str]
+
+
+async def _written(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, write_once: Any
+) -> tuple[Any, _Written]:
+    """`write_once()`'s answer and what it stored, over `store` as it is now, which is put
+    back after it."""
+    rows = (list(store.versions), list(store.embeddings), list(store.other_inserts))
+    inserts: list[tuple[str, list[dict[str, Any]]]] = []
+    insert = store.insert
+
+    def recorded_insert(table: str, batch: list[dict[str, Any]]) -> None:
+        kept = [{c: v for c, v in r.items() if c not in WRITE_TIMES} for r in batch]
+        inserts.append((table, kept))
+        insert(table, batch)
+
+    client = update_mod.get_client()
+    sent = len(client.queries)
+    receipts = _receipts(monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(store, "insert", recorded_insert)
+        out = await write_once()
+    store.versions[:], store.embeddings[:], store.other_inserts[:] = rows
+    unnamed = [{k: v for k, v in r.items() if k != "event_type"} for r in receipts]
+    # The namespace's graph write mark is raised by a task of its own, beside the write.
+    statements = [q for q in client.queries[sent:] if graph_projections.TABLE not in q]
+    return out, _Written(inserts, statements, unnamed, [r["event_type"] for r in receipts])
+
+
 @pytest.mark.parametrize("op", REVISIONS)
-async def test_a_revision_of_a_target_row_drawn_from_another_namespace_is_refused(
+async def test_a_revision_of_a_target_row_drawn_from_another_namespace_writes_as_memory_set(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded, op: str
 ) -> None:
     """Fails when a revision of a row stored in its target itself, whose writer's run read
     a row whose label set names `s`, stores the text there, served to every reader of the
-    target, `s` or not. A revision stays under its row's name, and only a row of the
-    derived shadow carries a label that names a namespace, so it is refused 422
-    `label_too_wide`, cause `revision`, naming `s`, with nothing stored."""
+    target, `s` or not, or is refused: only a row of the derived shadow carries a label
+    that names a namespace, so the revision is memory.set's write of the text. It sends
+    the statements and stores the rows and receipt memory.set of the same text by the same
+    writer does (the receipt under `op`), the version in the shadow under the row's memory
+    id and the target's version deleted, and answers as memory.set answers, in the
+    revision's shape. A keyed resend answers that version."""
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch, READ_S)
     memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    recorded.labels.clear()
+    body = MemorySetInput(org=ORG, namespace=NS, agent="a", memory_key=OLD, value=REWRITTEN)
+
+    async def set_once() -> Any:
+        return await write.handle_memory_set_op(body.model_copy(deep=True))
+
+    async def revise_once() -> Any:
+        return await _revise(op, memory_id, value=REWRITTEN)
+
+    for warm in (set_once, revise_once):  # what the process caches is read once
+        await _written(monkeypatch, store, warm)
+    recorded.labels.clear()
+    set_out, by_set = await _written(monkeypatch, store, set_once)
+    out, revised = await _written(monkeypatch, store, revise_once)
+    assert (revised.ops, by_set.ops) == ([op], ["memory.set"])
+    assert dataclasses.replace(revised, ops=[]) == dataclasses.replace(by_set, ops=[])
+    (shadow_row,), (retired,) = (rows for table, rows in revised.inserts if table == "loom.memory")
+    assert (shadow_row["namespace"], shadow_row["memory_id"]) == (SHADOW, memory_id)
+    assert (retired["namespace"], retired["source_trace"]) == (NS, labels.SUPERSEDED_TRACE)
+    answer = out.model_dump()
+    expected = {
+        "updated": not set_out.noop,
+        "content_sha256": set_out.content_sha256,
+        "conflict_verdict": set_out.conflict_verdict,
+        "conflict_peers": len(set_out.peers),
+        "duplicate_of": set_out.duplicate_of,
+        "idempotent_replay": "",
+    }
+    assert {f: answer[f] for f in expected} == expected
+    assert [(c.label_set_id, c.entries) for c in recorded.labels] == [
+        (label_scope.label_identity([READ_S], 0), (READ_S,))
+    ] * 2
+
+
+@pytest.mark.parametrize("expiry", ["kept", "none", "revived"])
+@pytest.mark.parametrize("op", REVISIONS)
+async def test_a_revision_memory_set_writes_keeps_a_revisions_cap_expiry_and_concepts(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str, expiry: str
+) -> None:
+    """Fails when memory.set's write of a revision of a target row drawn from another
+    namespace gives the revision's fields memory.set's meaning: the version stores no
+    cap when the revision sends none, keeps the row's code concepts, and keeps the row's
+    expiry (`kept`), none included, where memory.set would start the type's retention
+    (`none`), and `revive` clears an expired row's (`revived`)."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+
+    async def retention(*_a: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(retention_days=30)
+
+    monkeypatch.setattr("server.memory.app.conflicts.type_config_for", retention)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    ends = {"kept": now + timedelta(days=2), "none": None, "revived": now - timedelta(days=1)}
+    (head,) = _live(store, OLD).values()
+    head.update(char_limit=500, concepts=["freeze_window"], expires_at=ends[expiry])
+    out = await _revise(op, memory_id, value=REWRITTEN, revive=expiry == "revived")
+    assert out.updated is True
+    row = _live(store, OLD)[SHADOW]
+    kept = None if expiry == "revived" else ends[expiry]
+    assert (row["memory_id"], row["char_limit"], row["concepts"]) == (
+        memory_id,
+        None,
+        ["freeze_window"],
+    )
+    assert row["expires_at"] == kept
+
+
+@pytest.mark.parametrize("op", REVISIONS)
+async def test_a_revision_memory_set_writes_that_restates_another_row_is_its_duplicate(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when memory.set's write of a revision of a target row drawn from another
+    namespace, whose text another row of the namespace holds, merges into that row and
+    stores nothing: the caller addressed its row, so the version is stored as that row's
+    duplicate, as a revision in place is (`update.status_columns`), and the answer says
+    so."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    other = await _set(REWRITTEN, key=UP, label=None)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
+
+    async def restated(**_: Any) -> ConflictResult:
+        return ConflictResult(verdict="merge", peers=[], existing_memory_id=other)
+
+    monkeypatch.setattr("server.memory.app.conflicts.check_on_commit", restated)
+    out = await _revise(op, memory_id, value=REWRITTEN)
+    row = _live(store, OLD)[SHADOW]
+    assert (row["memory_id"], row["status"], row["duplicate_of"]) == (
+        memory_id,
+        "duplicate",
+        other,
+    )
+    assert (out.updated, out.new_version, out.conflict_verdict, out.duplicate_of) == (
+        True,
+        row["version"],
+        "duplicate",
+        other,
+    )
+
+
+def _reads_label_of(monkeypatch: pytest.MonkeyPatch, *entries: str) -> None:
+    """The request's label scope serves the label set of `entries` beside `SETS`'."""
+    held = (*SETS, label_scope.label_identity(sorted(entries), 0))
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        request_work.note_admitted({SHADOW: held}, {})
+        return label_scope.LabelScope(
+            targets=targets, shadows={SHADOW: held}, kept={SHADOW: KEPT_SETS}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+def _keyed_versions(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> None:
+    """The request sends an idempotency key whose answer was lost, and the version history
+    answers the revision a key recorded as `history.revision_by_client_op` reads it."""
+    monkeypatch.setattr(idempotency, "_row_key", ContextVar("row_key", default=("k", "body")))
+
+    async def by_client_op(head: Any, key: str, *, since: int, **_: Any) -> Any:
+        found = sorted(
+            (
+                r
+                for r in store.history(str(head.memory_id))
+                if (r["namespace"], r["memory_key"]) == (head.namespace, head.memory_key)
+                and int(r["version"]) >= since
+                and r["client_op_id"].startswith(f"{key}.")
+            ),
+            key=lambda r: int(r["version"]),
+        )
+        if not found:
+            return None
+        first = found[0]
+        return int(first["version"]), first["content_sha256"], first["client_op_id"][len(key) + 1 :]
+
+    monkeypatch.setattr(mr, "revision_by_client_op", by_client_op)
+
+
+@pytest.mark.parametrize("op", REVISIONS)
+async def test_a_keyed_resend_of_a_revision_memory_set_wrote_answers_that_version(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded, op: str
+) -> None:
+    """Fails when a keyed revision of a target row that memory.set stored in the shadow
+    records no key on its version: a resend whose answer was lost finds no revision its
+    key recorded under the head it now reads, and stores the text again. memory.set's
+    version carries the key as the revision's own would (`client_op_id`), so the resend
+    answers it (`idempotent_replay: committed`), with nothing stored or counted."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    _reads_label_of(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    _keyed_versions(monkeypatch, store)
+    first = await _revise(op, memory_id, value=REWRITTEN)
+    row = _live(store, OLD)[SHADOW]
+    assert (row["client_op_id"], first.new_version) == ("k.body", row["version"])
     before = list(store.versions)
     recorded.labels.clear()
-    with pytest.raises(LabelTooWideError) as refused:
-        await _revise(op, memory_id, value=REWRITTEN)
-    detail = refused.value.to_detail()
-    assert (detail["reason"], detail["cause"], detail["limit"], detail["namespaces"]) == (
-        "label_too_wide",
-        "revision",
-        0,
-        ["s"],
+    resent = await _revise(op, memory_id, value=REWRITTEN)
+    assert (resent.updated, resent.new_version, resent.content_sha256) == (
+        True,
+        first.new_version,
+        first.content_sha256,
     )
-    assert store.versions == before
-    assert recorded.labels == []
+    assert resent.idempotent_replay == "committed"
+    assert (store.versions, recorded.labels) == (before, [])
 
 
 @pytest.mark.parametrize(
@@ -2393,23 +2601,35 @@ async def test_a_revision_whose_run_cannot_be_read_is_refused_pending(
 
 
 @pytest.mark.parametrize("op", REVISIONS)
-async def test_a_revision_of_a_target_row_drawn_from_an_item_is_refused(
+async def test_a_persons_revision_of_a_target_row_drawn_from_an_item_is_labelled_as_memory_set(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded, op: str
 ) -> None:
     """Fails when a person's revision of a row stored in its target, whose run read a
     mirrored document, stores the text there, served to every reader of the target
-    whatever the document's access list: per-item reads attribute it, and only a row of
-    the derived shadow carries their items, so it is refused 422 `derived_from_mirror`
-    with nothing stored."""
+    whatever the document's access list, or is refused: per-item reads attribute it, and
+    only a row of the derived shadow carries their items, so the revision is memory.set's
+    write of the text, labelled for the readers the document admits, as the row is shared
+    and kept for no one: the version in the shadow with the item's set, the target's
+    version deleted, the item set stored and the outcome counted once."""
     _signed_in(monkeypatch, MOVER)
     _run_read(monkeypatch, items=(ITEM,), reader=MOVER.subject)
     memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
-    before = list(store.versions)
     recorded.labels.clear()
-    with pytest.raises(DerivedFromMirrorError):
-        await _revise(op, memory_id, value=REWRITTEN)
-    assert store.versions == before
-    assert recorded.labels == []
+    recorded.counted.clear()
+    out = await _revise(op, memory_id, value=REWRITTEN)
+    assert out.updated is True
+    heads = _key_heads(store)
+    assert heads[NS]["source_trace"] == labels.SUPERSEDED_TRACE
+    row = heads[SHADOW]
+    (stored,) = recorded.labels
+    assert (stored.items, labels.is_kept(stored)) == ((ITEM,), False)
+    assert (row["memory_id"], row["label_set_id"], row["tombstoned_at"]) == (
+        memory_id,
+        stored.label_set_id,
+        None,
+    )
+    assert recorded.item_sets == [(stored.item_set_id, (ITEM,))]
+    assert recorded.counted == [("labelled", "person")]
 
 
 async def test_a_persons_revision_drawn_from_an_item_keeps_its_kept_row_kept_in_place(
@@ -2498,32 +2718,35 @@ async def test_an_amends_correction_takes_the_label_of_what_its_run_read(
     assert stored.entries == tuple(entries)
 
 
-async def test_an_amend_of_a_target_row_drawn_from_another_namespace_is_refused(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("read", ["namespace", "item"])
+async def test_an_amend_of_a_target_row_whose_label_stores_it_apart_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded, read: str
 ) -> None:
     """Fails when an amend of a row stored in its target, whose writer's run read a row
-    whose label set names `s`, stores its correction there, where every reader of the
-    target reads the span: refused 422 `label_too_wide`, cause `revision`, with nothing
-    stored."""
-    _signed_in(monkeypatch, BOT)
-    _run_read(monkeypatch, READ_S)
-    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    whose label set names `s` or a mirrored document, stores its correction there, where
+    every reader of the target reads the span, or under the derived shadow, where the
+    head's text, which the correction leaves, is not: a corrected past span means nothing
+    apart from its head. Refused 422 `amend_stored_apart`, which points at memory.update,
+    with nothing stored and a refusal drawn from an item counted as one."""
+    if read == "namespace":
+        _signed_in(monkeypatch, BOT)
+        _run_read(monkeypatch, READ_S)
+    else:
+        _signed_in(monkeypatch, MOVER)
+        _run_read(monkeypatch, items=(ITEM,), reader=MOVER.subject)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
     before = list(store.versions)
-    now = datetime.now(UTC)
-    with pytest.raises(LabelTooWideError) as refused:
-        await amend_mod.handle_memory_amend(
-            MemoryAmendInput(
-                org=ORG,
-                namespace=NS,
-                memory_key=OLD,
-                agent="a",
-                value=REWRITTEN,
-                valid_from=now - timedelta(days=3),
-                valid_to=now - timedelta(days=1),
-            )
-        )
-    assert refused.value.to_detail()["cause"] == "revision"
-    assert store.versions == before
+    recorded.labels.clear()
+    with pytest.raises(ValidationError) as refused:
+        await _revise("memory.amend", memory_id, value=REWRITTEN)
+    detail = refused.value.to_detail()
+    assert (detail["reason"], detail["message"]) == (
+        amend_mod.STORED_APART,
+        amend_mod.STORED_APART_TEXT,
+    )
+    assert (store.versions, recorded.labels) == (before, [])
+    kind = "service_account" if read == "namespace" else "person"
+    assert recorded.counted == ([] if read == "namespace" else [("refused", kind)])
 
 
 @pytest.mark.parametrize("stored", [True, False], ids=["stored", "store-failed"])
@@ -2636,9 +2859,9 @@ async def test_a_revision_that_would_change_who_reads_its_row_is_refused(
     reading for one person revises would be filed under that person, as memory.set files
     such text (`person`), and a shared row with an item that a bot revises past
     `write_label_max_items` would be withheld for the bot (`withheld`), in place of the
-    version every other reader reads. Both are refused 422 as a move that would change
-    its row's readers is, with nothing stored, no label set among it, and no outcome
-    counted."""
+    version every other reader reads. Both are refused 422 `renamed_readers`, as a move
+    that would change its row's readers is, with nothing stored, no label set among it,
+    and no outcome counted."""
     _signed_in(monkeypatch, BOT)
     if change == "person":
         _run_read(monkeypatch)
@@ -2655,7 +2878,11 @@ async def test_a_revision_that_would_change_who_reads_its_row_is_refused(
     with _for_person() if change == "person" else nullcontext():
         with pytest.raises(ValidationError) as refused:
             await _revise(op, memory_id, value=REWRITTEN)
-    assert refused.value.message == write.REVISION_OUTCOME_TEXT
+    detail = refused.value.to_detail()
+    assert (detail["message"], detail["reason"]) == (
+        write.REVISION_OUTCOME_TEXT,
+        labels.RENAMED_READERS,
+    )
     assert (store.versions, recorded.labels, recorded.counted) == (before, [], [])
 
 
@@ -2696,6 +2923,68 @@ async def test_a_bots_revision_for_one_person_of_their_own_row_is_stored_in_plac
         stored.label_set_id,
     )
     assert row["input_namespaces"] == sorted(stored.entries)
+
+
+def _key_heads(store: MemoryStore, key: str = OLD) -> dict[str, dict[str, Any]]:
+    """The key's heads of agent `a`, deleted ones included, by the namespace each is in."""
+    return {
+        r["namespace"]: r
+        for r in store.final().values()
+        if (r["memory_key"], r["agent"]) == (key, "a")
+    }
+
+
+@pytest.mark.parametrize("op", REVISIONS)
+async def test_a_bots_revision_for_one_person_of_their_own_target_row_is_memory_sets_write(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded, op: str
+) -> None:
+    """Fails when a bot reading for one person is refused a revision of that person's own
+    row stored in its target: the person entry its label carries keeps the row's readers,
+    and only a row of the derived shadow carries an entry. The revision is memory.set's
+    write of the text, as `op`: the version lands in the shadow under the row's memory id
+    with the entry joined, the target's version is deleted as memory.set supersedes it
+    (`labels.SUPERSEDED_TRACE`), and the answer is the revision's, naming the version and
+    hash stored."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch)
+    _person_reads_namespace(monkeypatch)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, user_id=P1)
+    (before,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    with _for_person():
+        out = await _revise(op, memory_id, user_id=P1, value=REWRITTEN)
+    (stored,) = recorded.labels
+    assert stored.person == P1 and stored.stored_apart
+    heads = _key_heads(store)
+    retired, row = heads[NS], heads[SHADOW]
+    assert (retired["tombstoned_at"] is not None, retired["source_trace"]) == (
+        True,
+        labels.SUPERSEDED_TRACE,
+    )
+    assert row["tombstoned_at"] is None
+    assert (row["memory_id"], row["user_id"], row["value"]) == (
+        memory_id,
+        P1,
+        json.dumps(REWRITTEN),
+    )
+    assert (row["input_namespaces"], row["label_set_id"]) == (
+        sorted(stored.entries),
+        stored.label_set_id,
+    )
+    answer = out.model_dump()
+    expected = {
+        "updated": True,
+        "new_version": row["version"],
+        "content_sha256": row["content_sha256"],
+        "conflict_verdict": "clear",
+        "conflict_peers": 0,
+        "duplicate_of": "",
+        "idempotent_replay": "",
+    }
+    assert {f: answer[f] for f in expected} == expected
+    if op == "memory.update":
+        assert (answer["memory_id"], answer["memory_key"]) == (memory_id, OLD)
+    assert before["content_sha256"] != row["content_sha256"]
 
 
 @pytest.mark.parametrize("op", IN_PLACE)

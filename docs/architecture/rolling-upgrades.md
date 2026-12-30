@@ -28031,27 +28031,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N's side; the mixed-version gate does not check this rule.
 
 1098. **A revision that sends content stores the writer's label joined with its row's**
-      (no migration, setting or wire field; the label a revised row stores, the audit
-      receipt and the refusals of `memory.update`, `memory.update_by_id`, `memory.amend`
-      and `memory.move` differ by build). On N a revision that sends content, and an
-      amend's correction, is labelled in place as `memory.set` labels a write: the
-      writer's label, computed from what the request's runs read, on an implicit
-      `labels: []` when they recorded none, joined with the row's and settled for the
-      outcome the row holds (`write.revised_label`). It is refused, with nothing stored,
-      where the row cannot carry that label under its own name (422 `label_too_wide` with
-      `cause` `revision` or `record`, or `derived_from_mirror`), where it would change
-      the row's kept entries or the user a person entry files it under (422, or
-      `person_entry_user` over another user's row), and as `memory.set` refuses a label
-      (503 `derivation_pending`). A move that overrides `tags` or `entities` without a
-      `value` takes the mover's label and refusals as one with a `value` does (rule
-      1097), and a move's dry run answers the label refusal its move would give. N-1
-      stores no label of the writer's reads for these: beside N, a revision or such a
-      move that N-1 serves stores the writer's text under the row's label, and N-1's dry
-      run previews a move N refuses, as before the upgrade. Either build reads the rows
-      the other stores as the labelled rows they are, so a rollback needs no step and a
-      row N stored keeps its label on N-1; no operator step is needed.
-      `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      (no migration, setting or wire field; the label a revised row stores, where it is
+      stored, the audit receipt and the refusals of `memory.update`,
+      `memory.update_by_id`, `memory.amend` and `memory.move` differ by build). On N a
+      revision that sends content, and an amend's correction, is labelled as `memory.set`
+      labels a write: the writer's label, computed from what the request's runs read, on
+      an implicit `labels: []` when they recorded none, joined with the row's and settled
+      for the outcome the row holds (`write.revised_label`). It is refused, with nothing
+      stored, where it would change the row's kept entries or the user a person entry
+      files it under (422 `renamed_readers`, or `person_entry_user` over another user's
+      row), where a kind row of the namespace cannot carry it (422 `label_too_wide` with
+      `cause` `record`, or `derived_from_mirror`), and as `memory.set` refuses a label
+      (503 `derivation_pending`). Over a row of the target whose label only the derived
+      shadow carries, `memory.update` and `memory.update_by_id` hand the revision to
+      `memory.set`, which stores it in the shadow under the row's memory id, supersedes
+      the row, records the request's idempotency key on the version (`client_op_id`)
+      and, under Postgres, commits the key as a keyed revision does; `memory.amend`
+      refuses it (422 `amend_stored_apart`). A move that overrides `tags` or `entities`
+      without a `value` takes the mover's label and refusals as one with a `value` does
+      (rule 1097), and a move's dry run answers the label refusal its move would give.
+      N-1 stores no label of the writer's reads for these: beside N, a revision or such a
+      move that N-1 serves stores the writer's text under the row's label in place, and
+      N-1's dry run previews a move N refuses, as before the upgrade. A keyed resend that
+      N-1 serves after N handed the revision to `memory.set` reads the shadow version as
+      the head and answers it from the key that version records, or under Postgres from
+      the committed key, as N does. Either build reads the rows the other stores as the
+      labelled rows they are, so a rollback needs no step and a row N stored keeps its
+      label on N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
