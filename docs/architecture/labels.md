@@ -1147,9 +1147,15 @@ The other labelled tables follow the same placement:
   that stand at each bound, so a delete under one name stamped while the other name held a
   version the request may read that is no delete changes nothing and restores nothing
   after it, and dates a change to a version under the other name by when that version's
-  line last began to stand, and never before `since`: by the row that began it, whatever
-  its label, as a read at a past time already gives that row's time as the
-  `superseded_at` of the version it ended. The upstream ladder lists an
+  line last began to stand in place of a version of the other line the request may read
+  that is no delete, and never before `since`: by the row that began it, whatever its
+  label, as a read at a past time gives that row's time as the `superseded_at` of the
+  version it ended. A row the request may not read that follows a delete of its line ends
+  no version the request reads, so it dates nothing. Each name's version at a time is its
+  newest by stamp that counts then, in the replays too: a judged retirement, stamped one
+  above the version it retires and counting from when it was judged, never stands after
+  a newer version of its name, which a write that raced the resolver can stamp between
+  the two. The upstream ladder lists an
   identity's versions under the target and its versions under the shadow apart, and cuts
   each list above its first hidden version, or past `LADDER_VERSIONS` versions, where the
   identity then reads as cut under both names, the other name's versions at or below that

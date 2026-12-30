@@ -28367,9 +28367,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `superseded_at` of the served version's line. `memory.changes` on N lists such a key
       `revised` or `retired` where N-1 lists it `deleted` or, after the delete, `restored`,
       and dates a change to a version under the other name by when that version's line
-      began to stand, by the row that began it whatever its label, so `changed_at` can
-      move to a later version than N-1's. A search at a past time ranks the key at the
-      version that stands. N dates a judged retirement from its `invalid_at` in the
+      began to stand in place of a version of the other line the reader reads that is no
+      delete, by the row that began it whatever its label, so `changed_at` can move to a
+      later version than N-1's. For a reader of another set of the shadow, N-1 answers a
+      key whose newest version under either name the reader does not read as missing and
+      lists no change of it, where N answers it deleted by key and lists its `deleted`
+      and `restored` entries, as for a reader of no shadow. A search at a past time ranks
+      the key at the version that stands. N dates a judged retirement from its `invalid_at` in the
       `superseded_at` of the version it supersedes, under one name too, where N-1 gives its
       stamp. N probes a served version with the erasure-only refusal scope where a delete
       under the version's own name is at or above it (`KeyBounds.retains`), where N-1 does

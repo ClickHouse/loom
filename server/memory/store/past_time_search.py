@@ -56,6 +56,7 @@ from server.memory.store.past_time import (
     _key_filters,
     _key_id,
     _reduction_params,
+    _Seed,
     _state,
     _two_names,
 )
@@ -257,7 +258,14 @@ def as_of_set(
         # (`past_time._ended`), read over every life, as a read by key reads it. Each
         # name's newest row at the bound is its head (`placed_head_*`), whose bit of 4 says
         # whether the request may read it and it is no delete.
-        seeds = ("bitAnd(placed_head_ns, 4) != 0", "bitAnd(placed_head_shadow, 4) != 0")
+        seeds = (
+            _Seed(
+                "bitAnd(placed_head_ns, 4) != 0", f"maxIf(version, {_COUNTED} AND {_IN_NAMESPACE})"
+            ),
+            _Seed(
+                "bitAnd(placed_head_shadow, 4) != 0", f"maxIf(version, {_COUNTED} AND {_IN_SHADOW})"
+            ),
+        )
         newest_delete = _ended("", f"NOT ({_COUNTED})", seeds)
         # The other facts are of the lives begun by the bound alone, which the one-name
         # statement reads.
