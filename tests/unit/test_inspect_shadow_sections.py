@@ -6,28 +6,25 @@ report (the mark history and the row that words its notes, the links, the anchor
 the open marks) is read under the name that stores the row the report serves, so a
 person's kept document and the shared one at its address each show their own, and a
 caller whose labels do not admit the shadow's row is served the shared one and reads
-every section as when the shadow holds nothing. The mark history follows a document a
-write moved between the two names, as its revisions do. A mark row holds no label
-column, so a history read under the shadow takes only the episodes that ended at or
-after the oldest ingestion of the document there the caller reads, and those open now:
-an earlier one was of a document the shadow held at the address before, or of a version
-of a label the caller does not hold.
+every section as when the shadow holds nothing. A mark row holds no label column, and a
+shadow address holds in turn documents of label sets a caller may not read, so a history
+reads no episode of a shadow: a document stored there has its open marks alone, which
+are its own, and keeps the episodes it left in the target when a write moved it from
+there.
 """
 
 from __future__ import annotations
 
-import asyncio
+import json
 from collections.abc import Mapping
-from datetime import datetime
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from server.core import label_scope, naming
-from server.core.label_scope import LabelScope
-from server.core.past_time import bound_time
 from server.knowledge.api.models_anchors import AnchorOut
-from server.knowledge.app import anchor_views, document_rules, marks_read
+from server.knowledge.app import anchor_views, document_rules, list_living, marks_read
 from server.knowledge.app import inspect as ki
 from server.knowledge.app.inspect_living import document_living
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
@@ -35,13 +32,10 @@ from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.store import document_marks
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as store
-from server.knowledge.store import past_time as past_store
 from server.knowledge.store.documents import DocumentRow
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_knowledge_inspect import (
     NEWEST,
     T1,
-    V_FIRST,
     Stubs,
     _inp,
     _shadow_sets,
@@ -52,8 +46,10 @@ from tests.unit.test_marks_read import _check, _mark, _read
 SHADOW, URI = naming.shadow_of("ns"), "docs/k.md"
 KEPT, SHARED = (SHADOW, URI), ("ns", URI)
 Key = tuple[str, str]
-# The keyed row read a history's notes are worded from, before a case replaces it.
+# The keyed row read a history's notes are worded from, and the marks read, before a case
+# replaces them.
 GET_ONE = documents_repo.get_one
+MARKS_FOR = marks_read.marks_for
 
 
 @pytest.fixture
@@ -88,20 +84,17 @@ def _anchor(key: str) -> AnchorOut:
 
 class _Sections:
     """The reads behind the per-document sections, each recorded: the marks (a history's,
-    with the bounds it was given, and the open ones'), the oldest ingestions a history's
-    bounds come from, the row that words the history's notes, the pages built from the
-    document, and the owner rows and anchors the open marks read. Each document holds one
-    open mark, named after the name that stores it, and the anchors `anchors` names by
-    namespace."""
+    with the documents whose open marks alone it reads, and the open ones'), the row that
+    words the history's notes, the pages built from the document, and the owner rows and
+    anchors the open marks read. Each document holds one open mark, named after the name
+    that stores it, and the anchors `anchors` names by namespace."""
 
     def __init__(self, stubs: Stubs, monkeypatch: pytest.MonkeyPatch) -> None:
         self.stubs = stubs
         self.one: list[dict[str, Any]] = []
-        self.first: dict[str, int] = {}
         self.anchors: dict[str, list[AnchorOut]] = {}
-        self.histories: list[tuple[list[Key], Mapping[Key, datetime | None] | None]] = []
+        self.histories: list[tuple[list[Key], list[Key]]] = []
         self.opened: list[list[Key]] = []
-        self.first_read: list[str] = []
         self.rows: list[Key] = []
         self.into: list[list[Key]] = []
         self.owners: list[list[Key]] = []
@@ -117,20 +110,16 @@ class _Sections:
             tracking: bool = True,
             history: bool = False,
             replaced_by: bool = False,
-            history_since: Mapping[Key, datetime | None] | None = None,
+            open_only: Any = (),
         ) -> PageMarks:
             if history:
-                self.histories.append((sorted(keys), history_since))
+                self.histories.append((sorted(keys), sorted(open_only)))
             else:
                 self.opened.append(sorted(keys))
             docs = {
                 k: DocumentMarks(k, None, (_read(_mark(mark_id=f"m-{k[0]}")),), ()) for k in keys
             }
             return PageMarks(org, docs, {"widgets": True}, {"r1": _check()}, {"r1": "widgets"})
-
-        async def first_ingestions(org: str, ns: str, uri: str) -> dict[str, int]:
-            self.first_read.append(uri)
-            return self.first
 
         async def get_one(org: str, ns: str, uri: str, **_: Any) -> DocumentRow:
             self.rows.append((ns, uri))
@@ -161,7 +150,6 @@ class _Sections:
 
         monkeypatch.setattr(store, "one_document", one_document)
         monkeypatch.setattr(ki.marks_read, "marks_for", marks_for)
-        monkeypatch.setattr(past_store, "first_ingestions", first_ingestions)
         monkeypatch.setattr(ki.documents_repo, "get_one", get_one)
         monkeypatch.setattr(ki.links_read, "derived_into", derived_into)
         monkeypatch.setattr(ki.documents_repo, "owner_rows_at", owner_rows_at)
@@ -179,21 +167,18 @@ async def test_a_report_of_one_kept_document_reads_each_section_where_it_is_stor
 ) -> None:
     """A person's kept document in the derived shadow beside the shared one in the target,
     served to its person: its mark history, the row that words its notes, its links, and
-    its anchors and open marks are read under the shadow, and its history is bounded by its
-    oldest ingestion there the caller reads. Fails when a section reads the target's at
-    the address, which are the shared document's. A caller whose labels do not admit the
-    kept document is served the shared one: every section reads the target, as when the
-    shadow holds nothing, and no read of the shadow's ingestions runs."""
+    its anchors and open marks are read under the shadow, the history its open marks
+    alone. Fails when a section reads the target's at the address, which are the shared
+    document's. A caller whose labels do not admit the kept document is served the shared
+    one: every section reads the target, its history every episode, as when the shadow
+    holds nothing."""
     _shadow_sets(monkeypatch)
     reads = _Sections(stubs, monkeypatch)
     reads.one = [_row(SHADOW, 6, label=7)]
-    # The target's oldest ingestion bounds none of its episodes.
-    reads.first = {"ns": V_FIRST - 1, SHADOW: V_FIRST}
     reads.anchors = {SHADOW: [_anchor("kept")]}
     stubs.answers["stored_names"] = [_stored("ns", URI), _stored(SHADOW, URI, label=7)]
     (doc,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
-    assert reads.histories == [([KEPT], {KEPT: bound_time(V_FIRST)})]
-    assert reads.first_read == [URI]
+    assert reads.histories == [([KEPT], [KEPT])]
     assert reads.rows == [KEPT]
     assert reads.links_read() == [[KEPT]] and reads.into == [[KEPT]]
     assert reads.opened == [[KEPT]] and reads.owners == [[KEPT]]
@@ -209,8 +194,7 @@ async def test_a_report_of_one_kept_document_reads_each_section_where_it_is_stor
     reads.one = [_row("ns", 4)]
     stubs.answers["stored_names"] = [_stored("ns", URI)]
     (doc,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
-    assert reads.histories == [([SHARED], {})]
-    assert reads.first_read == []
+    assert reads.histories == [([SHARED], [])]
     assert reads.rows == [SHARED]
     assert reads.links_read() == [[SHARED]] and reads.into == [[SHARED]]
     assert reads.opened == [[SHARED]] and reads.owners == [[SHARED]]
@@ -226,48 +210,81 @@ async def test_a_report_of_one_kept_document_reads_each_section_where_it_is_stor
         (SHADOW, [_stored("ns", URI, live=False), _stored(SHADOW, URI, label=8)], [SHARED, KEPT]),
         # A person's kept document never moved: the deleted shared one lends it nothing.
         (SHADOW, [_stored("ns", URI, live=False), _stored(SHADOW, URI, label=7)], [KEPT]),
-        # An unlabelled write moved a labelled document back to the target.
-        ("ns", [_stored("ns", URI), _stored(SHADOW, URI, live=False, label=8)], [SHARED, KEPT]),
+        # An unlabelled write moved a labelled document back to the target: the shadow,
+        # whose episodes may be of any label set, lends none.
+        ("ns", [_stored("ns", URI), _stored(SHADOW, URI, live=False, label=8)], [SHARED]),
     ],
     ids=["moved", "kept", "moved back"],
 )
-async def test_a_documents_mark_history_follows_it_across_a_move(
+async def test_a_documents_mark_history_follows_it_out_of_the_target(
     stubs: Stubs,
     monkeypatch: pytest.MonkeyPatch,
     stored: str,
     names: list[dict[str, Any]],
     keys: list[Key],
 ) -> None:
-    """A document a write moved between the target and its shadow keeps the episodes it
-    left under the other name, as it keeps its revisions there; a kept document takes none
-    of a deleted shared one's. Only the shadow's episodes are bounded. Fails when the
-    history reads the stored name alone, or the target's alone."""
+    """A document a labelled write moved from the target to its shadow keeps the episodes
+    it left in the target, as it keeps its revisions there; a kept document takes none of a
+    deleted shared one's, and the shadow lends none. A shadow's own episodes are never
+    read. Fails when the history reads the stored name alone, the target's alone, or a
+    shadow's episodes."""
     _shadow_sets(monkeypatch)
     reads = _Sections(stubs, monkeypatch)
     label = next(int(n["label_set_id"]) for n in names if n["namespace"] == stored)
     reads.one = [_row(stored, 6, label=label)]
-    # The target's oldest ingestion bounds none of its episodes.
-    reads.first = {"ns": V_FIRST - 1, SHADOW: V_FIRST}
     stubs.answers["stored_names"] = names
     (doc,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
-    assert reads.histories == [(keys, {KEPT: bound_time(V_FIRST)})]
+    assert reads.histories == [(keys, [KEPT] if KEPT in keys else [])]
     assert sorted(m.mark_id for m in doc.stale_history or []) == sorted(f"m-{ns}" for ns, _ in keys)
 
 
+# The shadow address in turn: the caller's kept document (an episode closed when another
+# person's write removed it), that person's kept document of a set the caller does not read
+# (its episodes, closed when the caller's write removed it), and the caller's kept document
+# again, with one open mark.
+def _closed(mark_id: str) -> Any:
+    """An episode a delete closed."""
+    return _read(
+        replace(_mark(mark_id=mark_id), open=False, closed_at=T1, closed_how="document_deleted")
+    )
+
+
+OWN_NOW = _mark(mark_id="m-own-now")
+
+
+def _hidden(n: int) -> list[Any]:
+    """`n` closed episodes of the hidden document."""
+    return [_closed(f"m-hidden-{i}") for i in range(n)]
+
+
 @pytest.mark.asyncio
-async def test_a_history_under_the_shadow_with_no_ingestion_the_caller_reads_takes_open_marks(
-    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("hidden", [0, 3, marks_read.HISTORY_MAX + 1])
+async def test_a_kept_documents_history_serves_nothing_of_a_hidden_document_at_its_address(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, hidden: int
 ) -> None:
-    """No ingestion stored under the shadow at the address holds a chunk the caller
-    reads: the history bounds the shadow's episodes to those open now. Fails when such a
-    name's episodes are read unbounded."""
+    """Readable, hidden, readable at one shadow address: the caller's history serves its
+    document's open mark alone, the same answer, `stale_history_more` and statements
+    whatever the hidden document left there. Fails when the shadow's episodes are read:
+    the hidden document's would be served and counted against `HISTORY_MAX`."""
     _shadow_sets(monkeypatch)
     reads = _Sections(stubs, monkeypatch)
+    monkeypatch.setattr(ki.marks_read, "marks_for", MARKS_FOR)
+    asked: list[Key] = []
+
+    async def history_reads(org: str, ns: str, uri: str, *, limit: int) -> Any:
+        asked.append((ns, uri))
+        return [_read(OWN_NOW), *_hidden(hidden), _closed("m-own-earlier")][:limit]
+
+    async def open_reads(org: str, keys: Any) -> Any:
+        return {k: [_read(OWN_NOW)] for k in keys}
+
+    _real_marks_reads(monkeypatch, history_reads, open_reads)
     reads.one = [_row(SHADOW, 6, label=7)]
-    reads.first = {"ns": V_FIRST}
     stubs.answers["stored_names"] = [_stored(SHADOW, URI, label=7)]
-    await ki.handle_knowledge_inspect(_inp(source_uri=URI))
-    assert reads.histories == [([KEPT], {KEPT: None})]
+    (doc,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
+    assert asked == []
+    assert [m.mark_id for m in doc.stale_history or []] == ["m-own-now"]
+    assert doc.stale_history_more is False
 
 
 @pytest.mark.asyncio
@@ -317,7 +334,6 @@ async def test_under_postgres_a_kept_documents_history_is_worded_from_its_own_he
     monkeypatch.setattr(document_rules, "review_actor", lambda: "process:ci-bot")
     monkeypatch.setattr(document_rules, "rules_for_reader", rules_for_reader)
     reads.one = [_row(SHADOW, 6, label=7)]
-    reads.first = {SHADOW: V_FIRST}
     stubs.answers["stored_names"] = [_stored("ns", URI), _stored(SHADOW, URI, label=7)]
 
     async def note() -> str:
@@ -366,24 +382,94 @@ async def test_a_kept_pair_listed_at_one_address_shows_each_documents_own_living
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bound", [None, datetime(2026, 1, 2)], ids=["open only", "bounded"])
-async def test_a_bounded_history_reads_the_episodes_its_bound_keeps(
-    monkeypatch: pytest.MonkeyPatch, bound: datetime | None
+async def test_a_listing_of_shadow_documents_alone_words_their_notes_by_the_targets_rules(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`marks_for` reads a bounded key's episodes with its bound, and for a key bound to
-    none reads no episode, serving its open marks alone; a key with no bound reads every
-    episode. Fails when a bound is dropped on the way to the statement."""
-    held = _mark(mark_id="m-open")
-    asked: list[tuple[Key, datetime | None]] = []
+    """Every listed document is stored in the shadow: the rules its notes are worded from
+    are the target's, found under the target's name and under the shadow's, whichever the
+    note looks up. Fails when they are held under the shadow's name alone, where a lookup
+    by target finds none and the notes say publish where the target holds a draft."""
+    _shadow_sets(monkeypatch)
+    _Sections(stubs, monkeypatch)
+    stubs.answers["newest_documents"] = [_row(SHADOW, 6, label=7)]
+    stubs.answers["stored_names"] = [_stored(SHADOW, URI, label=7)]
+    stubs.answers["document_chunks"] = []
+    drafts = ReviewRules(document_review="agent_drafts")
+    given: list[Mapping[str, ReviewRules]] = []
+    fields = list_living.Living.fields
 
-    async def history_reads(
-        org: str, ns: str, uri: str, *, limit: int, ended_since: datetime | None = None
-    ) -> Any:
-        asked.append(((ns, uri), ended_since))
+    def spied(self: Any, row: Any, rules: Mapping[str, ReviewRules]) -> Any:
+        given.append(rules)
+        return fields(self, row, rules)
+
+    async def rules_for_reader(org: str, namespaces: Any, **_: Any) -> dict[str, ReviewRules]:
+        return dict.fromkeys(namespaces, drafts)
+
+    monkeypatch.setattr(list_living.Living, "fields", spied)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "process:ci-bot")
+    monkeypatch.setattr(document_rules, "rules_for_reader", rules_for_reader)
+    (kept,) = (await ki.handle_knowledge_inspect(_inp())).listed
+    assert [{k: given[0].get(k) for k in ("ns", SHADOW)}] == [{"ns": drafts, SHADOW: drafts}]
+    assert kept.marks and "held as a draft" in kept.marks[0].note
+
+
+@pytest.mark.asyncio
+async def test_marks_for_reads_no_episode_of_a_document_whose_history_is_its_open_marks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`marks_for` with a history reads every listed document's episodes but those of
+    `open_only`, which serve their open marks alone. Fails when such a document's episodes
+    are read, or when the episodes read go to another document than their own."""
+    held = _mark(mark_id="m-open")
+    asked: list[Key] = []
+
+    async def history_reads(org: str, ns: str, uri: str, *, limit: int) -> Any:
+        asked.append((ns, uri))
         return [_read(_mark(mark_id=f"m-old-{ns}")), _read(held)]
 
     async def open_reads(org: str, keys: Any) -> Any:
         return {k: [_read(held)] for k in keys}
+
+    _real_marks_reads(monkeypatch, history_reads, open_reads)
+    page = await marks_read.marks_for(
+        "o", [SHARED, KEPT], tracking=False, history=True, open_only=[KEPT]
+    )
+    served = marks_read.served(page)
+    assert asked == [SHARED]
+    assert sorted(m.mark_id for m in served[KEPT].marks) == ["m-open"]
+    assert sorted(m.mark_id for m in served[SHARED].marks) == ["m-old-ns", "m-open"]
+
+
+def test_a_kept_code_documents_redraft_names_the_namespace_a_write_names() -> None:
+    """A code document drafted from code and stored in the derived shadow is redrafted by
+    naming its target, as every write names it: its redraft command is that of the same
+    document in the target. Fails when the command names the shadow, which no write takes."""
+    sha = "c" * 64
+    meta = {"digest": "d" * 64, "commit": "4be1c2d0a9f3", "drafted_sha256": sha}
+
+    def redraft(namespace: str) -> str:
+        row = DocumentRow(
+            org="o",
+            namespace=namespace,
+            source_uri="code-doc:github.com/acme/shop/src/pkg/storage",
+            doc_id="d",
+            content="x",
+            version=1,
+            ingested_at=T1,
+            tags=["source-kind:code_doc", "repo:r1"],
+            metadata=json.dumps({"loom_code_doc": meta | {"paths": ["src/pkg/storage"]}}),
+            content_sha256=sha,
+        )
+        owner = document_rules.text_owner_of(row, uri=row.source_uri, repo_names={"r1": "shop"})
+        return owner.redraft
+
+    elsewhere = "loom docs from-code src/pkg/storage --repo shop --namespace team-arch"
+    assert redraft(naming.shadow_of("team-arch")) == redraft("team-arch") == elsewhere
+    assert redraft(naming.shadow_of("shop")) == "loom docs from-code src/pkg/storage --repo shop"
+
+
+def _real_marks_reads(monkeypatch: pytest.MonkeyPatch, history_reads: Any, open_reads: Any) -> None:
+    """The real `marks_for` over the mark store reads given and no other row."""
 
     async def nothing(*_: Any, **__: Any) -> Any:
         return {}
@@ -397,14 +483,6 @@ async def test_a_bounded_history_reads_the_episodes_its_bound_keeps(
     monkeypatch.setattr(marks_read.document_anchors, "tracking_of", nothing)
     monkeypatch.setattr(marks_read.CodeReaders, "reads_many", _reads_widgets)
     monkeypatch.setattr(marks_read.check_state, "check_states", _checked)
-    page = await marks_read.marks_for(
-        "o", [SHARED, KEPT], tracking=False, history=True, history_since={KEPT: bound}
-    )
-    served = marks_read.served(page)
-    expected = [(SHARED, None)] + ([] if bound is None else [(KEPT, bound)])
-    assert sorted(asked) == sorted(expected)
-    kept = sorted(m.mark_id for m in served[KEPT].marks)
-    assert kept == (["m-open"] if bound is None else [f"m-old-{SHADOW}", "m-open"])
 
 
 async def _page_links(*_: Any, **__: Any) -> Any:
@@ -421,116 +499,3 @@ async def _reads_widgets(*_: Any, **__: Any) -> dict[str, bool]:
 
 async def _checked(*_: Any, **__: Any) -> Any:
     return {"r1": _check()}
-
-
-# The statements, run on clickhouse-local against the real tables.
-needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-READ_SET, HIDDEN_SET = 7, 8
-
-
-def _chunk(namespace: str, version: int, *, label: int = 0) -> str:
-    return (
-        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, doc_version, "
-        "embedding_model, embedding_dim, embedding, label_set_id) VALUES "
-        f"('o', '{namespace}', '{URI}', 0, 'text', {version}, 'embed-a', 3072, "
-        f"arrayWithConstant(3072, toBFloat16(0.1)), {label})"
-    )
-
-
-# The shadow held a person's kept document of a set the caller does not read at the
-# address (versions 1 and 2, deleted since), and holds the caller's own kept one now
-# (versions 5 and 6); the shared document in the target is at versions 3 and 4.
-EARLIER = [_chunk(SHADOW, 1, label=HIDDEN_SET), _chunk(SHADOW, 2, label=HIDDEN_SET)]
-NOW = [
-    _chunk("ns", 3),
-    _chunk("ns", 4),
-    _chunk(SHADOW, 5, label=READ_SET),
-    _chunk(SHADOW, 6, label=READ_SET),
-]
-
-
-def _reads_sets(monkeypatch: pytest.MonkeyPatch, sets: tuple[int, ...]) -> None:
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={SHADOW: sets} if sets else {})
-
-    monkeypatch.setattr(label_scope, "_loader", load)
-
-
-@needs_clickhouse
-@pytest.mark.parametrize(
-    ("sets", "first"),
-    [
-        ((READ_SET,), {"ns": 3, SHADOW: 5}),
-        ((READ_SET, HIDDEN_SET), {"ns": 3, SHADOW: 1}),
-        ((), {"ns": 3}),
-    ],
-    ids=["own", "both", "none"],
-)
-def test_the_oldest_ingestion_under_the_shadow_is_of_the_chunks_the_caller_reads(
-    monkeypatch: pytest.MonkeyPatch, sets: tuple[int, ...], first: dict[str, int]
-) -> None:
-    """The oldest ingestion stored under each name at the address that holds a chunk the
-    caller's label condition admits: fails when the read takes every chunk under the
-    shadow, which would bound a kept document's history by a hidden earlier document's
-    ingestions. A hidden document's chunks change no answer."""
-    _reads_sets(monkeypatch, sets)
-    ch = LocalCH(ddl("chunks"), *EARLIER, *NOW)
-    got = asyncio.run(past_store.first_ingestions("o", "ns", URI, ch=ch))
-    assert got == first
-    if sets == (READ_SET,):
-        alone = LocalCH(ddl("chunks"), *NOW)
-        assert asyncio.run(past_store.first_ingestions("o", "ns", URI, ch=alone)) == got
-
-
-def _episode(mark_id: str, opened: str, *, closed: str | None, changed: str | None = None) -> str:
-    """An episode of the shadow's document at the address; `closed` None leaves it open."""
-    closed_at = "NULL" if closed is None else f"'{closed}'"
-    return (
-        "INSERT INTO loom.document_marks (org, namespace, source_uri, section_key, cause, "
-        "mark_id, open, worst_state, opened_at, changed_at, closed_at, version) VALUES "
-        f"('o', '{SHADOW}', '{URI}', 's', 'code', '{mark_id}', {int(closed is None)}, 'changed', "
-        f"'{opened}', '{changed or opened}', {closed_at}, 1)"
-    )
-
-
-def _open(mark_id: str, opened: str) -> str:
-    return (
-        "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key, cause, "
-        "mark_id, worst_state, opened_at, changed_at, version) VALUES "
-        f"('o', '{SHADOW}', '{URI}', 's', 'code', '{mark_id}', 'changed', '{opened}', "
-        f"'{opened}', 1)"
-    )
-
-
-# The caller's oldest ingestion under the shadow was written on 2026-01-10.
-BOUND = datetime(2026, 1, 10)
-EARLIER_ID = "00000000-0000-0000-0000-000000000001"  # closed when that document was deleted
-ORPHAN_ID = "00000000-0000-0000-0000-000000000002"  # an earlier write cut it off, open
-OWN_ID = "00000000-0000-0000-0000-000000000003"  # the caller's document's, closed since
-HELD_ID = "00000000-0000-0000-0000-000000000004"  # opened before the bound, open now
-EPISODES = [
-    ddl("document_marks"),
-    ddl("document_open_marks"),
-    _episode(EARLIER_ID, "2026-01-02 00:00:00", closed="2026-01-05 00:00:00"),
-    _episode(ORPHAN_ID, "2026-01-03 00:00:00", closed=None, changed="2026-01-04 00:00:00"),
-    _episode(OWN_ID, "2026-01-11 00:00:00", closed="2026-01-12 00:00:00"),
-    _episode(HELD_ID, "2026-01-01 00:00:00", closed=None),
-    _open(HELD_ID, "2026-01-01 00:00:00"),
-]
-
-
-@needs_clickhouse
-def test_a_bounded_history_read_leaves_out_the_episodes_that_ended_before_its_bound() -> None:
-    """An episode that closed before the bound, or that a cut write left open and that
-    last changed before it, is left out; one that ended after it, or that is open now
-    whenever it opened, is read, and the read's bound counts only those. Fails when the
-    bound is applied after the limit, or leaves out a mark open now."""
-    ch = LocalCH(*EPISODES)
-
-    def ids(**kw: Any) -> list[str]:
-        rows = asyncio.run(document_marks.history_reads("o", SHADOW, URI, ch=ch, **kw))
-        return [r.mark.mark_id for r in rows]
-
-    assert ids(limit=10) == [OWN_ID, ORPHAN_ID, EARLIER_ID, HELD_ID]
-    assert ids(limit=10, ended_since=BOUND) == [OWN_ID, HELD_ID]
-    assert ids(limit=2, ended_since=BOUND) == [OWN_ID, HELD_ID]

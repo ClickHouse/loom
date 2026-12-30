@@ -153,8 +153,10 @@ async def document_living(
         for ns, found in zip(uris_in, anchors, strict=True)
         for uri, out in found.items()
     }
+    # Under each target and each stored name, so a lookup by either finds the target's.
     by_name = {
-        ns: by_target[naming.target_of(ns)] for ns in uris_in if naming.target_of(ns) in by_target
+        **by_target,
+        **{ns: by_target[t] for ns in uris_in if (t := naming.target_of(ns)) in by_target},
     }
     served = marks_read.served(page)
     living = list_living.Living(org, page, served)

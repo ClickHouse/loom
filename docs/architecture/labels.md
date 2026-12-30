@@ -2249,16 +2249,16 @@ the name that stores the row the report serves (`InspectDocument._stored_in`): a
 person's kept document and the shared one at its address each show their own, and a
 caller whose labels do not admit the shadow's row is served the target's and reads the
 target's sections alone, with the statements of an address the shadow holds nothing at.
-A history takes the episodes of each name whose ingestions are in the document's history
-(`serving.in_history_of`), as its revisions do. A mark row holds no label column, and the
-shadow can keep at one address the episodes of a document deleted since under a set the
-caller does not hold, or of a version of such a set: the history reads the shadow's
-episodes that ended at or after the oldest ingestion stored there that holds a chunk the
-label condition admits (`past_time.first_ingestions`), and those open now, which are the
-served document's since a delete closes every open mark (`document_marks.history_reads`).
-That read runs only for a history that reads a shadow name, which only the served row and
-the names the condition admits put in it. The notes are worded from the row stored under
-that name when the condition admits it, by the target's review rules.
+A mark row holds no label column, and one shadow address holds in turn the documents of
+label sets a caller may not read: a write over a document its writer is not served
+removes it and stores its own. So a history reads no episode of a shadow (`marks_read`'s
+`open_only`): a document stored there shows its open marks alone, which are its own,
+since that removal and every delete close the open marks of the document they remove,
+and the shadow lends no episode to a document moved from it. A document stored in the
+shadow takes the episodes of the target when a labelled write moved it from there
+(`serving.in_history_of`), as its revisions do. The notes are worded from the row stored
+under that name when the condition admits it, by the target's review rules, and a code
+document's redraft command names the target (`document_rules.text_owner_of`).
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

@@ -1398,14 +1398,15 @@ class _Inspect:
     async def history(self, doc: InspectDocument, names: Names | None) -> None:
         """Set `doc`'s `stale_history`: every episode of its marks, open and closed, newest
         first, at most `HISTORY_MAX`, as the caller may read them. Its episodes are those
-        of the name that stores it and of each name whose ingestions are in its history
-        (`serving.in_history_of` over `names`, as its revisions take them): a document a
-        write moved between the target and its derived shadow keeps the episodes it left
-        under the other name. A mark row holds no label column, so the shadow's episodes
-        are bounded by the oldest ingestion stored there that the caller reads
-        (`past_store.first_ingestions`): one that ended before it was of a document the
-        shadow held at the address earlier, or of a version of a label the caller does not
-        hold. Left null when what each name holds could not be read."""
+        of the name that stores it and of the namespace when its ingestions there are in
+        its history (`serving.in_history_of` over `names`, as its revisions take them): a
+        document a write moved into the derived shadow keeps the episodes it left in the
+        namespace. A mark row holds no label column, and a shadow address holds in turn
+        documents of label sets the caller may not read, so a shadow's episodes are never
+        read: a document stored there has its open marks alone, which are its own (a
+        delete, or a write over a document its writer is not served, closes the open
+        marks of the document it removes), and a shadow lends no episode. Left null when
+        what each name holds could not be read."""
         # not served: the row's owner alone
         if names is None:
             return
@@ -1413,14 +1414,18 @@ class _Inspect:
         stored, uri = doc._stored_in, doc.source_uri
         there = names.get(uri, {})
         lending = [
-            n for n in sorted(there) if n != stored and serving.in_history_of(stored, n, there)
+            n
+            for n in sorted(there)
+            if n != stored and not naming.is_shadow(n) and serving.in_history_of(stored, n, there)
         ]
         keys = [(stored, uri), *((n, uri) for n in lending)]
-        shadows = [ns for ns, _ in keys if naming.is_shadow(ns)]
-        first = await past_store.first_ingestions(i.org, i.namespace, uri) if shadows else {}
-        since = {(ns, uri): None if ns not in first else bound_time(first[ns]) for ns in shadows}
         page = await marks_read.marks_for(
-            i.org, keys, tracking=False, history=True, replaced_by=True, history_since=since
+            i.org,
+            keys,
+            tracking=False,
+            history=True,
+            replaced_by=True,
+            open_only=[k for k in keys if naming.is_shadow(k[0])],
         )
         served = marks_read.served(page)
         row = None

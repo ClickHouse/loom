@@ -658,34 +658,14 @@ async def closed_by_delete(
 
 
 async def history_reads(
-    org: str,
-    namespace: str,
-    source_uri: str,
-    *,
-    limit: int,
-    ended_since: datetime | None = None,
-    ch: _CHClient | None = None,
+    org: str, namespace: str, source_uri: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[OpenRead]:
     """The document's episodes with the flags each version stores, newest first, ties by
     id: a prefix of the episode key, one key per episode, so a relocated episode reads
-    once. With `ended_since`, only those that ended at or after it (closed then, or for
-    one a cut write left open, last changed then, where a history serves it closed) and
-    those open now, whenever they opened; the limit counts only those."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "uri": source_uri, "limit": int(limit)}
-    bound = ""
-    if ended_since is not None:
-        # The millisecond it falls in, the precision the episodes store.
-        since = _naive(ended_since)
-        params["since"] = since.replace(microsecond=since.microsecond // 1000 * 1000)
-        bound = (
-            " AND (ifNull(closed_at, changed_at) >= {since:DateTime64(3)} OR mark_id IN"
-            f" (SELECT mark_id FROM {OPEN} FINAL WHERE org = {{org:String}}"
-            " AND namespace = {ns:String} AND source_uri = {uri:String}"
-            " AND tombstoned_at IS NULL))"
-        )
+    once."""
     rows = await (ch or _default_client()).query_all(
-        f"{_DOCUMENT_EPISODES}{bound} ORDER BY opened_at DESC, mark_id LIMIT {{limit:UInt32}}",
-        params,
+        f"{_DOCUMENT_EPISODES} ORDER BY opened_at DESC, mark_id LIMIT {{limit:UInt32}}",
+        {"org": org, "ns": namespace, "uri": source_uri, "limit": int(limit)},
     )
     return [
         OpenRead(mark_of(r), str(r["worst_state"]), bool(r["demotes"]), bool(r["sorts_last"]))

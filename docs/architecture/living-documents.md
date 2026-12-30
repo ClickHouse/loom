@@ -1431,13 +1431,10 @@ erasure of the open key) is served closed `interrupted` at its last change, nami
 one (`marks.interrupted`, served only, never stored). `knowledge.inspect` single-document
 mode serves them as `stale_history` through the same redaction (`marks_read.served`), each
 closed episode with `closed` taken from the last part its close closed, and no note. A
-document `history_since` bounds takes only the episodes whose close (for one served
-`interrupted`, its last change) is at or after the bound and those the open table holds,
-the limit counting only those; one bound to none reads no episode and serves its open
-marks. The report reads the episodes of the name that stores the document and of each
-name its history takes (`serving.in_history_of`), and bounds a derived shadow's by the
-oldest ingestion stored there whose chunks the caller's label condition admits
-([labels](labels.md)).
+document of `open_only` reads no episode and serves its open marks alone. The report
+reads the episodes of the name that stores the document and of the target when a write
+moved the document from there (`serving.in_history_of`), and none of a derived shadow,
+whose rows carry no label ([labels](labels.md)).
 `knowledge.outline` reads the open marks beside its chunks and anchors and serves each
 section's code mark on its entry, the rest in `document_marks`.
 
