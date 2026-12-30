@@ -968,7 +968,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.memory.store.past_time:_change_range",
-            "server.memory.store.upstream_reads:_changed_sql",
             "server.memory.store.upstream_reads:decision_changes_since",
             "server.memory.store.upstream_reads:decision_lapses_since",
         ),
@@ -1211,10 +1210,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:distances",
             "server.memory.store.decision_reviews:corrected_in_review",
             "server.memory.store.embeddings:vector_models",
-            "server.memory.store.past_time:_span_end",
             "server.memory.store.past_time:key_of_id",
             "server.memory.store.past_time:namespaces_of_id",
-            "server.memory.store.past_time:scope_reduction",
             "server.memory.store.past_time_search:as_of_set",
             "server.memory.store.record_query:record_field_states",
         ),
