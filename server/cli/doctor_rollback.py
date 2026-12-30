@@ -935,9 +935,9 @@ def _import_chunks_line(query: Query) -> Line:
         FAIL,
         "An evidence import stored chunks with no user under a label. A build below "
         f"migration {IMPORT_CHUNKS_MIGRATION} leaves such a chunk in a derived shadow, with "
-        "its links, when it erases the user whose row of its parent key lies in the target, "
-        "and names a chunk in the target by the links of one a removal hides. Roll forward "
-        "instead.",
+        "its links, when it erases the user whose row of the chunk's parent key lies in the "
+        "target, and names a chunk in the target by the links of one a removal hides. Roll "
+        "forward instead.",
     )
 
 
