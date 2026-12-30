@@ -804,6 +804,7 @@ List the namespace's copy rules by id, or the one named.
 | --- | --- | --- |
 | `rules` | `list[CopyRule]` | The namespace's live rules ordered by `rule_id`, or the one named; empty when the namespace holds none. |
 | `unattended_runs_enabled` | `bool` | False while this deployment refuses scheduled and requested runs of copy rules (`LOOM_COPY_RULE_RUNS_ENABLED`); consents are stored either way. |
+| `project_rule_id` | `str` | The caller's one active project sharing rule. |
 
 ## `memory.copy_rule.run`
 

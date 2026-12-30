@@ -110533,6 +110533,8 @@ pub struct MemoryCopyRuleListOutput {
     pub rules: Vec<CopyRule>,
     #[serde(default = "default_memory_copy_rule_list_output_unattended_runs_enabled")]
     pub unattended_runs_enabled: bool,
+    #[serde(default = "default_memory_copy_rule_list_output_project_rule_id")]
+    pub project_rule_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
