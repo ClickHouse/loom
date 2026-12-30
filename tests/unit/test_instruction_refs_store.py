@@ -11,6 +11,7 @@ import pytest
 
 from server.core import ch as core_ch
 from server.core import ch_params
+from server.core.request_work import RequestWork, bind
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import instructions
 from server.memory.domain.instruction_lines import NIL_ID
@@ -22,6 +23,9 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.schema_ddl import column_names
+from tests.unit.test_decision_trust import reads  # noqa: F401 — the fixture
+from tests.unit.test_memory_get_decision_people import _served, recorded  # noqa: F401
+from tests.unit.test_memory_get_if_version import env  # noqa: F401 — the fixture
 
 ORG, REPO, TAG = "acme", "0123456789", "repo:0123456789"
 MID = "00000001-aaaa-4bbb-8ccc-dddddddddddd"
@@ -350,6 +354,37 @@ async def test_a_memorys_refs_say_whether_they_are_at_its_current_hash(refs_read
         "current": True,
         "rewrite_declined": False,
     }
+
+
+@pytest.mark.parametrize("read", ["memory.get", "memory.get_by_id"])
+@pytest.mark.parametrize("holds", [True, False], ids=["org-holds-refs", "org-holds-none"])
+async def test_a_get_withholds_its_store_parts_in_an_org_that_holds_refs(
+    recorded: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    holds: bool,
+) -> None:
+    """A memory's refs are read under both names of its namespace, those of a version the
+    caller is not served too (a person's kept version beside the shared row), so the
+    bytes the read reads would tell whether such a version carries a ref. In an org that
+    holds refs, memory.get and memory.get_by_id leave their statement count and bytes read
+    out of `Server-Timing`; whether the org holds any is org-wide. Fails when a get in an
+    org with refs answers them, or one in an org with none withholds them."""
+    asked: list[Any] = []
+
+    async def has_refs(org: str) -> bool:
+        return holds
+
+    async def for_memories(org: str, keys: Any) -> dict[Any, Any]:
+        asked.append(keys)
+        return {}
+
+    monkeypatch.setattr(store, "org_has_refs", has_refs)
+    monkeypatch.setattr(store, "refs_for_memories", for_memories)
+    bag = RequestWork()
+    with bind(bag):
+        await _served(read)
+    assert (bag.store_parts_withheld, len(asked)) == ((True, 1) if holds else (False, 0))
 
 
 async def test_a_memory_with_no_hash_matches_no_ref(refs_read) -> None:

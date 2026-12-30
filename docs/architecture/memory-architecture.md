@@ -3928,14 +3928,14 @@ through `guidance_heads`, which reads Postgres heads there.
   lookup reads the derived shadows the request's label scope reads, so a labelled memory
   resolves to its shadow. A stored ref is read only when its memory lies in the request's
   read scope (a token bounded to one user reads that user's rows alone) and the request's
-  label scope serves it where its key lives now (`instructions.unserved`): the key's
-  label heads under the namespace and its shadow, read with no value in one statement
-  (`label_heads_by_identity_keys`), of which the head under the ref's name is judged by
-  `label_scope.admits`, live or deleted, or the head under the other name when the one
-  under the ref's name is the version a move left. A key with no head to judge admits
-  nothing, and a head read or label scope load that fails fails the call before it
-  writes. Any other ref is not there for the call: its marker is looked up as one no ref
-  knows and stays unmatched, the commit applies to it counted nowhere, its undo is
+  label scope serves it where its key lives now (`instructions.unserved_refs`): the
+  key's label heads under the namespace and its shadow, read with no value in one
+  statement (`label_heads_by_identity_keys`), of which the head under the ref's name is
+  judged by `label_scope.admits`, live or deleted, or the head under the other name when
+  the one under the ref's name is the version a move left. A key with no head to judge
+  admits nothing, and a head read or label scope load that fails fails the call before
+  it writes. Any other ref is not there for the call: its marker is looked up as one no
+  ref knows and stays unmatched, the commit applies to it counted nowhere, its undo is
   unmatched, and it names no namespace in `unwritable_namespaces`, where an id whose
   every ref is hidden is looked up as one no ref knows and a failed head read, after the
   writes, names no namespace from a ref and notes a partial answer. The statements a sync
@@ -3959,10 +3959,15 @@ through `guidance_heads`, which reads Postgres heads there.
   row beside a person's kept version carries none of the kept version's refs. Those heads
   are ClickHouse's: under the Postgres authority, a move the projection has not taken yet
   shows its refs beside the version it left until it does. An org that holds no ref pays
-  no read, from a per-process cache of whether the org has any. A failed read serves the
-  memory without refs and notes a partial answer. `memory.list` reads the refs of a
-  page's entries in one statement the same way. Every entry carries them
-  (`LIST_ENTRY_ALWAYS`), so the dashboard gets them without naming the field.
+  no read, from a per-process cache of whether the org has any. In an org that holds
+  one, a read of a memory's refs leaves its statement count and bytes read out of
+  `Server-Timing`: the statement selects the refs of the id under both names, including
+  those of a person's kept version the caller is not served, so its bytes read would
+  tell such a ref, while whether the org holds any ref is org-wide and tells nothing of
+  a row. A failed read serves the memory without refs and notes a partial answer.
+  `memory.list` reads the refs of a page's entries in one statement the same way. Every
+  entry carries them (`LIST_ENTRY_ALWAYS`), so the dashboard gets them without naming
+  the field.
 - **List filters.** `memory.list` `instruction_state` lists the memories whose newest
   ref is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline
   left out). The list, its counts and the score path filter on `(namespace, memory_id) IN`
@@ -3982,12 +3987,12 @@ through `guidance_heads`, which reads Postgres heads there.
   and bytes read out of `Server-Timing`. A score-ordered list the probe answers empty
   loads no label scope: it serves no row, so the run's record holds the listed namespace
   alone, as a loaded scope would leave it, and its coverage reads the audience the gate
-  noted. A `known_version` poll under
-  `instruction_state` is never answered `unchanged`: a sync writes refs and no version of
-  the namespace, so the namespace version stands while the memories the filter matches
-  change. `marker` lists the memory whose id starts with the marker's 12 hex digits and
-  reads `loom.memory` only, since a marker in an open rules pull request has no ref yet.
-  Both are refused beside a time field: they read today's state.
+  noted. A `known_version` poll under `instruction_state` is never answered `unchanged`:
+  a sync writes refs and no version of the namespace, so the namespace version stands
+  while the memories the filter matches change. `marker` lists the memory whose id
+  starts with the marker's 12 hex digits and reads `loom.memory` only, since a marker in
+  an open rules pull request has no ref yet. Both are refused beside a time field: they
+  read today's state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,
@@ -4008,8 +4013,8 @@ through `guidance_heads`, which reads Postgres heads there.
   `present` or `kept` ref of that repository holds it at its current hash, in a file the
   request's client loads (`loaded_by`). The hide matches a ref by the namespace's target,
   agent, user, session, key and hash prefix, so a ref holds its key under either name of
-  the namespace. A request with no `X-Loom-Client` leaves out only
-  what both clients load, and one with no `X-Loom-Repo` leaves out nothing. The check
+  the namespace. A request with no `X-Loom-Client` leaves out only what both clients
+  load, and one with no `X-Loom-Repo` leaves out nothing. The check
   runs on the search pool before the window is cut, after a duplicate is exchanged for
   its canonical, so a seated canonical is judged too, on the `anchor_first` and
   `recent_first` tier rows, on taken-up hits before their cut, on `context.pack`'s
@@ -4074,10 +4079,11 @@ through `guidance_heads`, which reads Postgres heads there.
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that
   carries it. An erasure N-1 runs misses the table
-  ([rule 203](rolling-upgrades.md#the-rules)). N-1 records no `present` ref of a labelled
-  memory, reads a shadow's refs apart from its namespace's, judges no ref of the
-  namespace's own name, and reads and hides by the name a ref is stored under, so its refs
-  do not follow a moved key ([rule 1097](rolling-upgrades.md#the-rules)).
+  ([rule 203](rolling-upgrades.md#the-rules)). N-1 records no `present` ref of a
+  labelled memory and reads a shadow's refs apart from its namespace's. Its sync judges
+  no stored ref, by read scope or by label, so every ref of the namespace's own name
+  counts for whoever calls. It reads and hides by the name a ref is stored under, so its
+  refs do not follow a moved key ([rule 1097](rolling-upgrades.md#the-rules)).
 
 ## Scoped memories
 

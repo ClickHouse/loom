@@ -148,7 +148,7 @@ _LABEL_HEADS = (
     "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
     "plan's test of the keys it located and a sync's of the memories its stored refs name "
-    "(`instructions.unserved`)"
+    "(`instructions.label_heads`)"
 )
 _ORPHANED = (
     "the decisions of a collection's mirror whose governing item resolves to none, so no "

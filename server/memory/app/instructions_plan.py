@@ -70,9 +70,9 @@ from server.memory.app.event_ref_reads import marked_memories
 from server.memory.app.instruction_hide import BOTH, CLIENT_BIT, client_mask
 from server.memory.app.instructions import (
     identity_of,
+    label_heads,
     normalise_repo,
     resolve_namespaces,
-    unserved,
 )
 from server.memory.app.reinforcement import fetch_reinforcement
 from server.memory.domain import served_label
@@ -98,7 +98,7 @@ from server.memory.domain.instruction_lines import (
     startup_paths,
     unified_diff,
 )
-from server.memory.domain.labels import SUPERSEDED_TRACE
+from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.memory_stage import person_attested, said_by_of, stage_of
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, MEDIUM, detect_sensitivity
@@ -521,19 +521,28 @@ class _Planner:
 
     async def forget_unreadable(self) -> None:
         """Forget each located key, and each ref a marker of a startup file names, whose
-        head the request's label scope leaves out (`instructions.unserved`, inside the
-        plan's per-item ceiling), before any step reads either. Such a memory answers as one
-        the locate did not return: by name, in every count and as a cited line.
+        head the request's label scope leaves out (`label_scope.admits` over
+        `instructions.label_heads`, inside the plan's per-item ceiling), before any step
+        reads either. Such a memory answers as one the locate did not return: by name, in
+        every count and as a cited line.
 
         The locate judges a key's newest tagged version, and the key's head can be a later
-        one. It judges no memory that only a ref names. The plan reads in full only the
-        heads it serves (`read_heads`)."""
+        one. It judges no memory that only a ref names. A key is judged by its head under
+        the name it is stored under, live or deleted; a key with no head is left to the
+        plan's read of every head it serves (`read_heads`), which reads in full only the
+        heads it serves. A scope that reads no label column reads nothing: it holds of
+        every version of a key alike."""
         label = await label_scope.scope(self.org, self.namespaces)
+        if not label.reads_labels:
+            return
         marked = self.files.marked
         rows: list[Located | RefRow] = [*self.located]
         rows += [ref for ref in self.refs.values() if id12(ref.memory_id) in marked]
+        if not rows:
+            return
         with traced("instructions.labels"):
-            hidden = await unserved(self.org, rows, label, follows_moves=False)
+            heads = await label_heads(identity_of(self.org, r) for r in rows)
+        hidden = {key for key, head in heads.items() if not label_scope.admits(head, label)}
         self.located = [r for r in self.located if identity_of(self.org, r) not in hidden]
         self.refs = {
             key: ref for key, ref in self.refs.items() if identity_of(self.org, ref) not in hidden
@@ -768,7 +777,7 @@ class _Planner:
 
     async def read_moved(self) -> None:
         """Follow each cited memory whose version under its namespace a labelled revision
-        deleted (`SUPERSEDED_TRACE`) to its live version in the namespace's derived shadow.
+        deleted (`left_by_a_move`) to its live version in the namespace's derived shadow.
         One the plan's label scope admits is the cited memory's head from then on, so its
         line is judged as any line and rewritten when it changed: a disclosure that drops
         a labelled row's items in place leaves it there under its entries' label alone.
@@ -783,7 +792,7 @@ class _Planner:
             for m in (c.memory for c in self.cited)
             if not is_shadow(m.namespace)
             and (head := self.heads.get(m.identity)) is not None
-            and head.source_trace == SUPERSEDED_TRACE
+            and left_by_a_move(head)
         }
         if not moved:
             return

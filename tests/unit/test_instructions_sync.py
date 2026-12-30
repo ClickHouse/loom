@@ -104,9 +104,12 @@ class World:
         tagged: bool = True,
         label: int = 0,
         user: str = "u",
+        memory_id: str = "",
     ) -> None:
         """A memory of `ns` tagged for the repository, as a locate and a head read find it;
-        with `label`, a labelled memory of a derived shadow stored under that set."""
+        with `label`, a labelled memory of a derived shadow stored under that set. Its id is
+        `mid(i)` unless `memory_id` names another."""
+        memory_id = memory_id or mid(i)
         self.located.append(
             Located(
                 namespace=ns,
@@ -114,7 +117,7 @@ class World:
                 user_id=user,
                 session_id="-",
                 memory_key=f"k{i}",
-                memory_id=mid(i),
+                memory_id=memory_id,
                 tags=(TAG,),
                 status="active",
                 live=True,
@@ -123,7 +126,9 @@ class World:
                 updated_at=datetime(2026, 12, 1, tzinfo=UTC),
             )
         )
-        self.heads[(ORG, ns, "a", user, "-", f"k{i}")] = head(mid(i), status=status, tagged=tagged)
+        self.heads[(ORG, ns, "a", user, "-", f"k{i}")] = head(
+            memory_id, status=status, tagged=tagged
+        )
         self.labels[(ORG, ns, "a", user, "-", f"k{i}")] = label
 
     def move(self, i: int, frm: str, to: str, *, label: int = 0) -> None:
@@ -153,10 +158,12 @@ class World:
             namespace, ()
         )
 
-    def ref(self, i: int, ns: str = "P", *, user: str = "u", **kw: Any) -> RefRow:
+    def ref(
+        self, i: int, ns: str = "P", *, user: str = "u", memory_id: str = "", **kw: Any
+    ) -> RefRow:
         row = RefRow(
             namespace=ns,
-            memory_id=mid(i),
+            memory_id=memory_id or mid(i),
             agent="a",
             user_id=user,
             session_id="-",
@@ -181,8 +188,8 @@ class World:
                 out[r.key] = r
         return out
 
-    def row(self, i: int, ns: str = "P") -> RefRow:
-        return self.latest()[(ns, mid(i))]
+    def row(self, i: int, ns: str = "P", memory_id: str = "") -> RefRow:
+        return self.latest()[(ns, memory_id or mid(i))]
 
     # ---- the replaced store and checks
 
@@ -1085,6 +1092,43 @@ async def test_a_commit_applies_to_a_hidden_ref_counted_nowhere(world: World, ch
         BOTH,
         C2,
     )
+
+
+# Memory ids whose first 12 hex digits are memory 1's, as a restore can leave them.
+TWIN, TWIN2 = mid(1)[:13] + "-4bbb-8ccc-eeeeeeeeeeee", mid(1)[:13] + "-4bbb-8ccc-ffffffffffff"
+
+
+@pytest.mark.parametrize(
+    "beside", ["resolves-elsewhere", "two-hidden-refs", "served-refs-of-the-call"]
+)
+async def test_a_commit_leaves_a_hidden_ref_whose_marker_is_not_its_alone(
+    world: World, beside: str
+) -> None:
+    """A hidden ref of memory 1 (P's shadow, set 21, which the caller does not read) whose
+    marker the commit holds, where its 12 hex digits name more than that ref: a memory of
+    P the caller reads, with no ref, that the locate resolves the marker to; a second
+    hidden ref; or two served refs of P, which leave the marker unresolved. The marker
+    is not the hidden ref's alone, so the commit leaves the hidden ref as it is, as
+    `_apply_markers` leaves a ref whose marker did not resolve to it. Fails when the
+    commit finds the hidden ref through a marker another memory or ref shares."""
+    world.read_sets = {SHADOW: (22,)}
+    world.memory(1, SHADOW, label=21)
+    hidden = world.ref(1, SHADOW, state="present", loaded_by=("codex",))
+    if beside == "resolves-elsewhere":
+        world.memory(101, memory_id=TWIN)
+    elif beside == "two-hidden-refs":
+        world.memory(101, SHADOW, label=21, memory_id=TWIN)
+        world.ref(101, SHADOW, memory_id=TWIN, state="present", loaded_by=("codex",))
+    else:
+        for i, twin in ((101, TWIN), (102, TWIN2)):
+            world.memory(i, memory_id=twin)
+            world.ref(i, "P", memory_id=twin, state="present", loaded_by=("codex",))
+    world.watermark("P", T1)
+    out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
+    assert (out.present, out.unmatched) == ((1, 0) if beside == "resolves-elsewhere" else (0, 1))
+    assert world.row(1, SHADOW) == hidden
+    if beside == "resolves-elsewhere":
+        assert world.row(101, "P", memory_id=TWIN).state == "present"
 
 
 async def test_a_ref_outside_the_requests_read_scope_answers_as_no_ref(world: World) -> None:

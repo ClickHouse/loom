@@ -4,12 +4,13 @@
 a kept line included) or whose line a review declined (`declined`, an undone decline left
 out), from loom.memory_instruction_refs, read as a subquery so the ids stay in ClickHouse.
 A ref is stored under the name its memory's row had when a sync first recorded it (a
-labelled row's under the namespace's derived shadow), stays there when a write moves the
-key between the two names, and is matched by the row's id under either name. `marker`
-lists the memory whose
-id starts with a pasted marker's 12 hex digits, from loom.memory alone. Every entry carries
-its refs as `instruction_refs`, projected or not, and leaves the field out when it has
-none."""
+labelled row's under the namespace's derived shadow) and stays there when a write moves
+the key between the two names. It matches the row under its own name and id, or the row
+under the other name when the version under its own name is the one a move left, so a
+person's kept version beside the shared row keeps its refs to itself. `marker` lists the
+memory whose id starts with a pasted marker's 12 hex digits, from loom.memory alone. Every
+entry carries its refs as `instruction_refs`, projected or not, and leaves the field out
+when it has none."""
 
 from __future__ import annotations
 
@@ -232,26 +233,34 @@ async def test_a_list_that_counts_what_it_leaves_out_reads_the_rows_whatever_the
     assert (out.entries, memory_reads() - before, reads["states"]) == ([], 0, [("present", "kept")])
 
 
-@pytest.mark.parametrize("held", [True, False], ids=["some-ref", "no-ref"])
-async def test_a_list_under_a_state_filter_withholds_its_store_parts(
-    reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, held: bool
+@pytest.mark.parametrize("holds", [True, False], ids=["org-holds-refs", "org-holds-none"])
+@pytest.mark.parametrize("held", [True, False], ids=["some-in-state", "none-in-state"])
+async def test_a_list_withholds_its_store_parts_where_refs_it_does_not_serve_decide_its_reads(
+    reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, held: bool, holds: bool
 ) -> None:
     """The probe reads the refs whatever the request's label scope serves, so a ref of a
     row the caller does not read decides whether the list reads loom.memory at all: a
     list under `instruction_state` leaves the statements and the bytes read out of its
-    `Server-Timing`, whatever the probe found, by recency and by score. A list without
-    the filter keeps them. Fails when a state filter's list answers them."""
+    `Server-Timing`, whatever the probe found, by recency and by score. A page's refs are
+    read under both names of the namespace, those of a version the caller is not served
+    too (a person's kept version), so a list without the filter withholds them in an org
+    that holds refs, and keeps them in one that holds none. Fails when a list answers
+    them where a ref it does not serve decides them."""
     RecordingCH(strict=False).install(monkeypatch, "server.memory.app.query")
 
     async def probe(org: str, ns: str, states: Any, **kw: Any) -> bool:
         return held
 
+    async def has_refs(org: str, **kw: Any) -> bool:
+        return holds
+
     monkeypatch.setattr(refs_store, "any_memory_in_state", probe)
+    monkeypatch.setattr(refs_store, "org_has_refs", has_refs)
     for asked, sort_by in (("present", "recency"), ("present", "score"), ("", "recency")):
         bag = RequestWork()
         with bind(bag), _quiet():
             await Q._handle_memory_list(_list(instruction_state=asked, sort_by=sort_by), None)
-        assert bag.store_parts_withheld == bool(asked), (asked, sort_by)
+        assert bag.store_parts_withheld == (bool(asked) or holds), (asked, sort_by)
 
 
 async def test_an_org_that_never_synced_lists_no_memory_in_a_state_and_reads_no_ref(
