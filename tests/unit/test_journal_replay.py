@@ -1641,9 +1641,11 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
 
 def _live_head_at(monkeypatch: pytest.MonkeyPatch, version: int) -> list[tuple[str, str, int]]:
     """Stub the two store reads of the live-head check (`find_history_target`,
-    `get_by_key_for_write`): every redacted version is found on user `u-1`'s key `k`,
-    whose live head is at `version`. Answers the versions looked up."""
+    `live_heads_of_key`): every redacted version is found on user `u-1`'s key `k`, whose
+    live head under the version's name is at `version`, and under the other name at a
+    version above it. Answers the versions looked up."""
     import server.memory.store as memory_repo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
     looked_up: list[tuple[str, str, int]] = []
 
@@ -1653,18 +1655,22 @@ def _live_head_at(monkeypatch: pytest.MonkeyPatch, version: int) -> list[tuple[s
             namespace="team", agent="writer", user_id="u-1", session_id="-", memory_key="k"
         )
 
-    async def get_by_key_for_write(identity: Any, key: str, **kw: Any) -> SimpleNamespace:
+    async def live_heads_of_key(identity: Any, key: str, **kw: Any) -> list[SimpleNamespace]:
         assert (identity.org, identity.namespace, identity.user_id, key) == (
             "acme",
             "team",
             "u-1",
             "k",
         )
-        assert kw == {"fresh": True, "strong": True}  # read as `memory.redact` reads it
-        return SimpleNamespace(version=version)
+        # Read as `memory.redact` reads it.
+        assert kw == {"scope": WHOLE_NAMESPACE, "strong": True}
+        return [
+            SimpleNamespace(namespace="team", version=version),
+            SimpleNamespace(namespace="team~derived", version=version + 1),
+        ]
 
     monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
-    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key_for_write)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", live_heads_of_key)
     return looked_up
 
 

@@ -1557,7 +1557,11 @@ namespace, so `loom drops` shows what it removed. The sweep runs in ClickHouse
 with RE2, the engine the write path uses, and judges each row's current text once more
 before it tombstones it: a row rewritten in between stays when the pattern no longer
 matches it. `tombstoned`, the `memory.tombstoned` events and the drop rows count the rows
-the sweep deleted and no other. A row that changes under each of its tries stays, and
+the sweep deleted and no other. A match the caller cannot read, such as a labelled row it
+does not hold, is tombstoned too, with no count, event or drop row, and a sweep's
+`Server-Timing` and ledger row carry no statement figures
+([labels](../../architecture/labels.md#one-current-version-per-key)), so neither says
+whether there were such matches. A row that changes under each of its tries stays, and
 `error` says so: call `blacklist.sweep(pattern_id)` again. A `memory.set` or
 `memory.bulk_set` under way while its key is swept is checked against the patterns again
 before it is stored, so a clean value is kept, as a new memory, and one the pattern

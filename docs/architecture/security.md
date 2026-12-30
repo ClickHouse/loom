@@ -1413,7 +1413,8 @@ The handler authorizes the caller on the scope that holds the row, on one of two
   alone, at the op's role, whether or not it is soft-deleted.
 - **After the read.** `memory.redact`, `erasure.status` and `blacklist.remove` fetch the
   row and then check the caller on its scope: `authz.row_in_scope` for a row held in a
-  namespace. `memory.redact` names a version, so it acts on the row of a soft-deleted
+  namespace, the target for a version stored in its derived shadow, which no token
+  reaches. `memory.redact` names a version, so it acts on the row of a soft-deleted
   namespace too. An erasure saga of a user needs the org-wide view, and a saga over several
   namespaces needs flat membership of the org. An org blacklist pattern of the caller's
   own org needs `ORG_ADMIN` and a global pattern needs `PLATFORM_ADMIN`.
