@@ -839,7 +839,7 @@ Preview a copy rule memory by memory, or with `dry_run: false` propose each new 
 | `dry_run` | `bool` | False when the call wrote proposals; true for a preview. |
 | `applied` | `int` | Proposals this call wrote. |
 | `failed` | `int` | Memories whose write failed; the next run tries them again. |
-| `pending` | `int` | The rule's undecided proposals the destination held when the call read it; a run's `applied` are not among them. |
+| `pending` | `int` | The rule's undecided proposals in the destination when the call read it: those the caller reads, or, where `source_counts` is `withheld`, those every reader reads; a run's `applied` are not among them. |
 | `outcome` | `str \| None` | What a service account's run was recorded as: `ran`, `waiting` (the rule held its bound of undecided proposals and nothing was proposed), `refused` or `failed`. |
 | `reason` | `str \| None` | Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, a code for `refused` or `failed`. |
 
@@ -973,6 +973,7 @@ Resolve one duplicate pair.
 | `duplicate_id` | `str` | required | A `duplicates[].memory_id` of that cluster, marked duplicate of `canonical_id` (else 404). |
 | `decision` | `Literal['keep_canonical', 'keep_duplicate', 'keep_both']` | required | Which side stays live; see the class docstring for each value. |
 | `confirm_canonical_key` | `str` | required | Must equal the canonical row's key, else 400 CONFIRM_CANONICAL_KEY_MISMATCH. |
+| `if_match_pair` | `str` | `''` | Send the copy's pair_revision from memory.dedup_list to refuse a changed pair. |
 | `canonical_key` | `str` | `''` | Removed, as a key does not name one row: accepted, unused and named in `ignored_args`. |
 | `duplicate_key` | `str` | `''` | Removed, as a key does not name one row: accepted, unused and named in `ignored_args`. |
 
@@ -1622,6 +1623,7 @@ Fetch a memory by its UUID (not memory_key).
 | `coverage` | `Coverage \| None` | What the answer covers: the past-time block with a time field, else the memory read and what the request's audience withheld. |
 | `status` | `str \| None` | The lifecycle status of the version served; only with a time field. |
 | `review_text` | `DecisionReviewText \| None` | With include_review_text, the active record's text when the row still states it and the caller may correct it. |
+| `review_record_version` | `str \| None` | With include_review_text, a digest of the active record's ID and version or "absent". |
 | `memory_id` | `str` | The id asked for; '' when not found. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `access` | `str` | `per_item` on a decision mined from a per-item source: only the people the list of the item it governs from admits read it, and `namespace` names its collection. |
@@ -2589,7 +2591,7 @@ Ask the people who could publish your kept memory to publish it to a namespace y
 | `org` | `str` | required | The org. |
 | `memory_id` | `str` | required | The kept row. |
 | `target` | `str \| None` | `None` | The namespace to publish it to; only a dry run may leave it out, to read the row's last request. |
-| `dry_run` | `bool` | `False` | Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. |
+| `dry_run` | `bool` | `False` | Set true to read the request and eligible publishers without writing, even if an existing request has no eligible publisher left (default false). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

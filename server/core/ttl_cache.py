@@ -132,6 +132,7 @@ CACHE_NAMES = frozenset(
         "code.diagram_diff",
         "code.diagram_service",
         "code.empty_verdicts",
+        "code.entry_paths",
         "code.error_codes",
         "code.foreign_commits",
         "code.fork_failed",

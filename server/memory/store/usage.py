@@ -22,6 +22,7 @@ from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.key_range import key_range_where
 from server.core.label_scope import LabelScope
+from server.core.naming import every_key_name, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
@@ -354,8 +355,9 @@ async def record_usage_event(
 
 
 async def rejection_count(org: str, namespace: str, memory_id: str, *, ch: _CHClient) -> int:
-    """The memory's `rejection` events inside the usage window, which the quarantine
-    counts; nothing compensates one."""
+    """The `rejection` events inside the usage window of the row of `memory_id` stored under
+    `namespace`, which the quarantine counts: those recorded under that name. Nothing
+    compensates one."""
     row = await ch.query_one(
         "SELECT sum(event_count) AS n FROM loom.memory_usage_events "
         "WHERE org = {org:String} AND namespace = {ns:String} "
@@ -367,55 +369,54 @@ async def rejection_count(org: str, namespace: str, memory_id: str, *, ch: _CHCl
 
 async def evidence_recorded_by(
     org: str,
-    namespace: str,
-    memory_ids: Iterable[str],
+    rows: Iterable[tuple[str, str]],
     agent: str,
     *,
     ch: _CHClient | None = None,
-) -> set[str]:
-    """The ids of `memory_ids` that hold an `evidence` event of the server's own under
-    `agent` (a merge, an identity duplicate or a restatement; an agent's label carries
-    its actor): one this process still buffers, or one stored inside the usage window.
-    The buffer is read first, since an event only moves from it to the table; one that a
-    flush has taken and not yet stored is in neither. The statement reads the granules
-    that hold its ids' events, found by the leading columns of the table's sort key,
-    whether or not `agent` holds one, less those the skip indexes on `credited_at` and
-    `actor` leave out. Its `LIMIT` can end the read early and is no bound on it. No
-    statement is sent when the buffer answers for every id. A failed read raises."""
-    wanted = {str(i) for i in memory_ids if i}
+) -> set[tuple[str, str]]:
+    """The rows of `rows`, each (stored namespace, memory id), that hold an `evidence`
+    event of the server's own under `agent` (a merge, an identity duplicate or a
+    restatement; an agent's label carries its actor) recorded under that name and id: one
+    this process still buffers, or one stored inside the usage window. The buffer is read
+    first, since an event only moves from it to the table; one that a flush has taken and
+    not yet stored is in neither. The statement reads the granules that hold its pairs'
+    events, found by the leading columns of the table's sort key, whether or not `agent`
+    holds one, less those the skip indexes on `credited_at` and `actor` leave out. Its
+    `LIMIT` can end the read early and is no bound on it. No statement is sent when the
+    buffer answers for every row. A failed read raises."""
+    wanted = {(str(ns), str(mid)) for ns, mid in rows if mid}
     buffered = wanted & {
-        str(e["memory_id"])
+        (str(e["namespace"]), str(e["memory_id"]))
         for e in _USAGE_BUFFER
         if e["event_type"] == EVIDENCE_EVENT
         and e["agent"] == agent
         and not e["actor"]
-        and (e["org"], e["namespace"]) == (org, namespace)
+        and e["org"] == org
     }
     unanswered = sorted(wanted - buffered)
-    rows = await query_all_sliced(
+    found = await query_all_sliced(
         ch or _default_client(),
         f"""
-        SELECT DISTINCT toString(memory_id) AS mid
+        SELECT DISTINCT namespace, toString(memory_id) AS mid
         FROM loom.memory_usage_events
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_id IN {{ids:Array(UUID)}}
+        WHERE org = {{org:String}}
+          AND (namespace, memory_id) IN {{pairs:Array(Tuple(String, UUID))}}
           AND event_type = 'evidence' AND agent = {{agent:String}} AND actor = ''
           AND {USAGE_WINDOW}
         LIMIT {{lim:UInt32}}
         """,
         {
             "org": org,
-            "ns": namespace,
-            "ids": unanswered,
+            "pairs": unanswered,
             "agent": agent,
-            # One row per id at most, so the bound cuts no answer. Once every id has answered
-            # it can end the read early; it sets no bound on what the read costs.
+            # One row per pair at most, so the bound cuts no answer. Once every pair has
+            # answered it can end the read early; it sets no bound on what the read costs.
             "lim": len(unanswered),
             **usage_window_params(),
         },
-        "ids",
+        "pairs",
     )
-    return buffered | {str(r["mid"]) for r in rows}
+    return buffered | {(str(r["namespace"]), str(r["mid"])) for r in found}
 
 
 async def record_usage_for_keys(
@@ -571,9 +572,10 @@ async def live_memories_by_key(
     ch: _CHClient | None, org: str, namespace: str, keys: list[str], *, scope: ReadFilters
 ) -> list[dict[str, Any]]:
     """One row per live memory_key of `keys` inside `scope`, all of it from the key's newest
-    copy: memory_id, memory_type, agent, user_id and session_id. A key is shared by every
-    session's copy of the fact, and a run's credit is one use. Only rows the request's label
-    condition admits take credit."""
+    copy: memory_id, the namespace it is stored in, memory_type, agent, user_id, session_id
+    and `kept`, whether it is a kept version (`label_scope.holds_kept`). A key is shared by
+    every session's copy of the fact, and a run's credit is one use. Only rows the
+    request's label condition admits take credit."""
     params: dict[str, Any] = {"org": org, "keys": keys}
     in_scope = scope_and(scope, params)
     names = await label_scope.where(
@@ -582,7 +584,8 @@ async def live_memories_by_key(
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
-        SELECT toString(memory_id) AS mid, memory_key, memory_type, agent, user_id, session_id
+        SELECT toString(memory_id) AS mid, namespace, memory_key, memory_type, agent, user_id,
+               session_id, input_namespaces
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{in_scope}
@@ -595,36 +598,46 @@ async def live_memories_by_key(
     # `AS mid`, not `AS memory_id`: a same-named alias shadows the column in WHERE.
     for r in rows:
         r["memory_id"] = str(r.get("mid") or r.get("memory_id") or "")
+        r["kept"] = label_scope.holds_kept(r.pop("input_namespaces", None) or ())
     return rows
 
 
-async def usage_totals(
-    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient | None = None
-) -> dict[str, tuple[int, int, int]]:
-    """(used, harm, evidence) per memory id: each row's own all-time totals, for the ids
-    that have any. `evidence` counts the times its text was said again after it was
-    written (a restatement or an exact repeat folded into it). No id, no statement. A
-    failed read raises: the caller decides what an answer without the counts is worth."""
-    if not memory_ids:
+async def usage_totals_of(
+    org: str, rows: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], tuple[int, int, int]]:
+    """(used, harm, evidence) of `rows`, each given as (stored namespace, memory id), by
+    that pair: each row's own all-time totals, those recorded under its name and id, for
+    the rows that have any. `evidence` counts the times its text was said again after it
+    was written (a restatement or an exact repeat folded into it). No row, no statement.
+    A failed read raises: the caller decides what an answer without the counts is worth."""
+    if not rows:
         return {}
-    rows = await (ch or _default_client()).query_all(
+    wanted = {(str(ns), str(mid)) for ns, mid in rows}
+    found = await (ch or _default_client()).query_all(
         """
-        SELECT toString(memory_id) AS mid, sum(used_count) AS used, sum(harm_count) AS harm,
-               sum(evidence_count) AS evidence
+        SELECT namespace, toString(memory_id) AS mid, sum(used_count) AS used,
+               sum(harm_count) AS harm, sum(evidence_count) AS evidence
         FROM loom.memory_usage_totals
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
           AND memory_id IN {ids:Array(UUID)}
-        GROUP BY memory_id
+        GROUP BY namespace, memory_id
         """,
-        params={"org": org, "ns": namespace, "ids": memory_ids},
+        params={
+            "org": org,
+            "nss": sorted({ns for ns, _mid in wanted}),
+            "ids": sorted({mid for _ns, mid in wanted}),
+        },
     )
+    # The two lists match every pairing of a name and an id; a pair no row holds is
+    # another row's.
     return {
-        str(r["mid"]): (
+        (str(r["namespace"]), str(r["mid"])): (
             int(r.get("used") or 0),
             int(r.get("harm") or 0),
             int(r.get("evidence") or 0),
         )
-        for r in rows
+        for r in found
+        if (str(r["namespace"]), str(r["mid"])) in wanted
     }
 
 
@@ -712,9 +725,13 @@ async def session_signals(
     *,
     ch: _CHClient | None = None,
 ) -> list[Signal]:
-    """What `runs` reported of `memory_ids` that still counts, each with its newest time.
-    From the events, not from the runs' rows, which never name a private note. Raises past
-    `_SIGNALS_MAX`."""
+    """What `runs` reported of `memory_ids` that still counts, each with its newest time,
+    under the name of `namespaces` it was served by: a report on a labelled row is recorded
+    under the derived shadow it is stored in, and names its target here. Only `runs`' own
+    reports are read, so a kept version's and the shared row's of its id are both the
+    session's. From the events, not from the runs' rows, which never name a private note.
+    Raises past `_SIGNALS_MAX`."""
+    served = set(namespaces)
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -730,7 +747,7 @@ async def session_signals(
         """,
         {
             "org": org,
-            "ns": list(namespaces),
+            "ns": every_key_name(served),
             "mids": sorted(set(memory_ids)),
             "runs": list(runs),
             "outcomes": list(OUTCOMES),
@@ -740,5 +757,11 @@ async def session_signals(
         ceiling=_SIGNALS_MAX,
     )
     return [
-        Signal(str(r["ns"]), str(r["mid"]), str(r["outcome"]), as_aware_utc(r["at"])) for r in rows
+        Signal(
+            str(r["ns"]) if str(r["ns"]) in served else target_of(str(r["ns"])),
+            str(r["mid"]),
+            str(r["outcome"]),
+            as_aware_utc(r["at"]),
+        )
+        for r in rows
     ]

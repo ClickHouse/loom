@@ -49,6 +49,7 @@ from tests.unit.test_memory_set_verdict import (
     _Embedder,
     _existing_row,
     _input,
+    _kept_version,
     _peer,
     _wire,
 )
@@ -498,6 +499,45 @@ async def test_a_failure_after_the_insert_still_judges_the_stored_row(
     await _steps_ran()
     assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
     assert len(calls.check) == 1
+    assert outcomes == ["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_late_merge_bumps_the_shared_row_when_the_writer_holds_a_kept_version_of_it(
+    monkeypatch,
+) -> None:
+    """The row, stored in the namespace, merged into the shared row after the answer, and
+    the read of its canonical answers the writer's kept version of it. Fails when the
+    evidence takes the name of that read: the kept version would be reinforced by a write
+    that restated the shared row."""
+    ch, calls = _wire(monkeypatch, _duplicate("merge"))
+    _heads(monkeypatch, ch, _kept_version())
+    marks = _judged(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert len(marks) == 1
+    bumps = [(u["namespace"], u["memory_id"], u["event_type"]) for u in calls.usage]
+    assert bumps == [("personal", _PEER_ID, "evidence")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [{}, {"sensitivity": "high"}], ids=["embedded", "high"])
+async def test_a_write_that_waits_and_whose_receipt_fails_counts_once(
+    monkeypatch, sent: dict[str, str]
+) -> None:
+    """Fails when a stored row whose audit receipt failed counts its result beside the
+    `error` of the failed request."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    outcomes: list[str] = []
+    for module in (set_commit, write_mod):
+        monkeypatch.setattr(module, "count_write", outcomes.append)
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the receipt failed")
+
+    monkeypatch.setattr("server.observability.audit.emit_strict", fails)
+    with pytest.raises(BackendUnavailableError):
+        await write_mod.handle_memory_set(_input(wait_for_verdict=True, **sent))
     assert outcomes == ["error"]
 
 

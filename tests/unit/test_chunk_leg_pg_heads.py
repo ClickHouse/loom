@@ -43,15 +43,28 @@ class _Heads:
     """`pg_memory.parent_heads` over a fixed set of heads, each keyed by (namespace, agent,
     user_id, session_id, memory_key), recording the keys read: each exact key's head, and
     each key's newest dates, its classes and whether one is an `external` head that does
-    not attest its content, over its live heads. A head the reader's labels hide is stored
-    deleted, as the read answers it."""
+    not attest its content, over its live heads inside the read's bounds. A head the
+    reader's labels hide is stored deleted, as the read answers it. No head stores a run,
+    so a read bounded to one dates and classes no key."""
 
     def __init__(self, heads: dict[tuple[str, str, str, str, str], _Stored]) -> None:
         self.heads = heads
         self.reads: list[list[tuple[str, ...]]] = []
         self.dated: list[list[str]] = []
 
-    async def __call__(self, org: str, namespace: str, keys: Any, memory_keys: Any) -> Any:
+    async def __call__(
+        self,
+        org: str,
+        namespace: str,
+        keys: Any,
+        memory_keys: Any,
+        *,
+        agent: str | None,
+        user_id: str | None,
+        session_id: str | None,
+        session_ids: Any,
+        run_id: str | None,
+    ) -> Any:
         self.reads.append(sorted(tuple(k) for k in keys))
         self.dated.append(sorted(memory_keys))
         found = {
@@ -59,9 +72,21 @@ class _Heads:
             for k in keys
             if (h := self.heads.get(tuple(k))) is not None
         }
+
+        def reached(k: tuple[str, str, str, str, str]) -> bool:
+            return (
+                run_id is None
+                and agent in (None, k[1])
+                and user_id in (None, k[2])
+                and session_id in (None, k[3])
+                and (not session_ids or k[3] in session_ids)
+            )
+
         dates = {}
         for key in memory_keys:
-            live = [h for k, h in self.heads.items() if k[-1] == key and not h.deleted]
+            live = [
+                h for k, h in self.heads.items() if k[-1] == key and not h.deleted and reached(k)
+            ]
             if live:
                 dates[key] = pg_memory.KeyHeads(
                     max((h.anchor for h in live if h.anchor), default=None),
@@ -146,7 +171,7 @@ async def test_postgres_chunk_statements_read_no_memory_and_no_parent_dates(
 async def test_clickhouse_chunk_statements_keep_the_parent_filter_and_its_dates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def no_postgres(*args: Any) -> Any:
+    async def no_postgres(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("a ClickHouse search reads no Postgres head")
 
     monkeypatch.setattr(pg_memory, "parent_heads", no_postgres, raising=False)
@@ -498,7 +523,9 @@ async def test_the_parent_heads_read_names_each_key_s_classes(
         ]
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    read = await pg_memory.parent_heads("o", "n", [], ["p"])
+    read = await pg_memory.parent_heads(
+        "o", "n", [], ["p"], agent=None, user_id=None, session_id=None, session_ids=[], run_id=None
+    )
 
     assert read.key_heads == {
         "p": pg_memory.KeyHeads(datetime(2025, 1, 2), None, ("external", "imported"), True)
@@ -581,7 +608,7 @@ async def test_a_failed_head_read_drops_the_leg(
 ) -> None:
     from server.observability import degradations
 
-    async def down(*args: Any) -> Any:
+    async def down(*args: Any, **kwargs: Any) -> Any:
         raise pg.PostgresUnavailableError("down")
 
     monkeypatch.setattr(pg_memory, "parent_heads", down)
@@ -706,6 +733,18 @@ _SERVED_CLASSES = ["", "imported", "imported", "external", "", "", "", "imported
 # has no row, and every other parent is Loom's own.
 _ATTESTED = {("s12", "shared"), ("s11", "setkey")}
 _SERVED_HELD = [False, True, False, False, False, False, False, False, False]
+
+
+# A read bounded to these sessions reaches one row of each of the keys `setkey` and
+# `shared`. What the leg serves it, in both modes, as (key, temporal_anchor, valid_at,
+# class, held): the set chunk is not held, since the unattested external s14 row of its
+# key lies outside the set, and s10's chunk takes the dates and the class of the s10 row
+# alone, the newer external s12 row lying outside it too.
+_SESSION_SET = ["memory.set:setkey", "s10", "s11"]
+_SERVED_IN_SET = [
+    ("chunk:memory.set:setkey:0", "2025-03-01 00:00:00", "2025-03-02 00:00:00", "imported", False),
+    ("chunk:s10:0", "2025-04-01 00:00:00", "", "", False),
+]
 
 
 def _class(session: str, key: str) -> str:
@@ -874,6 +913,49 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
     assert "gone1" not in {r["parent_memory_key"] for r in second}
     assert len(heads.reads) == 2
     assert heads.reads[1] == [(_NS, "bot", "u", "s1", "gone1")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_both_modes_date_and_class_a_chunk_by_its_parents_rows_inside_the_reads_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each mode's statements over the fixture of `test_both_modes_serve_the_same_chunks`,
+    for a read bounded to `_SESSION_SET`. Fails when a row of a parent key in a session
+    outside the set dates, classes or holds a chunk the read serves, or when the two modes
+    serve different chunks."""
+    from server.memory.app.retrieval.chunks import _search_memory_chunks
+
+    ch = LocalCH(*_setup())
+    q = _q(
+        org=_ORG,
+        namespace=_NS,
+        embedding_model=_MODEL,
+        query_vec=_QUERY,
+        entity_filter=[],
+        query_text="harbor binoculars",
+        top_k=_TOP_K,
+        label=_READER,
+        session_ids=_SESSION_SET,
+    )
+
+    async def served() -> list[tuple[str, str, str, str, bool | None]]:
+        hits = await _search_memory_chunks(ch, q, {"q": _QUERY})
+        return [
+            (
+                h.memory_key,
+                h.temporal_anchor,
+                h.valid_at,
+                h.source_class,
+                h.repeats_unattested_external,
+            )
+            for h in hits
+        ]
+
+    on_clickhouse = await served()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "parent_heads", _fixture_heads())
+    assert await served() == on_clickhouse == _SERVED_IN_SET
 
 
 def _copied_turn(
@@ -1462,7 +1544,8 @@ async def test_postgres_usage_rows_come_from_the_heads(
     ch = _UsageCH([])
     served = await _usage(monkeypatch, ch)
 
-    assert asked == [("o", ["n"], ["k1"], {"user_id": "u1", "session_id": "s1"})]
+    scope = {"user_id": "u1", "session_id": "s1", "session_ids": []}
+    assert asked == [("o", ["n"], ["k1"], scope)]
     assert not any("loom.memory FINAL" in sql for sql in ch.calls)
     assert any("memory_usage_events" in sql for sql in ch.calls)  # the ledger stays
     # what the ClickHouse statement's row gives
@@ -1480,7 +1563,7 @@ async def test_clickhouse_usage_rows_keep_their_statement(monkeypatch: pytest.Mo
     await _usage(monkeypatch, ch)
     rows_sql = ch.calls[0]
     assert "FROM loom.memory FINAL" in rows_sql
-    assert "AND user_id = {uid:String} AND session_id = {sid:String}" in rows_sql
+    assert "AND user_id = {user_id:String} AND session_id = {session_id:String}" in rows_sql
 
 
 # ---------------------------------------------------------------- set-chunk values

@@ -16,10 +16,19 @@ nothing else changed, so the edge keeps naming who declared the dependency and w
 (`declared_at`). A plain re-link of a live edge writes the caller's fields and keeps the
 stored `declared_at`, so its new write time settles as a re-affirm's does. A removal
 retracts the caller's row alone, and settles nothing while another author's row keeps the
-edge live. A re-point (`successor_key`) first writes the edge to the replacement the
-caller named, then removes the edge to the old key, every author's row of it, only when no
-live row remains there and the dependent rests on every replacement; else it re-affirms
-the old edge. The plan lists the edge rows in that order, and the handler writes them.
+edge live. A re-point (`successor_key`) first copies the edge's newest live row to the
+replacement the caller named, unless the dependent rests on it already. Only when no live
+row remains at the old key and the dependent rests on every replacement does the edge leave
+the old key: each author's live row of it is written at every replacement but the
+dependent's own key where that author holds no position (`_holds`), at a date `_carried`
+picks, and every author's row at the old key is removed, whoever declared it, each by a
+tombstone dated one second after the row it removes (`_removed`). A moved row that
+outranks the edge's newest live row at a replacement becomes the edge the notes there
+read, and the answer lists the notes it clears (`_outranked_notes`). A later re-point
+judges an author's position at the key it moves to against the author's row it leaves,
+not the author's last link of the edge, and reads a re-point's tombstone as a removal, so
+it can leave that row out of a replacement (`_carried`). Else the re-point re-affirms the
+old edge. The plan lists the edge rows in that order, and the handler writes them.
 """
 
 from __future__ import annotations
@@ -28,7 +37,7 @@ import asyncio
 import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from server.core.datetimes import naive_utc_now
@@ -63,6 +72,9 @@ from server.memory.store.past_time import version_rows
 
 # One edge out of the dependent key, as `(to_key, relation)`.
 EdgeKey = tuple[str, str]
+
+# The resolution of `operator_edges.created_at`.
+_SECOND = timedelta(seconds=1)
 
 
 def refuse_fields(
@@ -123,7 +135,7 @@ def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
     unknown, and an edge to it is never removed. A version the request's label scope
     leaves out, read whole or short, is no row of the key (`upstream_reads.ladder_versions`):
     a write acts on the key as its caller sees it."""
-    versions = standing_lines(read.versions.get(key, []))
+    versions = standing_lines(read.versions.get(key, []), now)
     heads: dict[str, Version] = {}
     for v in versions:
         if v.memory_id not in heads or v.version > heads[v.memory_id].version:
@@ -203,6 +215,45 @@ async def _open_notes(
     return await upstream.rows_notes(org, namespace, key, edges, read, scope=scope, op=op)
 
 
+async def _outranked_notes(
+    outranked: Mapping[str, tuple[dict[str, Any], dict[str, Any]]],
+    row: dict[str, Any],
+    read: upstream.KeysRead,
+    read_keys: Collection[str],
+    scope: ReadFilters,
+) -> list[Note]:
+    """The notes a re-point clears where a moved row outranks the edge's newest live row
+    at a replacement (`LinkPlan.outranked`): open on the edge as stored there and not on
+    the edge the moved row makes. A replacement the call's read does not hold is read in
+    one more statement, with the dependent key."""
+    org, namespace, from_key = row["org"], row["namespace"], row["from_key"]
+    if not outranked.keys() <= set(read_keys):
+        read = await upstream.read_keys(org, namespace, [from_key, *outranked], scope=scope)
+    pairs = list(outranked.values())
+    found = await _open_notes(
+        org,
+        namespace,
+        from_key,
+        [r for pair in pairs for r in pair],
+        read,
+        scope=scope,
+        op="memory.link",
+    )
+    after = {operator_edges.as_edge(newest) for _, newest in pairs}
+    still = {
+        (ref, n.edge.to_key, n.edge.relation)
+        for ref, rn in found.items()
+        for n in rn.notes
+        if n.edge in after
+    }
+    return [
+        n
+        for ref, rn in found.items()
+        for n in rn.notes
+        if n.edge not in after and (ref, n.edge.to_key, n.edge.relation) not in still
+    ]
+
+
 # --- memory.link -----------------------------------------------------------------------
 
 
@@ -220,6 +271,10 @@ class LinkPlan:
     notes_settled: list[SettledNote] = field(default_factory=list)
     upstream_not_live: list[NotLive] = field(default_factory=list)
     upstream_unknown: bool = False
+    # By replacement key, where a moved row outranks the edge's newest stored live row
+    # (`operator_edges.collapse`: a later date, or the same second and a greater author):
+    # that stored row and the moved row (`_carried`).
+    outranked: dict[str, tuple[dict[str, Any], dict[str, Any]]] = field(default_factory=dict)
 
     def answer(self, out: MemoryLinkOutput) -> MemoryLinkOutput:
         """`out`, the echo of the call's edge, with what the plan answers."""
@@ -297,7 +352,10 @@ async def plan_link(row: dict[str, Any], *, reaffirm: bool, successor_key: str |
     plan = await _writes(
         row, current if reaffirm else None, stored, authors, successor_key, to_rows, now
     )
-    plan.notes_settled = settled_notes(n for rn in notes.values() for n in rn.notes)
+    cleared = [n for rn in notes.values() for n in rn.notes]
+    if plan.outranked:
+        cleared += await _outranked_notes(plan.outranked, row, read, keys, scope)
+    plan.notes_settled = settled_notes(cleared)
     if plan.writes[-1]["tombstoned_at"] is None:
         await _upstream_state(plan, org, namespace, to_key, to_rows, scope, now)
     return plan
@@ -379,9 +437,10 @@ async def _repoint(
     now: datetime,
 ) -> LinkPlan:
     """The edge moved to the successor the caller named: written there first, unless the
-    dependent rests on it already; then the old edge removed, every author's live row of
-    it, when no live row remains at the old key and every replacement is rested on, else
-    re-affirmed."""
+    dependent rests on it already; then, when no live row remains at the old key and every
+    replacement is rested on, each author's live row of the old edge written at every
+    replacement where its author holds no position (`_holds`, `_carried`) and every
+    author's row removed from the old key (`_removed`), else the old edge re-affirmed."""
     to_key, relation = row["to_key"], row["relation"]
     successors = await live_successors(
         row["org"], row["namespace"], to_rows.replaced, scope=request_scope(), now=now
@@ -394,12 +453,22 @@ async def _repoint(
     others = sorted(keys - resting - {successor_key, to_key})
     plan = LinkPlan(writes, confidence=_confidence(current), repointed_to=successor_key)
     if not to_rows.live and not others:
-        # The dependency moved: the edge leaves the old key whoever declared it.
-        plan.writes += [
-            _copied(r, row, to_key, tombstone=True)
-            for r in authors.get((to_key, relation), ())
-            if r["tombstoned_at"] is None
-        ]
+        # The dependency moved: the edge leaves the old key whoever declared it. Every
+        # replacement is rested on now, so each one takes the rows of the authors holding
+        # none there, whatever order the re-points to them came in.
+        old = [r for r in authors.get((to_key, relation), ()) if r["tombstoned_at"] is None]
+        copied = list(plan.writes)
+        # A key never links to itself, a self link stored before the refusal aside.
+        for key in sorted(keys - {to_key, row["from_key"]}):
+            there = [*(w for w in copied if w["to_key"] == key), *authors.get((key, relation), ())]
+            carried = _carried(old, there, row, key)
+            plan.writes += carried
+            edge = stored.get((key, relation))
+            if carried and key in resting and edge is not None:
+                (newest,) = operator_edges.collapse([edge, *carried])
+                if newest is not edge:
+                    plan.outranked[key] = (edge, newest)
+        plan.writes += [_removed(r, row) for r in old]
         return plan
     plan.kept_old_edge = KeptOldEdge(
         reason="live_rows_remain" if to_rows.live else "other_successors",
@@ -407,6 +476,74 @@ async def _repoint(
     )
     plan.writes.append(_copied(current, row, to_key))
     return plan
+
+
+def _carried(
+    old: Sequence[dict[str, Any]],
+    there: Sequence[dict[str, Any]],
+    row: dict[str, Any],
+    key: str,
+) -> list[dict[str, Any]]:
+    """The live author rows `old` of the edge leaving the old key whose authors hold no
+    position among `there`, the call's copy and the rows stored at the replacement `key`
+    (`_holds`), each written at `key` under its author with its fields and declaration.
+    Each is dated one second before the newest live row among `there`, which then stays
+    the edge's (`operator_edges.collapse`) and keeps its notes open, or, when later, one
+    second after its author's newest row among `there`, a removal not newer than its row
+    at the old key, so the moved row outranks it. Where the moved row then outranks the
+    newest live row too, it is the edge's (`operator_edges.collapse`), and the notes at
+    `key` read its date, at most one second past the author's row at the old key, and its
+    author and declaration (`server.memory.domain.upstream.edge_term`): the call answers
+    the notes it clears (`LinkPlan.outranked`), as `memory.move` answers the edges it
+    refreshes, and a refutation or set-aside note can open on it.
+
+    Residual: a later re-point judges the author's position at the key it moves to against
+    the row it leaves there, not the author's last link of the edge (the newest live row of
+    it the author wrote, rather than a re-point moved, at any key), and reads a re-point's
+    tombstone as the author's removal (`_holds`, `_removed`). A removal there dated after
+    the row but not after that link, or an earlier re-point's tombstone there dated after
+    the row, holds the author, so the row moves to no such key, and when no replacement
+    takes it (each holds a removal of the author's, or is the dependent's own key), the
+    author's link stands at no key; a removal dated after that link but not after a moved
+    row dated later is overridden. A moved row's date comes from the rows at its new key,
+    not from its author's last link, so it can fall on either side of that link, and each
+    later move dates it again."""
+    moved = [r for r in old if not any(_holds(t, r) for t in there)]
+    if not moved:
+        return []
+    below = max(t["created_at"] for t in there if t["tombstoned_at"] is None) - _SECOND
+    carried = []
+    for r in moved:
+        own = [t["created_at"] + _SECOND for t in there if t["author"] == r["author"]]
+        carried.append({**_copied(r, row, key), "created_at": max([below, *own])})
+    return carried
+
+
+def _holds(stored: dict[str, Any], moving: dict[str, Any]) -> bool:
+    """Whether the row `stored` at a replacement is a position of the author of `moving`,
+    its live row at the old key, which a re-point never overrides with a moved row: a live
+    row, the call's copy included, or a removal written after `moving`, the author's word
+    since. A removal written before `moving` is an earlier word `moving` replaced."""
+    if stored["author"] != moving["author"]:
+        return False
+    return stored["tombstoned_at"] is None or stored["created_at"] > moving["created_at"]
+
+
+def _removed(old: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """The tombstone of the author row `old` at the old key, dated one second after it
+    rather than at the call, so a later re-point back to that key reads it as older than
+    the author's row it leaves, and moves that row back, when that row is dated after
+    `old`. Residual: any later re-point to this key reads it as the author's removal
+    (`_holds`), so one that leaves an author's row dated not after `old`, a row moved at an
+    earlier date (`_carried`) or the author's own older row, does not move that row back
+    here, and when every other replacement holds a removal of the author's, the author's
+    link stands at no key."""
+    at = old["created_at"] + _SECOND
+    return {
+        **_copied(old, row, old["to_key"], tombstone=True),
+        "created_at": at,
+        "tombstoned_at": at,
+    }
 
 
 def _successor_refusal(successors: Sequence[Successor]) -> PreconditionFailedError:

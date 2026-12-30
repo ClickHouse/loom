@@ -329,32 +329,33 @@ _INSTRUCTION_STATES: dict[str, tuple[str, ...]] = {
 async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
     """The id filters `instruction_state`, `marker`, `applies` and `kept_only` ask for, or
     None when no memory is in the asked state, so the list reads nothing in loom.memory. The
-    state is gated by the per-replica cache the entries' refs read behind, so the two agree,
-    and an org that never synced pays no refs read. Both read refs whatever the request's
-    label scope serves, so neither gates a list whose reads note in its answer what the
-    request's scope leaves out or asks for (`_notes_left_out`): an empty full read answers
-    it, the same with or without a ref of a row the scope hides. The marker and a scope
-    need no read: a marker in an open rules PR has no ref yet, so the list matches it
-    against loom.memory itself. Under `instruction_state` the answer withholds its store
-    parts (`request_work.withhold_store_parts`): whether the list reads loom.memory, and
-    what its subquery reads, depend on refs of rows it does not serve. `applies="ended"`
-    reads which sessions and branches of the namespace ended first, and `kept_only` the
-    person's kept label sets the request reads (`kept_count.kept_list_sets`), raising
-    where the list would be short."""
+    state read covers the namespace and its derived shadow, never the org: a memory it finds
+    marks the org as holding refs in the per-replica cache the entries' refs read behind
+    (`instruction_hide.note_org_has_refs`), so the two agree at once. It reads refs whatever
+    the request's label scope serves, so it does not gate a list whose reads note in its
+    answer what the request's scope leaves out or asks for (`_notes_left_out`): an empty
+    full read answers it, the same with or without a ref of a row the scope hides. The
+    marker and a scope need no read: a marker in an open rules PR has no ref yet, so the
+    list matches it against loom.memory itself. Under `instruction_state` the answer
+    withholds its store parts (`request_work.withhold_store_parts`): whether the list reads
+    loom.memory, and what its subquery reads, depend on refs of rows it does not serve.
+    `applies="ended"` reads which sessions and branches of the namespace ended first, and
+    `kept_only` the person's kept label sets the request reads
+    (`kept_count.kept_list_sets`), raising where the list would be short."""
     from server.memory.app import instruction_hide, kept_count
     from server.memory.store import instructions as refs_store
 
     ref_states = None
     if input.instruction_state:
-        # The rows the state matches, and whether the probe below spares the read, depend
-        # on refs of rows the caller is not served.
+        # The rows the state matches, and whether the state read below spares the list's
+        # read, depend on refs of rows the caller is not served.
         request_work.withhold_store_parts()
         ref_states = list(_INSTRUCTION_STATES[input.instruction_state])
-        if not _notes_left_out(input) and not (
-            await instruction_hide.org_has_refs_cached(input.org)
-            and await refs_store.any_memory_in_state(input.org, input.namespace, ref_states)
-        ):
-            return None
+        if not _notes_left_out(input):
+            if not await refs_store.any_memory_in_state(input.org, input.namespace, ref_states):
+                return None
+            # The entries' refs read behind this cache: they agree with the state read.
+            instruction_hide.note_org_has_refs(input.org)
     id_prefix = uuid_prefix(parse_marker(input.marker)[0]) if input.marker else ""
     ended_lineages: list[str] = []
     merged: list[tuple[str, str, datetime]] = []
@@ -1573,10 +1574,13 @@ async def _counted_page(input: MemoryListInput, rows: list[dict[str, Any]]) -> l
 
     if pg.enabled():
         return await memory_repo.served_rows_counted(rows)
-    totals = await memory_repo.usage_totals_by_id(
-        input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=get_client()
+    totals = await memory_repo.usage_totals_of_rows(
+        input.org, [(str(r["namespace"]), str(r["memory_id"])) for r in rows], ch=get_client()
     )
-    return [{**r, **usage_counters.raised(r, totals.get(str(r["memory_id"])))} for r in rows]
+    return [
+        {**r, **usage_counters.raised(r, totals.get((str(r["namespace"]), str(r["memory_id"]))))}
+        for r in rows
+    ]
 
 
 def _within_quotas(

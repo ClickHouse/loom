@@ -280,6 +280,7 @@ server/knowledge/app/dependency_checks.py::_upstream_down::1                    
 server/knowledge/app/dependency_checks.py::down::1                                     logged_only_nonanswer  # the outage check of a sync turn or an ingest run: a check that raises holds, logged with its type, and the hold is recorded on the source or the job; no item is charged
 server/knowledge/app/dependency_checks.py::services_down::1                            logged_only_nonanswer  # the check of the extractor services an ingest run or a sync turn failed on: a check that raises holds them, logged with its type, and the hold is recorded on the job or the source
 server/knowledge/app/discussion_writes.py::_record::1                                  write  # a stored document's turn map: the write stands and reads section, the failure counted deferred; a move's copy raises it and keeps its source
+server/knowledge/app/document_effects.py::EndedLineage.take_back::1                    write  # a write that stored nothing writes back the derived_from edges it ended: the write's own failure is what its caller answers, and the edges stay ended
 server/knowledge/app/document_effects.py::_outdate_drafts::1                           write  # a published write's drafts effect: the write stands, and a draft it missed reads outdated anyway
 server/knowledge/app/document_effects.py::_wave::1                                     write  # a published write's anchoring: the write stands, the failure is counted deferred and the next parse repairs it
 server/knowledge/app/document_effects.py::_with_sources::1                             write  # naming a stored write's sources: its marks name them source:unavailable and the write stands
@@ -591,11 +592,13 @@ server/knowledge/app/vector_training.py::run::1                                 
 server/knowledge/app/writer_listener.py::Listener.stop::1                              logged_only_nonanswer  # the writer listener's stop at shutdown: logged, and the shutdown goes on
 server/knowledge/app/writer_listener.py::_hand_over::1                                 answer  # a handover whose stop failed answers 500, which the operation reads as no token and waits the row out (writer_client.ask_hand_over)
 server/knowledge/app/writer_listener.py::_held::1                                      answer  # a forward the writer failed answers 500, which the sender raises as OutcomeUnknown (writer_client.error)
+server/knowledge/app/writes.py::_beside::1                                            write  # a step after a commit not yet published: the call answers that refusal, or the failure of the links or confirm it sent
 server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers each entry to write `refused` with MODEL_CALL_REFUSED, which put_batch answers over_budget as a put does; nothing is written
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
 server/knowledge/app/writes.py::_remove_hidden::1                                      write  # a hidden document's removal; the delete answers as without it
 server/knowledge/app/writes.py::_supersede_other_name::1                               write  # the published revision stands; reads resolve the two names by the served document
+server/knowledge/app/writes.py::handle_knowledge_bulk_add_op::gather::1                answer  # a failed entry's error is raised first (`_raise_failed`); what is left is refusals of rows that are committed, one of which the call raises
 server/llm/anthropic.py::_refusal::1                                                   noted_by_caller  # None sends the 400 on: AnthropicLLMClient._read raises it in _raise_for_status
 server/llm/bedrock.py::_record::1                                                      telemetry  # cost and content capture of the call
 server/llm/billing.py::Billed.add::1                                                   telemetry  # the ledger entry of one request of the call
@@ -637,6 +640,8 @@ server/memory/app/blacklist.py::add::1                                          
 server/memory/app/blacklist_guard.py::_write_hits::1                                   write
 server/memory/app/blacklist_sweep.py::_Tombstoner.tombstone::1                         write  # unread matches stay for the next sweep; an error would say they exist
 server/memory/app/blacklist_sweep.py::sweep_pattern::2                                 write
+server/memory/app/bulk_labels.py::_write_keys.one_key::1                               answer  # the failed entry's own result, or the call's error: `write_refused` with the code, or stored with the code of the later step
+server/memory/app/bulk_labels.py::_write_plain::1                                      answer  # each entry's own result says what the batch stored, refused or cannot say, and the code of the step that failed
 server/memory/app/bulk_rows.py::_bulk_contextualize::1                                 write
 server/memory/app/bulk_rows.py::_with_attribute_tags::1                                write
 server/memory/app/bulk_rows.py::_with_sensitivity_tag::1                               write
@@ -762,6 +767,7 @@ server/memory/app/decision_extract.py::symbol_definitions::1                    
 server/memory/app/decision_lineage_links.py::_relink_holders::gather::1                write  # a decision purge's read of the decisions linking to a purged one: those links name a key no read resolves, and each holder's next lineage event sends its set
 server/memory/app/decision_lineage_links.py::after_rewrite::1                          logged_only_nonanswer  # decision.outcome and a reviewer's correction or accept: the version is written, and a lineage link set not sent waits for its decision's next lineage event
 server/memory/app/decision_lineage_links.py::erase_purged::gather::1                   write  # a decision purge's link erase: the key is left out of those answered gone, so the purge reads it again
+server/memory/app/decision_lineage_links.py::key_named::1                              fail_closed  # whether a decision's link names a mirror key a decision would be written at: unread, the key is kept (`busy`), as when a link names it
 server/memory/app/decision_lineage_write.py::_search_scopes::gather::1                 logged_only_nonanswer  # the extract run's scope search: a link scope that cannot be searched defers the comparison, and the document is left for a mining of the same revision
 server/memory/app/decision_lineage_write.py::link_scopes::1                            logged_only_nonanswer  # the extract run's link scopes: unread, every comparison is deferred, and the document is left for a mining of the same revision
 server/memory/app/decision_moves.py::_link::1                                          noted_by_caller  # a moved decision's lineage link set: a set not sent leaves the key unpurged and named `busy` in `Widened.left`, which knowledge.source.worker_assign notes as `decisions_left`, and a repeat sends it
@@ -774,7 +780,8 @@ server/memory/app/decision_moves.py::_write_target::2                           
 server/memory/app/decision_moves.py::mine_again::1                                     write  # a narrowing's ask that another source's documents be mined again: an ask not sent answers its documents, which the narrowing counts in `Narrowed.unasked`, and leaves the decision it took off to each document's next change
 server/memory/app/decision_narrowing.py::_join::1                                      write  # a split decision's restates or revises link to its mirror copy: a link not sent waits for the decisions' next lineage event, and the split stands
 server/memory/app/decision_narrowing.py::_links::1                                     write  # a split decision's lineage link set: a set not sent waits for its decision's next lineage event, and the split stands
-server/memory/app/decision_narrowing.py::_narrow::gather::1                            noted_by_caller  # a narrowing's split: the key is named `failed` in `Narrowed.left`, which knowledge.source.worker_assign notes as `decisions_left`
+server/memory/app/decision_narrowing.py::_split_all.in_turn::1                         noted_by_caller  # one decision's split within its base key's turn: its error is its outcome, which `_narrow` names `failed` in `Narrowed.left`, noted by knowledge.source.worker_assign as `decisions_left`
+server/memory/app/decision_narrowing.py::_split_all::gather::1                         noted_by_caller  # a base key's turn of splits: each of its keys without an outcome takes the error, which `_narrow` names `failed` in `Narrowed.left`, noted by knowledge.source.worker_assign as `decisions_left`
 server/memory/app/decision_purge.py::_downgrade_and_announce::1                        write  # a purged key's summaries' downgrade, best effort: the purge goes on to its residue check
 server/memory/app/decision_purge.py::_focus_resting::1                                 write  # queuing the settle of the pages resting on a confirmed purge's keys: the purge stands, and the daily decision-link sweep plans the pages whose live edges name them
 server/memory/app/decision_purge.py::_send_mutations::1                                logged_only_nonanswer  # the lineage worker's derived purge: the rows' mutations were not sent; it is noted on the pass and the rows, found again by their history, wait for the next
@@ -841,7 +848,9 @@ server/memory/app/graph_write_marks.py::_end::1                                 
 server/memory/app/graph_write_marks.py::_record_write::1                               write
 server/memory/app/graph_write_marks.py::flush_now::1                                   write
 server/memory/app/graph_write_marks.py::track._begin::1                                write
-server/memory/app/handlers.py::_delete_unserved::1                                     write  # a hidden version's removal; the answer must not reveal a hidden version
+server/memory/app/handlers.py::_delete_unserved::1                                     write  # the versions that went are judged; the error is raised on after it
+server/memory/app/handlers.py::_delete_unserved::2                                     write  # the summaries' judging: raised on, or logged when the held error goes on in its place
+server/memory/app/handlers.py::_delete_unserved::3                                     write  # a hidden version's removal; the answer must not reveal a hidden version
 server/memory/app/handlers.py::_key_still_live::1                                      write  # a kept delete's key state: an unread liveness keeps the ledger, record and summaries, as a live shared version does; the tombstone stands
 server/memory/app/handlers.py::_restore_newer_chunks::1                                write
 server/memory/app/handlers.py::_restore_newer_chunks::2                                write

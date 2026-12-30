@@ -921,7 +921,7 @@ async def test_a_cutover_with_no_sealing_key_for_a_source_names_the_namespace(
 ) -> None:
     """Fails when the mismatch for a document whose source has no sealing key names the
     source alone: a key belongs to one (namespace, source id) address, and the direct
-    writes' source has one id in every namespace."""
+    writes' source has the same id in every namespace."""
 
     async def nothing(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
@@ -1026,7 +1026,7 @@ CALLER_ROLES = {
     ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
-    ("server/knowledge/app/content_cutover.py", "cutover_namespace"): "writer",
+    ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
     ("server/knowledge/app/content_erasure.py", "_finish_shard"): "writer",

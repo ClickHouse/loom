@@ -171,7 +171,7 @@ def _reads(person: str) -> dict[str, Read]:
     """Each per-person read, with the indexes its statements read by."""
     owner, contact = "namespaces_owner_folded", "namespaces_contact_folded"
     active, grants = "namespaces_contact_active", "namespace_grants_by_subject"
-    owners = "namespaces_owner_active"
+    owners, address = "namespaces_owner_active", "namespaces_owner_address"
     return {
         "password sign-in": (lambda: login._head_credentials(person, ORG), {contact}),
         "identity provider sign-in": (
@@ -189,6 +189,7 @@ def _reads(person: str) -> dict[str, Read]:
         "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person, 129), {owner, contact}),
         "account handle": (lambda: namespaces.account_handle(ORG, person), {owner}),
         "account held": (lambda: namespaces.holds_account(ORG, person), {owner}),
+        "rows owned": (lambda: namespaces.owned_by(ORG, [person]), {owner}),
         "owned memberships": (
             lambda: pg.fetch(
                 namespace_membership._PG_MEMBERSHIP_OWNED_SQL, ORG, [person], person, "tag"
@@ -212,6 +213,12 @@ def _reads(person: str) -> dict[str, Read]:
         ),
         "refresh": (lambda: login.refreshed_roles(person, ORG, ["writer"]), {owner}),
         "aliases": (lambda: aliases.read_aliases(ORG, person, None), {owner, contact}),
+        "account handles": (lambda: aliases.account_handles(ORG, person), {address}),
+        # The handle `_ALIASES` stores with the Kelvin sign, read by a name with a `k`.
+        "account handles of a name with a k": (
+            lambda: aliases.account_handles(ORG, "kate@example.com"),
+            {address},
+        ),
         "grant map": (
             lambda: grant_cache._read(ORG, person),
             {owner, contact, "namespaces_released", grants, *ADDRESSES},
@@ -219,6 +226,10 @@ def _reads(person: str) -> dict[str, Read]:
         "my grants": (lambda: pg.fetch(me_routes._PG_MY_GRANTS, ORG, [person]), {grants}),
         "namespace standing": (lambda: namespace._my_standing(ORG, person), {grants}),
         "ranked grants": (lambda: grants_store.ranked_live_grants(ORG, [person]), {grants}),
+        "grant spellings": (
+            lambda: grants_store.grant_spellings_in_org(ORG, [person]),
+            {grants},
+        ),
         "personal namespace": (
             lambda: pg.fetch(personal_namespace._PG_OWNED, ORG, [person]),
             {grants},

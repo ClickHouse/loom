@@ -14790,14 +14790,20 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         assert table not in crossed.text and "part_budget" not in crossed.text, op
 
     # A ready index lists each ClickHouse replica. A host name is deployment data: a
-    # platform admin reads it, the namespace's viewer and admin each replica's place.
+    # platform admin who also administers the namespace is told it, the namespace's viewer
+    # and admin each replica's place. The platform role alone reads no namespace.
     mine = _post(control_plane_url, owner, status, at).json()
     (docs,) = [c for c in mine["classes"] if c["vector_class"] == "documents"]
     ready = {"reset": 0, "model": docs["embedding_model"], "width": docs["embedding_dim"]}
     as_ready = whole_scope(written(vi.READY, ready).json())
     listed = as_ready["replicas"]
-    operator = mint_test_token(
+    alone = mint_test_token(
         roles=["platform_admin"], org=f"{org}-ops", namespaces=["ops-home"], subject="leak-ops"
+    )
+    kept_out = _post(control_plane_url, alone, status, at)
+    assert kept_out.status_code == 403 and "classes" not in kept_out.text, kept_out.text[:300]
+    operator = mint_test_token(
+        roles=["platform_admin", "admin"], org=org, namespaces=[ns], subject="leak-ops"
     )
     hosts = _post(control_plane_url, operator, status, at)
     assert hosts.status_code == 200, hosts.text[:300]
@@ -14808,8 +14814,8 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     seen = _post(control_plane_url, reader, status, at)
     assert seen.status_code == 200, seen.text[:300]
     assert [r["replica"] for r in whole_scope(seen.json())["replicas"]] == places
-    # The table's part figures are deployment data too: a platform admin reads them, the
-    # namespace's admin and viewer the table alone.
+    # The table's part figures are deployment data too: the same caller reads them, the
+    # namespace's own admin and viewer the table alone.
     by_host = whole_scope(hosts.json())
     figures = by_host["part_budget"]
     assert figures is not None and figures["table"] == by_host["table"] == table
@@ -19830,7 +19836,9 @@ def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
     narrowed to an audience that reads the collection, named in the body or in the
     header, answer the meeting and its participant with no address, the source and its
     card with the fields that reader is answered and no other, and `lint` in the
-    catalogue's `ignored_args`."""
+    catalogue's `ignored_args`. The same person's card update narrowed to that audience in
+    the header answers the card as that reader's inspect shows it: no finding, item map or
+    owner webhook."""
     from server.knowledge.domain.discussion import Participant
     from tests.integration import _lineage as lineage
 
@@ -19907,6 +19915,32 @@ def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
         assert ignored == ["lint"], how
         for op, paths in as_reader.items():
             assert narrowed[op] == paths, f"{how} {op}: {sorted(narrowed[op] ^ paths)}"
+
+    # A card update's answer, after the reads above, which compare the card as seeded.
+    admins_alone = ("card_lint", "item_descriptions", "item_tags", "owner_webhook")
+    item, said = f"meeting:{uuid.uuid4().hex[:10]}", "Weekly planning notes"
+    tagged = {"name": "calls", "tags": ["team:a"]}
+
+    # The control: the maker administers the collection and is answered the item map sent.
+    own = call("knowledge.source.update", {**tagged, "item_descriptions": {item: said}})
+    assert own.status_code == 200, own.text[:300]
+    card = own.json()["card"]
+    assert isinstance(card["card_lint"], list), card
+    assert (card["item_descriptions"], card["owner_webhook"]) == ({item: said}, ""), card
+
+    # An audience in the body is a field of the update, and a card field is sent alone.
+    beside = call("knowledge.source.update", {**tagged, "audience": "everyone"})
+    assert beside.status_code == 422, beside.text[:300]
+    assert beside.json()["detail"]["reason"] == "card_alone", beside.text[:300]
+
+    in_header = call("knowledge.source.update", {**tagged, "tags": ["team:c"]}, header="everyone")
+    assert in_header.status_code == 200, in_header.text[:300]
+    card = in_header.json()["card"]
+    assert card["tags"] == ["team:c"], card
+    assert [f for f in admins_alone if card.get(f) is not None] == [], card
+    assert said not in in_header.text, in_header.text[:900]
+    shown = call("knowledge.source.inspect", {"name": "calls"}, token=reader).json()["card"]
+    assert {f: card.get(f) for f in admins_alone} == {f: shown.get(f) for f in admins_alone}
 
 
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
@@ -23987,23 +24021,26 @@ def test_a_code_state_from_an_unreadable_repository_is_silent(
 
         def read(op: str, body: dict[str, Any]) -> dict[str, Any]:
             cut: list[httpx.Response] = []
+            # memory.get reads its links with no bound, so there the note is a failed read.
+            names = (_NOTES_UNREAD,) if op == "memory.get" else (_NOTES_UNREAD, _LINKS_UNREAD)
 
             def whole() -> httpx.Response | None:
                 """An answer, its text kept; None for one cut before the caller's own
-                notes were read, which is kept and asked again."""
+                notes or the page's code links were read, which is kept and asked again."""
                 r = past_rate_limit_sync(lambda: _post(control_plane_url, token, op, body))
                 texts.append(r.text)
-                if r.status_code == 200 and _NOTES_UNREAD in r.text:
+                if r.status_code == 200 and any(name in r.text for name in names):
                     cut.append(r)
                     return None
                 return r
 
             r = wait_until(whole, max_wait=30.0, interval=1.0, description=op)
             # Here and not in `whole`, which `wait_until` asks again when it fails: a cut
-            # answer names the caller's own notes in `degraded`, and nothing else unread.
+            # answer names one of these two reads in `degraded`, and nothing else unread.
             for answer in cut:
                 unread = answer.json().get("degraded")
-                assert unread and all(_NOTES_UNREAD in entry for entry in unread), (op, unread)
+                assert unread, (op, answer.text[:300])
+                assert all(any(n in entry for n in names) for entry in unread), (op, unread)
             assert r.status_code == 200, (op, r.text[:300])
             assert "degraded" not in r.json(), (op, r.json()["degraded"])
             return r.json()
@@ -26334,6 +26371,9 @@ def _team_reads() -> list[Any]:
 
 # What `degraded` names when a read's time ran out before the caller's own notes were read.
 _NOTES_UNREAD = "private_notes_unread"
+# And when the code links of the served memories were not read: no time left of a quarter of
+# a second (`code_state.WITHIN_S`), no free pool slot, or a failed read.
+_LINKS_UNREAD = "code_links_dropped"
 
 
 def _tells_of_a_note(seed: _Seed, response: httpx.Response, sent: dict[str, Any]) -> list[str]:

@@ -724,3 +724,145 @@ async def test_a_parked_chunk_of_a_hidden_document_counts_as_changed_since_the_p
     assert served == ([_SHOWN] if unheld else [URI, _SHOWN])
     cov = parked.page_coverage(answer, view="full")
     assert cov.withheld == ({"changed_since_page": 1} if unheld else {})
+
+
+_SHADOW, _LABEL = naming.shadow_of(NS), 7
+_LABELLED = "notes/labelled.md"
+
+
+def _shadow_chunk(uri: str) -> str:
+    """One embedded chunk of `uri` at version 3 under `_MODEL`, stored in NS's derived
+    shadow under the label set `_LABEL`: a labelled document's."""
+    return (
+        "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx, "
+        "doc_version, content, embedding_dim, embedding, label_set_id) VALUES "
+        f"('{ORG}', '{_SHADOW}', '{_MODEL}', '{uri}', 0, 3, 'The labelled plan.', 3072, "
+        f"arrayWithConstant(3072, toBFloat16(0.1)), {_LABEL})"
+    )
+
+
+async def _labelled_page(
+    monkeypatch: pytest.MonkeyPatch, *, read: str, addressed: str, uri: str
+) -> tuple[Any, list[tuple[str, list[str]]], list[str]]:
+    """A page addressed to `addressed`, read by a viewer of it and of NS, of two parked
+    refs: `uri` in NS's derived shadow, then `_SHOWN` in NS. The chunk tables hold the
+    labelled chunk of `_LABELLED` and `_SHOWN`'s. The reader's label scope of NS reads the
+    set `_LABEL` (`holds`), lost it (`lost`), or could not be read (`unread`: the label
+    sets and the removals unread). The gate refuses every caller a derived shadow, as
+    `authz.check_preamble` does. The page's answer, each statement it sent with the names
+    of its parameters, and each namespace the gate was asked, then each whose capture
+    consent narrowed the page (`consent:<namespace>`)."""
+    from server.auth import authz
+    from server.auth.context import principal_of, set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.knowledge.app import parked_reads
+    from server.memory.app.loom_search import parked
+    from server.operations.base import Role
+    from tests.unit.clickhouse_local import RecordedCH
+
+    asked: list[str] = []
+
+    async def gate(auth: Any, role: Any, org: Any = None, namespace: Any = None, **_k: Any) -> None:
+        asked.append(namespace)
+        if naming.is_reserved_name(namespace) or namespace not in auth.namespaces:
+            raise PermissionError(f"no {role} on {namespace}")
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if read == "holds":
+            return LabelScope(targets=targets, shadows={_SHADOW: (_LABEL,)})
+        if read == "lost":
+            return LabelScope(targets=targets)
+        return LabelScope(targets=targets, summary_unread=True, shadows_unread=True)
+
+    async def dressed(input: Any, hits: list[Any], **_k: Any) -> list[Any]:
+        return hits
+
+    async def withheld(*_a: Any, **_k: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld()
+
+    async def narrow(org: str, namespaces: list[str]) -> None:
+        asked.extend(f"consent:{ns}" for ns in namespaces)
+
+    tables = RecordedCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _shadow_chunk(_LABELLED),
+        _chunk(_SHOWN),
+    )
+    label_scope.install(loader)
+    monkeypatch.setattr(authz, "check_authorized", gate)
+    monkeypatch.setattr(parked_reads, "get_client", lambda: tables)
+    monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name=_MODEL))
+    monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    monkeypatch.setattr(parked, "narrow_to", narrow)
+    reader = AuthInfo(
+        subject="alice",
+        org=ORG,
+        namespaces=tuple(sorted({addressed, NS})),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+    refs = [
+        {"section": "knowledge", "ns": ns, "uri": u, "chunk": 0, "doc_version": 3}
+        for ns, u in ((_SHADOW, uri), (NS, _SHOWN))
+    ]
+    set_current_auth(reader)
+    try:
+        blob = {
+            "v": parked.PAGE_VERSION_REFS,
+            "op": "knowledge.search",
+            "principal": principal_of(reader),
+            "args": {"org": ORG, "namespace": addressed, "query": "plan", "lifecycle": "include"},
+            "refs": refs,
+        }
+        answer = await parked.serve_page(op="knowledge.search", found=("page/k", 0, blob))
+    finally:
+        set_current_auth(None)
+    assert answer is not None
+    sent = [(sql, sorted(params)) for sql, params, _ in tables.answers]
+    return answer, sent, asked
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("addressed", [NS, "home"], ids=["own", "other"])
+@pytest.mark.parametrize("read", ["holds", "lost", "unread"])
+async def test_a_parked_chunk_of_a_labelled_document_is_read_under_its_targets_label_scope(
+    monkeypatch: pytest.MonkeyPatch, read: str, addressed: str
+) -> None:
+    """A labelled document's parked chunk names the derived shadow that stores it, which
+    the gate refuses every caller and which has no consent of its own (it resolves to the
+    operator default): the page asks the reach and the consent of its target and reads the
+    chunk again under the target's label scope, here on the real chunk tables. A reader
+    who holds the label set is served it in parked order. One who lost the set since the
+    page was parked, or whose label state could not be read, is answered as for a chunk
+    gone since: counted `changed_since_page`, with the same statements sent, so neither
+    the counts, the cursor nor the reads tell the two apart."""
+    from server.memory.app.loom_search import parked
+
+    holds = read == "holds"
+    answer, sent, asked = await _labelled_page(
+        monkeypatch, read=read, addressed=addressed, uri=_LABELLED
+    )
+    served = [hit.source_uri for hit in answer.hits("knowledge")]
+    assert served == ([_LABELLED, _SHOWN] if holds else [_SHOWN])
+    cov = parked.page_coverage(answer, view="full")
+    assert cov.withheld == ({} if holds else {"changed_since_page": 1})
+    # The reach and the capture consent asked are the target's, as the search's were.
+    consent = [f"consent:{ns}" for ns in sorted({addressed, NS})]
+    assert asked == (consent if addressed == NS else [*consent, NS])
+    if holds:
+        return
+    gone, gone_sent, _ = await _labelled_page(
+        monkeypatch, read=read, addressed=addressed, uri="notes/gone.md"
+    )
+    cut = parked.page_coverage(gone, view="full")
+
+    def shape(page: Any) -> tuple[Any, ...]:
+        # Each served hit by its index and address: its write time is the table's own.
+        served = {s: [(i, h.source_uri) for i, h in hits] for s, hits in page.served.items()}
+        return served, page.failed, page.end, page.unread, page.applied
+
+    assert shape(answer) == shape(gone)
+    assert cov == cut and sent == gone_sent

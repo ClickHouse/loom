@@ -969,6 +969,7 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
         committed = await _commit_batch(state, retire, entries) if commit_pg else None
         if committed is not None:
             answer.mark_committed()
+            state.landed = True
         await _land_batch(ch, state, committed, retire)
 
 
@@ -1006,7 +1007,7 @@ async def _land_batch(
 
     def mark_inserted() -> None:
         nonlocal inserted
-        inserted = True
+        inserted = state.landed = True
 
     try:
         await _insert_batch(state, ch, on_send=mark_sent, on_inserted=mark_inserted)
@@ -1463,8 +1464,15 @@ async def _bulk_settle_verdicts(
     # evidence event into memory_embeddings.reinforcement_count, the search-side boost; the
     # row itself is not rewritten or re-embedded.
     if state.reinforce:
+        # Each row's evidence is recorded under the name it is stored in. An identity
+        # duplicate's keeper is a row of the batch's namespace, the one name it is read in
+        # (`_bulk_identity_dupes`).
         merged, duplicated, restated = await _evidence_due(
-            ch, input, plan.reinforce_ids, state.identity_dup_ids, state.restated_ids
+            ch,
+            input,
+            plan.reinforced,
+            [(input.namespace, i) for i in state.identity_dup_ids],
+            state.restated,
         )
         await _record_evidence(input, merged, "auto_reinforce bump")
         await _record_evidence(input, duplicated, "identity-dedup reinforcement")
@@ -1472,42 +1480,46 @@ async def _bulk_settle_verdicts(
 
 
 async def _evidence_due(
-    ch: Any, input: MemoryBulkSetInput, *id_lists: list[str]
-) -> list[list[str]]:
-    """The ids of each list that take an `evidence` event: every one as listed, unless
-    the batch is an OKF import's (every entry's trace is one, `is_okf_trace`). An import
-    sends its bundle again on every run, so it reinforces a row once: each id once
-    across the lists, and none that already holds such an event of the batch's agent. A
-    batch with nothing to record, or that is not an import's, sends no statement."""
-    if not any(id_lists) or not all(is_okf_trace(e.source_trace) for e in input.entries):
-        return list(id_lists)
+    ch: Any, input: MemoryBulkSetInput, *row_lists: list[tuple[str, str]]
+) -> list[list[tuple[str, str]]]:
+    """The rows of each list, each (the name it is stored in, its memory id), that take an
+    `evidence` event: every one as listed, unless the batch is an OKF import's (every
+    entry's trace is one, `is_okf_trace`). An import sends its bundle again on every run,
+    so it reinforces a row once: each row once across the lists, and none that already
+    holds such an event of the batch's agent under its name and id. A batch with nothing
+    to record, or that is not an import's, sends no statement."""
+    if not any(row_lists) or not all(is_okf_trace(e.source_trace) for e in input.entries):
+        return list(row_lists)
     from server.memory.store.usage import evidence_recorded_by
 
-    wanted = [i for ids in id_lists for i in ids]
+    wanted = [row for rows in row_lists for row in rows]
     try:
-        seen = await evidence_recorded_by(input.org, input.namespace, wanted, input.agent, ch=ch)
+        seen = await evidence_recorded_by(input.org, wanted, input.agent, ch=ch)
     except Exception as e:  # noqa: BLE001 — a usage bump; the write stands
         # Unread, an import records none: recording would add one event on every run.
         log.warning("bulk_set: evidence read failed, none recorded (non-fatal): %s", e)
-        return [[] for _ in id_lists]
-    due: list[list[str]] = []
-    for ids in id_lists:
-        fresh = [i for i in dict.fromkeys(ids) if i not in seen]
+        return [[] for _ in row_lists]
+    due: list[list[tuple[str, str]]] = []
+    for rows in row_lists:
+        fresh = [row for row in dict.fromkeys(rows) if row not in seen]
         seen.update(fresh)
         due.append(fresh)
     return due
 
 
-async def _record_evidence(input: MemoryBulkSetInput, memory_ids: list[str], what: str) -> None:
-    """One `evidence` usage event per id, each fail-open."""
+async def _record_evidence(
+    input: MemoryBulkSetInput, rows: list[tuple[str, str]], what: str
+) -> None:
+    """One `evidence` usage event per row, each (the name it is stored in, its memory id),
+    under that name, each fail-open."""
     from server.memory.store.usage import record_usage_event
 
-    for memory_id in memory_ids:
+    for namespace, memory_id in rows:
         try:
             await record_usage_event(
                 memory_id=memory_id,
                 org=input.org,
-                namespace=input.namespace,
+                namespace=namespace,
                 event_type="evidence",
                 event_count=1,
                 agent=input.agent,
@@ -1544,9 +1556,12 @@ async def _bulk_audit(
         log.warning("bulk_set: audit row failed (non-fatal): %s", e)
 
 
-def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
+def _bulk_record_write_metrics(state: _BulkWriteState, *, lost: bool = False) -> None:
     """One `loom.memory.writes` tick per entry, under the outcome of its settled result
-    (`entry_outcomes`)."""
+    (`entry_outcomes`); none for a batch counted before."""
+    if state.counted:
+        return
+    state.counted = True
     # Count the write outcomes for this path too: this bulk/extract path inserts into
     # loom.memory directly and skips blacklisted/pinned entries with a log line rather than
     # raising, so without these ticks writes through memory.set_from_messages or the observe
@@ -1555,7 +1570,7 @@ def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
     try:
         from server.observability.metrics import record_memory_write
 
-        for outcome in entry_outcomes(state):
+        for outcome in entry_outcomes(state, lost=lost):
             record_memory_write(outcome=outcome)
     except Exception:  # noqa: BLE001 — telemetry must not fail an ingest
         pass
@@ -2106,10 +2121,19 @@ async def _bulk_set_once(
         state.generations, _ = await pg_memory.capture(input.org, input.namespace)
     rules = await _bulk_review(ch, input, state)
     # The commit check of this pass reads the rules no second time.
-    with review_policy.known(rules):
-        return await _bulk_phases(
-            ch, input, state, embedder, _bulk_work, _bulk_clock, dry_run=dry_run
-        )
+    try:
+        with review_policy.known(rules):
+            return await _bulk_phases(
+                ch, input, state, embedder, _bulk_work, _bulk_clock, dry_run=dry_run
+            )
+    except (protection.MemoryProtectedError, HeadMoved, AdmissionMoved):
+        raise  # starts the batch over (`_write_batch`): the next pass counts
+    except Exception as e:
+        # By their results once the rows are in, whatever failed after them, the release of
+        # a lock included; `error` when the commit's answer was lost, since they may be in.
+        if state.landed or pg.may_have_committed(e):
+            _bulk_record_write_metrics(state, lost=not state.landed)
+        raise
 
 
 async def _bulk_review(
@@ -2211,12 +2235,14 @@ async def _bulk_phases(
             await _bulk_mark_same_key(ch, input, state)
             _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state, review_locks)
 
+        input._answer[:] = [functools.partial(_bulk_output, input, state, plan, _bulk_work)]
         try:
             await _bulk_insert(ch, state)
         except ChecksRequiredError as e:
             # The call carried every entry's value, so the hash of a `high` entry is its own.
             e.mark_value_carried()
             raise
+        state.landed = True  # of a batch with no row to insert too
     _bulk_clock.mark("insert")
     if not strict_append:  # an append states no graph fact
         _mark_stated_facts(input, state)
@@ -2239,10 +2265,8 @@ async def _bulk_phases(
             state.memory_rows,
             [state.existing_rows.get(str(r["memory_key"])) for r in state.memory_rows],
         )
-    if state.unpublished is not None:
-        raise state.unpublished
     _bulk_clock.finish()
-    return _bulk_output(input, state, plan, _bulk_work)
+    return pg_lease.answered(_bulk_output(input, state, plan, _bulk_work), state.unpublished)
 
 
 # A stored row whose value the chunk step cuts, that value, and what the step does with it.

@@ -123,6 +123,44 @@ def _taken(monkeypatch: pytest.MonkeyPatch, unheld: tuple[str, ...]) -> dict[str
     return {key: r.record_id for (_, key), r in taken.items()}
 
 
+@needs_clickhouse
+async def test_edit_and_review_read_one_current_record_per_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Concurrent inserts can leave two active ids. Neither read should depend on row order."""
+
+    async def scope_of(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(sorted(targets)), unheld={})
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    # The newer version has the larger id at k3, the smaller at k7.
+    rows = [
+        _Record("k7", 71, ALICE, 5),
+        _Record("k7", 72, ALICE, 1),
+        _Record("k7", 73, BOB, 7),
+        _Record("k7", 74, ("reviewer", "alice", "session"), 3),
+        _Record("k7", 75, ("other", "alice", "-"), 9),
+    ]
+    ch = LocalCH(
+        *SETUP,
+        f"INSERT INTO loom.memory_records ({COLUMNS}) VALUES {', '.join(map(_row, rows))}",
+    )
+    got = await records.active_decision_records(
+        ORG,
+        NS,
+        ["k3", "k6", "k7"],
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert sorted((r.record_id, r.version) for r in got) == [
+        (_rid(32), 5),
+        (_rid(61), 3),
+        (_rid(71), 5),
+        (_rid(73), 7),
+        (_rid(74), 3),
+        (_rid(75), 9),
+    ]
+
+
 def test_preferred_takes_the_extractors_record_else_the_first_writers_newest() -> None:
     """`_preferred` alone, over each key's active records in either order: it takes the
     record each key is judged by, so a key dropped from it fails here."""

@@ -137,8 +137,8 @@ async def test_postgres_key_candidates_are_bounded_metadata_in_the_store(monkeyp
     async def fetch(sql, *args):
         projection = sql.split("FROM", 1)[0]
         assert "SELECT row" not in projection, "candidate lookup must not load full memory values"
-        assert projection.count(",") == 6  # Six fields; coalesce has one comma.
-        assert "memory_id, agent, user_id, session_id, version," in projection
+        assert projection.count(",") == 7  # Seven fields plus the comma in coalesce.
+        assert "memory_id, namespace, agent, user_id, session_id, version," in projection
         assert "coalesce(row->>'status', 'active') AS status" in projection
         assert "org = $1 AND memory_key = $2" in sql
         assert "row->>'tombstoned_at' IS NULL" in sql
@@ -152,6 +152,7 @@ async def test_postgres_key_candidates_are_bounded_metadata_in_the_store(monkeyp
         return [
             dict(
                 memory_id=memory_id,
+                namespace="personal",
                 agent="cursor",
                 user_id="u",
                 session_id="s",
@@ -171,6 +172,7 @@ async def test_postgres_key_candidates_are_bounded_metadata_in_the_store(monkeyp
     assert rows == [
         dict(
             memory_id=str(memory_id),
+            namespace="personal",
             agent="cursor",
             user_id="u",
             session_id="s",

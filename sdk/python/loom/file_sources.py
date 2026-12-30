@@ -36,6 +36,7 @@ from loom import (
     file_encoders,
     file_factory_defaults,
     file_field_writes,
+    file_forwarded_defaults,
     file_generators,
     file_go_settings,
     file_java_conditions,
@@ -48,6 +49,8 @@ from loom import (
     file_passage_terms,
     file_passages,
     file_path_builders,
+    file_raised_types,
+    file_report_lead,
     file_result_uses,
     file_rust_conditions,
     file_rust_reports,
@@ -1300,6 +1303,7 @@ def _guard_evidence(
 def source_catalog(
     catalog: FileCatalog, sources: Mapping[str, str], expected_commit: str
 ) -> SourceCatalog | None:
+    from loom.file_declaration_evidence import can_verify
     from loom.file_declaration_evidence import sites as declaration_sites
 
     if expected_commit != catalog.commit or not isinstance(sources, Mapping):
@@ -1352,13 +1356,15 @@ def source_catalog(
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
     python_files = verified if all(p.endswith(".py") for p in verified) else {}
     validators, trees = validator_checks(catalog, python_files)
-    local_calls = file_local_calls.candidates(catalog, python_files, trees)
+    local_calls, method_scope = file_local_calls.candidates(catalog, python_files, trees)
     hooks = hook_sites(catalog, python_files, trees)
     go = go_loader(catalog, scripts)
     library = file_rust_reports.library_root(catalog, verified)
     rust = rust_loader(catalog, verified, library)
     branch_index = branches(catalog, verified, lambda s: _cached_terms(s, memo), _digest)
-    passage_docs, passage_links = file_passage_terms.build(catalog, verified, digest)
+    passage_docs, passage_links = file_passage_terms.build(
+        catalog, verified, digest, trees=trees if can_verify(catalog) else None
+    )
     return SourceCatalog(
         catalog=catalog,
         _documents=tuple(documents),
@@ -1369,7 +1375,11 @@ def source_catalog(
         _errors=MappingProxyType(errors),
         _interfaces=MappingProxyType(interfaces),
         _orders=MappingProxyType(orders),
-        _copies=MappingProxyType(returned_copies(python_files, names, trees)),
+        _copies=MappingProxyType(
+            returned_copies(
+                python_files, names, trees, share=bool(passage_docs) and can_verify(catalog)
+            )
+        ),
         _delegated=MappingProxyType(error_operations(catalog, scripts, _digest)),
         _queries=MappingProxyType(query_sites(catalog, scripts, go, _digest)),
         _intervals=MappingProxyType(interval_sites(catalog, python_files, trees)),
@@ -1386,6 +1396,9 @@ def source_catalog(
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
         _converters=file_converters.entries(catalog, python_files, trees, _terms),
+        _forwarded_defaults=file_forwarded_defaults.sites(
+            catalog, python_files, trees, _subject_terms, method_scope
+        ),
         _factory_defaults=file_factory_defaults.defaults(catalog, python_files, trees),
         _generators=file_generators.sites(catalog, python_files, trees, _terms, local_calls),
         _hooks=MappingProxyType(hooks),
@@ -1402,6 +1415,7 @@ def source_catalog(
         _sequence_orders=file_sequence_order.sites(catalog, python_files, trees, _terms),
         _subjects=file_subjects.sites(catalog, python_files, trees, _subject_terms),
         _aggregates=file_aggregate_errors.sites(catalog, python_files, trees),
+        _raised_types=file_raised_types.sites(catalog, python_files, trees, passage_docs, digest),
         _handoffs=handoffs(
             catalog, python_files, trees, lambda s: _cached_terms(s, memo), local_calls
         ),
@@ -1786,7 +1800,7 @@ class _Reported(NamedTuple):
 
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Pair | Behavior | Members | _Reported | _ResultPreview | None:
+) -> _Pair | Behavior | Members | _Reported | _ResultPreview | file_report_lead.Lead | None:
     if (
         len(query) > 256
         or org != catalog.org
@@ -1840,6 +1854,9 @@ def _preview_request(
     observed = observed_methods(catalog, query, files, preview, _terms)
     if observed and _available(catalog) is not None:
         return _Reported(observed, prior)
+    if not roles and not prior and len(files) >= 2 and (parts := file_passages.questions(query)):
+        if not _claimed(query, catalog):
+            return file_report_lead.candidate(catalog, parts, preview, _digest)
     return prior
 
 
@@ -1983,6 +2000,7 @@ class SourceCatalog:
     _encoders: tuple[file_encoders.Site, ...] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
     _converters: tuple[file_converters.Entry, ...] = field(repr=False)
+    _forwarded_defaults: tuple[file_forwarded_defaults.Site, ...] | None = field(repr=False)
     _factory_defaults: frozenset[file_factory_defaults.Default] = field(repr=False)
     _generators: tuple[file_generators.Site, ...] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
@@ -2027,6 +2045,7 @@ class SourceCatalog:
     _sequence_orders: tuple[file_sequence_order.Site, ...] = field(repr=False)
     _subjects: tuple[file_subjects.Site, ...] = field(repr=False)
     _aggregates: tuple[file_aggregate_errors.Site, ...] = field(repr=False)
+    _raised_types: tuple[file_raised_types.Site, ...] = field(repr=False)
     _handoffs: Calls = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
@@ -2382,8 +2401,23 @@ class SourceCatalog:
         )
 
     def _confirm_request(
-        self, query: str, request: _Pair | Behavior | Members | _Reported | _ResultPreview
+        self,
+        query: str,
+        request: _Pair | Behavior | Members | _Reported | _ResultPreview | file_report_lead.Lead,
     ) -> tuple[str, ...]:
+        if isinstance(request, file_report_lead.Lead):
+            row = request.row
+            site = self._declaration_sites.get(row.qualified)
+            doc = next((d for d in self._passage_docs if d.path == row.path), None)
+            if (
+                site
+                and doc
+                and site.declaration is row
+                and site.body
+                and file_report_lead.supports(request, doc, site.body, _digest)
+            ):
+                return _locations(query, (row.path,))
+            return ()
         if isinstance(request, _ResultPreview):
             link = result_link(request.request, self._handoffs, _terms)
             if not link:
@@ -2643,6 +2677,13 @@ class SourceCatalog:
                 return ()
             return _locations(query, (chosen,))
         paths = self._report_paths(query)
+        if (
+            not paths
+            and self._raised_types
+            and (parts := file_passages.questions(query))
+            and not _claimed(query, self.catalog)
+        ):
+            paths = file_raised_types.paths(query, parts, self._raised_types, _digest)
         # A contract can win the report ranking but cannot execute the action.
         if paths and any(d.type_only and d.path in paths for d in self._passage_docs):
             return ()
@@ -2690,6 +2731,17 @@ class SourceCatalog:
                     file_passage_terms.body_mentions(doc, distinct - observed)
                     for distinct in (first - second, second - first)
                 ):
+                    return ()
+                if all(x.lower().startswith("where ") for x in (left, right)):
+                    parts = file_passages.questions(query)
+                    if (
+                        parts
+                        and file_passage_terms.agreed_owner(
+                            self._passage_docs, parts, _digest, confirm_locations=True
+                        )
+                        == doc.path
+                    ):
+                        return _locations(query, selected, same_owner=True)
                     return ()
             return _locations(left + " and " + right, selected)
         docs = [d for d in self._passage_docs if d.path in selected]
@@ -2740,6 +2792,12 @@ class SourceCatalog:
             )
         ):
             return ()
+        if not paths:
+            forwarded = file_forwarded_defaults.paths(
+                query, self._forwarded_defaults, _subject_terms
+            )
+            if forwarded is not None:
+                return () if _claimed(query, self.catalog) else forwarded
         pair = None if paths else file_passages.actions(query)
         question = "" if pair else _report_question(query)
         aligned = "" if paths or pair or question else _aligned_question(query)

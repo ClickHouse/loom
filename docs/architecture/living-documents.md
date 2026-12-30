@@ -1485,15 +1485,16 @@ decision mark of one of the repository's own documents (`repo-doc:<id>:`), since
 decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
-check states of the repositories a stale list names whatever its rows: those the
-live parse records of the documents the caller's label scope admits are scoped to
-(`document_parses.repos_of_namespaces`, at most 200) and `repo`. `marks_read.page_checks` keeps a repository the caller reads with
-every field, and one they cannot read only when a served row's open code marks or
-tracking sections name it, with its state and reason alone. A scope alone never puts an
-unreadable repository in `checked`, so it answers as an unknown one does
-(`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list with no
-rows answers `checked` too: a server that cannot check a repository never reads as one
-with nothing stale. A marks read that fails serves the rows with empty `marks` and
+check states of the repositories a stale list names whatever its rows. These are `repo`
+when the list names one, else the repositories that the live parse records of its
+namespaces are scoped to (`document_parses.repos_of_namespaces`, at most 200). A record
+counts only when the caller's label scope admits its document. `marks_read.page_checks`
+keeps a repository the caller reads with every field, and one they cannot read only when a
+served row's open code marks or tracking sections name it, with its state and reason alone.
+A scope alone never puts an unreadable repository in `checked`, so it answers as an unknown
+one does (`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list
+with no rows answers `checked` too: a server that cannot check a repository never reads as
+one with nothing stale. A marks read that fails serves the rows with empty `marks` and
 `tracks_code_in` and notes `marks_unread`; it never fails the list.
 
 **Counts elsewhere.** `knowledge.inspect`'s `anchors` counts the namespace's live anchors
@@ -2320,7 +2321,11 @@ versions are rows of the wave's `WavePlan.links`, inserted by `mark_writes.write
 with its marks; `link_effects` never inserts. A write whose text is unchanged still
 applies the list. A delete leaves the page's edges live and inert: `knowledge.restore`
 observes them again, and any other write over the deleted document is a new document,
-which names only the sources it sends, so the others end (`LinkItem.inert_edges`).
+which names only the sources it sends, so the others end (`LinkItem.inert_edges`). A
+write whose writer is not served the deleted document ends them, with whatever else
+its delete left, right before its own row is stored (`document_effects.end_left_behind`,
+[labels](labels.md)), and writes the edges back live when its row did not land and
+its head did not move.
 `knowledge.move` copies the page's live edges to its new address under
 new ids (`link_effects.carry_on_move`, in `anchoring.carry_code_state`'s wave) and ends
 the edges a deleted document left live there, so the page names each source once; the
