@@ -1308,7 +1308,7 @@ async def test_the_key_view_refuses_each_action_of_a_shadow_decision_its_sources
 
 
 # A version of a derived-shadow decision the caller does not read, and the version 0 a build
-# before migration 533 stores.
+# before migration 534 stores.
 HIDDEN = [pytest.param(100, id="unread_version"), pytest.param(0, id="older_build")]
 
 

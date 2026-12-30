@@ -1177,7 +1177,7 @@ async def _reopened_by(head: MemoryRow, record: ReviewRecord | None) -> bool:
     """Whether the withdraw `record`, which a repeat answers, was made on a rejected decision
     (the version it names, read in the history as the caller's label scope reads it), so
     that it reopened it or its reopen is the leg's to finish: the repeat answers as the
-    withdraw did. A record a build before migration 533 stored names version 0, and that
+    withdraw did. A record a build before migration 534 stored names version 0, and that
     build offered the withdraw of a mark on a rejected decision alone. A version the
     history does not hold for the caller answers no reopen."""
     if record is None or record.action != "withdraw":

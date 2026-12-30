@@ -1518,6 +1518,16 @@ authority `rules_skipped` also names `samples` when Postgres did not answer whic
 sampled keys the authority holds; every sample read from the memory tables is then left
 out. `complete` is false when any of them was skipped.
 
+`healthy` is false when a rule the verdict rests on is in `rules_skipped`, whatever the
+findings say. For `namespace.audit` those rules are the two checks that can grade
+`critical` (`exact_key_store`, `double_encoded_values`), the summary reads they are
+measured against (`summary_live`, `summary_ledger`) and `projection`, so a report made
+while `telemetry_unavailable` warns is not healthy. For `namespace.validate` they are
+every check of severity `error`, with `strict` every check of severity `warning` too,
+and `projection`. A skipped rule that cannot fail the verdict (the index-row scan above
+its cap, an `info` check, the evidence read) leaves `healthy` to the findings and
+`complete` false.
+
 `loom audit-namespace` runs `namespace.audit` from the shell; the
 [optimize a namespace guide](../guides/optimize-namespace.md) turns its findings into a
 reviewed rework plan. Vocabulary is registered with `namespace.register_category`,

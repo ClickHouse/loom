@@ -409,8 +409,8 @@ def test_a_credited_search_raises_the_figures_of_a_copy_its_readers_labels_admit
     )
     assert asyncio.run(credit) == 1
     _reading(monkeypatch, READ_SET)
-    totals = asyncio.run(reads.usage_totals_by_id("o", shadow, [S1], ch=db))  # type: ignore[arg-type]
-    counted = usage_counters.raised({}, totals.get(S1))
+    totals = asyncio.run(reads.usage_totals_of_rows("o", [(shadow, S1)], ch=db))  # type: ignore[arg-type]
+    counted = usage_counters.raised({}, totals.get((shadow, S1)))
     rows = asyncio.run(served.served_by_agent("o", shadow, "k", ch=db))  # type: ignore[arg-type]
     figures = served_totals(rows, counted["recall_count"], counted["last_recalled_at"])
     assert (figures["served_count"], figures["last_served_at"]) == seen

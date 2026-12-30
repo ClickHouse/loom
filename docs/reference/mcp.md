@@ -1343,9 +1343,9 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `atomic`, `standard` | 11 | 25,918 | 25.9 | 6,479 |
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 74,670 | 74.7 | 18,667 |
+| `readonly`, `standard` | 54 | 74,768 | 74.8 | 18,692 |
 | `assistant`, `standard` | 39 | 73,639 | 73.6 | 18,409 |
-| `all`, `standard` | 89 | 154,126 | 154.1 | 38,531 |
+| `all`, `standard` | 89 | 154,224 | 154.2 | 38,556 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
 | `coding+context`, `standard` | 26 | 51,674 | 51.7 | 12,918 |
@@ -1363,12 +1363,12 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,588 | 39.6 | 9,897 |
-| `all`, `full` | 89 | 741,833 | 741.8 | 185,458 |
+| `all`, `full` | 89 | 741,931 | 741.9 | 185,482 |
 | `coding+tracker`, `standard` | 34 | 53,585 | 53.6 | 13,396 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 176,981 | 177.0 | 44,245 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,525 | 97.5 | 24,381 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 177,079 | 177.1 | 44,269 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,623 | 97.6 | 24,405 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,323 | 44.3 | 11,080 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 178,016 | 178.0 | 44,504 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 178,114 | 178.1 | 44,528 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,735 | 26.7 | 6,683 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,995 | 16.0 | 3,998 |
 

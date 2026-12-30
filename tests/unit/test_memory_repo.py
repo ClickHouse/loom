@@ -153,7 +153,8 @@ async def test_the_usage_totals_raise_a_read_rows_counters() -> None:
     ch.query_all_returns.append(
         [
             {
-                "memory_id": "11111111-2222-3333-4444-555555555555",
+                "namespace": "personal-alice",
+                "mid": "11111111-2222-3333-4444-555555555555",
                 "evidence_count": 4,
                 "recall_count": 7,
                 "last_recalled_at": datetime(2026, 5, 20, 9, 0, 0),
