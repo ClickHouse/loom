@@ -8,7 +8,7 @@ the total that hold a priced measure carry an estimate, and the answer says so."
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import pytest
@@ -48,11 +48,15 @@ def _row(**dims: Any) -> dict[str, Any]:
 
 
 class _Reads:
-    """The store's reads, each recorded: the ledger rows, storage, CPU and its first day."""
+    """The store's reads, each recorded: the ledger rows, storage, CPU and its first day,
+    and the org's ledger retention, none set unless a test sets `retention`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
         self.calls: list[tuple[str, Any]] = []
         self.rows = rows
+        self.retention: tuple[int, datetime | None] = (0, None)
+        self.logged_from: date | None = date(2026, 3, 10)
+        monkeypatch.setattr(h.registration, "ledger_retention", self.ledger_retention)
         monkeypatch.setattr(h, "get_client", lambda: object())
         monkeypatch.setattr(cost_store, "summary_rows", self.summary_rows)
         monkeypatch.setattr(cost_store, "ask_cache_totals", self.cache_totals)
@@ -79,18 +83,24 @@ class _Reads:
         *,
         dims: list[str],
         of_rows: list[dict[str, Any]],
-        include_marked: bool,
+        org_admin: bool,
+        counted_from: date | None,
         **_: Any,
     ) -> Any:
         self.calls.append(("compute", list(dims)))
-        self.include_marked = include_marked
+        self.org_admin = org_admin
+        self.counted_from = counted_from
         assert of_rows == self.rows  # the summary's own rows bound the read
         # A call in every row, counted once in the total.
         return [{**{d: r.get(d) for d in dims}, "compute_cpu_s": 6.0} for r in of_rows], 6.0
 
-    async def compute_from(self, from_date: date, to_date: date, **_: Any) -> date:
+    async def compute_from(self, from_date: date, to_date: date, **_: Any) -> date | None:
         self.calls.append(("compute_from", (from_date, to_date)))
-        return date(2026, 3, 10)
+        return self.logged_from
+
+    async def ledger_retention(self, org: str, **_: Any) -> tuple[int, datetime | None]:
+        self.calls.append(("retention", org))
+        return self.retention
 
     async def index(self, org: str, namespace: str | None, scope: Any) -> dict[str, int]:
         self.calls.append(("index", namespace))
@@ -233,7 +243,7 @@ def test_the_measures_shape_has_its_own_budget() -> None:
 
 
 @pytest.mark.parametrize(
-    ("org_admin", "group_by", "include_marked"),
+    ("org_admin", "group_by", "admin_read"),
     [
         pytest.param(True, ["operation"], True, id="org-admin"),
         pytest.param(False, ["namespace", "day"], False, id="namespace-day-totals"),
@@ -244,7 +254,7 @@ def test_only_an_org_admin_reads_the_compute_of_marked_and_held_calls(
     monkeypatch: pytest.MonkeyPatch,
     org_admin: bool,
     group_by: list[GroupDim],
-    include_marked: bool,
+    admin_read: bool,
 ) -> None:
     """The compute read counts marked calls and calls that held their store parts back
     only for an org admin of the org. The namespace-day totals, which fold a marked
@@ -256,4 +266,48 @@ def test_only_an_org_admin_reads_the_compute_of_marked_and_held_calls(
     values = {"namespace": "team-a", "day": FROM, "operation": "memory.ask"}
     reads = _Reads(monkeypatch, [_row(**{d: values[d] for d in group_by})])
     _summary(group_by, measures=["compute"])
-    assert reads.include_marked is include_marked
+    assert reads.org_admin is admin_read
+
+
+@pytest.mark.parametrize(
+    ("org_admin", "retention", "logged_from", "counted_from", "compute_from"),
+    [
+        pytest.param(False, (0, None), date(2026, 3, 10), None, date(2026, 3, 10), id="kept"),
+        pytest.param(
+            False, (5, None), date(2026, 3, 10), date(2026, 3, 27), date(2026, 3, 27), id="5-days"
+        ),
+        pytest.param(
+            False,
+            (0, datetime(2026, 3, 20, 8)),
+            date(2026, 3, 10),
+            date(2026, 3, 22),
+            date(2026, 3, 22),
+            id="lengthened",
+        ),
+        pytest.param(
+            False, (1, None), date(2026, 3, 10), date(2026, 3, 31), date(2026, 3, 31), id="1-day"
+        ),
+        pytest.param(False, (5, None), None, date(2026, 3, 27), None, id="log-holds-none"),
+        pytest.param(True, (5, None), date(2026, 3, 10), None, date(2026, 3, 10), id="org-admin"),
+    ],
+)
+def test_a_viewers_compute_starts_where_the_orgs_ledger_retention_allows(
+    monkeypatch: pytest.MonkeyPatch,
+    org_admin: bool,
+    retention: tuple[int, datetime | None],
+    logged_from: date | None,
+    counted_from: date | None,
+    compute_from: date | None,
+) -> None:
+    """For a caller who is not an org admin, compute counts no statement before the first
+    day the org's ledger retention still covers (here on the 30th of March), and
+    `compute_from` names the later of that day and the query log's first: a held call
+    whose row retention dropped would otherwise count again under a call sent with its
+    id. An org admin's read does not read the retention."""
+    monkeypatch.setattr(h, "_org_admin", lambda org: org_admin)
+    monkeypatch.setattr(h, "naive_utc_now", lambda: datetime(2026, 3, 30, 12))
+    reads = _Reads(monkeypatch, [_row()])
+    reads.retention, reads.logged_from = retention, logged_from
+    out, _ = _summary([], measures=["compute"])
+    assert (reads.counted_from, out.compute_from) == (counted_from, compute_from)
+    assert (("retention", "acme") in reads.calls) is not org_admin

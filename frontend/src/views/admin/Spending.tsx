@@ -977,7 +977,7 @@ function MeasuresSection({ org, namespace }: { org: string; namespace: string })
           {estimated && <p className="m-0 mb-2 text-xs text-text-muted">Estimated at this deployment's unit prices.</p>}
           {!!answer.compute_from && answer.compute_from > windowStart && (
             <p className="m-0 mb-2 text-xs text-text-muted">
-              The query log holds compute from {answer.compute_from}; earlier days count none.
+              Compute counts from {answer.compute_from}; earlier days count none.
             </p>
           )}
           <Table

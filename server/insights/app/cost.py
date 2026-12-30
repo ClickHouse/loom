@@ -16,15 +16,17 @@ import weakref
 from collections import defaultdict
 from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 from server.core.background import gather_or_cancel
 from server.core.ch import CHClient, get_client
+from server.core.datetimes import naive_utc_now
 from server.core.naming import named
 from server.core.repo_base import _CHClient
 from server.core.slots import LoopSemaphores, loop_semaphore, org_shared_slot
+from server.identity.app import registration
 from server.insights.api.models_cost import (
     GROUP_BY_VALUES,
     TOP_OPS,
@@ -232,6 +234,49 @@ async def _not_read() -> None:
     """A measure the summary was not asked for."""
 
 
+async def _compute(
+    input: CostSummaryInput,
+    raw_rows: list[dict[str, Any]],
+    *,
+    dims: Sequence[str],
+    where: str,
+    params: dict[str, Any],
+    groups: ExternalData | None,
+    ch: _CHClient,
+) -> tuple[tuple[list[dict[str, Any]], float], date | None]:
+    """Compute's rows and total for the tuples of `raw_rows`, and the first day it counts:
+    the first the query log holds on every replica, and for a caller who is not an org
+    admin of the org no earlier than the first whose statements the org's ledger rows
+    still cover (`ledger_kept_from`). Such a caller's read leaves a marked or held call out
+    by its rows, and once retention drops a row the query log still holds the call's
+    statements, which would count again under a call sent with the same id. The first day
+    can fall after the window, which then counts nothing."""
+    org_admin = _org_admin(input.org)
+    kept_from = None
+    if not org_admin:
+        days, settled_at = await registration.ledger_retention(input.org)
+        kept_from = measures_domain.ledger_kept_from(
+            naive_utc_now().date(), shortest_days=days, settled_at=settled_at
+        )
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        usage_measures.compute_rows(
+            where,
+            params,
+            dims=dims,
+            of_rows=raw_rows,
+            org_admin=org_admin,
+            counted_from=kept_from,
+            groups=groups,
+            ch=ch,
+        ),
+        usage_measures.compute_from(input.from_date, input.to_date, ch=ch),
+    )
+    computed, logged = await gather_or_cancel(*reads)
+    if logged is None or kept_from is None:
+        return computed, logged
+    return computed, max(logged, kept_from)
+
+
 async def _measures_and_names(
     input: CostSummaryInput,
     raw_rows: list[dict[str, Any]],
@@ -254,8 +299,8 @@ async def _measures_and_names(
     namespace-day totals that fold marked spend in for other callers included: a marked
     call's work goes to no other reader, and what a held call's statements read depends on
     rows its caller may not be admitted to, so a viewer could difference such a total
-    around one call. The first read that fails cancels the others and raises, so no partial
-    figure is answered."""
+    around one call (`_compute`). The first read that fails cancels the others and raises,
+    so no partial figure is answered."""
     named = _source_names(input, dims, raw_rows, scope)
     if not input.measures:
         return raw_rows, {}, await named
@@ -268,24 +313,15 @@ async def _measures_and_names(
         _index_memory(input.org, input.namespace, scope)
         if "index_memory" in wanted
         else _not_read(),
-        usage_measures.compute_rows(
-            where,
-            params,
-            dims=dims,
-            of_rows=raw_rows,
-            include_marked=_org_admin(input.org),
-            groups=groups,
-            ch=ch,
-        )
-        if computed
-        else _not_read(),
-        usage_measures.compute_from(input.from_date, input.to_date, ch=ch)
+        _compute(input, raw_rows, dims=dims, where=where, params=params, groups=groups, ch=ch)
         if computed
         else _not_read(),
         named,
     )
-    storage_by_ns, index_by_ns, compute, compute_from, names = await gather_or_cancel(*reads)
-    compute_rows, compute_total = compute if compute is not None else (None, None)
+    storage_by_ns, index_by_ns, compute, names = await gather_or_cancel(*reads)
+    (compute_rows, compute_total), compute_from = (
+        compute if compute is not None else ((None, None), None)
+    )
     prices = measures_domain.prices_from(settings)
     days = max(0, (input.to_date - input.from_date).days + 1)
     rows = measures_domain.merge_measures(

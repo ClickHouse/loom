@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,9 +27,16 @@ from server.core.vectors.index import budget
 from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.domain import IndexState
+from server.identity.store import retention as retention_store
 from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as cost_app
-from server.insights.domain.usage_measures import GIB, Prices, estimated_cost, merge_measures
+from server.insights.domain.usage_measures import (
+    GIB,
+    Prices,
+    estimated_cost,
+    ledger_kept_from,
+    merge_measures,
+)
 from server.insights.store import cost as cost_store
 from server.insights.store import usage_measures
 from server.observability.cost_accumulator import _Accumulator
@@ -435,7 +442,7 @@ def _compute(
                 params,
                 dims=dims,
                 of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
-                include_marked=False,
+                org_admin=False,
                 groups=groups,
                 ch=client,  # type: ignore[arg-type]
             )
@@ -448,15 +455,16 @@ ONCE = 2.0 + 0.5 + 4.0 + 1.0
 
 
 def _withheld_compute(
-    hidden_us: int, *, include_marked: bool, dims: list[str]
+    hidden_us: int, *, org_admin: bool, dims: list[str]
 ) -> tuple[dict[tuple[Any, ...], float], float]:
     """CPU seconds per `dims` row of team-a and the total, of an ordinary call (2 s), a
-    marked one (0.5 s), and three calls that held their store parts back, whose statements
+    marked one (0.5 s), and four calls that held their store parts back, whose statements
     took `hidden_us` microseconds each: what they read depends on rows their caller may
-    not be admitted to. req-m is marked too; req-h and req-t are team-b's, and req-t's row
-    is dated a day after the window while its statements fall inside it. A call of team-a
-    sent under req-h's id (0.25 s), under req-t's (0.125 s) or under the marked call's
-    shares that call's tag."""
+    not be admitted to. req-m is marked too; req-h, req-t and req-y are team-b's. req-t's
+    row is dated a day after the window and req-y's a day before it, while their
+    statements fall inside it. A call of team-a sent under req-h's id (0.25 s), under
+    req-t's (0.125 s), under req-y's (0.0625 s) or under the marked call's shares that
+    call's tag."""
     flag = {STORE_PARTS_WITHHELD: "true"}
     ordinary = [
         *_events(
@@ -466,6 +474,16 @@ def _withheld_compute(
             {"request_id": "req-h", "subject": ALICE, "agent": "agent-a"},
             {"request_id": "req-k", "subject": ALICE, "agent": "agent-a"},
             {"request_id": "req-t", "subject": ALICE, "agent": "agent-a"},
+            {"request_id": "req-y", "subject": ALICE, "agent": "agent-a"},
+        ),
+        # Filed when the call answered, before midnight; statements it left to run after
+        # the answer ran past it: a day before the window.
+        event_row(
+            ts=NOW - timedelta(days=1),
+            request_id="req-y",
+            subject=BOB,
+            namespace="team-b",
+            args=flag,
         ),
         # Filed once the call answered, after midnight: a day after the window.
         event_row(
@@ -494,6 +512,8 @@ def _withheld_compute(
         ("acme:" + CAROL, "memory.ask req-m", hidden_us),
         ("acme:" + BOB, "memory.ask req-t", hidden_us),
         ("acme:" + ALICE, "memory.ask req-t", 125_000),
+        ("acme:" + BOB, "memory.ask req-y", hidden_us),
+        ("acme:" + ALICE, "memory.ask req-y", 62_500),
     ]
     values = ", ".join(
         f"(today(), 'QueryFinish', '{q}', '{c}', "
@@ -529,7 +549,7 @@ def _withheld_compute(
                 params,
                 dims=dims,
                 of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
-                include_marked=include_marked,
+                org_admin=org_admin,
                 groups=None,
                 ch=client,  # type: ignore[arg-type]
             )
@@ -542,23 +562,129 @@ def _withheld_compute(
 def test_compute_leaves_out_a_call_that_held_its_store_parts_back_except_for_an_org_admin(
     dims: list[str],
 ) -> None:
-    """Without marked reach, which only an org admin has, a call that held its store parts
-    back counts no compute, marked or not, so the answer is the same however much its
-    hidden work cost, and a marked call counts none either. A call sent under such a
-    call's id in another namespace, which shares its statements' tag, counts none, also
-    when the held call's row is dated a day after the window. An org admin counts every
+    """Unless the read is an org admin's, a call that held its store parts back counts no
+    compute, marked or not, so the answer is the same however much its hidden work cost,
+    and a marked call counts none either. A call sent under such a call's id in another
+    namespace, which shares its statements' tag, counts none, also when the held call's
+    row is dated a day after the window or a day before it. An org admin counts every
     call. A read that judges each ledger row alone, the summary's namespace alone or the
     window's days alone fails the first."""
     for hidden_us in (1_000_000, 9_000_000):
-        plain = _withheld_compute(hidden_us, include_marked=False, dims=dims)
+        plain = _withheld_compute(hidden_us, org_admin=False, dims=dims)
         assert plain == ({("agent-a",): 2.0} if dims else {(): 2.0}, 2.0)
     hidden = 9.0
-    admin = _withheld_compute(9_000_000, include_marked=True, dims=dims)
-    whole = 2.0 + (hidden + 0.25) + 0.5 + hidden + (hidden + 0.125)
+    admin = _withheld_compute(9_000_000, org_admin=True, dims=dims)
+    whole = 2.0 + (hidden + 0.25) + 0.5 + hidden + (hidden + 0.125) + (hidden + 0.0625)
     assert admin == (
-        {("agent-a",): 2.875 + 2 * hidden, ("agent-b",): hidden} if dims else {(): whole},
+        {("agent-a",): 2.9375 + 3 * hidden, ("agent-b",): hidden} if dims else {(): whole},
         whole,
     )
+
+
+@pytest.mark.parametrize(
+    ("shortest_days", "settled_at", "kept_from"),
+    [
+        pytest.param(0, None, None, id="kept-forever"),
+        pytest.param(3, None, date(2026, 3, 29), id="three-days"),
+        pytest.param(2, None, date(2026, 3, 30), id="two-days"),
+        pytest.param(1, None, date(2026, 3, 31), id="one-day-counts-none"),
+        pytest.param(0, datetime(2026, 3, 20, 23, 59), date(2026, 3, 22), id="lengthened"),
+        pytest.param(30, datetime(2026, 3, 20, 8), date(2026, 3, 22), id="lengthening-wins"),
+        pytest.param(3, datetime(2026, 3, 20, 8), date(2026, 3, 29), id="retention-wins"),
+    ],
+)
+def test_compute_counts_a_day_only_while_the_ledger_rows_of_it_and_the_day_before_are_kept(
+    shortest_days: int, settled_at: datetime | None, kept_from: date | None
+) -> None:
+    """A row is kept at least its shortest retention after its own time, and a call's row
+    can fall on the day before its statements: the statements of a day count while every
+    row of the day before is kept. A row written before a lengthening settled may have
+    followed a shorter retention no longer recorded, so its day and the next count none.
+    A day after today counts nothing."""
+    today = date(2026, 3, 30)
+    assert ledger_kept_from(today, shortest_days=shortest_days, settled_at=settled_at) == kept_from
+
+
+@sql_test
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
+def test_compute_counts_no_call_whose_held_row_retention_dropped(org_admin: bool) -> None:
+    """team-b keeps its ledger rows 3 days. Five days ago it held a call's store parts back,
+    and retention has dropped that row, while the query log still holds the call's
+    statements and team-a's call sent under the same id. A viewer's compute counts no day
+    before the first whose rows and the day before's are all kept, so the held call's
+    hidden work never joins team-a's row; `compute_from` names that day. An org admin's
+    counts every day the log holds. A read that trusts the ledger to hold every held row
+    fails the first case."""
+    hidden_us = 9_000_000
+    client = LocalCH(
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        ddl("namespaces"),
+        ddl("org_retention"),
+        insert_sql(
+            "loom.namespaces",
+            [
+                {"org": "acme", "namespace": "team-a", "retention_days": 0},
+                {"org": "acme", "namespace": "team-b", "retention_days": 3},
+            ],
+        ),
+        insert_sql(
+            "loom.agent_events",
+            [
+                event_row(request_id="req-a", subject=ALICE),
+                # team-b's held row of req-h, filed five days ago, is gone.
+                event_row(ts=NOW - timedelta(days=5), request_id="req-h", subject=ALICE),
+            ],
+        ),
+        "CREATE TABLE loom.query_log_copy (event_date Date, type String, quota_key String, "
+        "log_comment String, ProfileEvents Map(String, UInt64)) "
+        "ENGINE = MergeTree ORDER BY event_date",
+        "INSERT INTO loom.query_log_copy VALUES "
+        f"(today(), 'QueryFinish', 'acme:{ALICE}', 'memory.ask req-a', "
+        "map('UserTimeMicroseconds', 2000000)), "
+        f"(today() - 5, 'QueryFinish', 'acme:{BOB}', 'memory.ask req-h', "
+        f"map('UserTimeMicroseconds', {hidden_us})), "
+        f"(today() - 5, 'QueryFinish', 'acme:{ALICE}', 'memory.ask req-h', "
+        "map('UserTimeMicroseconds', 250000))",
+    )
+    first = TODAY - timedelta(days=6)
+    inp = CostSummaryInput(
+        org="acme", namespace="team-a", from_date=first, to_date=TODAY, measures=["compute"]
+    )
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    where, params = cost_store.summary_where(
+        "acme", first, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
+    )
+
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
+    ) -> Any:
+        rows = await client.query_all(sql.replace("{source}", "loom.query_log_copy"), bound)
+        # clickhouse-local answers a day as its text; the driver reads it as a date.
+        return [
+            {**r, "first": date.fromisoformat(r["first"])} if r.get("first") else r for r in rows
+        ]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(usage_measures, "on_every_replica", on_every_replica)
+        mp.setattr(cost_app, "_org_admin", lambda org: org_admin)
+        mp.setattr(retention_store, "_default_client", lambda: client)
+        mp.setattr(pg, "enabled", lambda: False)
+        (rows, total), compute_from = asyncio.run(
+            cost_app._compute(
+                inp,
+                [{}],
+                dims=[],
+                where=where,
+                params=params,
+                groups=None,
+                ch=client,  # type: ignore[arg-type]
+            )
+        )
+    if org_admin:
+        assert (total, compute_from) == (2.0 + 9.0 + 0.25, TODAY - timedelta(days=5))
+    else:
+        assert (total, compute_from) == (2.0, TODAY - timedelta(days=1))
 
 
 @sql_test
@@ -642,7 +768,7 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
             {"org": "acme", "from_d": TODAY, "to_d": TODAY},
             dims=dims,
             of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
-            include_marked=False,
+            org_admin=False,
             groups=None,
             ch=None,  # type: ignore[arg-type]
         )
@@ -705,9 +831,13 @@ def test_a_summary_by_group_with_compute_reads_the_heads_memberships_once(
             sql.replace("{source}", "loom.query_log_copy"), bound, external_data=external_data
         )
 
+    async def kept_forever(org: str, **_: Any) -> tuple[int, None]:
+        return 0, None
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_groups, "memberships", memberships)
     monkeypatch.setattr(cost_app, "get_client", lambda: client)
+    monkeypatch.setattr(cost_app.registration, "ledger_retention", kept_forever)
     monkeypatch.setattr(usage_measures, "on_every_replica", on_every_replica)
     inp = CostSummaryInput(
         org="acme",
@@ -777,7 +907,7 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
             {"org": "acme", "from_d": TODAY, "to_d": TODAY},
             dims=[],
             of_rows=[],
-            include_marked=False,
+            org_admin=False,
             groups=None,
             ch=None,  # type: ignore[arg-type]
         )

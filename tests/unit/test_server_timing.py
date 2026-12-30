@@ -512,9 +512,9 @@ def test_a_held_request_that_fails_files_its_row_with_the_note(
     monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     """A handler that holds its store parts back and then raises files a failed row that
-    keeps none of the store figures and says it held them back, so `cost.summary` leaves
-    its compute out for a caller who is no org admin. An error branch that builds its row
-    without the bag's columns fails this."""
+    keeps none of the store figures and says it held them back, over HTTP and over MCP,
+    so `cost.summary` leaves its compute out for a caller who is no org admin. An error
+    branch that builds its row without the bag's columns fails this."""
     rows: list[Any] = []
     hold = _held(request_work.withhold_store_parts)
 
@@ -524,8 +524,17 @@ def test_a_held_request_that_fails_files_its_row_with_the_note(
 
     held = probe("test.timing_held_failing", _Plain, _Out, failing, writes=False)
     wired = wire(monkeypatch, [held], rows)
+
+    def failed_row() -> Any:
+        (row,) = [r for r in rows if r.operation == held.name]
+        rows.remove(row)
+        return row
+
     answer = wired.post(held, IDENT)
     assert answer.status_code >= 400, answer.text
-    (row,) = [r for r in rows if r.operation == held.name]
-    assert row.success is False
-    assert _figures(row) == _HELD
+    row = failed_row()
+    assert (row.success, _figures(row)) == (False, _HELD)
+    frame = wired.frame(held, IDENT)
+    assert "error" in frame or frame["result"]["isError"] is True, frame
+    row = failed_row()
+    assert (row.success, _figures(row)) == (False, _HELD)

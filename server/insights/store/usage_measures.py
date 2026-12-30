@@ -36,16 +36,16 @@ ORDER BY name
 """
 
 # The CPU of each tag `<op> <request id>` a statement carries (a source turn's
-# `worker.<name>[.turn] st_<hex>`) over the window, on every replica. A statement keyed to
-# another org is left out; an unkeyed one (auth off, or a worker turn without the Postgres
-# authority's org key) joins by its tag alone. Private work clears its tag, so it carries
-# no id and counts nothing.
+# `worker.<name>[.turn] st_<hex>`) from `counted_from` to the window's end, on every
+# replica. A statement keyed to another org is left out; an unkeyed one (auth off, or a
+# worker turn without the Postgres authority's org key) joins by its tag alone. Private
+# work clears its tag, so it carries no id and counts nothing.
 _REQUEST_CPU_SQL: Final = f"""
     SELECT splitByChar(' ', log_comment)[1] AS operation,
            splitByChar(' ', log_comment)[2] AS request_id,
            sum({CPU_SQL}) AS cpu_us
     FROM {{source}}
-    WHERE event_date >= {{from_d:Date}} AND event_date <= {{to_d:Date}}
+    WHERE event_date >= {{counted_from:Date}} AND event_date <= {{to_d:Date}}
       AND type != 'QueryStart'
       AND (quota_key = '' OR startsWith(quota_key, {{org_key:String}}))
       AND position(log_comment, ' ') > 0
@@ -109,14 +109,14 @@ async def storage_by_namespace(
     return {str(r["namespace"]): int(r["bytes"]) for r in rows}
 
 
-def compute_sql(where: str, *, dims: Sequence[str], keys: str, include_marked: bool) -> str:
+def compute_sql(where: str, *, dims: Sequence[str], keys: str, org_admin: bool) -> str:
     """CPU seconds per `dims` of the window's ledger rows `where` admits, each row joined to
     the statements tagged with its operation and request id. Grouped, it answers only the
     tuples the term `keys` admits (the summary's rows, as `compute_rows` binds them) and
     the total, the row with `whole` 1. `compute_cpu_s` counts a call in each row its ledger
     rows fall in: like `ops`, in each `idp_group` or `model` row it belongs to. The total
-    counts it once. Without `include_marked`, which only an org admin's read has, the
-    calls `_LEFT_OUT` names join no row."""
+    counts it once. Unless the read is an org admin's (`org_admin`), the calls `_LEFT_OUT`
+    names join no row."""
     keyed = select_dims([d for d in dims if d not in ("model", "operation")])
     if "model" in dims:
         model = f"arrayJoin(arrayMap(x -> tupleElement(x, 'model'), {MODEL_ENTRY_SQL})) AS model"
@@ -149,7 +149,7 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, include_marked: b
                   AND request_id != ''
                   {where}
             )
-            {"" if include_marked else _LEFT_OUT}
+            {"" if org_admin else _LEFT_OUT}
         ) AS r USING (request_id, operation)
         {grouping}
     """
@@ -182,23 +182,30 @@ async def compute_rows(
     *,
     dims: Sequence[str],
     of_rows: Sequence[Mapping[str, Any]],
-    include_marked: bool,
+    org_admin: bool,
+    counted_from: date | None = None,
     groups: ExternalData | None,
     ch: _CHClient,
 ) -> tuple[list[dict[str, Any]], float]:
     """`compute_sql`'s rows of the dimension tuples `of_rows` hold, so the read returns no
     more rows than the summary did, and its total, each call counted once; `params` are the
     summary's, `org` among them, and `groups` the table its scan sent (`cost.scan_table`).
+    No statement before `counted_from`, when later than the window's first day, counts.
     The tuples, each as text, are bound in as many parameters as they need, each within one
     form field (`ch_params.one_of`)."""
-    bound = {**params, "org_key": f"{params['org']}:"}
+    first = params["from_d"]
+    bound = {
+        **params,
+        "org_key": f"{params['org']}:",
+        "counted_from": first if counted_from is None else max(first, counted_from),
+    }
     keys = ""
     if dims:
         texts = ", ".join(f"toString({d})" for d in dims)
         tuples = [[str(r[d]) for d in dims] for r in of_rows]
         keys, key_params = ch_params.one_of(f"[{texts}]", tuples, "keys", of="Array(String)")
         bound.update(key_params)
-    sql = compute_sql(where, dims=dims, keys=keys, include_marked=include_marked)
+    sql = compute_sql(where, dims=dims, keys=keys, org_admin=org_admin)
     found = await on_every_replica(ch, sql, "system.query_log", bound, external_data=groups)
     rows = [r for r in found if not dims or not r["whole"]]
     total = sum(float(r["compute_cpu_s"]) for r in found if r["whole"])

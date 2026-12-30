@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.errors import AuthInsufficientError
@@ -82,6 +82,35 @@ async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | 
     if own:
         return own
     return (await retention_repo.org_days([org], ch=ch)).get(org, 0)
+
+
+async def ledger_retention(org: str, *, ch: _CHClient | None = None) -> tuple[int, datetime | None]:
+    """How long the request ledger (`loom.agent_events` and `loom.agent_events_private`)
+    keeps every row of `org` at the least: the fewest days (the shortest of its namespaces'
+    own `retention_days`, its default and the ledger's global window; 0: forever), and
+    the time before which a row may have followed a shorter retention no longer recorded
+    (the latest lengthening of a namespace's own or of the org's default, plus the time a
+    row stamped before it can still land in; None: none was lengthened). Raises when a
+    read fails."""
+    from server.core.retention_stamps import EPOCH, read_time
+    from server.identity.store import retention as retention_repo
+    from server.settings import settings
+    from server.storage import retention_state
+
+    own_days, own_lengthened = await retention_repo.namespace_bounds(org, ch=ch)
+    default = await retention_repo.org_row(org, ch=ch) or {}
+    days = (
+        own_days,
+        int(default.get("retention_days") or 0),
+        int(settings.retention_agent_events_days or 0),
+    )
+    lengthened = max(own_lengthened, read_time(default.get("retention_lengthened_at")))
+    settled = (
+        None
+        if lengthened <= EPOCH
+        else lengthened + timedelta(seconds=retention_state.eligibility_delay_s())
+    )
+    return min((d for d in days if d > 0), default=0), settled
 
 
 async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:

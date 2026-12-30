@@ -230,8 +230,10 @@ totals count every namespace either way. Compute fills every row. A call counts 
 each row its ledger rows fall in, so, like `ops`, in each `model` and `idp_group` row it
 belongs to, and once in `total_compute_cpu_s` whatever the grouping. The output adds
 `total_storage_bytes`, `total_index_memory_bytes`, `total_compute_cpu_s` and
-`compute_from`, the first day every replica's query log still holds. Compute before that
-day is not counted. A measure not asked for reads `null`.
+`compute_from`, the first day compute counts: the first day every replica's query log
+still holds, and for a caller who is not an org admin no day before the org's ledger
+retention allows (below). Compute before that day is not counted; the day falls after
+`to_date` when no day of the window counts. A measure not asked for reads `null`.
 
 With any of `LOOM_COST_UNIT_PRICE_STORAGE_GIB_MONTH`,
 `LOOM_COST_UNIT_PRICE_INDEX_MEMORY_GIB_MONTH` or `LOOM_COST_UNIT_PRICE_CPU_S` set, each
@@ -245,7 +247,13 @@ storage reads every such table's rows of the scope, and compute reads every stat
 the window in each replica's query log, whatever its org, so its cost grows with the
 window and the deployment's traffic. A query log of 10.3 million rows in 30 days took
 about 2 s to read over 7 days and about 10 s over 30 days on one thread: read compute
-over a short window, and a long one past the statement timeout answers 504.
+over a short window, and a long one past the statement timeout answers 504. Every
+compute read by a caller who is not an org admin also reads the org's ledger rows in
+every namespace, from a day before the window to a day after it, whatever the summary's
+scope, and holds the marked and held calls among them in memory to leave them out, so
+its cost also grows with the org's traffic. For one namespace of an org of 3 million
+ledger rows over those three days, 10% of them held, that read added 3 million rows,
+150 MiB read and 37 MiB of memory to the statement.
 
 What the measures leave out:
 
@@ -278,7 +286,13 @@ What the measures leave out:
   an org admin too, though the namespace-day totals fold its spend in for other callers:
   its statements' work goes to no other reader. Either leaves out every call of its
   operation under its request id, in any namespace of the org, since those calls'
-  statements carry the same tag.
+  statements carry the same tag. Such a call is left out by its ledger rows, and
+  retention can drop a row while the query log still holds its statements. So for a
+  caller who is not an org admin, compute counts no day before the first whose rows,
+  and those of the day before, are all still kept: by the shortest of the org's
+  namespaces' retention, its default and the ledger's global window, and no earlier than
+  two days after the org last lengthened a retention, since rows written before may have
+  followed the shorter one. `compute_from` names that day.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide
