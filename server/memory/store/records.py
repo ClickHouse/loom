@@ -212,7 +212,7 @@ KIND_RECORD_HISTORY_PER_WRITER = 200
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
 SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
-  identity_agent, user_id, session_id, source_class, version, namespace,
+  identity_agent, user_id, session_id, source_class, version,
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
@@ -504,9 +504,6 @@ class DecisionRecord(NamedTuple):
     # The record row's stored version, which an in-place rewrite of it is conditioned on
     # (`RecordChange.read_version`); 0 from a read that does not take it.
     version: int = 0
-    # The namespace the record is stored in: a read of a target's records takes in the
-    # readable ones of its derived shadow. '' from a read that does not take it.
-    namespace: str = ""
 
     @property
     def made_at(self) -> datetime:
@@ -1021,15 +1018,15 @@ async def active_decision_records(
     stored: bool = False,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
-    """The active decision records under `keys`, each with its stored version and the
-    namespace it is stored in, the keys bound a slice at a time; under Postgres the keys'
-    heads, which the namespace itself holds. With `own_rows`, the namespace's own records
+    """The active decision records under `keys`, each with its stored version, the keys
+    bound a slice at a time; under Postgres the keys' heads, which the namespace itself
+    holds. With `own_rows`, the namespace's own records
     alone, none of its derived shadow's (`label_scope.without_shadows`), as
     `scoped_record_rows` reads them. With `stored`, `namespace` is the name the rows a
-    read serves are stored under, and a derived shadow's records are those the request
-    may read under its target's label scope (`label_scope.scope_of_stored`). Without it a
-    shadow's own name reads every record of the shadow, which a scope built for a
-    reserved name holds no label set of."""
+    read serves are stored under, and the records are those stored under it alone that
+    the request may read: a target's own, or a derived shadow's under its target's label
+    scope (`label_scope.scope_of_stored`). Without it a shadow's own name reads every
+    record of the shadow, which a scope built for a reserved name holds no label set of."""
     if pg.enabled():
         rows = await pg_records.kind_heads(
             org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG, stored=stored
@@ -1061,7 +1058,6 @@ async def active_decision_records(
             r["valid_at"],
             str(r.get("source_class") or ""),
             int(r.get("version") or 0),
-            str(r.get("namespace") or namespace),
         )
         for r in rows
     ]

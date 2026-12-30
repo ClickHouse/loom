@@ -4148,9 +4148,10 @@ def test_a_failed_served_sum_answers_no_total(
     monkeypatch: pytest.MonkeyPatch, served: int, disputed: _DisputeRead
 ) -> None:
     """The served total is read apart from the ranking. When that read fails the call
-    answers with no total, `degraded` names it, and `served_recorded` says whether a
-    listed item was served, which the ranking counted: never a total of 0, which reads as
-    no read recorded of any row. Fails when the failure fails the call or answers 0."""
+    answers with no total, `degraded` names it, and `served_recorded` is true, since
+    whether a read is recorded is not known, while each item keeps the count the ranking
+    read: never a total of 0 or `served_recorded` false, which read as no read recorded of
+    any row. Fails when the failure fails the call or claims no read."""
 
     def boom(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise RuntimeError("statement failed")
@@ -4164,7 +4165,7 @@ def test_a_failed_served_sum_answers_no_total(
     with degradations.scoped():
         out = _run()
         noted = degradations.current()
-    assert (out.served_total, out.served_recorded) == (None, served > 0)
+    assert (out.served_total, out.served_recorded) == (None, True)
     assert [i.served_count for i in out.items] == [served]
     assert [n.split(" (")[0] for n in noted] == ["namespace.worklist: served_total_unread"]
 

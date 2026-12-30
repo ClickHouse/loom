@@ -2347,9 +2347,14 @@ fields, in the same statement.
 `memory.timeline` and `memory.related` read their decisions' trust fields this way, and so
 does every decision trust read that lacks the head's columns, a search hit's and a
 `context.pack` section's among them. `memory.timeline`, `memory.related`, search,
-`context.pack` and `memory.evidence`, the row it finds under an open user or session axis
-included, key each such row by the name it is stored under, a shadow's included, so the
-head they read is that of the row served. Search reads its guidance, review and taken-up
+`context.pack`, `memory.evidence`, the row it finds under an open user or session axis
+included, `conflicts.list` and `namespace.worklist` key each such row by the name it is
+stored under, a shadow's included, so the head they read is that of the row served. The
+people fields come from the active decision records stored under that name alone
+(`records.active_decision_records` with `stored`, `label_scope.scope_of_stored`): a
+target's own records, or a shadow's under the condition of its target, so a record of a
+set the request does not read lends a row nothing, and a person's kept version and the
+shared row beside it, with one identity, each take their own. Search reads its guidance, review and taken-up
 checks and its date window this way too, and a fresh search drops a hit whose head it
 cannot read, as it drops one whose head is gone. The other readers of those heads read them
 under the condition as well: the marker check of `memory.instructions_sync` and the
@@ -4034,10 +4039,8 @@ function under `server/` that calls `pair_of` without either.
   `namespace.worklist` lists each stored version that waits, so it can list both too, and
   every read beside its ranking keys an item by the name its row is stored in
   (`Listed.namespace`): its trust fields (`decision_trust.apply_page_trust` reads a page
-  whose id is served under two names in one call per name, and reads the active decision
-  records of a shadow's name under the condition of its target,
-  `label_scope.scope_of_stored`, so a hidden record at the item's identity lends it no
-  people field), its kind state (the head of its whole identity under that name,
+  whose id is served under two names in one call per name, each with the records stored
+  under its name), its kind state (the head of its whole identity under that name,
   `reads.kind_state_heads`), its served reads (the ledger's reads of the copies of its
   key stored under that name, `served.by_key_sql` with `by_name`) and its changed
   evidence (the curator's citing rows by name and id). `served_total` sums the reads of

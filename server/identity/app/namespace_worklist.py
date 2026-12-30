@@ -134,12 +134,9 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
         entries=[_entry_out(entry) for entry in found.entries],
         not_listed=[WorklistNotListed(**vars(kind)) for kind in found.not_listed],
         unknown_kinds=found.unknown_kinds,
-        # With no total read, whether a listed item was served.
-        served_recorded=(
-            found.served_total > 0
-            if found.served_total is not None
-            else any(i.served_count for i in items)
-        ),
+        # With no total read, whether any read is recorded is not known: no answer claims
+        # none, and each item's count is its own.
+        served_recorded=found.served_total is None or found.served_total > 0,
         served_covers=SERVED_COVERS,
         served_total=found.served_total,
         runs_evidence=found.runs_evidence,

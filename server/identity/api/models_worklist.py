@@ -337,15 +337,15 @@ class NamespaceWorklistOutput(AudienceEcho):
     not_listed: list[WorklistNotListed] = Field(default_factory=list)
     # The names the call gave in `kinds` that the server does not know.
     unknown_kinds: list[str] = Field(default_factory=list)
-    # False when no served read is recorded in the window of a row the caller may read
-    # inside its read scope: every count is 0 and the order is by last write. True exactly
-    # when `served_total` is above 0; with no total read, whether a listed item was served.
+    # False when no served read of a row the caller may read is recorded in the window:
+    # every count is 0 and the order is by last write. True when `served_total` is above 0
+    # or could not be read.
     served_recorded: bool
     # What the served count holds and what it leaves out.
     served_covers: str
     # Every served read recorded in the window of the rows of the namespace and its
-    # derived shadow the caller may read inside its read scope, of any key: what an item's
-    # `served_count` is a share of. None when the sum could not be read, as when it runs
+    # derived shadow the caller may read, of any key: what an item's `served_count` is a
+    # share of. None when the sum could not be read, as when it runs
     # past its 2 seconds (`degraded` names `served_total_unread`), and absent from an
     # answer of a server that sums none.
     served_total: int | None = None

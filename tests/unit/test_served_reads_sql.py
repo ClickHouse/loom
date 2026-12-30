@@ -83,9 +83,10 @@ def test_the_key_counts_every_live_row_and_a_narrowed_reader_its_own(ch: KeptCH)
 
 def test_the_worklists_served_total_sums_the_rows_inside_the_read_scope(ch: KeptCH) -> None:
     """Two reads landed on u2's copy of `k` and one on u1's: the worklist's served total
-    (`served.read_sum`) of a namespace-wide reader sums all three, and a reader narrowed
-    to u1's rows sums u1's alone. Fails when the total ignores the read scope, which tells
-    a narrowed reader how often rows outside it were read."""
+    (`served.read_sum`) of a namespace-wide reader under a plain label scope sums all
+    three from the ledger alone, and a reader narrowed to u1's rows sums u1's alone. The
+    worklist refuses a narrowed token, so its total is a whole namespace's; `read_sum`
+    honours the scope it is given. Fails when the sum ignores a narrowed scope."""
     _record(ch, "wide")
     _record(ch, "wide")
     _record(ch, "mine", OWN_U1)

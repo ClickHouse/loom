@@ -9,9 +9,12 @@ fourth counts the open conflicts as `conflicts.list` counts them. Each listed ro
 by the name it is stored in, a labelled row's derived shadow, where a person's kept version
 shares the shared row's identity and id: its served reads, kind state and trust fields are
 its own row's, and the reads beside the ranking take no version an open publication
-request lets in, as a report on the namespace reads none. A
-failed statement fails the call: a list ordered without its counts would be a wrong
-answer, and a zero for a sum that failed would say no read was recorded. The rows of the
+request lets in, as a report on the namespace reads none; a version only such a request
+lets the caller read, which a review kind lists, takes no kind state or trust field. A
+failed ranking or usage read fails the call: a list ordered without its counts would be a
+wrong answer. The served sum is read apart, within its own 2 seconds: one that fails
+answers no total and names `served_total_unread` in `degraded`, never a zero that would
+say no read was recorded. The rows of the
 changed-evidence kind are those the curator's citing rule names (`stale_citing`), read
 before the ranking statement on every call that counts the kind; that read failing makes
 its own kind unavailable and the other kinds answer. The runs the

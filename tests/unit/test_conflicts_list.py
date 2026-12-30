@@ -30,6 +30,7 @@ def _located(version: int, value: str | None, sensitivity: str = "") -> dict[str
         "memory_id": f"m{version}",
         "memory_key": f"decision/{version}",
         "memory_type": "fact",
+        "namespace": "n",
         "value": value,
         "version": version,
         "pinned": False,
@@ -198,6 +199,7 @@ async def test_conflicts_list_projects_persisted_capture_origin(
                 "memory_id": "m1",
                 "memory_key": "decision",
                 "memory_type": "fact",
+                "namespace": "n",
                 "value": '"the build is green"',
                 "version": 7,
                 "pinned": False,
@@ -382,6 +384,27 @@ async def test_a_row_keeps_its_class_when_the_people_read_fails(
     row["source_class"] = "external"
     (served,) = (await _listed(monkeypatch, [row], 1)).model_dump()["rows"]
     assert served["source_class"] == "external" and "owner" not in served
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("reads")
+async def test_a_labelled_decision_takes_the_record_stored_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,
+) -> None:
+    """A conflicted decision stored in the derived shadow is read under that name, so its
+    people and class come from the record stored there, not from a record of the target
+    at the same writer and key. Fails when the page names every row by the namespace the
+    call asked for."""
+    row = {**_located(3, '"Ship on Friday"'), "memory_type": "decision", **WRITER}
+    row["namespace"] = "n~derived"
+    records.by_ns = {
+        "n": [_classed_record(row, "external")],
+        "n~derived": [_classed_record(row, "imported")],
+    }
+    (served,) = (await _listed(monkeypatch, [row], 1)).model_dump()["rows"]
+    assert served["source_class"] == "imported"
+    assert [ns for ns, _keys in records.calls] == ["n~derived"]
 
 
 # ---------------------------------------------------------------- rows over MCP

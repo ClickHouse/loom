@@ -320,6 +320,23 @@ def test_each_decision_serves_the_people_of_the_record_stored_beside_its_row(
     assert makers == ["ann", "kim"]
 
 
+def test_a_shared_row_with_no_record_of_its_own_takes_none_from_the_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shared `d1` has no active record of its own; the caller's kept version of it,
+    with the same identity, has `kim`'s in the shadow. The shared row serves no people.
+    Fails when the shared row's record read takes in the shadow's readable records and
+    lets the kept version's stand for the shared row's missing one."""
+    out, _ = _run(
+        monkeypatch,
+        _row("d1", 1),
+        _row("d1", 1, namespace=_SHADOW, label=7),
+        _record(22, "d1", "kim", namespace=_SHADOW, label=7),
+    )
+    makers = sorted(i.decision_maker or "" for i in out.items if i.memory_key == "d1")
+    assert makers == ["", "kim"]
+
+
 def test_a_hidden_record_in_the_shadow_serves_no_people(monkeypatch: pytest.MonkeyPatch) -> None:
     """The caller's kept version of `d1` in the shadow has no record of a set the caller
     reads; the only active record at its identity there is of set 8, which the caller
@@ -397,9 +414,9 @@ def test_a_served_total_that_cannot_be_read_answers_none(
     monkeypatch: pytest.MonkeyPatch, trust: _Trust
 ) -> None:
     """The served total is read apart from the ranking within its own 2 seconds. When it
-    fails the worklist still answers: `served_total` is None, `degraded` names it, and
-    `served_recorded` says whether a listed item was served. Fails when the failure fails
-    the worklist."""
+    fails the worklist still answers: `served_total` is None, `degraded` names it,
+    `served_recorded` is true, since whether a read is recorded is not known, and each
+    item keeps its own count. Fails when the failure fails the worklist."""
 
     async def timed_out(*_: Any, **__: Any) -> int:
         raise TimeoutError("TIMEOUT_EXCEEDED")

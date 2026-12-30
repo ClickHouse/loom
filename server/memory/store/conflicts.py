@@ -54,7 +54,8 @@ async def list_conflicted(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace that its label
-    scope admits, newest first, each with the class it stores (`source_class`).
+    scope admits, newest first, each with the class it stores (`source_class`) and the
+    namespace it is stored in, a labelled row's derived shadow.
     `before_version` cursor for pagination.
 
     Every located row is returned, so the caller's cursor is that of the located page.
@@ -82,9 +83,9 @@ async def list_conflicted(
     # only the page's rows' granules.
     located = await ch.query_all(
         f"""
-        SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
-               pinned, created_at, valid_at, conflict_with, sensitivity, source_class,
-               {CAPTURE_ORIGIN_SQL} AS capture_origin
+        SELECT memory_id, memory_key, memory_type, namespace, version, agent, user_id,
+               session_id, pinned, created_at, valid_at, conflict_with, sensitivity,
+               source_class, {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         ORDER BY version DESC

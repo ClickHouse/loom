@@ -164,31 +164,36 @@ async def read_sum(
     row is matched to its read by its name and id, under the request's label condition
     rendered for `loom.memory` with no version an open publication request lets in
     (`label_scope.without_requested`), as a report on the namespace reads it: a read of a
-    row the caller may not read is not summed. A sum over the SummingMergeTree is the same
+    row the caller may not read is not summed. A request that reads every row of the
+    namespace and none of its shadow (`LabelScope.plain`), inside a whole read scope, sums
+    the ledger's rows of the namespace alone, with no read of `loom.memory`: the reads of a
+    row since erased or purged are summed too. A sum over the SummingMergeTree is the same
     before and after a merge, so the ledger is read without FINAL."""
     from server.core.repo_base import _default_client
 
     params: dict[str, Any] = {"org": org, "since": since}
     label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
-    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     keys = label_scope.key_sql(label, params, table="loom.memory")
-    row = await (ch or _default_client()).query_one(
-        f"""
+    narrowed = scope_and(scope, params)
+    ledger = (
+        "FROM loom.memory_served_daily "
+        f"WHERE org = {{org:String}} AND {keys} AND day > {{since:Date}}"
+    )
+    if label.plain and not narrowed:
+        sql = f"SELECT sum(served) AS served {ledger} SETTINGS max_execution_time = 2"
+    else:
+        names = label_scope.namespaces_sql(label, params, table="loom.memory")
+        sql = f"""
         SELECT sum(served) AS served
-        FROM loom.memory_served_daily
-        WHERE org = {{org:String}} AND {keys} AND day > {{since:Date}}
+        {ledger}
           AND (namespace, memory_id) IN (
               SELECT namespace, memory_id FROM loom.memory FINAL
-              WHERE org = {{org:String}} AND {names}{scope_and(scope, params)}
-                AND memory_id IN (
-                    SELECT memory_id FROM loom.memory_served_daily
-                    WHERE org = {{org:String}} AND {keys} AND day > {{since:Date}}
-                )
+              WHERE org = {{org:String}} AND {names}{narrowed}
+                AND memory_id IN (SELECT memory_id {ledger})
           )
         SETTINGS max_execution_time = 2
-        """,
-        params=params,
-    )
+        """
+    row = await (ch or _default_client()).query_one(sql, params=params)
     return int((row or {}).get("served") or 0)
 
 
