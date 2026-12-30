@@ -1181,6 +1181,14 @@ short runs again to the same end. The
 id with them, 90 days after its done row. A done row goes to the shard alone: a restore that
 loses it leaves the wait to a later pass, whose user step finds nothing left to end.
 
+The leg marks the pass behind, so the next one runs
+`knowledge_source_governance_behind_interval_seconds` later, only for work a pass can do at
+once: a full page of holds, which more may follow, and holds or waiting rows the pass's time
+ran out on. A hold on a namespace being moved, restored or dropped, and a failure that stops
+either step, do not: each can last, and the worker would otherwise run every leg at the
+shorter interval for as long as it does. A full page counts whatever became of its holds, so
+a page or more of holds that stay in place keeps the pass at that interval.
+
 **A content restore** replays the batch logs, which carry the `held_keys` and waiting rows
 but no `erased` head of the rule, so it applies the rule again to each namespace it brings
 back whose holds' owner has a hold record, active or released ([content shard
