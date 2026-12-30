@@ -46,10 +46,11 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
 from enum import Enum
+from functools import partial
 from itertools import batched
 from typing import Any, Final
 
@@ -637,6 +638,8 @@ async def _decisions(
     write (`_Heartbeats.older_until`). The edges are judged under the source's mining
     lease, under which the mining worker records a copy's range before it mines it; a turn
     holding it leaves the step for later and the pass behind (`rolling.STAMP_WANTED_KEY`).
+    The holds are read by address beside each page of edges (`_held_beside`); `held`, the
+    sweep's own set, defers the step with no read while it names the source.
     Whether the step is done (docs/architecture/source-governance.md#rolling-sources)."""
     if (
         clock.now < clock.since + FORCED_SWEEP_EVERY
@@ -774,6 +777,19 @@ def _copy_suffix(src: KnowledgeSource) -> str:
     return mirror_uri_suffix(src.source_id) if src.access in MIRROR_ACCESS else ""
 
 
+async def _held_beside(
+    src: KnowledgeSource, ns: str, uris: Sequence[str]
+) -> Collection[str] | None:
+    """The held ones of a page's addresses, read in `ns` beside the page's stamps: the
+    namespace's held set and, with it, the read by address (`legal_holds.held_documents`).
+    None once a hold names the source, which leaves the page and defers the step as at its
+    start. HoldsUnreadable ends the sweep, as beside a purge of versions."""
+    current = await legal_holds.held_set(src.org, ns)
+    if src.name in current.sources:
+        return None
+    return await legal_holds.held_documents(src.org, ns, uris, held=current)
+
+
 async def _stamp_once(
     src: KnowledgeSource,
     ns: str,
@@ -787,11 +803,12 @@ async def _stamp_once(
     """Stamp every edge in `ns`, where the source's copies live, once a window
     (`rolling.DECISIONS_DONE_KEY`): an older build's cascade keeps a decision a person
     stood behind and releases it once its documents are live, so a stamp at every sweep
-    would keep it again each time. An address a hold covers is left and kept for the next
-    sweeps (`rolling.DECISIONS_HELD_KEY`), which read only those once every page is
-    stamped. A stamp that lost a race to another write, or that the deadline cut between
-    two pages, leaves the rest of the step for the next sweep, which resumes past the last
-    page stamped whole (`rolling.DECISIONS_AFTER_KEY`). Whether the step is done."""
+    would keep it again each time. An address a hold covers at the read beside its page
+    (`_held_beside`) is left and kept for the next sweeps (`rolling.DECISIONS_HELD_KEY`),
+    which read only those once every page is stamped. A stamp that lost a race to another
+    write, or that the deadline cut between two pages, leaves the rest of the step for the
+    next sweep, which resumes past the last page stamped whole
+    (`rolling.DECISIONS_AFTER_KEY`). Whether the step is done."""
     kept = _held_addresses(detail)
     after = _position(detail.get(rolling.DECISIONS_AFTER_KEY))
     # With no stamping under way, the addresses a hold left are read alone.
@@ -802,7 +819,7 @@ async def _stamp_once(
         src.name,
         cause=CAUSE,
         pass_id=pass_id,
-        held=lambda uri: bool(held.covers(src.name, uri)),
+        held=partial(_held_beside, src, ns),
         uris=kept if narrow else None,
         after=after or ("", ""),
         stop=lambda: _cut(budget, out),
@@ -815,7 +832,7 @@ async def _stamp_once(
             changes[rolling.DECISIONS_AFTER_KEY] = list(marked.after)
             changes[rolling.DECISIONS_HELD_KEY] = still
         return False
-    _held_left(src, still, held, changes, out)
+    _held_left(src, still, held, marked.held, changes, out)
     changes[rolling.DECISIONS_AFTER_KEY] = []
     changes[rolling.DECISIONS_DONE_KEY] = not still
     return not still
@@ -867,7 +884,7 @@ async def _stamp_due(
         src.name,
         cause=CAUSE,
         pass_id=pass_id,
-        held=lambda uri: bool(held.covers(src.name, uri)),
+        held=partial(_held_beside, src, ns),
         uris=None if whole else kept,
         after=after or ("", ""),
         stop=lambda: _cut(budget, out),
@@ -878,7 +895,7 @@ async def _stamp_due(
     found = {*marked.held, *marked.pending}
     if not whole:
         if marked.complete:
-            _held_left(src, sorted(found), held, changes, out)
+            _held_left(src, sorted(found), held, marked.held, changes, out)
         return marked.complete and not found and not ranges
     # A resumed read holds what its earlier pages left, and no older list, and the ranges
     # due when it began; any other read began now, with the ranges due now.
@@ -897,7 +914,7 @@ async def _stamp_due(
             uri: rolling.stored_ranges(mined) for uri, mined in spent.items()
         }
         return False
-    _held_left(src, still, held, changes, out)
+    _held_left(src, still, held, marked.held, changes, out)
     changes[rolling.DECISIONS_AFTER_KEY] = []
     changes[rolling.TERMS_SPENT_KEY] = {}
     # Of those, the ones still recorded as they were: each was due at every page.
@@ -953,12 +970,19 @@ def _held_addresses(detail: Mapping[str, Any]) -> list[str]:
 
 
 def _held_left(
-    src: KnowledgeSource, still: list[str], held: HeldSet, changes: dict[str, Any], out: Tally
+    src: KnowledgeSource,
+    still: list[str],
+    held: HeldSet,
+    beside: Collection[str],
+    changes: dict[str, Any],
+    out: Tally,
 ) -> None:
     """Record the addresses left to read again after a complete stamping, and count and
-    log those a hold covers."""
+    log those a hold covers: the ones a read beside a page of this sweep left (`beside`),
+    and of the rest those the sweep's own set covers."""
     changes[rolling.DECISIONS_HELD_KEY] = still
-    out.decisions_held = sum(1 for uri in still if held.covers(src.name, uri))
+    covered = set(beside)
+    out.decisions_held = sum(1 for uri in still if uri in covered or held.covers(src.name, uri))
     if out.decisions_held:
         log.warning(
             "decisions of %s/%s kept past the window by a legal hold: %d",
