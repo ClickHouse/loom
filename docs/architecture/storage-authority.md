@@ -1358,21 +1358,29 @@ A caller told not to repeat a write must not lose what follows it, so an op that
   publishes the row later repairs what the text says, and no text holds the links a call
   sent. A document written alone for its label also gets its audit row and retires the
   document it replaces under the other name, and a published draft is recorded `published`.
-  The retirement and then the effects run under the source's claim and stop 3 s before its
-  block ends: a claim that cuts them off would answer for a write that is committed. Effects
-  cut off with no link sent are left to the anchor reconcile. The retired document's
-  tombstone is a delivery of its own and can publish first, so a listing, which reads
-  ClickHouse alone, can miss the address until the new row is published.
+  All that follows the commit under the source's claim, the retirement first, stops 3 s
+  before the claim's block ends: the claim's own cut would answer for a write that is
+  committed. Effects cut off with no link sent are left to the anchor reconcile. An edit's
+  audit rows are written after the claim.
+- The retirement is tried once. The older document stays live when the commit and its
+  publication used up the claim's time, when the cut comes before the tombstone is
+  committed, and on any error of the retirement, which is logged. A repeat of the write
+  answers `unchanged` and does not retire it: it goes with the next labelled write that
+  stores a new revision at the address, or with a delete, and until then a read answers the
+  newer of the two that its caller is served. A tombstone that is committed is a delivery of its own and
+  can publish before the new row, so a listing, which reads ClickHouse alone, can miss the
+  address until that row is published.
 
 An entry written alone that fails with a 5xx answers its own error instead, since a retry
 runs the call again. `memory.bulk_set` then restates the committed entries, `memory.import`
 leaves them `unchanged`, and `knowledge.bulk_add` leaves them `unchanged` with `replace` and
-otherwise stores them again as new revisions. A document write that fails to apply the links
-it sent answers that error too, once the rest of the call is written (the batch's audit row,
-the labelled entries, the document replaced under the other name), and a repeat applies the
-links. The repeat does not wait for the publication: a head still owed to ClickHouse is read
-from Postgres. While a send of the first call has no answer, that call's claim on the source
-stays held, for up to 60 s, and the repeat answers 503 `source_busy`.
+otherwise stores them again as new revisions. A document write that fails to apply the
+links, or a metadata edit the `confirm`, it sent answers that error too, once the rest of
+the call is written (the batch's audit row, the labelled entries, the document replaced
+under the other name), and a repeat applies them. An edit that sent `reindex` too leaves the
+reindex to that repeat. The repeat does not wait for the publication: a head still owed to
+ClickHouse is read from Postgres. While a send of the first call has no answer, that call's
+claim on the source stays held, for up to 60 s, and the repeat answers 503 `source_busy`.
 
 A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
 row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The

@@ -29,6 +29,7 @@ from tests.unit.test_knowledge_bulk_entry_labels import calls as calls  # the fi
 from tests.unit.test_knowledge_write_unpublished_head import (
     BULK_ADD,
     ONE,
+    TWO,
     UPSERT,
     _add,
     _entry,
@@ -44,9 +45,17 @@ from tests.unit.test_label_one_document import world as world  # the fixture
 SCOPE = label_scope.scope
 
 
+async def unanswered_send() -> None:
+    """An insert the store never answers. A cut leaves it noted on every enclosing claim, as
+    `rmt_carry` leaves one, so a block that then ends without an error is refused."""
+    for claim in rmt_carry._claim_writes.get():
+        claim.pending.add("an insert")
+    await asyncio.sleep(30)
+
+
 class Effects:
     """The contexts whose effects ran; while `down`, the links they sent do not apply, and
-    while `stuck` the store does not answer them."""
+    while `stuck` the store does not answer the insert they sent."""
 
     def __init__(self) -> None:
         self.ran: list[Any] = []
@@ -56,7 +65,7 @@ class Effects:
     async def many(self, ctxs: Any) -> list[AnchorOutcome]:
         self.ran.extend(ctxs)
         if self.stuck:
-            await asyncio.sleep(30)
+            await unanswered_send()
         if self.down:
             raise errors.BackendUnavailableError("links down")
         return [AnchorOutcome() for _ in ctxs]
@@ -230,9 +239,11 @@ def test_links_that_outlast_the_claim_are_answered_for_a_repeat(
     """Fails when links cut off answer the refusal, which forbids the repeat they need, or
     a TimeoutError, a 500."""
     effects.stuck = True
-    with pytest.raises(leases.ClaimExpired, match="the links it sent were not all applied") as e:
+    with pytest.raises(
+        leases.ClaimExpired, match="the links or the confirm it sent were not all"
+    ) as e:
         asyncio.run(_add(derived_from=[]))
-    assert (e.value.status_code, e.value.extra["retry_after_s"]) == (503, 2)
+    assert (e.value.status_code, e.value.extra["retry_after_s"]) == (503, 60)
 
 
 @pytest.mark.parametrize("links", [False, True])
@@ -323,6 +334,7 @@ def test_a_repeat_after_a_pending_write_whose_links_failed_applies_them(
     assert effects.links() == [(ONE, True)]
 
 
+@pytest.mark.parametrize("reindex", [False, True])
 @pytest.mark.parametrize("fails", ["down", "stuck"])
 async def test_a_metadata_edit_whose_links_fail_beside_a_pending_commit_answers_them(
     world: World,
@@ -331,9 +343,10 @@ async def test_a_metadata_edit_whose_links_fail_beside_a_pending_commit_answers_
     short_claim: FakeLeases,
     monkeypatch: pytest.MonkeyPatch,
     fails: str,
+    reindex: bool,
 ) -> None:
-    """Fails when the edit answers the refusal, which forbids the repeat its `replaces`
-    needs, or the claim's own cut."""
+    """Fails when the edit answers the refusal, its own or its reindex's, which forbids the
+    repeat its `replaces` needs, or the claim's own cut."""
     world.put(_doc(SHADOW, 2))
     _scope(monkeypatch, served=True)
     monkeypatch.setattr(kh, "_store_edit", AsyncMock(side_effect=PublicationPending()))
@@ -341,4 +354,110 @@ async def test_a_metadata_edit_whose_links_fail_beside_a_pending_commit_answers_
     monkeypatch.setattr(kh.link_targets, "resolve", links)
     setattr(effects, fails, True)
     with pytest.raises(errors.BackendUnavailableError, match="links"):
-        await _edit(title="New", replaces=[])
+        await _edit(title="New", replaces=[], reindex=reindex)
+    assert edits.reindexed == []  # the repeat runs it
+
+
+async def test_a_metadata_edit_whose_effects_are_cut_at_a_send_answers_pending(
+    world: World,
+    edits: Any,
+    effects: Effects,
+    short_claim: FakeLeases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the edit leaves the claim's block without its refusal: the claim then
+    answers for the unanswered send, and says nothing of the commit."""
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    monkeypatch.setattr(kh, "_store_edit", AsyncMock(side_effect=PublicationPending()))
+    effects.stuck = True
+    with pytest.raises(PublicationPending):
+        await _edit(title="New")
+
+
+@pytest.mark.parametrize("links", [False, True])
+def test_a_batch_whose_effects_are_cut_at_a_send_writes_the_rest_of_the_call(
+    pending: _Kept,
+    effects: Effects,
+    calls: Any,
+    short_claim: FakeLeases,
+    monkeypatch: pytest.MonkeyPatch,
+    links: bool,
+) -> None:
+    """Fails when the claim answers for the unanswered send: the call loses the batch's
+    audit row, the entry written alone for its label and the failure of its links."""
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_add", BULK_ADD)
+    effects.stuck = True
+    sent: dict[str, Any] = {"derived_from": []} if links else {}
+    entries = [_entry(ONE, "new text", **sent), _entry(TWO, "other text", labels=["b"])]
+    body = KnowledgeBulkAddInput(org="org-a", namespace="a", entries=entries)
+    with pytest.raises(leases.ClaimExpired if links else PublicationPending):
+        asyncio.run(kh.handle_knowledge_bulk_add_op(body))
+    assert [uri for _, uri in calls.alone] == [TWO]
+    assert [r["subject"].get("source_uris") for r in calls.audited][0] == [ONE]
+
+
+@pytest.mark.parametrize("step", ["turn map", "screen"])
+@pytest.mark.parametrize("write", ["upsert", "bulk"])
+def test_a_step_before_the_effects_that_outlasts_the_claim_leaves_the_refusal(
+    pending: _Kept,
+    effects: Effects,
+    short_claim: FakeLeases,
+    monkeypatch: pytest.MonkeyPatch,
+    write: str,
+    step: str,
+) -> None:
+    """Fails when only the effects are bounded: a step between the commit and them runs into
+    the claim's cut, which answers for a committed write."""
+
+    async def stuck(*_: Any, **__: Any) -> None:
+        await unanswered_send()
+
+    if step == "screen":
+        monkeypatch.setattr(kh.screening, "after_stored", stuck)
+    else:
+        monkeypatch.setattr(kh.discussion_writes, "record_turn_map", stuck)
+        monkeypatch.setattr(kh.discussion_writes, "record_turn_maps", stuck)
+    body = KnowledgeBulkAddInput(
+        org="org-a", namespace="a", entries=[_entry(ONE, "new text", derived_from=[])]
+    )
+    with pytest.raises(PublicationPending) as e:
+        asyncio.run(_upsert() if write == "upsert" else BULK_ADD(body))
+    assert e.value.answer is not None
+
+
+async def test_an_edit_whose_confirm_is_cut_answers_for_a_repeat_and_is_audited(
+    world: World,
+    edits: Any,
+    effects: Effects,
+    short_claim: FakeLeases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the confirm of a committed edit runs into the claim's cut, when its loss is
+    answered by the refusal, which forbids the repeat it needs, or when the edit's audit
+    rows are lost with it."""
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    monkeypatch.setattr(kh, "_store_edit", AsyncMock(side_effect=PublicationPending()))
+    monkeypatch.setattr(
+        kh, "_confirm_plan", AsyncMock(return_value=SimpleNamespace(conflict=False))
+    )
+    monkeypatch.setattr(kh, "_audit_edit", audited := AsyncMock())
+
+    async def stuck(_: Any) -> None:
+        await unanswered_send()
+
+    monkeypatch.setattr(kh.marks_confirm, "apply", stuck)
+    with pytest.raises(leases.ClaimExpired, match="the links or the confirm"):
+        await _edit(title="New", confirm=[{"section": "", "seen_commit": "c1"}])
+    audited.assert_awaited_once()
+
+
+def test_the_document_named_for_a_cut_is_one_whose_links_were_sent() -> None:
+    """Fails when a batch's failure names an entry that sent no links."""
+    plan = kh.link_targets.LinkPlan(derived_from=())
+    ctxs: Any = [
+        SimpleNamespace(source_uri=ONE, links=None),
+        SimpleNamespace(source_uri=TWO, links=plan),
+    ]
+    assert (kh._linked(ctxs), kh._linked(ctxs[:1])) == (TWO, "")
