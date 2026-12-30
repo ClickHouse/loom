@@ -547,6 +547,13 @@ class SourceDeletedError(AdmissionContendedError):
     there."""
 
 
+class HeadChangedError(AdmissionContendedError):
+    """503 — a head the write read changed before its commit: the Postgres commit's head
+    recheck (`heads_unchanged`) or `write_fence.checked_write`'s compare of a checked head
+    on ClickHouse. Nothing was written; one that reads its heads again finds the new
+    head."""
+
+
 class ContendedBeforeCommitError(AdmissionContendedError):
     """503 — a write that stored no version: a `memory.set` that gave up before its
     commit, at its rounds or its verdict deadline, a `memory.set` or `memory.bulk_set`

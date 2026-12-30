@@ -21,8 +21,8 @@ caller reads: a key whose version then it does not read is tombstoned under its 
 label, as a key created since is, and a key whose head was written since the plan is left
 as one gone already, whatever that head carries: it is neither named, checked, reinstated
 nor removed (`readable`, `_reinstated_in_plan_order`, `_remove`). A head written between
-the apply's read and its write, which the commit refuses with `AdmissionContendedError`
-(under Postgres `SourceDeletedError` for a delete under a live version) or whose admission
+the apply's read and its write, which the commit refuses (`HeadChangedError`, or under
+Postgres `SourceDeletedError` for a delete under a live version) or whose admission
 refuses the batch, makes the batch read its heads again, which leaves that key (`_write`,
 `_Moved`). The keys whose head the caller does not read are written after the answer,
 apart and as private work too, page by page to the last, and nothing the call answers,
@@ -837,17 +837,19 @@ async def _write(
     retires the vectors and sends the live keys' stubs, and `fenced_once_committed`
     fences the batch's 'high' rows.
 
-    Under Postgres a head moved since its read refuses the commit with
-    `AdmissionContendedError`, or `SourceDeletedError` for a live row over a head deleted
-    since; on ClickHouse `exact` refuses one with `AdmissionContendedError` too
+    A head moved since the batch read it refuses the commit: under Postgres with
+    `HeadChangedError`, or `SourceDeletedError` for a live row over a head deleted since;
+    on ClickHouse with `HeadChangedError` under `exact`, and without it, as the batches of
+    a name the caller reads whole write, with `SourceDeletedError` for such a live row alone
     (`store.insert_versions_over_heads`). `exact` is set for a batch of a name whose rows
     the caller may not read whole (`leaves_out`), whose head written since may carry a
-    label or a removal the caller does not read: such a refusal of it, before any of it
-    landed, raises `_Moved`, and so does a refusal of its admission (a required suite, the
+    label or a removal the caller does not read: its `HeadChangedError` before any of it
+    landed raises `_Moved`, and so does a refusal of its admission (a required suite, the
     review rule) when a head of its keys moved since the batch read it, since the admission
-    judged that head (`_moved_since`). The batch then runs again from its read
-    (`protection_gate.rejudged`)."""
-    from server.memory.app.high_fence import CommitAnswer, fence_high, fenced_once_committed
+    judged that head (`_moved_since`). `protection_gate.rejudged` runs the batch again from
+    its read on `_Moved` and on `SourceDeletedError`; a write policy changed since answers
+    its 503 at once."""
+    from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]
     # Each key's live stub, or None: a reinstated live row owes its document until it lands.
@@ -881,38 +883,33 @@ async def _write(
         if stubs:
             await store.insert_embedding_rows(stubs, ch=ch)
 
-    async def _commit(answer: CommitAnswer) -> None:
-        await store.insert_versions_over_heads(
-            [p.row for p in batch],
-            [p.head for p in batch],
-            ch=ch,
-            then=_follow_ups,
-            landed=_announce,
-            documented=[s is not None for s in live],
-            documents=documents,
-            sources=[p.source for p in batch if p.source is not None],
-            policy=policy,
-            on_commit=answer.mark_committed,
-            exact=exact,
-            # A hypothesis row brought back holds its old version's status tags.
-            reinstates=True,
-        )
+    async with fenced_once_committed(lambda: fence, op="namespace.rollback", ch=ch) as answer:
+        try:
+            await store.insert_versions_over_heads(
+                [p.row for p in batch],
+                [p.head for p in batch],
+                ch=ch,
+                then=_follow_ups,
+                landed=_announce,
+                documented=[s is not None for s in live],
+                documents=documents,
+                sources=[p.source for p in batch if p.source is not None],
+                policy=policy,
+                on_commit=answer.mark_committed,
+                exact=exact,
+                # A hypothesis row brought back holds its old version's status tags.
+                reinstates=True,
+            )
+        except pg_memory.HeadChangedError as e:
+            if exact and not answer.committed:
+                raise _Moved from e
+            raise
+        except (ChecksRequiredError, AuthInsufficientError) as e:
+            if exact and not answer.committed and await _moved_since(batch, ch=ch):
+                raise _Moved from e
+            raise
         # Each row holds the pairs of the value it went back to.
         graph_write_marks.note_rows(p.row for p in batch)
-
-    # Bound before the block, so a refusal raised as it opens reads as not committed.
-    answer = CommitAnswer()
-    try:
-        async with fenced_once_committed(lambda: fence, op="namespace.rollback", ch=ch) as answer:
-            await _commit(answer)
-    except pg_memory.AdmissionContendedError as e:
-        if exact and not answer.committed:
-            raise _Moved from e
-        raise
-    except (ChecksRequiredError, AuthInsufficientError) as e:
-        if exact and not answer.committed and await _moved_since(batch, ch=ch):
-            raise _Moved from e
-        raise
 
 
 async def _moved_since(batch: Sequence[_Planned], *, ch: Any) -> bool:

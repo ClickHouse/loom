@@ -29187,15 +29187,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `Server-Timing` and ledger figures leave those reads out. A head of the shadow written
       between N's read of a batch and its write makes N read the batch again and leave that
       key, on either authority, when the commit refuses the batch over it or its admission,
-      which judged it, refuses the batch; N answers 503 `ADMISSION_CONTENDED` only once a
-      batch's heads keep changing past `LOOM_PG_ADMISSION_ROUNDS` reads. N-1 writes over
-      such a head on ClickHouse; under the Postgres authority it answers 503, or the
-      admission's refusal judged by that head, and writes over a delete under a live version
-      once it read the batch again. N-1's call writes the version then over whichever head
-      it finds as it writes and counts the key under `reinstate`, names the key by that
-      head's label, and N-1's checks judge the key by that head, so a suite can hold the
-      rollback, and a blacklist pattern or a deletion refuse it, for a key whose new head
-      the caller does not read, and N-1's task can count such a key under `left`. While
+      which judged it, refuses the batch; N answers 503 `ADMISSION_CONTENDED` once a
+      batch's heads keep changing past `LOOM_PG_ADMISSION_ROUNDS` reads, and at once for a
+      write policy changed while the batch is written, as N-1 does. N-1 writes over such a
+      head on ClickHouse and answers 503 under the Postgres authority. On either authority
+      its admission can refuse by that head, and a delete under a live version makes it
+      read the batch again, after which the call writes over the delete and the task leaves
+      the key. N-1's call writes the version then over whichever head it finds as it
+      writes and counts the key under `reinstate`, names the key by that head's label, and
+      N-1's checks judge the key by that head, so a suite can hold the rollback, and a
+      blacklist pattern or a deletion refuse it, for a key whose new head the caller does
+      not read, and N-1's task can count such a key under `left`. While
       both builds serve, a rollback raced by such a write can answer other counts, names
       and refusals by the replica that served it and write other rows: N-1 writes the
       version then over the newer head, which N leaves. The rows of either build are rows

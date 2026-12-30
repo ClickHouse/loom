@@ -763,7 +763,8 @@ async def _commit_over_heads(
 ) -> pg_memory.Committed:
     """The Postgres commit of `insert_versions_over_heads`: `rows` over the heads `read`
     beside them and `guard_heads`, admitted only over those very versions, with the
-    targets each row owes. A moved head or write policy is 503 `ADMISSION_CONTENDED`."""
+    targets each row owes. A moved head (`HeadChangedError`) or write policy is 503
+    `ADMISSION_CONTENDED`."""
     check_memory_rows(rows)
     heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
     heads.update(guard_heads or {})
@@ -792,7 +793,7 @@ async def _commit_over_heads(
             caused=caused,
         )
     except pg_memory.HeadMoved:
-        raise pg_memory.AdmissionContendedError("the memory changed while it was read") from None
+        raise pg_memory.HeadChangedError("the memory changed while it was read") from None
     except pg_memory.AdmissionMoved:
         raise pg_memory.AdmissionContendedError(
             "the write policy changed while it was checked"

@@ -187,7 +187,7 @@ async def rejudged[T](
         ):
             return await write()
     raise pg_memory.AdmissionContendedError(
-        "memories of the batch kept being protected or deleted while they were written"
+        "memories of the batch kept changing while they were written"
     )
 
 
