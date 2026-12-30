@@ -1098,8 +1098,8 @@ _DECISIONS: Final = _NS + " AND schema_name = 'decision'"
 # A record row (`record_json`) whose owner or decision maker holds one of the person's keys.
 # The JSON functions read no field of a text that is not valid JSON, while the rewrite,
 # which parses as Python does, reads the refs of one holding a `NaN` or `Infinity` token:
-# such a row is matched by a key in its text, where a ref holds it as written, and the
-# key is read before the text is parsed. No other row whose text is not valid JSON is.
+# such a row is matched by the key as a substring of its text, since the JSON functions
+# read nothing of it. A row whose text is not valid JSON and holds no key is not matched.
 _UNREAD_HOLDS_PERSON: Final = (
     "(arrayExists(k -> notEmpty(k) AND position(record_json, k) > 0,"
     " {person_keys:Array(String)}) AND NOT isValidJSON(record_json))"

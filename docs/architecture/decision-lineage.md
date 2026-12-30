@@ -1446,13 +1446,14 @@ Its readers stay right: the second write still moves the newest record version, 
 key's state fingerprint holds, and a document's decision mark is decided by the claims
 and outcome digests (`decision_marks.classify`), not by the revision. A value the write
 keeps from a stored record that its field refuses, such as a `confidence` that is no
-finite number, is left out before the row is written (`decisions.restated`): a value of
-the record an outcome, a correction or an accept replaces, of the one a narrowing copies
-(`copy_version`) and of the current record a history version takes its scope from. The
-version stores that field `absent` and the record it supersedes keeps the value, so the
-write answers no refusal for a field its caller did not send; a value the write sets
-itself is judged as a record write's. A history version's record is checked before the
-version said before it is closed, so a refused one closes none.
+finite number, is left out before the version is written (`decisions.restated`): a value
+of the record an outcome, a correction or an accept replaces, of the one a narrowing
+copies (`copy_version`) and of the current record a version a source states takes its
+scope from, as the current version or as a history one. The version stores that field
+`absent` and the record it supersedes keeps the value, so the write answers no refusal for
+a field its caller did not send; a value the write sets itself is judged as a record
+write's. A history version's record is checked before the version said before it is
+closed, so a refused one closes none.
 
 The extractor calls `handle_decision_record` with an internal `people` keyword, never a
 wire field: it stores the people its quotes passed as given, with no evidence check or

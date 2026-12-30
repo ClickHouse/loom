@@ -28985,33 +28985,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_chunk_stored_class.py` and `tests/unit/test_doctor_rollback.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1124. **A `number` or `integer` field refuses a number no float holds and a `string` field a
-      text UTF-8 cannot encode, a record's JSON holds an infinity or a NaN as its text, a
-      rewrite, a copy and a decision version carry or leave out a stored value its field
-      refuses, and the decision people-field match reads a record text that is not valid
-      JSON** (no migration, setting or wire field; the answer to a `memory.record.write` of
-      such a value, a stored `record_json` and what a rewrite or a new version of a stored
-      record writes differ by build). N refuses, with 400 `BAD_FIELD_VALUE` and nothing
-      stored, a `number` or `integer` value that is an infinity, a NaN or an integer past a
-      float's range, sent as a number or as its text, where N-1 stores an infinity or a NaN
-      in a `number` field and answers an error for one in an `integer` field and for the
-      integer; and a `string` value that holds half of a surrogate pair, where N-1 answers
-      an error. N writes an infinity or a NaN in a record's JSON as its text (`inf`, `-inf`,
-      `nan`), the text its field row holds, where N-1 writes the token `Infinity`,
-      `-Infinity` or `NaN`; both builds parse either text. A rewrite or a copy of a key's
-      records (`records.restamp_records`, `records.copy_records`) on N writes a value the
-      stored record holds that its field refuses as stored (the field row that holds it
-      again, or `absent` and null in the JSON with no field row), where N-1 refuses the call
-      for every record in it. A decision version written over a stored record on N
-      (`decision.outcome`, a `decision.review` correction or accept, a narrowing's copy, a
-      version a source states) leaves such a value out and stores the field `absent`, where
-      N-1 stores a number no float holds again and refuses the call for any other such
-      value; a row either build writes this way is an ordinary row to the other. The
-      people-field match of a person erasure (`decision_purge.keys_holding`, `holding_of`,
-      `records_holding`, `people_left`) on N also takes a record row whose text is not valid
-      JSON and holds one of the person's keys; a `speaker.decisions` step matches as the
-      build that runs it. N reads the `field_type`, `value_number` and `value_bool` columns
-      of `loom.memory_record_fields`, which every schema version holds.
+1124. **A `number` or `integer` field refuses a number outside a float's finite range and a
+      `string` field a text UTF-8 cannot encode, a record's JSON holds an infinity or a NaN
+      as its text, a rewrite, a copy and a decision version carry or leave out a stored
+      value its field refuses, and the decision people-field match reads a record text that
+      is not valid JSON** (no migration, setting or wire field; the answer to a
+      `memory.record.write` of such a value, a stored `record_json` and what a rewrite or a
+      new version of a stored record writes differ by build). N refuses, with 400
+      `BAD_FIELD_VALUE` and nothing stored, a `number` or `integer` value that is an
+      infinity, a NaN or an integer past a float's range, sent as a number or as its text,
+      where N-1 stores an infinity or a NaN in a `number` field and answers an error for one
+      in an `integer` field and for the integer; and a `string` value that holds half of a
+      surrogate pair, where N-1 answers an error. N writes an infinity or a NaN in a
+      record's JSON as its text (`inf`, `-inf`, `nan`), the text its field row holds, where
+      N-1 writes the token `Infinity`, `-Infinity` or `NaN`; both builds parse either text.
+      A rewrite or a copy of a key's records (`records.restamp_records`,
+      `records.copy_records`) on N writes a value the stored record holds that its field
+      refuses as stored (the field row that holds it again, or `absent` and null in the JSON
+      with no field row), where N-1 writes an infinity or a NaN of a `number` field again
+      and refuses the call, for every record in it, for any other such value. A decision
+      version written over a stored record on N (`decision.outcome`, a `decision.review`
+      correction or accept, a narrowing's copy, a version a source states) leaves such a
+      value out and stores the field `absent`, where N-1 stores an infinity or a NaN of a
+      `number` field again and refuses the call for any other such value; a row either build
+      writes this way is an ordinary row to the other. The people-field match of a person
+      erasure (`decision_purge.keys_holding`, `holding_of`, `records_holding`,
+      `people_left`) on N also takes a record row whose text is not valid JSON and holds one
+      of the person's keys; a `speaker.decisions` step matches as the build that runs it. N
+      reads the `field_type`, `value_number` and `value_bool` columns of
+      `loom.memory_record_fields`, which every schema version holds.
+      `tests/unit/test_memory_record_write_validation.py`,
+      `tests/unit/test_record_rewrite_stored_values.py`,
+      `tests/unit/test_decision_restated_values.py`,
+      `tests/unit/test_speaker_decisions_people.py` and
+      `tests/unit/test_decision_revision.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 
