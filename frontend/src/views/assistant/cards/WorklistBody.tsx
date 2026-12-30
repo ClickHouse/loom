@@ -671,13 +671,15 @@ function rowsOf(answer: NamespaceWorklist, kind: string): KindRow[] {
   return listOf(answer.entries)
     .filter((e) => e.kind === kind)
     .map((entry) => ({
-      // An `upstream_changed` row has an entry per upstream and relation it rests on.
+      // An `upstream_changed` row has an entry per upstream and relation it rests on, and a
+      // bot's bindings on one source an entry per group, which the label alone names.
       key: JSON.stringify([
         entry.kind,
         entry.target_kind,
         entry.ref,
         entry.agent,
         entry.target_key,
+        entry.label,
         entry.upstream?.key,
         entry.upstream?.relation,
       ]),

@@ -789,19 +789,36 @@ describe("Assistant: the worklist card", () => {
     const same = { target_key: "glossary/sla", label: "glossary/sla", ref: "", agent: "-" };
     // One row resting on two changed upstreams, and on one of them by two relations.
     const rests = { kind: "upstream_changed", target_kind: "memory", target_key: "decisions/db", ref: "m-1" };
+    // One bot bound on one source for two groups: only the label tells the bindings apart.
+    const bound = {
+      kind: "accountable_person_needed",
+      target_kind: "binding",
+      target_key: "eng-drive",
+      ref: "answers-bot",
+      state: "accountable_person_inactive",
+    };
     const card = await openWorklist({
       ...WORKLIST,
-      kinds: [...WORKLIST.kinds, kind("audit_note", 2), kind("upstream_changed", 3)],
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("audit_note", 2),
+        kind("upstream_changed", 3),
+        kind("accountable_person_needed", 2),
+      ],
       entries: [
         entry({ ...same, target_kind: "memory" }),
         entry({ ...same, target_kind: "document" }),
         entry({ ...rests, upstream: { key: "assumption/pg", relation: "depends_on" } }),
         entry({ ...rests, upstream: { key: "assumption/pg", relation: "derived_from" } }),
         entry({ ...rests, upstream: { key: "assumption/cache", relation: "depends_on" } }),
+        entry({ ...bound, label: "group:eng-oncall" }),
+        entry({ ...bound, label: "group:eng-leads" }),
       ],
     });
     expect(rowsOf(card, "Audit note")).toHaveLength(2);
     expect(rowsOf(card, "Upstream changes")).toHaveLength(3);
+    const bindings = rowsOf(card, "Bindings that need an accountable person");
+    expect(new Set(bindings.map((row) => row.dataset.row)).size).toBe(2);
     // Each opens the Upstream changes tab on its upstream.
     expect(
       within(card).getAllByRole("button", { name: "Open the changes to assumption/pg in the Review queue" }),
