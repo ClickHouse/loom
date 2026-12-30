@@ -1132,10 +1132,11 @@ class KnowledgeClient:
         `mailbox` and `mail_source`, sent together by a namespace admin (403 for anyone
         else), write its threads as the copies of the mail source that names the
         mailbox; `own_mail` writes each thread one of your verified addresses took part
-        in as your own, which only you read. A server that does not thread mail stores
-        the file as one text document every reader of the namespace reads and
-        `NotAppliedError` is raised (`stored` True): cancel that job with
-        `ingest_cancel`. Each thread's address starts with `source_uri`."""
+        in as your own document, labelled with your login handle, so no other reader of
+        the namespace reads it. A server that does not thread mail stores the file as
+        one text document every reader of the namespace reads and `NotAppliedError` is
+        raised (`stored` True): cancel that job with `ingest_cancel`. Each thread's
+        address starts with `source_uri`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
