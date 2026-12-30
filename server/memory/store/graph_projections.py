@@ -507,8 +507,9 @@ async def keep_link_format(
 
     A read this replica refuses because it lacks a part a quorum wrote does not stop the
     insert: the insert is refused too while the replica is behind, and when the part is
-    gone from every replica (its rows were deleted, which Loom never does) only a new
-    quorum insert makes the table readable again."""
+    gone from every replica only a new quorum insert makes the table readable again. Only
+    `loom cell move remove` deletes rows here, those of an org that left the cell, and the
+    table keeps the part that empties (`server/core/schema/quorum_parts.py`)."""
     client = ch or _default_client()
     try:
         if await _kept(client, org, namespace) == value:

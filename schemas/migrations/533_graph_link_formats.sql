@@ -9,10 +9,12 @@
 --
 -- One row per namespace, or one more for each writer that stored it at once, all with
 -- the same `format`, written by a quorum insert and read sequentially, so a replica
--- behind the one that stored a row answers with it or refuses the read: 1 for links keyed from the first one, 0 for a namespace that held links
--- before its format was recorded. An org, a namespace and a number: no content, key,
--- agent or user. Rows are never deleted: a namespace an erasure emptied keeps its
--- format, as its KeeperMap key does. Old builds never read or write the table.
+-- behind the one that stored a row answers with it or refuses the read: 1 for links keyed
+-- from the first one, 0 for a namespace that held links before its format was recorded. An
+-- org, a namespace and a number: no content, key, agent or user. No erasure deletes a row:
+-- a namespace an erasure emptied keeps its format, as its KeeperMap key does. `loom cell
+-- move` copies an org's rows with its links and removes them at the cell the org left. Old
+-- builds never read or write the table.
 CREATE TABLE IF NOT EXISTS loom.graph_link_formats
 (
     `org` LowCardinality(String),

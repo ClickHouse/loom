@@ -28385,7 +28385,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `loom.graph_link_formats` before a process's first link into a namespace, and a read that
       finds no format recorded claims it again at the format stored there: after a
       restore into an empty Keeper or a switch of the authority a namespace keeps its
-      format. That row is written by a quorum insert, one at a time
+      format. `loom cell move` copies that row with the org's links, so it keeps it in the
+      cell it moves to as well. That row is written by a quorum insert, one at a time
       (`quorum_insert_settings`: a quorum of one on a table with one replica), unless a
       sequential read finds it stored, and
       both the graph read and the claim read it sequentially: a replica behind the one
