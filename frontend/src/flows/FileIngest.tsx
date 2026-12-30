@@ -132,7 +132,7 @@ export const MAIL_UPLOAD_WORDS = {
   forMailbox: "For mailbox",
   mailbox: "Mailbox",
   own: "Your own thread",
-  ownHelp: "Only you can read a thread uploaded as your own",
+  ownHelp: "This place's other readers do not see a thread uploaded as your own",
   noSource: "To upload a team mailbox's mail, add its mail source first: Add a source, then Mailbox or list archive",
   adminOnly: "Only an admin of this place picks a team mailbox to upload its mail for",
   notReplaced:

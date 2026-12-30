@@ -45,7 +45,6 @@ from server.knowledge.app import (
     source_draw,
     writes,
 )
-from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.sources import credential_of
 from server.knowledge.domain import access_list, convert, email_thread, kinds, speaker_text
 from server.knowledge.domain.discussion import TurnMap, discussion_kind, turn_mapped_doc
@@ -1085,9 +1084,9 @@ async def audit_rewritten(
     run_id: str,
     actor: str,
 ) -> None:
-    """One `knowledge.document.rewritten` row for a stored rewrite, naming its erasure
-    (`erasure_id`) or its retention or opt-out pass (`pass_id`); never a title or a word
-    of the text."""
+    """One `knowledge.document.rewritten` row for a stored rewrite, naming the document by
+    `removal_audit.address_hmac` and its erasure (`erasure_id`) or its retention or
+    opt-out pass (`pass_id`); never a title, its address or a word of the text."""
     id_key = "erasure_id" if cause == "erasure" else "pass_id"
     await audit.emit_many(
         REWRITTEN_EVENT,
@@ -1096,7 +1095,7 @@ async def audit_rewritten(
         actor=actor,
         subjects=[
             {
-                "address_sha256": address_sha256(d.source_uri),
+                "address_hmac": removal_audit.address_hmac(org, ns, d.source_uri),
                 "cause": cause,
                 id_key: run_id,
                 "turns": r.turns_removed,

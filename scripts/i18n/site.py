@@ -12,6 +12,7 @@ DOCUMENTATION = {
     "ko": "문서",
     "pt-BR": "Documentação",
     "es": "Documentación",
+    "ru": "Документация",
 }
 
 

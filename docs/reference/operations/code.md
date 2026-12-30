@@ -1802,7 +1802,7 @@ A PR draft asks whether a PR like it already exists.
 
 ## `code.read`
 
-Read path:start-end or path + [[start,end]].
+Read a line range of an indexed file.
 
 `POST /v1/code.read` · MCP `loom_code_read` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
