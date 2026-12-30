@@ -549,10 +549,11 @@ async def _authority_heads(
     """The Postgres authority's heads: of each key's heads in the namespace and the
     shadows the request reads, inside `scope`, the one a read by key serves, as the heads
     leg keeps it (`_HEAD_BY_KEY`). They are read under the live heads' condition, which
-    lets in a holder's own kept version under `own` and a version an open publication
-    request names, where `unkept_and` leaves both out of the history: such a head is above
-    the history's newest version, and the key answers `pending`, where the heads leg would
-    serve the shared version."""
+    names the writer, so it lets in a kept version its holder reads on its own rows alone
+    (`own`, `own_only`) and a version an open publication request names, where
+    `unkept_and` leaves both out of the history: such a head is above the history's newest
+    version, and the key answers `pending`, where the heads leg would serve the shared
+    version."""
     label = await label_scope.scope(org, [namespace])
     found = await pg_memory.served_key_heads(
         org, ids, label=label, scope=scope, include_tombstoned=True

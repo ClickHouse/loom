@@ -1710,9 +1710,8 @@ def _shadow_term(
     item's check. With `own` (the reader's writer term), the shadow's own-only per-item
     sets are read on the rows that writer wrote. The requested rows are read by their
     (memory id, label set, content hash). The statement needs no decision settings
-    for the subquery: the query condition cache only skips granules it found without a
-    match, so an entry made before the sets changed can hide a row of a set admitted since,
-    never serve one of a set the request may not read."""
+    for the subquery: the query condition cache keeps no filter that holds a subquery, so
+    no run reuses what an earlier one found before the sets changed."""
     shadow_name, ids_name = names
     params[shadow_name] = shadow.name
     ids = shadow.ids
@@ -1918,8 +1917,10 @@ def unkept_and(scope: LabelScope, target: str, params: dict[str, Any], *, of: st
     (`admit` given: the sets are stored in ClickHouse) a subquery over `loom.label_sets`
     adds the shadow's sets that hold a kept entry and that the request does not hold
     (`_admitted_sql`), as `_shadow_term` judges a capped shadow's sets, so a kept set past
-    the loader's cap is left out too; that statement's filter already holds the shadow
-    term's subquery, which the cache keeps no filter of. Without `admit` (the sets stored in
+    the loader's cap is left out too. That subquery keeps the query condition cache from
+    holding the filter of every statement the term is in, those that read the shadow by its
+    names alone (`key_sql`) and hold no other subquery included, so for such a reader a
+    change read reads its whole range on every run. Without `admit` (the sets stored in
     Postgres) a capped shadow binds the loaded kept sets alone: a kept set past the cap is
     judged as any hidden version is, and still hides the key where it decides, which fails
     closed. So does a kept set stored since the request's copy of the shadow's sets was

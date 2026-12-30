@@ -1172,25 +1172,29 @@ The other labelled tables follow the same placement:
   same row key does that: the reader loses the readable version's value at a time before
   the delete, and the delete after it, which it reads where the kept version was never
   written. A kept version beside the shared one under another row key leaves the shared
-  one's head as it is. The kept version's holder reads the newer of it and the shared
-  version. Under the Postgres authority the heads are read under the condition of the live
-  heads (`pg_memory.served_key_heads` renders it for `loom.memory`), which lets in a
-  holder's own kept version under `own` and a version an open publication request names,
-  and the term lets in neither: a reader whose head is then a kept version the history's
-  statements leave out gets `pending` for the key where ClickHouse serves the shared
-  version, which fails closed. Every other hidden version stays among the key's versions,
-  hides the key where it decides and labels it `high` when it is. A request that reads a
-  set of the shadow sends the term whatever the shadow holds, with an empty list when it
-  holds no kept set the request does not read, so whether the shadow holds another
-  person's kept set changes no statement and no column it reads, only the values it binds
-  and, past one form field of sets, how many parameters bind them; a request that reads no
-  set of the shadow reads none of its rows and sends no term. The rows a statement reads
-  still include the shadow's kept rows, which the term drops after their granules are
-  read, so the bytes the `ch` part of `Server-Timing` reports grow with them, as with
-  every hidden row. The sets are bound in as many parameters as they take and tested with
-  `has` (`ch_params.one_of_unfolded`), so `label_set_id` is read whether the list is empty
-  or not, and the query condition cache can hold the statement's filter, which it never
-  does for a filter that holds a subquery: a change read that touches few keys reads its
+  one's head as it is. A holder whose past-time read reads the kept set reads the newer of
+  the kept version and the shared version. A holder that reads the set only on its own
+  rows, a set that carries items under `include_per_item: "own"` or one read on its own
+  rows alone (`LabelScope.own_only`), reads it at no past time, since
+  `loom.memory_versions` names no writer to read it on, and neither does a reader an open
+  publication request admits to the kept version: under ClickHouse such a reader gets the
+  shared version. Under the Postgres authority the heads are read under the condition of
+  the live heads (`pg_memory.served_key_heads` renders it for `loom.memory`, which names
+  its writer), which lets both in, so such a reader whose head is then the kept version,
+  which the history's statements leave out, gets `pending` for the key. That fails closed.
+  Every other hidden version stays among the key's versions, hides the key where it
+  decides and labels it `high` when it is. A request that reads a set of the shadow sends
+  the term whatever the shadow holds, with an empty list when it holds no kept set the
+  request does not read, so whether the shadow holds another person's kept set changes no
+  statement and no column it reads, only the values it binds and, past one form field of
+  sets, how many parameters bind them; a request that reads no set of the shadow reads
+  none of its rows and sends no term. The rows a statement reads still include the
+  shadow's kept rows, which the term drops after their granules are read, so the bytes the
+  `ch` part of `Server-Timing` reports grow with them, as with every hidden row. The sets
+  are bound in as many parameters as they take and tested with `has`
+  (`ch_params.one_of_unfolded`), so `label_set_id` is read whether the list is empty or
+  not, and the query condition cache can hold the statement's filter, which it never does
+  for a filter that holds a subquery: a change read that touches few keys reads its
   range's granules once, not at every run. A kept set the loader did not reach in a shadow
   it read short (`capped`) is read from `loom.label_sets` where the label sets are stored
   in ClickHouse: the term leaves out the shadow's kept sets the request does not hold.

@@ -10,7 +10,10 @@ in a search (`memory.search`), in the guards of a history (`memory.history`), in
 and their counts (`memory.changes`, `namespace.history_coverage`), in where retained history
 starts, in the ladder a run's items are read as served by, in the holder a read with the `*`
 agent takes, and under the fence of an unfinished user erasure, which drops a key for a
-version a consolidation wrote. The holder of the kept version is still served it. A hidden
+version a consolidation wrote. The holder of the kept version is still served it, except a
+holder that reads its set on its own rows alone, which a past-time read cannot tell, as
+`loom.memory_versions` names no writer: it is served the shared version, and under the
+Postgres authority, whose heads let its version in, the key answers `pending`. A hidden
 version that is not kept still decides as it did: the key is `high` when such a version is
 (docs/architecture/labels.md, a read at a past record time). The kept sets are bound in
 parameters that each fit one form field. A reader of a set of the shadow sends the term
@@ -241,7 +244,7 @@ async def test_a_holder_reading_no_per_item_rows_is_served_the_shared_version(
     """The kept set carries items the holder's check admits. Under a read of no per-item
     rows (`include_per_item: false`) the holder reads the shared version at a past time, as
     a read with no time field serves it, and as a namespace without the kept version
-    answers; under the request's own mode it reads the kept version. Fails when the
+    answers; under the default mode (`admitted`) it reads the kept version. Fails when the
     statements leave out only the kept sets the scope holds no id of, rather than those
     the read's mode does not read."""
     holder = replace(HOLDER, per_item={SHADOW: frozenset({KEPT})})
@@ -256,6 +259,61 @@ async def test_a_holder_reading_no_per_item_rows_is_served_the_shared_version(
         assert none == await read(_without_kept())
     admitted = await read(_with_kept(KEPT_LIVE))
     assert admitted.serves_value and admitted.row is not None and admitted.row.version == V2
+
+
+async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_served_the_shared_version(
+    served_by: Any,
+) -> None:
+    """The kept set carries items, and the holder reads per-item rows on the rows it wrote
+    alone (`include_per_item: "own"`). `loom.memory_versions` names no writer, so a read at
+    a past time renders `own` there as `none`: the holder reads no kept version and is
+    served the shared one, as a namespace without the kept version answers. Fails when the
+    statements treat the set as one the holder reads: its version then stays among the
+    key's versions, where it is hidden, and hides the key."""
+    holder = replace(HOLDER, per_item={SHADOW: frozenset({KEPT})})
+
+    async def read(ch: _Local) -> Any:
+        served_by(ch, holder)
+        return (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4))).answers[KEY]
+
+    with label_scope.per_item_ceiling(Rows.OWN):
+        own = await read(_with_kept(KEPT_LIVE))
+        assert own.serves_value and own.row is not None and own.row.version == V1
+        assert own == await read(_without_kept())
+
+
+async def test_a_holder_reading_the_kept_set_on_its_own_rows_alone_is_pending_under_postgres(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the heads are read under the live heads' condition
+    (`pg_memory.served_key_heads`, for `loom.memory`, which names its writer), which lets
+    in the kept version of a holder that reads the set on its own rows alone; the stub
+    answers that head. The history's statements leave the version out, so the head is above
+    the history's newest version and the head check answers `pending`, where ClickHouse's
+    heads leg takes the shared head and serves it. That fails closed. Fails when the bounds
+    read the kept version, or when ClickHouse's heads leg lets it in."""
+    holder = replace(HOLDER, per_item={SHADOW: frozenset({KEPT})})
+    ch = served_by(_with_kept(KEPT_LIVE), holder)
+    kept_head = await LocalCH.query_one(
+        ch, f"SELECT * FROM loom.memory FINAL WHERE namespace = '{SHADOW}'"
+    )
+    now = START + timedelta(hours=4)
+
+    async def heads(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {KEY_ID: kept_head}
+
+    async def verdict() -> tuple[int, int, str]:
+        found, heads_of, _ = await store.bounds_and_heads(
+            ORG, NS, [KEY_ID], V4, scope=WHOLE_NAMESPACE
+        )
+        bounds, head = found[KEY_ID], heads_of[KEY_ID]
+        return bounds.newest, head.version, past_time.head_verdict(head, bounds, None, now)
+
+    with label_scope.per_item_ceiling(Rows.OWN):
+        assert await verdict() == (V1, V1, "serve")
+        monkeypatch.setattr("server.core.pg.enabled", lambda: True)
+        monkeypatch.setattr("server.memory.store.pg_memory.served_key_heads", heads)
+        assert await verdict() == (V1, V2, "pending")
 
 
 @KEPT_HISTORIES
@@ -544,6 +602,11 @@ async def test_a_reader_of_no_set_of_the_shadow_sends_no_kept_term(served_by: An
     assert (with_kept, sent) == await read(LabelScope(targets=(NS,)))
 
 
+# A line of `EXPLAIN actions = 1` that filters a statement's rows, a `PREWHERE` one too, by
+# the kept-set term over an empty list.
+_TERM_FILTER = re.compile(r"\b(?:Prewhere filter|Filter) column: .*\bhas\(\[\], label_set_id\)")
+
+
 async def test_the_statements_do_not_depend_on_another_persons_kept_set(
     served_by: Any,
 ) -> None:
@@ -552,9 +615,9 @@ async def test_the_statements_do_not_depend_on_another_persons_kept_set(
     statements of a read by key, a change read and the history's start are the same with
     and without another person's kept set, and only the bound sets differ, so neither
     the statements nor the columns they read tell the reader one exists. With no kept set
-    each statement that carries the term still tests `label_set_id` in its plan
-    (`EXPLAIN actions = 1`) with `has` over the empty list, so it reads that column as it
-    does with one. Fails when the term is sent only for a shadow that holds such a set;
+    each statement that carries the term still filters its rows by `has` over the empty
+    list in its plan (`EXPLAIN actions = 1`), so it reads `label_set_id` as it does with
+    one. Fails when the term is sent only for a shadow that holds such a set;
     when its list is bound inline, since ClickHouse folds `IN` over an empty list parameter
     to false and the statement then reads no `label_set_id`, which the bytes it reads would
     tell; and when the list is read through a subquery, which keeps the query condition
@@ -584,7 +647,7 @@ async def test_the_statements_do_not_depend_on_another_persons_kept_set(
             r["explain"]
             for r in await LocalCH.query_all(without, f"EXPLAIN actions = 1 {text}", params)
         ]
-        assert any(re.search(r"\bhas\(\[\], label_set_id\)", line) for line in plan), (text, plan)
+        assert any(_TERM_FILTER.search(line) for line in plan), (text, plan)
     assert [params for _, params in kept] == [
         params | ({"uk_sets": [KEPT]} if "uk_sets" in params else {}) for _, params in none
     ]
