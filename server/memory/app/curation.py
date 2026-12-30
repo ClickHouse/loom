@@ -1372,21 +1372,22 @@ async def _scrub_version(
     ]
     await change_requests.purge_keys(org, target.namespace, asked_about)
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
-    # (30 days) or a cached code.ask answer, and every row that lists the key is deleted
-    # here. A cached answer lists a hit under the key of the memory it quotes where the hit
-    # carries one (`ask.synthesis._rendered_keys`), a precedent under the hit's own key
-    # alone; a row that does not list the key is found only through the other rows of its
-    # window, and otherwise leaves with its TTL. A failure here is reported, not swallowed:
-    # an ADMIN scrub that left the quote in place is not a completed redaction.
-    # A scrubbed profile key may be the only row of a window that quoted the text, and so
-    # may a shared copy's key, when the copy was promoted under another key. Windows hold
-    # bare keys and every user's profile shares its key, so this reach is org-wide.
+    # (30 days) or a cached code.ask answer. Every row of the org that lists the key is
+    # deleted here: windows hold bare keys, a scrubbed profile key may be the only row of a
+    # window that quoted the text, and so may a shared copy's key, when the copy was
+    # promoted under another key. Which keys a row lists:
+    # docs/features/memory/history-and-provenance.md, "Scrubbing history". A failure here
+    # is reported, not swallowed: an ADMIN scrub that left the quote in place is not a
+    # completed redaction.
     cache_rows = precedent_rows = 0
     quoted = {*shared_keys, *(p.memory_key for p in profiles)} - {target.memory_key}
+    # The reply counts the rows of the memory's own namespace, which an ask names by its
+    # target: a labelled row is stored in the target's derived shadow.
+    ns = naming.target_of(target.namespace)
     for key in [target.memory_key, *sorted(quoted)]:
-        cache_rows += await memory_repo.delete_llm_response_cache_by_key(org, key)
-        cache_rows += await memory_repo.delete_code_answers_by_key(org, key)
-        precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key)
+        cache_rows += await memory_repo.delete_llm_response_cache_by_key(org, key, namespace=ns)
+        cache_rows += await memory_repo.delete_code_answers_by_key(org, key, namespace=ns)
+        precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key, namespace=ns)
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
     await webhooks.announce(

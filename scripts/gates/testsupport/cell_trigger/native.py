@@ -1071,7 +1071,7 @@ def api(context: dict, output: Path) -> None:
 
 
 @asynccontextmanager
-async def connections(context: dict, *, admin: bool = False):
+async def connections(context: dict, *, admin: bool = False, ch_answer_s: int = 30):
     import asyncpg
     import clickhouse_connect
 
@@ -1101,7 +1101,7 @@ async def connections(context: dict, *, admin: bool = False):
             database="",
             query_retries=0,
             connect_timeout=10,
-            send_receive_timeout=30,
+            send_receive_timeout=ch_answer_s,
             settings={"log_comment": "fixture.private", "async_insert": 0},
         )
         yield conn, ch
@@ -1132,7 +1132,9 @@ async def stores(context: dict, role: str, output: Path, *, drop: bool = False) 
     spec = context
     db = database(spec["databases"][role])
     pg_role = role.startswith("pg_")
-    async with connections(spec, admin=True) as (conn, ch):
+    # A SYNC drop of the schema's database answers once every table's data is gone, which
+    # takes longer than a read; the action that runs it is cut at 120 s.
+    async with connections(spec, admin=True, ch_answer_s=90 if drop else 30) as (conn, ch):
         if drop:
             creation = read(Path(spec["workdir"]) / (role + "-created.json"))
             need(

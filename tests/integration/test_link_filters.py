@@ -49,7 +49,9 @@ def tracker(control_plane_url: str, mint_test_token: Callable[..., str], ch_clie
     word = letters_id()
     t = Tracker(control_plane_url, org, ns, writer, word)
     for uri, (state, _) in ISSUES.items():
-        t.ok("knowledge.add", source_uri=uri, title=uri, content=f"The {word} issue.", tags=[state])
+        # A text of its own: a search over sections folds hits of one text into one.
+        text = f"The {word} issue at {uri}."
+        t.ok("knowledge.add", source_uri=uri, title=uri, content=text, tags=[state])
     t.ok("knowledge.add", source_uri=CHANGE, title=CHANGE, content=f"The {word} change.")
     fixed = [uri for uri, (_, fixes) in ISSUES.items() if fixes]
     write_links(ch_client, org, *(Link(ns, CHANGE, CHANGE, uri) for uri in fixed))
