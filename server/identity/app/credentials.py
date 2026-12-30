@@ -114,8 +114,10 @@ _NAMES_HOLDER: Final[dict[CredentialKind, HolderKind]] = {
 # Rows of one registry entry, or consents, one statement reads: at least this many for a
 # page, and this many at a time where a page needs every one.
 _REGISTRY_PAGE: Final = 500  # not a setting: a bound on one statement of a request
-_DEPLOYMENT_REFUSED: Final = "listing every org's credentials needs a platform admin"
-_OTHER_ORG: Final = "listing another org's credentials needs a platform admin"
+_DEPLOYMENT_REFUSED: Final = (
+    "the deployment's credentials are listed by /v1/admin/credentials.list, for a platform admin"
+)
+_OTHER_ORG: Final = "listing another org's credentials needs an org admin of that org"
 _OTHER_LIST: Final = "the cursor belongs to another list"
 _NOT_A_CURSOR: Final = "cursor is not a credentials.list cursor"
 
@@ -135,9 +137,8 @@ def _row_sources() -> list[_RowSource]:
 
 
 class _Views:
-    """The caller's view of each org a page reaches, each decided once: org-wide for an
-    org admin of the org and a platform admin, else the namespaces it administers, each
-    asked once of the gate."""
+    """The caller's view of each org a page reaches, each decided once: org-wide for an org
+    admin of the org, else the namespaces it administers, each asked once of the gate."""
 
     def __init__(self, auth: Any, platform: bool) -> None:
         self._auth = auth
@@ -147,9 +148,8 @@ class _Views:
         self._admin: dict[tuple[str, str], bool] = {}
 
     def org_wide(self, org: str) -> bool:
-        """Whether the caller reads `org` by its org-wide view: as an org admin of it or a
-        platform admin."""
-        return self._auth is not None and authz.org_wide_admin(self._auth, org)
+        """Whether the caller reads `org` by its org-wide view: as an org admin of it."""
+        return self._auth is not None and authz.org_reach(self._auth, org)
 
     async def seen(self, org: str) -> org_view.OrgWideView | None:
         """The caller's org-wide view of `org`; None when it cannot be told, or a read it
@@ -636,12 +636,13 @@ def _wanted(
     holders: frozenset[tuple[HolderKind, str, str]],
     org_wide: bool,
 ) -> bool:
-    """Whether `source` is read for this call: of a kind asked for, holding no deployment
-    value unless the whole deployment's list is, no bot key for a caller with no org-wide
-    view (which is never shown one), and for a `holders` call, a row source whose rows can
-    name one of its holders."""
+    """Whether `source` is read for this call: of a kind asked for, holding deployment
+    values exactly when the deployment's list is asked for (a platform admin's, which reads
+    no org's own rows), no bot key for a caller with no org-wide view (which is never shown
+    one), and for a `holders` call, a row source whose rows can name one of its holders."""
     entry = source.registry.entry if source.registry is not None else None
-    if entry is not None and entry.owner_scope == "deployment" and input.scope != "deployment":
+    deployment = entry is not None and entry.owner_scope == "deployment"
+    if deployment != (input.scope == "deployment"):
         return False
     if input.kinds and source.kind not in input.kinds:
         return False
@@ -651,12 +652,16 @@ def _wanted(
     return not holders or any(kind == held for kind, _, _ in holders)
 
 
-async def handle_credentials_list(input: CredentialsListInput) -> CredentialsListOutput:
+async def handle_credentials_list(
+    input: CredentialsListInput, *, platform: bool = False
+) -> CredentialsListOutput:
+    """The op's answer; with `platform`, the deployment's own rows alone, for the caller
+    `/v1/admin/credentials.list` admitted (`require_admin`), which alone sends the
+    deployment scope."""
     started = time.monotonic()
     auth = current_auth()
     org = input.org or caller_org(auth) or ""
     one_org(org)
-    platform = auth is None or authz.is_platform_admin(auth)
     if input.scope == "deployment" and not platform:
         raise AuthInsufficientError(_DEPLOYMENT_REFUSED)
     if auth is not None and not platform and org != auth.org:

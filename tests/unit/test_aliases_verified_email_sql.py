@@ -518,6 +518,31 @@ async def test_an_accounts_handle_is_read_as_stored_whatever_its_email(
 
 
 @pytest.mark.asyncio
+async def test_the_handles_of_a_name_come_in_order_to_one_past_their_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statement of `aliases.account_handles` answers a handle twice, a
+    deactivated account's or another org's, the handles in another order than their
+    sort order, or, past `WHOLE_TIE_ROWS`, other handles than the first in that order."""
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'lee-1', 'lee', '', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'lee-2', 'Lee', '', 'argon2-hash', 1, now(), now()),"
+        # A second namespace of one handle, this one with an address.
+        f" ('{ORG}', 'lee-3', 'Lee', 'lee@x.example', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'lee-4', 'LEE', '', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'lee-5', 'lEE', '', 'argon2-hash', 0, now(), now()),"
+        " ('other', 'lee-6', 'lEe', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.account_handles(ORG, "lee") == (["LEE", "Lee", "lee"], False)
+    monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 2)
+    assert await aliases.account_handles(ORG, "LEE") == (["LEE", "Lee"], True)
+
+
+@pytest.mark.asyncio
 async def test_revoking_an_address_whose_handle_is_it_leaves_a_squatters_row_and_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -842,7 +867,8 @@ async def test_a_revoke_takes_the_rows_its_spellings_reach(
     ("subject", "roles"),
     [
         # Its personal namespace's row names no email; the account's verified one counts.
-        ("u-carol", ["platform_admin"]),
+        # The member role a sign-in carries stays beside it.
+        ("u-carol", ["writer", "platform_admin"]),
         # An unverified email keeps no role, whoever's address it is.
         ("mallory", ["writer"]),
         ("nobody", None),  # no account left: the refresh chain ends

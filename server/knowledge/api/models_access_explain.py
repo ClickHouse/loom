@@ -27,8 +27,8 @@ class KnowledgeAccessExplainInput(BaseModel):
     reads withhold a copy or search and listing leave an admitted one out. With `audience`
     they say whether a bot's read under that group audience reads the item, as the
     source's audience admission decides it, never naming a member. A namespace admin
-    explains the items of the namespace's shared sources, a platform admin any item; a
-    missing item and one the caller may not explain both answer `item_not_found`."""
+    explains the items of the namespace's shared sources; a missing item and one the caller
+    may not explain both answer `item_not_found`."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 

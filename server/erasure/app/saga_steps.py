@@ -366,13 +366,25 @@ async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mappin
     that copy passed, and a failed read raises. A user id that more pairs of handle and
     address name than the spellings read takes (`aliases.TooManySpellings`) is matched
     under the id alone, which every list of a user's spellings holds, so the boot goes
-    on. With no user, no directory read and no task matches."""
+    on, and one warning counts those users. With no user, no directory read and no task
+    matches."""
     spellings: set[str] = set()
+    narrowed = 0
     for user_id in user_ids:
         try:
             spellings.update(await folded_spellings(org, user_id))
         except aliases.TooManySpellings:
             spellings.add(user_id.lower())
+            narrowed += 1
+    if narrowed:
+        log.warning(
+            "erasure: the task copy leaves out the tasks of %d users of org %s under the user "
+            "id alone: more than %d pairs of handle and address name each one; release the "
+            "accounts that store the address without holding it (`loom claim-release`)",
+            narrowed,
+            quoted_name(org),
+            aliases.WHOLE_TIE_ROWS,
+        )
     return pg_steps.names_the_user(sorted(spellings))
 
 
@@ -1559,7 +1571,7 @@ def _left_unread(org: str, written: Sequence[str], one: str, many: str) -> Backe
     many they are and names none, as a Loom error, whose text the ledger keeps. `one` is
     what the text says of one such row, `many` what it says of several after their count.
     The ledger row and the `erasure.failed` audit row carry the text to every reader of a
-    user erasure, an admin of the org among them (`authz.org_wide_admin`), from whom an
+    user erasure, an admin of the org among them (`authz.org_reach`), from whom an
     org-wide read hides some namespaces (`context.org_wide_read_hidden`), and the step
     reads rows of every namespace. So the server log alone names them, in one warning
     written here: the erasure, the org and each row as `written` names it, the leading

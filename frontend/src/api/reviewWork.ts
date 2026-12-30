@@ -88,6 +88,21 @@ interface Answer {
   }[];
   not_listed?: { kind: string; cause: string }[];
   unknown_kinds?: string[];
+  degraded?: string[];
+}
+
+/** Ownership and reviewer checks can fail independently on a successful worklist or queue read. */
+export function decisionCheckFailed(notes: string[] | undefined, kind?: string): boolean {
+  return !!notes?.some(
+    (note) =>
+      (note.startsWith("decision_people: person_unread") &&
+        (!kind ||
+          kind === "decision_owner_inactive" ||
+          kind === "decision_owner_unadmitted" ||
+          kind === "discussion_decision")) ||
+      (note.startsWith("decision_people: owners_unjudged") && (!kind || kind === "decision_owner_unadmitted")) ||
+      (note.startsWith("decision_trust: reviewers_unread") && (!kind || kind === "discussion_decision")),
+  );
 }
 
 /** A split read can return counts and restrictions from one part. Reject it
@@ -115,32 +130,28 @@ export async function readReviewWork(
   kinds: readonly string[] = REVIEW_KINDS,
 ): Promise<ReviewWork> {
   const reads: Promise<Answer>[] = [];
-  for (let at = 0; at < kinds.length; at += KINDS_PER_READ)
+  const failures: unknown[] = [];
+  for (let at = 0; at < kinds.length; at += KINDS_PER_READ) {
+    const part = kinds.slice(at, at + KINDS_PER_READ);
     reads.push(
       post<Answer>("/v1/namespace.worklist", {
         org: id.org,
         namespace: id.namespace,
-        kinds: kinds.slice(at, at + KINDS_PER_READ),
+        kinds: part,
         count_only: true,
         fresh: opts.fresh || undefined,
+      }).catch((error: unknown) => {
+        // Refuse immediately even if a different part is still pending or already failed.
+        if (accessRefused(error)) throw error;
+        failures.push(error);
+        return { unknown_kinds: part };
       }),
     );
-  const answers = await Promise.all(reads).catch(async (error: unknown) => {
-    // A network failure in one call must not mask a refusal in another.
-    if (accessRefused(error)) throw error;
-    const visible: Answer[] = [];
-    for (const [index, part] of (await Promise.allSettled(reads)).entries()) {
-      if (part.status === "fulfilled") visible.push(part.value);
-      else {
-        if (accessRefused(part.reason)) throw part.reason;
-        visible.push({ unknown_kinds: kinds.slice(index * KINDS_PER_READ, (index + 1) * KINDS_PER_READ) });
-      }
-    }
-    const partial = worklistCounts(visible);
-    if (partial.hidden.length || Object.keys(partial.counts).length) throw new PartialWorklist(partial, error);
-    throw error;
-  });
-  return worklistCounts(answers);
+  }
+  const work = worklistCounts(await Promise.all(reads));
+  if (!failures.length) return work;
+  if (work.hidden.length || Object.keys(work.counts).length) throw new PartialWorklist(work, failures[0]);
+  throw failures[0];
 }
 
 function worklistCounts(answers: Answer[]): ReviewWork {
@@ -148,12 +159,17 @@ function worklistCounts(answers: Answer[]): ReviewWork {
   const hidden: string[] = [];
   const unknown: string[] = [];
   for (const answer of answers) {
-    for (const k of answer.kinds ?? [])
+    for (const k of answer.kinds ?? []) {
+      if (decisionCheckFailed(answer.degraded, k.kind)) {
+        unknown.push(k.kind);
+        continue;
+      }
       counts[k.kind] = {
         n: k.open_conflicts ?? k.groups_total ?? k.total,
         capped: !!k.capped,
         settleRole: k.settle_role ?? "",
       };
+    }
     for (const k of answer.not_listed ?? []) (k.cause === "role" ? hidden : unknown).push(k.kind);
   }
   // Then the kinds a server does not know, after every kind whose read failed.

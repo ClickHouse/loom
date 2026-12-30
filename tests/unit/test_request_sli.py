@@ -1872,6 +1872,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A review's write and admin grants, which mark only where an unread one alone
         # refused the action (`_note_unread_grant`).
         ("server/memory/app/decision_review.py", "_review_reads", never),
+        # A review past the spellings read is refused either way; this picks the refusal,
+        # the 409 for an admin of the namespace. An unread grant answers the other one, a
+        # 503 (OVERLOADED), which the request's row already counts as the server's.
+        ("server/memory/app/decision_review.py", "_refusal", never),
         # A namespace's vector search status is answered either way; this picks whether it
         # carries the org's memory budget use and each scope's refusals, which only an
         # admin is told.
