@@ -1783,14 +1783,18 @@ def test_the_head_read_of_a_located_decision_selects_its_sensitivity() -> None:
 
 def test_a_decision_served_without_its_words_is_no_people_lead() -> None:
     """A read that serves none of a `high` decision's people decides its guidance with
-    none. Fails when the trust fields such a read serves still say that no person
+    none, and still lists the reviews the decision waits for, as its review queue row
+    does. Fails when the trust fields such a read serves still say that no person
     confirmed its owner or decision maker (`lead`), so its `use_guidance` names
-    `people_unconfirmed` of people the answer does not carry."""
-    t = TrustFields(origin="meeting", lead=True)
+    `people_unconfirmed` of people the answer does not carry, or when they lose a review
+    kind."""
+    t = TrustFields(origin="meeting", lead=True, review_kinds=["people_lead"])
     told = decision_trust.facts_of(t)
-    served = decision_trust.facts_of(decision_trust.without_words(t))
+    masked = decision_trust.without_words(t)
+    served = decision_trust.facts_of(masked)
     assert told is not None and told.people_unconfirmed
     assert served is not None and not served.people_unconfirmed
+    assert masked.review_kinds == ["people_lead"]
 
 
 def _words(model: Any) -> tuple[Any, ...]:

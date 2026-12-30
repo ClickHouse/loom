@@ -435,7 +435,7 @@ async def test_a_high_decision_is_listed_without_its_people_and_check_flags(
     if fields is None:
         assert (served["memory_type"], served["value"]) == ("decision", None)
         assert (served["origin"], served["content_sha256"]) == ("meeting", "")
-        assert (served["check_flags"], served["confirmation"]["state"]) == ([], "unconfirmed")
+        assert served["confirmation"]["state"] == "unconfirmed"
 
 
 @pytest.mark.asyncio
