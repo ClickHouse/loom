@@ -134,6 +134,8 @@ class World:
             return migration not in self.fleet_behind
 
         async def assert_not_held(org: str, ns: str, uris: list[str], **kwargs: Any) -> None:
+            if not uris:  # as the real one: a call that names no address reads no hold
+                return
             asked = (org, ns, list(uris), kwargs["verb"], kwargs.get("caller_is_admin"))
             self.log.append(("holds", asked))
             if 0 < self.holds_unread_from <= len(self.events("holds")):
