@@ -2120,6 +2120,33 @@ def test_a_large_set_of_branch_results_cannot_prove_an_exit_is_open(
     _check_bindings(_SOURCE.replace(point, "\n    ".join(steps)), expected=expected)
 
 
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "left,right,singleton,expected",
+    [
+        ("0", "False", "False", _PAIR),
+        ("1", "True", "True", _PAIR),
+        ("(not order.extra) or 0", "(not order.extra) or False", "False", _PAIR),
+        ("(not order.extra) and 1", "(not order.extra) and True", "True", _PAIR),
+        ("False", "0", "False", ()),
+        ("True", "1", "True", ()),
+        ("(not order.extra) or False", "(not order.extra) or 0", "False", ()),
+        ("False", "False", "False", ()),
+        ("(not order.extra) or False", "(not order.extra) or False", "False", ()),
+    ],
+)
+def test_a_shared_runtime_assignment_preserves_the_type_of_each_other_choice(
+    point: str, left: str, right: str, singleton: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"first = {left}\n    second = {right}\n    "
+        "if order.reversed:\n        first = order.active\n        second = order.active\n    "
+        f"if first is {singleton}: second = not second\n    "
+        f"if second is not {singleton}: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
 @pytest.mark.parametrize("location", ["wrapper", "direct", "forwarded"])
 @pytest.mark.parametrize(
     "write,update,guard,expected",

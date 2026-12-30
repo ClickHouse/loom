@@ -589,9 +589,20 @@ def _branch_value(
 
     if _unrestricted(left) or _unrestricted(right):
         other = right if _unrestricted(left) else left
-        if isinstance(other, _Runtime) or _same_value(other, entry):
-            return _Runtime((), joined.setdefault((left, right), object()))
-        return test
+        if not (isinstance(other, _Runtime) or _same_value(other, entry)):
+            return test
+
+        # The two branches can share inputs without returning the same literals.
+        def branch(value: object) -> tuple[object, tuple[object, ...]]:
+            if isinstance(value, _Runtime):
+                return value.source, value.choices or _IDENTITY_INPUTS
+            return None, (value,)
+
+        first, before = branch(left)
+        second, after = branch(right)
+        if len(before) + len(after) > _MAX_INPUT_COMBINATIONS:
+            return test
+        return _Runtime(before + after, joined.setdefault((first, second), object()))
 
     # Number outcomes in first-use order. Complementary assignments share
     # the same choice positions with opposite values.
