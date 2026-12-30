@@ -256,7 +256,8 @@ async def test_erasing_an_admin_who_revoked_a_consent_deletes_every_version_of_i
     )
     r = await _revoke(w, admin, cid)
     assert (r.status_code, r.json()["revoked"]) == (200, True), r.text[:400]
-    assert [v["revoked"] for v in await _rows(w, bot)] == [0, 1]
+    # The live version stays beneath the tombstone until a merge folds it away.
+    assert [v["revoked"] for v in await _rows(w, bot)] in ([0, 1], [1])
 
     params = {
         "org": w.org,
@@ -272,5 +273,5 @@ async def test_erasing_an_admin_who_revoked_a_consent_deletes_every_version_of_i
         return int(row["n"])
 
     assert await counted() == 1  # the tombstone, as the census counts it
-    assert await saga_steps._step_delete_consents_by_user(w.org, lead) == 2
+    assert await saga_steps._step_delete_consents_by_user(w.org, lead) in (1, 2)
     assert await _rows(w, bot) == [] and await counted() == 0

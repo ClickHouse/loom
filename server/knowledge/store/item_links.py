@@ -1160,13 +1160,15 @@ def _arm(
     columns: str,
     filters: str,
     params: dict[str, Any],
+    tail: str,
 ) -> str:
-    """The arm of the `i`th key: its rows in key order past `at`, `per_end` at most."""
+    """The arm of the `i`th key: its rows in key order past `at`, `per_end` at most, ending
+    in `tail`."""
     return (
         f"(SELECT {columns} FROM {ENDS_TABLE} FINAL "
         f"WHERE org = {{org:String}} AND end_key = {{k{i}:UInt64}}"
         f"{_position_term(i, at, params)}{filters} "
-        f"ORDER BY {_ARM_ORDER} LIMIT {{per_end:UInt32}})"
+        f"ORDER BY {_ARM_ORDER} LIMIT {{per_end:UInt32}}{tail})"
     )
 
 
@@ -1180,16 +1182,17 @@ async def _arm_rows(
     tail: str = "",
 ) -> list[dict[str, Any]]:
     """The rows of one `_arm` per key of `keys` under `UNION ALL`, each past its position
-    in `after` (a key absent from it reads from its start): END_ARMS_MAX arms a statement
-    ending in `tail`, END_STATEMENTS_AT_ONCE statements at once."""
+    in `after` (a key absent from it reads from its start): END_ARMS_MAX arms a statement,
+    END_STATEMENTS_AT_ONCE statements at once. `tail`, a `SETTINGS` clause, ends each arm:
+    after the last one it would take the place of the clause the chDB driver appends."""
 
     async def statement(part: tuple[int, ...]) -> list[dict[str, Any]]:
         bound = dict(params)
         arms = []
         for i, k in enumerate(part):
             bound[f"k{i}"] = k
-            arms.append(_arm(i, after.get(k), columns, filters, bound))
-        return await client.query_all(" UNION ALL ".join(arms) + tail, params=bound)
+            arms.append(_arm(i, after.get(k), columns, filters, bound, tail))
+        return await client.query_all(" UNION ALL ".join(arms), params=bound)
 
     pages = await bounded_gather(
         END_STATEMENTS_AT_ONCE, (statement(part) for part in batched(keys, END_ARMS_MAX))

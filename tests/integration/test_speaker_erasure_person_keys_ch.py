@@ -1,12 +1,12 @@
 """A chat member and a tracker author found by the person keys their participants hold,
 erased on the real schema, in this process: a Slack thread whose member stores no email,
-and a tracker issue whose author stores none, each participant holding the person keys of
-the person's email, are listed by a preview for that email, the member id and the user id
-matched by step `email`. A request built from the answer that names the email alone is
-confirmed with both ids' hashes taken from the preview record; the keep-out entry holds
-them, the rewrite removes each one's turns and participant with its keys, the residue
-counts nothing, and the thread and the issue synced again store none of their turns. S10
-reads the row's keys through their index.
+and a tracker issue whose author stores none, each participant given the person keys of
+the person's email by its source's identity stream, are listed by a preview for that
+email, the member id and the user id matched by step `email`. A request built from the answer that
+names the email alone is confirmed with both ids' hashes taken from the preview record; the keep-out
+entry holds them, the rewrite removes each one's turns and participant with its keys, the residue
+counts nothing, and the thread and the issue synced again store none of their turns. S10 reads the
+row's keys through their index.
 
 A defect these fail on: S10 bound by anything but the email's person keys, matching
 another participant of the map or reading chat member ids alone, a found id left out of
@@ -41,6 +41,7 @@ from server.knowledge.domain.kinds.base import NativeDocument
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store import speaker_matches
+from server.memory.app import person_identity
 from server.memory.domain.person_identity import email_keys
 from server.memory.domain.provenance import pipeline_actor
 from tests.integration import _in_process, _speakers
@@ -70,19 +71,24 @@ def entity_hash_key(monkeypatch: pytest.MonkeyPatch) -> None:
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
 
 
-async def _issue(src: KnowledgeSource, minute: int, keys: tuple[str, ...], again: str = "") -> str:
+@pytest.fixture
+def linked(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, ...]]:
+    """Upstream id -> the person keys of the record it names in a source's identity stream:
+    what a write stamps on the participant of that id."""
+    keys: dict[str, tuple[str, ...]] = {}
+
+    async def linked_keys(_org: str, _scope: Any, ids: Any) -> dict[str, tuple[str, ...]]:
+        return {i: keys[i] for i in ids if i in keys}
+
+    monkeypatch.setattr(person_identity, "linked_keys", linked_keys)
+    return keys
+
+
+async def _issue(src: KnowledgeSource, minute: int, again: str = "") -> str:
     """The tracker issue its author opened and another user answered, written as the
-    tracker's sync writes it, the author's participant holding `keys`; with `again`, the
-    author's next comment too. Its address."""
+    tracker's sync writes it; with `again`, the author's next comment too. Its address."""
     lines = [("ana", FILED), ("ben", AGREED), *([("ana", again)] if again else [])]
     doc: NativeDocument = _issue_on_tracker(minute, lines)
-    assert doc.turn_map is not None
-    people = tuple(
-        dataclasses.replace(p, person_keys=keys) if p.store_id == AUTHOR else p
-        for p in doc.turn_map.participants
-    )
-    assert any(p.person_keys for p in people), people
-    doc = dataclasses.replace(doc, turn_map=dataclasses.replace(doc.turn_map, participants=people))
     with pipeline_actor(SYNC_WORKER_ACTOR):
         assert await native_write.write_native(src, doc) == "written"
     return doc.source_uri
@@ -95,16 +101,18 @@ def _rows(ch_client: Any, sql: str, org: str, ns: str, uri: str) -> list[tuple[A
 
 @pytest.mark.usefixtures("entity_hash_key")
 async def test_participants_found_by_their_stored_identity_are_erased_and_kept_out(
-    ch_client: Any,
+    ch_client: Any, linked: dict[str, tuple[str, ...]]
 ) -> None:
     org, ns = unique_org("person-keys"), f"chat-{uuid.uuid4().hex[:8]}"
-    chat = _speakers.source(org, ns, "Launch", "slack")
+    chat = dataclasses.replace(_speakers.source(org, ns, "Launch", "slack"), identity_stream=True)
     tracker = dataclasses.replace(
         _speakers.source(org, ns, "Tracker", "linear"),
         items=[{"type": "workspace", "include": ["issues"]}],
+        identity_stream=True,
     )
     keys = email_keys(org, [EMAIL])
-    ana = Participant("Ana Lima", "", ANA, store_kind="slack", person_keys=keys)
+    linked.update({ANA: keys, AUTHOR: keys})
+    ana = Participant("Ana Lima", "", ANA, store_kind="slack")
     ben = Participant("Ben Ode", "ben@example.com", BEN, store_kind="slack")
     request: dict[str, Any] = {"namespaces": [ns], "identifiers": {"emails": [EMAIL]}}
     async with _in_process.stores():
@@ -113,7 +121,7 @@ async def test_participants_found_by_their_stored_identity_are_erased_and_kept_o
         uri = await _speakers.thread(
             chat, "#launch", [("Ana Lima", SHIP), ("Ben Ode", DEMO)], [ana, ben]
         )
-        issue = await _issue(tracker, 5, keys)
+        issue = await _issue(tracker, 5)
         answer = await speaker_preview(ErasureSpeakerPreviewInput(org=org, **request), caller=None)
         [block] = answer.namespaces
         assert sorted(d.source_uri for d in block.documents) == sorted([uri, issue])
@@ -149,7 +157,7 @@ async def test_participants_found_by_their_stored_identity_are_erased_and_kept_o
         residue = await speaker_saga.speaker_residue(run)
         changed = [("Ana Lima", LATER), ("Ben Ode", DEMO), ("Ben Ode", THANKS)]
         assert await _speakers.thread(chat, "#launch", changed, [ana, ben], link=uri) == uri
-        assert await _issue(tracker, 9, keys, again=REFILED) == issue
+        assert await _issue(tracker, 9, again=REFILED) == issue
     assert not any(residue.values()), residue
 
     entries = ch_client.query(

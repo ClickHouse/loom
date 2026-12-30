@@ -491,6 +491,9 @@ async def test_the_example_read_stops_each_key_at_its_own_bound(tmp_path: Path) 
     got = await link_store.mention_examples(ORG, keys, ["docs"], per_key=3, ch=Sent())  # type: ignore[arg-type]
     assert sorted(k for _, _, k in got) == sorted(keys * 3)
     [(sql, params)] = sent
+    # The chDB driver appends a SETTINGS clause of its own to each statement.
+    appended = await kept.query_all(f"{sql}\n SETTINGS max_execution_time = '30'", params)
+    assert len(appended) == len(got)
     # Each arm stops after the granule holding its third row, never reading on through
     # the busy key's rows to reach the next key: at most two granules an arm.
     assert kept.rows_read(sql, params) <= 2 * 2 * 1024

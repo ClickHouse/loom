@@ -30,9 +30,10 @@ from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeT
 from server.core.request_work import Served
 from server.identity.app import account_admin
 from server.memory.api.models_bulk import MemoryBulkGetOutput
+from server.memory.api.models_common import MemorySetPeer, OlderNote
 from server.memory.api.models_conflicts import ConflictsListOutput
 from server.memory.api.models_context import ContextPackOutput
-from server.memory.api.models_crud import MemoryGetOutput, MemoryListOutput
+from server.memory.api.models_crud import MemoryGetOutput, MemoryListOutput, MemorySetOutput
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceOutput
 from server.memory.api.models_for_file import MemoryForFileOutput
 from server.memory.api.models_profile import ProfileRenderOutput
@@ -1841,6 +1842,7 @@ _MISSED_AT = MemoryBulkGetOutput(
         ("conflicts.list", ConflictsListOutput(rows=[], total=3, open_conflicts=2)),
         ("conflicts.list", ConflictsListOutput(rows=[], keys=["held"])),
         ("memory.suggestions", MemorySuggestionsOutput(total=1, hidden=1)),
+        ("memory.set", MemorySetOutput(version=1, conflict_verdict="clear")),
     ],
     ids=[
         "list",
@@ -1859,6 +1861,7 @@ _MISSED_AT = MemoryBulkGetOutput(
         "conflicts_count",
         "conflicts_keys",
         "suggestions",
+        "set",
     ],
 )
 async def test_an_answer_that_holds_no_row_records_no_shadows_sets(
@@ -1868,14 +1871,40 @@ async def test_an_answer_that_holds_no_row_records_no_shadows_sets(
     another time too), an empty export page, or an empty answer of a read a coding agent
     makes on its own (a file's read, a brief or the brief list, a pack, a profile, what
     points at a key, the proposals, conflicts or link suggestions page, or their counts or
-    keys alone) records the sets its label scope admits: under `own` and the bulk default
-    those include the per-item sets read on the caller's own rows, so the run's next write
-    would carry items it was served no row of."""
+    keys alone), or a write whose answer names no other row, records the sets its label scope
+    admits: under `own` and the bulk default those include the per-item sets read on the caller's
+    own rows, so the run's next write would carry items it was served no row of."""
     SETS["team~derived"] = ((41, ("r1#0",)),)
     await _record(
         _bot(), _noted(admitted={"team~derived": (41,)}), op=OPERATIONS_BY_NAME[op], answer=answer
     )
     assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+
+
+_PEER = MemorySetPeer(memory_key="held", excerpt="x")
+_OLDER = OlderNote(memory_key="held", excerpt="x", stated="2026-01-01")
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"peers": [_PEER]},
+        {"older": [_OLDER]},
+        {"merged_into_key": "held"},
+        {"duplicate_of": "held"},
+    ],
+    ids=["peers", "older", "merged_into_key", "duplicate_of"],
+)
+async def test_a_set_whose_answer_names_another_row_records_the_shadows_sets(
+    store: _CH, named: dict[str, Any]
+) -> None:
+    """A conflicting row, an earlier note, or the row a write merged into or duplicates,
+    which its handler did not note, may be the shadow's: every set read there is recorded."""
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    answer = MemorySetOutput(version=1, **named)
+    noted = _noted(admitted={"team~derived": (41,)})
+    await _record(_bot(), noted, op=OPERATIONS_BY_NAME["memory.set"], answer=answer)
+    assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == ["shadow"]
 
 
 async def test_a_bulk_read_for_another_time_that_serves_a_key_records_the_shadows_sets(

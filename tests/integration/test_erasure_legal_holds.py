@@ -38,6 +38,7 @@ import pytest
 from server.core import pg, set_ids
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.naming import shadow_of
+from tests.integration._eventually import wait_until
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 from tests.integration.test_label_lapse_reads import _skip_under_postgres
@@ -889,8 +890,12 @@ async def test_a_held_repository_namespace_refuses_its_removal_and_stays_listed(
         refused = api.call("code.repo.remove", confirm=ns)
         assert refused.status_code == 423, refused.text[:400]
         assert refused.json()["detail"]["hold_ids"] == ["H-1"]
-        listed = api.ok("code.repos")
-        assert ns in {r["namespace"] for r in listed["repos"]}, listed
+        # Each web process reads the registry again within its snapshot's lifetime.
+        wait_until(
+            lambda: ns in {r["namespace"] for r in api.ok("code.repos")["repos"]},
+            max_wait=30,
+            description="the held repository is listed",
+        )
         assert api.live(uri)
     finally:
         ch_client.command(

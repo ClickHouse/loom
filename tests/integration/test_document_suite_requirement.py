@@ -680,12 +680,19 @@ def test_held_puts_and_commits_of_two_sources_lose_no_checkpoint(
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "document-checks-two"
     )
-    host = mint_test_token(org=org, namespaces=[WORKER_HOME], roles=["admin"], subject=WORKER_HOST)
+    host = mint_test_token(
+        org=org,
+        namespaces=[WORKER_HOME],
+        roles=["admin"],
+        subject=WORKER_HOST,
+        is_service_account=False,
+    )
     second = {
         "org": org,
         "namespace": WORKER_HOME,
         "name": "wiki",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "wiki-1",
         "generation": 1,

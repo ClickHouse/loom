@@ -43,6 +43,7 @@ from tests.integration._item_decisions import (  # noqa: F401 — fixture reuse
     settled,
     store_parts,
     unmined,
+    warmed,
 )
 from tests.integration.per_item_world import ENG, R1
 
@@ -243,7 +244,8 @@ async def test_a_per_item_decision_read_alone_reaches_only_a_reader_its_item_s_l
     for who in ("r", "o", "b"):
         for op, ((body, name), (absent_body, absent_name)) in pairs.items():
             for call in (w.send, w.rpc):
-                got, absent = await call(who, op, body), await call(who, op, absent_body)
+                got = await warmed(call, who, op, body)
+                absent = await warmed(call, who, op, absent_body)
                 shown = (who, op, call.__name__)
                 assert masked(got, name) == masked(absent, absent_name), shown
                 assert store_parts(got) == store_parts(absent), shown
@@ -255,7 +257,7 @@ async def test_a_per_item_decision_read_alone_reaches_only_a_reader_its_item_s_l
                 if op == "memory.get_by_id":
                     assert not store_parts(got) and not store_parts(held_again), shown
         for call in (w.send, w.rpc):
-            matched, unmatched = [await call(who, "memory.list", body) for body in listed]
+            matched, unmatched = [await warmed(call, who, "memory.list", body) for body in listed]
             shown = (who, "memory.list", call.__name__)
             assert masked(matched) == masked(unmatched), shown
             assert store_parts(matched) == store_parts(unmatched), shown

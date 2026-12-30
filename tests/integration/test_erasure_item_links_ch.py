@@ -268,8 +268,9 @@ async def test_a_user_and_then_a_namespace_erasure_leave_no_row_in_scope(
     assert _left(out["census"]) == {}
     for table in TABLES:
         assert _count(ch_client, table, "namespace = {pub:String}", params) == 0, table
-    assert _count(ch_client, "loom.item_links", "1", params) == 1  # the derived namespace's
-    assert _count(ch_client, "loom.link_target_checks", "1", params) == 1
+    # A namespace erasure takes its derived namespace with it (`saga_steps.erased_scope`).
+    assert _count(ch_client, "loom.item_links", "1", params) == 0
+    assert _count(ch_client, "loom.link_target_checks", "1", params) == 0
     assert await _census(org, "namespace", pub) == {}
 
 

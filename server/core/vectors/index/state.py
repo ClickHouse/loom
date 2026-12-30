@@ -1660,9 +1660,10 @@ class Verified(NamedTuple):
 
 
 _cache: dict[tuple[IndexSpec, str], tuple[float, _State]] = {}
-# How many times this process forgot each org's state. A read begun before a `forget`
-# keeps nothing, so it cannot cache rows from before a method set over newer ones.
-_forgets: dict[tuple[IndexSpec, str], int] = {}
+# How many times this process forgot each org's state, by its state table. A read begun
+# before a `forget` keeps nothing, so it cannot cache rows from before a method set over
+# newer ones.
+_forgets: dict[tuple[str, str], int] = {}
 # The fleet's newest beat below each spec's migration and below it or
 # `DEFAULT_GRAPH_MIGRATION` (`instances.Below`), with when this process read them, and
 # the state of each org read beside them.
@@ -1679,26 +1680,30 @@ def reset_cache() -> None:
 
 
 def forget(spec: IndexSpec, org: str) -> None:
-    """Drop what this process holds of the org's state: the process that changed a
-    namespace's method reads the change at its next write and search, every other one
-    within the cache period."""
-    _forgets[(spec, org)] = _forgets.get((spec, org), 0) + 1
-    _cache.pop((spec, org), None)
-    _verified.pop((spec, org), None)
+    """Drop what this process holds of the org's state, for every index whose rows the
+    spec's state table holds (memory's chunk index follows the memory scopes' rows): the
+    process that changed a namespace's method reads the change at its next write and
+    search, every other one within the cache period."""
+    table = (spec.state_table, org)
+    _forgets[table] = _forgets.get(table, 0) + 1
+    for key in {*_cache, *_verified}:
+        if (key[0].state_table, key[1]) == table:
+            _cache.pop(key, None)
+            _verified.pop(key, None)
 
 
 async def _read(spec: IndexSpec, org: str, *, fresh: bool) -> _State:
     """One read of the org's state, kept for the cache period unless the process forgot
     the org's state meanwhile; the store's error when it cannot be read."""
     now = time.monotonic()
-    forgets = _forgets.get((spec, org))
+    forgets = _forgets.get((spec.state_table, org))
     # A fresh read is of rows another replica may just have written or deleted.
     with own_write_reads() if fresh else nullcontext():
         rows = await read_state(spec, org)
     graphs = graphs_of(rows, spec)
     width = await declared_width(spec) if graphs.indexed else 0
     state = _State(spec, rows, graphs.indexed, width, graphs.asked)
-    if _forgets.get((spec, org)) == forgets:
+    if _forgets.get((spec.state_table, org)) == forgets:
         _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
     return state
 
@@ -1849,7 +1854,7 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
         hit = _verified.get((spec, org))
         if hit is not None:
             return hit
-        now, forgets = time.monotonic(), _forgets.get((spec, org))
+        now, forgets = time.monotonic(), _forgets.get((spec.state_table, org))
         with own_write_reads():
             states = await org_build_states(spec, org)
     except Exception as e:  # noqa: BLE001 — an unreadable state or fleet is "no index to read", never an error
@@ -1864,7 +1869,7 @@ async def verified_states(spec: IndexSpec, org: str) -> Verified | None:
         {(s.namespace, s.scope): s for s in states}, beats.age_ms, beats.later_age_ms, now
     )
     # A search that read the fleet again meanwhile keeps its own; a forget meanwhile, none.
-    if _fleet.get(spec) is fleet and _forgets.get((spec, org)) == forgets:
+    if _fleet.get(spec) is fleet and _forgets.get((spec.state_table, org)) == forgets:
         _verified[(spec, org)] = found
     return found
 

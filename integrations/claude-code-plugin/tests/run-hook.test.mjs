@@ -172,7 +172,9 @@ test("servedMemoryKeys reads a loom_search payload, a memory.get result, or a ba
   assert.deepEqual(servedMemoryKeys({ ...own, found: true }), []);
   // Nor a per-item decision, served only to the people its item's list admits.
   const decision = { memory_key: "decision:80f1aa386b833097~864218edc82090a5", access: "per_item" };
-  assert.deepEqual(servedMemoryKeys({ structuredContent: { memory: { results: [{ memory_key: "a" }, decision] } } }), ["a"]);
+  assert.deepEqual(servedMemoryKeys({ structuredContent: { memory: { results: [{ memory_key: "a" }, decision] } } }), [
+    "a",
+  ]);
   assert.deepEqual(servedMemoryKeys({ ...decision, found: true }), []);
 });
 
