@@ -1469,6 +1469,20 @@ async def _source_bodies(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _evidence_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The count of the links of the memories a search's hits name, beside a computed row
+    that names none."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.evidence_support import _evidence_support_count
+
+    asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
+    computed = SimpleNamespace(memory_key="derived_aggregate")
+    await _evidence_support_count(
+        MemorySearchInput(org=ORG, namespace=NS, query="q", **asked),
+        [computed, *_memory_hits(c)],
+    )
+
+
 async def _stored_session_digest(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The stored digest of a session, then the heads of the keys it names."""
     from server.memory.store.summary_sources import stored_session_digest
@@ -2097,6 +2111,12 @@ def cases() -> list[Case]:
             _source_bodies,
             {"hits": ("named", "record", "both"), "asked": (False, True)},
             rows=_LINK_ROWS,
+        ),
+        Case(
+            "evidence_support",
+            "server.memory.app.search.evidence_support",
+            _evidence_support,
+            {"hits": ("named", "record", "both"), "asked": (False, True)},
         ),
         Case(
             "summary_sources.stored_session_digest",

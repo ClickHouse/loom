@@ -3455,8 +3455,15 @@ capture no per-item read attributes that restates a key whose live version is la
 stores the fact and its link in the shadow and its turns in the target. A link of the
 target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
-its reader is served, never through a fact of the namespace that links it. Every other
-read that serves a session's turns reads the target alone, the session read that tells
+its reader is served, never through a fact of the namespace that links it. The evidence
+support count that `memory.search` weighs in its confidence (`evidence_support` in
+`calibration_explanation`) reads the same memories and links, in one statement: the live
+links of the memories the hits name, each counted once, and none of another row of a hit's
+key, such as another writer's row, another person's kept version, a labelled row under a
+set the caller does not read or a row that carries a removal the caller does not hold
+(`evidence_support._evidence_support_count`). It reads no turn, so where a capture stored a
+link's turn changes no count. Every other read that serves a session's turns reads the
+target alone, the session read that tells
 whether a session holds evidence turns among them (`session_lexical.session_source`), so
 such a turn never shows. Who may delete a session
 counts such a turn only for its writer and an admin of the namespace (`session_writers`,

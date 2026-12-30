@@ -785,7 +785,10 @@ When the best hit is not good enough, the response says `abstain=true`:
 | `entity_absent`             | The entity the question is about is not in memory.   |
 | `page_expired`              | A `page=` handle named a parked list that is gone.   |
 
-`retrieval_risk` grades the answer `low`, `medium`, `high` or `abstain`. Treat an abstain
+`retrieval_risk` grades the answer `low`, `medium`, `high` or `abstain`.
+`calibration_explanation` names what `retrieval_confidence` weighs; its `evidence_support`
+counts the live links from the memories the hits name to their source turns, and no link of
+another row of the same key that the caller is not served. Treat an abstain
 as "Loom does not know". Branch on `abstain_code`, never on the free-text
 `abstain_reason`. If `pending_extraction > 0`, a deferred `memory.set_from_messages` for
 this scope has not run yet, so a thin result is not evidence of absence.
