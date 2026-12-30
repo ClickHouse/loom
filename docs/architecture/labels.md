@@ -1858,21 +1858,28 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   points at `memory.set`, which stores such text beside that version.
 - A kind row (a decision, requirement, hypothesis or experiment) of the namespace itself
   keeps its record only beside a row of that namespace, so over one a label only the
-  derived shadow carries is refused in a kind row's words (`write.REVISION_KIND_LABEL_TEXT`
-  with `cause: record`, `write.REVISION_KIND_FROM_ITEMS_TEXT`), as `memory.record.write`
-  refuses a record's label and `memory.move` a kind row's value.
+  derived shadow carries is refused 422 `label_too_wide` with limit 0 and `cause: record`,
+  as `memory.record.write` refuses a record's label stored apart, in a kind row's words:
+  naming the namespaces and people the label names (`write.REVISION_KIND_LABEL_TEXT`), or
+  the restricted documents it draws on for a label that names none
+  (`write.REVISION_KIND_FROM_ITEMS_TEXT`).
 - Over any other row of the target itself, such a label cannot be stored in place
   (`write.StoredApart`). `memory.update` and `memory.update_by_id` hand the revision to
   `memory.set` (`update._revise_apart`) once the revision's own checks passed over the head
   (its value lock, `revive` for an expired row, `if_match_sha256`) and the rule above held,
   outside the key's lock. `memory.set` takes that lock and holds the write to the version
   the revision read, from which the fields the revision did not send come: it checks
-  `if_match_sha256` again over the version it is served and, before any other check,
-  refuses with nothing stored when that version is another one, written or deleted by
-  another request since the revision's read (`write._refuse_moved_revision`): 409
-  `PRECONDITION_FAILED` for a revision decided on that version (`update.revise_fetched_row`),
-  as in place, one of the tags or a pin alone included, else 503 `ADMISSION_CONTENDED`.
-  `memory.set` stores the revised row in the derived
+  `if_match_sha256` again over the version it is served and, before the guards that read
+  the served version, refuses 503 `ADMISSION_CONTENDED` with nothing stored when that
+  version is another one, written or deleted by another request since the revision's
+  read, one of the tags or a pin alone included (`write._refuse_moved_revision`). A
+  delete, an unconditional revision and a plain `memory.set` take no key lock, and under
+  Postgres the lock is per process, so the commit holds the write to the very heads it
+  read under both names, as a conditional write's does (`MemorySetInput.held_to_read`):
+  under Postgres the head recheck compares them whole, on ClickHouse the write fence
+  checks them before the insert (`set_commit._insert_version`), and one that moved starts
+  the write over from its read, which refuses it. `memory.set` stores the revised row in
+  the derived
   shadow under the row's memory id and supersedes the row of the target
   (`labels.SUPERSEDED_TRACE`), as it does for the same text by the same writer: the search
   documents, the conflict, refused-value and blacklist checks, the audit row (under the
@@ -1880,7 +1887,7 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   request's idempotency key: the version records it as the revision's own does
   (`client_op_id`), so a resend under ClickHouse answers that version, and under Postgres
   the commit marks the key committed. The fields keep a revision's meaning
-  (`update._apart_input`, `MemorySetInput._revision`): the tags, concepts, entities,
+  (`update._apart_input`, `MemorySetInput._revises`): the tags, concepts, entities,
   confidence, run and evidence class the revision gives, `char_limit` as sent (none drops
   the cap), the row's expiry kept, none included, so neither the type's retention nor a
   sensitive row's retention window starts, unless `revive` clears it, and a restatement of

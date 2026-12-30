@@ -22,7 +22,6 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     ChecksRequiredError,
-    DerivedFromMirrorError,
     LoomServerError,
     PreconditionFailedError,
     ValidationError,
@@ -796,9 +795,9 @@ async def rewritten_label(input: MemorySetInput, row: Any) -> LabelSet:
     return stored
 
 
-# A kind row's revision drawn from per-item reads, or whose label would store it in the
-# derived shadow (`_refuse_kind_apart`): its record is kept only beside a row of its
-# namespace, as memory.move refuses a kind row's value (`labels.KIND_FROM_ITEMS_TEXT`).
+# A kind row's revision whose label would store it in the derived shadow
+# (`_refuse_kind_apart`), by what the label rests on: per-item reads alone, or namespaces
+# or a person. Its record is kept only beside a row of its namespace.
 REVISION_KIND_FROM_ITEMS_TEXT: Final = (
     "This revision draws on restricted documents this writer read, each served through "
     "its own access list, and a decision, requirement, hypothesis or experiment is served "
@@ -869,17 +868,18 @@ def _refuse_kind_apart(row: Any, stored: LabelSet) -> None:
     """Refuse `stored`, the label a revision of `row` would store, when `row` is a kind row
     (`KIND_TYPES`) of the namespace itself and only a row of the derived shadow carries
     `stored`: its record is kept only beside a row of that namespace, so it is refused in a
-    kind row's words, 422 `derived_from_mirror` (counted as a refused write drawn from a
-    mirror) for one that carries items and `label_too_wide` with limit 0 and cause
-    `record` otherwise, as memory.move refuses a kind row's value."""
+    kind row's words, 422 `label_too_wide` with limit 0 and cause `record`, as a typed
+    record's label is: naming the namespaces and people the label names, or, for a label
+    that names none, the restricted documents it draws on (counted as a refused write
+    drawn from a mirror)."""
     if not stored.stored_apart or naming.is_shadow(str(row.namespace)):
         return
     if str(row.memory_type) not in KIND_TYPES:
         return
     if stored.items:
         metrics.count_write_derived_from_mirror("refused", stored.writer_kind)
-        raise DerivedFromMirrorError(REVISION_KIND_FROM_ITEMS_TEXT, namespaces=())
-    raise labels.not_carried(REVISION_KIND_LABEL_TEXT, stored.names, cause="record")
+    text = REVISION_KIND_LABEL_TEXT if stored.names else REVISION_KIND_FROM_ITEMS_TEXT
+    raise labels.not_carried(text, stored.names, cause="record")
 
 
 async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
@@ -1024,7 +1024,7 @@ async def _set_expiry(
         expires_at = None
     elif input.ttl_seconds is not None:
         expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds)
-    elif input._revision:
+    elif input._revises is not None:
         # A revision keeps its row's expiry, none included; `revive` clears it above.
         expires_at = getattr(existing, "expires_at", None)
     elif (
@@ -1144,7 +1144,7 @@ async def _set_prepare_value(w: _SetWrite) -> None:
         existing.expires_at,
     )
     expires_at, _sens_on_expire, _sens_windowed = sensitive_retention(
-        sensitivity="" if unchanged or input._revision else effective_sensitivity,
+        sensitivity="" if unchanged or input._revises is not None else effective_sensitivity,
         expires_at=expires_at,
         on_expire=input.on_expire
         or ((getattr(existing, "on_expire", "") or "") if existing is not None else ""),
@@ -1206,35 +1206,21 @@ async def _set_check_if_match(w: _SetWrite) -> None:
 
 def _refuse_moved_revision(input: MemorySetInput, served: Any) -> None:
     """For a revision memory.update or memory.update_by_id hands to memory.set
-    (`_revises`), which holds the key's write lock from its read to its insert as a
-    conditional write does: refused, before any guard reads the version it is `served`,
-    when that version is not the one the revision read and drew its unsent fields from,
-    since a write over another would retire a change it never saw, and one over none would
-    store a new memory. A revision decided on that version (`_revises_decided`) answers
-    409 PRECONDITION_FAILED naming the head's hash, as it does in place
-    (`moved_since_read`); any other, and one whose head was deleted since, 503
-    `ContendedBeforeCommitError`, which a resend reads again."""
+    (`_revises`), which holds the key's write lock from its read and holds its commit to
+    the heads it read, as a conditional write does: refused 503
+    `ContendedBeforeCommitError`, which a resend reads again, before the guards that read
+    the version it is `served`, when that version is not the one the revision read and
+    drew its unsent fields from, since a write over another would retire a change it never
+    saw, and one over none would store a new memory."""
     if input._revises is None or _version_of(served) == input._revises:
         return
-    if served is not None and input._revises_decided:
-        raise moved_since_read(served)
     raise ContendedBeforeCommitError(f"{input.memory_key!r} changed while it was revised")
 
 
-def moved_since_read(head: Any) -> PreconditionFailedError:
-    """The 409 of a revision decided on a version of its memory when the head is another
-    one, naming the head's hash; a `high` row's is left out, as a refusal leaves no audit
-    row that would carry it."""
-    return PreconditionFailedError(
-        "the memory changed since it was read",
-        current_sha256="" if head.sensitivity == "high" else served_sha256(head),
-    )
-
-
 def _holds_key_lock(input: MemorySetInput) -> bool:
-    """Whether memory.set holds the key's write lock from its read to its insert: a
-    conditional write, a revision held to the version it revises (`_revises`) and a pin."""
-    return bool(input.if_match_sha256 or input._revises is not None or input.pinned)
+    """Whether memory.set holds the key's write lock from its read to its insert: a write
+    held to the version it read (`MemorySetInput.held_to_read`) and a pin."""
+    return input.held_to_read or bool(input.pinned)
 
 
 def _version_of(row: Any) -> tuple[str, int] | None:
@@ -1446,7 +1432,7 @@ async def _handle_memory_set(
     # and lands under the person's: it holds both locks, the named key's first.
     def lock(user_id: str) -> AbstractAsyncContextManager[None]:
         key = (input.org, input.namespace, input.agent, user_id, input.session_id, input.memory_key)
-        if input.if_match_sha256 or input._revises is not None:
+        if input.held_to_read:
             return key_write_lock.key_write_locks.hold(*key)
         # A pin: busy, the answer says what to retry.
         return key_write_lock.key_lock_for(*key, what=retry_what, operation=op)
@@ -1850,7 +1836,7 @@ async def _set_decided(
     await _set_check_if_match(w)
     if review:
         await _refuse_proposal_over_fact(w, review=review)
-    if input.if_match_sha256 or input._revises is not None:
+    if input.held_to_read:
         # The precondition's head was read under the key lock: the version is drawn after
         # it, so only a delete that lands after the read is above it (write_fence).
         w.version = next_version()

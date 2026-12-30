@@ -53,7 +53,6 @@ from server.core.errors import (
     LabelTooWideError,
     LoomServerError,
     PerItemLabelOverLimitError,
-    PreconditionFailedError,
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
@@ -2799,14 +2798,113 @@ async def test_a_revision_memory_set_writes_is_refused_over_a_head_deleted_after
     assert (_live(store, OLD), store.versions) == ({}, [*before, deleted])
 
 
+CHANGES_AFTER_READ = ["delete", "value", "tags"]
+
+
+def _changed_after_read(head: dict[str, Any], change: str) -> dict[str, Any]:
+    """Another request's version of `head`: its delete, a new value or new tags."""
+    later = {**head, "version": int(head["version"]) + 1}
+    if change == "delete":
+        return {**later, "tombstoned_at": datetime.now(UTC).replace(tzinfo=None)}
+    if change == "value":
+        value = "Deploys freeze on Thursday."
+        return {**later, "value": json.dumps(value), "content_sha256": served_content_sha256(value)}
+    return {**later, "tags": ["team:ops"]}
+
+
+def _before_insert(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, row: dict[str, Any]
+) -> None:
+    """`row` is stored on ClickHouse after memory.set read the key and before its version
+    goes in: a write or a delete of another request, which takes no key lock, landing
+    between the two."""
+    insert = set_commit.insert_memory_versions
+    pending = [row]
+
+    async def raced(rows: Any, **kw: Any) -> Any:
+        store.versions.extend(pending)
+        pending.clear()
+        return await insert(rows, **kw)
+
+    monkeypatch.setattr(set_commit, "insert_memory_versions", raced)
+
+
+def _before_commit(
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, row: dict[str, Any]
+) -> None:
+    """memory.set lands under the Postgres authority, whose commit holds each key it names
+    to its current head (`Admission.recheck`), and `row` is stored after memory.set read the
+    key and before that commit: a write or a delete of another request, which under
+    Postgres takes no lock another replica's write waits on."""
+    landings = {
+        name: getattr(set_commit, name) for name in ("_insert_row_and_vector", "_land_plain_row")
+    }
+    pending = [row]
+
+    def under_postgres(land: Any) -> Any:
+        async def landed(*a: Any, **kw: Any) -> Any:
+            with monkeypatch.context() as authority:
+                authority.setattr(pg, "enabled", lambda: True)
+                return await land(*a, **kw)
+
+        return landed
+
+    async def commit(rows: list[dict[str, Any]], *, admission: Any, **_: Any) -> Any:
+        store.versions.extend(pending)
+        pending.clear()
+        heads = {identity_key(r): r for r in store.final().values()}
+        for key in dict.fromkeys((identity_key(rows[0]), *admission.head_keys)):
+            admission.recheck(key, heads.get(key))
+        store.versions.extend(rows)
+        return rows
+
+    async def published(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    for name, land in landings.items():
+        monkeypatch.setattr(set_commit, name, under_postgres(land))
+    monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
+    monkeypatch.setattr(set_commit.pg_publish, "publish", published)
+
+
+@pytest.mark.parametrize("change", CHANGES_AFTER_READ)
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("memory_type", ["semantic", "profile"])
+@pytest.mark.parametrize("op", REVISIONS)
+async def test_a_revision_memory_set_writes_is_refused_over_a_head_changed_before_its_commit(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+    memory_type: str,
+    authority: str,
+    change: str,
+) -> None:
+    """Fails when memory.set's write of a revision of a target row drawn from another
+    namespace is stored over a version another request wrote or deleted after memory.set
+    read the key and before its insert or commit: a delete, an unconditional revision and a
+    plain memory.set take no key lock, and under Postgres the lock is per process. Its
+    version would sit in the shadow beside the other write's, both live, or answer for a
+    deleted row. The commit holds the write to the version it read under each name, as a
+    conditional write's does: 503, nothing stored."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    memory_id = await _set(
+        "Deploys freeze on Friday.", key=OLD, label=None, memory_type=memory_type
+    )
+    (head,) = _live(store, OLD).values()
+    moved = _changed_after_read(head, change)
+    (_before_insert if authority == "clickhouse" else _before_commit)(monkeypatch, store, moved)
+    before = list(store.versions)
+    with pytest.raises(LoomServerError) as refused:
+        await _revise(op, memory_id, value=REWRITTEN)
+    _refused_contended(refused)
+    assert store.versions == [*before, moved]
+    assert _live(store, OLD) == ({} if change == "delete" else {NS: moved})
+
+
 def _pinned(head: dict[str, Any]) -> dict[str, Any]:
     """A memory.pin's version of `head`: the same text, pinned."""
     return {**head, "version": int(head["version"]) + 1, "pinned": 1, "pinned_by": "agent"}
-
-
-def _retagged(head: dict[str, Any]) -> dict[str, Any]:
-    """A tags-only revision of `head`: the same text, so the same hash."""
-    return {**head, "version": int(head["version"]) + 1, "tags": ["team:ops"]}
 
 
 async def test_a_revision_by_id_memory_set_writes_is_refused_over_a_pin_after_its_read(
@@ -2827,44 +2925,6 @@ async def test_a_revision_by_id_memory_set_writes_is_refused_over_a_pin_after_it
         await _revise("memory.update_by_id", memory_id, value=REWRITTEN)
     _refused_contended(refused)
     assert (store.versions, _live(store, OLD)) == ([*before, pinned], {NS: pinned})
-
-
-async def _revise_fetched(memory_id: str, **fields: Any) -> Any:
-    """memory.update_by_id's revision of `memory_id` decided on the head read here
-    (`update.revise_fetched_row`), labelled by what the request's runs read, as a caller
-    in process that labels the revision it decided does."""
-    existing = await mr.get_by_id(
-        memory_id, org=ORG, namespace=NS, fresh=True, strong=True, scope=WHOLE_NAMESPACE
-    )
-    assert existing is not None
-    body = MemoryUpdateByIdInput(org=ORG, memory_id=memory_id, **fields)
-    body._label = await write.revision_label(ORG, existing)
-    return await update_mod.revise_fetched_row(body, existing, op="memory.update_by_id")
-
-
-@pytest.mark.parametrize("landed", [_retagged, _pinned], ids=["tags", "pin"])
-async def test_a_revision_decided_on_a_version_memory_set_writes_is_refused_409_over_another(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, landed: Any
-) -> None:
-    """Fails when memory.set's write of a revision decided on a version of a target row
-    (`update.revise_fetched_row`), whose label only the shadow carries, is stored over a
-    tags-only revision or a pin that landed after the decision, which keep the text's
-    hash, or is refused otherwise than in place: a revision conditional on its version
-    answers 409 PRECONDITION_FAILED over another one, naming its hash, with nothing
-    stored."""
-    _signed_in(monkeypatch, BOT)
-    _run_read(monkeypatch, READ_S)
-    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None)
-    (head,) = _live(store, OLD).values()
-    moved = landed(head)
-    _between_reads(monkeypatch, store, moved)
-    before = list(store.versions)
-    with pytest.raises(PreconditionFailedError) as refused:
-        await _revise_fetched(memory_id, value=REWRITTEN)
-    assert refused.value.status_code == 409
-    served = served_content_sha256(json.loads(moved["value"]))
-    assert refused.value.to_detail()["current_sha256"] == served
-    assert (store.versions, _live(store, OLD)) == ([*before, moved], {NS: moved})
 
 
 @pytest.mark.parametrize("source_class", ["extracted", "observed"])
@@ -3597,11 +3657,11 @@ async def test_a_revision_of_a_kind_row_is_refused_a_label_that_stores_it_apart(
 ) -> None:
     """Fails when a revision of a requirement of the namespace itself, a row of a kind
     whose record is kept only beside a row of that namespace, is refused as any revision
-    of a target row is, or stored, under a label that names a namespace its readers do
-    not all read, or that a mirrored document's read attributes: it is refused in a kind
-    row's words, 422 `label_too_wide` with cause `record` as memory.record.write refuses
-    such a label, or 422 `derived_from_mirror`, as memory.move refuses a kind row's value,
-    with nothing stored."""
+    of a target row is, or stored, or refused with another code, under a label that names
+    a namespace its readers do not all read, or that a mirrored document's read
+    attributes: it is refused in a kind row's words, 422 `label_too_wide` with cause
+    `record` and limit 0, as memory.record.write refuses a label stored apart, naming the
+    namespace or, for items alone, the restricted documents, with nothing stored."""
     if read == "namespace":
         _signed_in(monkeypatch, BOT)
         _run_read(monkeypatch, READ_S)
@@ -3616,12 +3676,12 @@ async def test_a_revision_of_a_kind_row_is_refused_a_label_that_stores_it_apart(
     with pytest.raises(LoomServerError) as refused:
         await _revise(op, memory_id, value=REWRITTEN)
     detail = refused.value.to_detail()
+    assert isinstance(refused.value, LabelTooWideError)
+    named = ["s"] if read == "namespace" else []
+    assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, named)
     if read == "namespace":
-        assert isinstance(refused.value, LabelTooWideError)
-        assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, ["s"])
         assert refused.value.message == write.REVISION_KIND_LABEL_TEXT.format(names="s")
     else:
-        assert isinstance(refused.value, DerivedFromMirrorError)
         assert refused.value.message == write.REVISION_KIND_FROM_ITEMS_TEXT
     assert (store.versions, recorded.labels) == (before, [])
 

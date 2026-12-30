@@ -11163,13 +11163,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
        build is recovered on the other.
      - Under Postgres, N-1 reads the key of `memory.update_by_id`, which it declares
        idempotent, and answers a `committed` key in `memory.set`'s shape, with no
-       `updated` or `new_version`. So N commits an update's key with its revision only
-       once every replica runs migration 286 (`instances.fleet_at_cached`); until then
-       it stores the answer as `done`, which both builds replay as it was sent.
+       `updated` or `new_version`. N commits an update's key with its revision and
+       answers a committed one in the update's shape (`idempotency._committed_hit`), with
+       no gate on the fleet: N is the first release after 1.4, whose upgrade is a full
+       stop, so no N-1 process serves beside it, and every build after it runs migration 286.
 
-     A rollback leaves the column, which N-1 carries and never reads. Within a key's 24
-     hours of a rollback, a resent `memory.update_by_id` whose answer was lost after N
-     committed its key gets the `memory.set` shape from N-1 under Postgres.
+     A rollback leaves the column, which N-1 carries and never reads; a rollback to 1.4
+     is the full stop's restore.
      `tests/unit/test_memory_update_replay.py`,
      `tests/unit/test_memory_update_by_key.py` and
      `tests/unit/test_idempotency_transport.py` check N's side, and the mixed-version
@@ -28233,17 +28233,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stored, where it would change the row's kept entries or the user a person entry
       files it under (422 `renamed_readers`, or `person_entry_user` over another user's
       row), where a kind row of the namespace cannot carry it (422 `label_too_wide` with
-      `cause` `record`, or `derived_from_mirror`), and as `memory.set` refuses a label
-      (503 `derivation_pending`). Over a row of the target whose label only the derived
-      shadow carries, `memory.update` and `memory.update_by_id` hand the revision to
-      `memory.set`, held to the version the revision read (503 `ADMISSION_CONTENDED`
-      over another one), which stores it in the shadow under the row's memory id,
-      supersedes the row, records the request's idempotency key on the version
-      (`client_op_id`) and, under Postgres, commits the key in its own commit, with no
-      fleet gate; `memory.amend` refuses it (422 `amend_stored_apart`). A revision N
-      stores in place now commits its key under Postgres with no fleet gate too: every
-      build after the 1.4 full stop runs migration 286, so each answers a committed
-      update key in the update's shape (`idempotency._committed_hit`). A move that
+      `cause` `record`), and as `memory.set` refuses a label (503 `derivation_pending`).
+      Over a row of the target whose label only the derived shadow carries,
+      `memory.update` and `memory.update_by_id` hand the revision to `memory.set`, held
+      from its read to its commit to the heads the revision read (503
+      `ADMISSION_CONTENDED` over another version), which stores it in the shadow under
+      the row's memory id, supersedes the row, records the request's idempotency key on
+      the version (`client_op_id`) and, under Postgres, commits the key in its own
+      commit; `memory.amend` refuses it (422 `amend_stored_apart`). Under Postgres a
+      revision commits its key with no fleet gate, in place or through `memory.set`
+      (rule 517). A move that
       overrides `tags` or `entities` without a `value` takes the mover's label and
       refusals as one with a `value` does (rule 1100), and a move's dry run answers the
       label and redirect refusals its move would give.

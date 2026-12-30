@@ -594,8 +594,8 @@ revision cannot stay where the row is:
   kept unless `revive` clears it, the row's tags, concepts, entities, files, grade,
   source class and reinforcement count unless the revision changes them, and a text another row already
   holds stored as that row's duplicate. A row another request changed or deleted since the
-  revision read it answers 503 `ADMISSION_CONTENDED` with nothing written; send the
-  revision again. Another version of the key stored apart under the row's identity refuses
+  revision read it, up to the version's commit, answers 503 `ADMISSION_CONTENDED` with
+  nothing written; send the revision again. Another version of the key stored apart under the row's identity refuses
   it as it refuses `memory.set`: 422 `kept_beside_shared`, or `row_key_held` when you do
   not read that version. A resend with the same `Idempotency-Key` answers the stored
   version. Under a review rule the text is refused as a revision's is, not held as a
@@ -603,7 +603,8 @@ revision cannot stay where the row is:
 - `memory.amend` refuses it, 422 `amend_stored_apart`: a corrected past span apart from
   the current text means nothing. Revise the memory with `memory.update`.
 - A decision, requirement, hypothesis or experiment is refused, 422 `label_too_wide` with
-  `cause: record`, or `derived_from_mirror` when it draws on restricted documents.
+  `cause: record`, naming the restricted documents it draws on when its label names no
+  namespace.
 
 A revision that sends no content, such as a new `char_limit` or a revival, keeps the row's
 label. See [revisions](../../architecture/labels.md#revisions).

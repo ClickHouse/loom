@@ -88,7 +88,6 @@ from server.memory.app.triple_projections import (
 from server.memory.app.write import (
     StoredApart,
     handle_memory_set,
-    moved_since_read,
     nested_value_refusal,
     revised_label,
     revision_label,
@@ -1156,9 +1155,9 @@ async def _update_live_row(
     revision whose label only a row of the derived shadow carries, over a row of the
     target, is memory.set's write once the revision's own checks passed over the head
     (`_revise_apart`), outside the key's lock: memory.set takes it and holds the write to
-    the version the revision read, refusing 503 over any other or none. A stored
-    revision is counted by what its label rests on (`_count_labelled`), memory.set's by
-    memory.set."""
+    the version the revision read until its commit, refusing 503 over any other or none. A
+    stored revision is counted by what its label rests on (`_count_labelled`), memory.set's
+    by memory.set."""
     if (bound := idempotency.row_key()) and not pipeline:
         replayed = await _replayed_revision(existing, bound, op=op)
         if replayed is not None:
@@ -1179,7 +1178,7 @@ async def _update_live_row(
             relabel=relabel,
         )
     except StoredApart as apart:
-        return await _revise_apart(input, apart.row, op=op, decided=same_head)
+        return await _revise_apart(input, apart.row, op=op)
     if labelled:  # a revision its handler labelled (`_label_revision`)
         _count_labelled(input, out, op)
     return out
@@ -1226,7 +1225,13 @@ async def _revise_head(
         if head is None:
             return MemoryUpdateByIdOutput(updated=False)
         if same_head and head.version != existing.version:
-            raise moved_since_read(head)
+            raise PreconditionFailedError(
+                "the memory changed since it was read",
+                # A refusal leaves no audit row, so it carries no hash of a `high` row.
+                current_sha256=""
+                if head.sensitivity == "high"
+                else served_content_sha256(head.value),
+            )
         if pipeline:
             _refuse_stood_behind(head)
             _refuse_refiled(head, if_match_files)
@@ -1280,7 +1285,7 @@ async def _replayed_revision(
 
 
 async def _revise_apart(
-    input: MemoryUpdateInput | MemoryUpdateByIdInput, row: MemoryRow, *, op: str, decided: bool
+    input: MemoryUpdateInput | MemoryUpdateByIdInput, row: MemoryRow, *, op: str
 ) -> MemoryUpdateByIdOutput:
     """A caller's revision of `row`, a row of its target, whose label only a row of the
     derived shadow carries (`write.StoredApart`), after the revision's own checks passed
@@ -1289,16 +1294,13 @@ async def _revise_apart(
     with the row superseded there, its search documents, conflict check, refused-value and
     review checks, audit row under `op`, and the request's idempotency key, and answered
     in the revision's shape (`_apart_answer`). memory.set holds the key's write lock from
-    its read to its insert, checks `if_match_sha256` again over the version it is served,
-    and refuses when that version is not `row` (`MemorySetInput._revises`): another
-    request's write or delete since the revision read `row`, which the version's unsent
-    fields come from. A revision `decided` on `row`'s version (`revise_fetched_row`)
-    answers 409 PRECONDITION_FAILED there, as it does in place; any other 503
-    `ContendedBeforeCommitError`. Its publication
-    is left to the commit check, as a revision's is: under a review rule new text is
-    refused there, never held as a proposal the answer cannot name."""
+    its read, checks `if_match_sha256` again over the version it is served, refuses 503
+    `ContendedBeforeCommitError` when that version is not `row`, and holds its commit to
+    the heads it read (`MemorySetInput._revises`): another request's write or delete since
+    the revision read `row`, which the version's unsent fields come from, stores nothing.
+    Its publication is left to the commit check, as a revision's is: under a review rule
+    new text is refused there, never held as a proposal the answer cannot name."""
     body = await _apart_input(input, row, op=op)
-    body._revises_decided = decided
     try:
         with review_policy.require_publication():
             out = await handle_memory_set(body, op=op)
@@ -1317,11 +1319,10 @@ async def _apart_input(
     pin and trace, the sensitivity a revision gives it, the revision's tags as sent
     (`_states_scope`), concepts, `char_limit` (None drops the cap), confidence, run and
     evidence class, `if_match_sha256`, and `revive` as `clear_expiry`; it keeps the row's
-    expiry otherwise and stores a restatement of another row as its duplicate
-    (`MemorySetInput._revision`), held to `row`, the version it read (`_revises`). The
-    columns memory.set would derive for itself are the ones a revision in place stores
-    (`_apart_columns`). Raises the 422 of a revision that keeps a value the row does not
-    hold (`serves_unread_text`)."""
+    expiry otherwise and stores a restatement of another row as its duplicate, held to
+    `row`, the version it read (`MemorySetInput._revises`). The columns memory.set would
+    derive for itself are the ones a revision in place stores (`_apart_columns`). Raises
+    the 422 of a revision that keeps a value the row does not hold (`serves_unread_text`)."""
     value, serialized, sha, tags, concepts = _revised_fields(input, row)
     held = sha == row_content_sha256(row) and protection_gate.holds(row)
     sensitivity, _ = await update_sensitivity(row, serialized, [], held=held)
@@ -1361,7 +1362,7 @@ async def _apart_input(
         wait_for_verdict=True,
     )
     body._label, body._audited_as, body._states_scope = input._label, op, True
-    body._revision, body._concepts = True, concepts
+    body._concepts = concepts
     body._revises = (str(row.memory_id), int(row.version))
     body._kept_columns = _apart_columns(input, row, entities)
     if row.pinned:

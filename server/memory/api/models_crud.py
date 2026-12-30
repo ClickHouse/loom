@@ -928,24 +928,20 @@ class MemorySetInput(
     # Not on the wire: the op its audit row names; a bulk write's entry written alone for
     # its label is audited as the bulk op, a revision handed to memory.set as its own.
     _audited_as: str = PrivateAttr(default="memory.set")
-    # Not on the wire: a revision of the version the write is served that memory.update or
-    # memory.update_by_id hands to memory.set (`update._revise_apart`), which keeps a
-    # revision's meaning: the version's expiry stays unless `clear_expiry` (its `revive`),
-    # with no type retention or sensitive retention window started, and a restatement of
-    # another row is stored as that row's duplicate, not skipped (`update.status_columns`).
-    _revision: bool = PrivateAttr(default=False)
-    # Not on the wire: the (memory id, version) such a revision read and drew its unsent
-    # fields from. memory.set holds the key's write lock for it, as for `if_match_sha256`,
-    # and refuses when the version it is served is another one or none
-    # (`write._refuse_moved_revision`).
+    # Not on the wire: for a revision of the version the write is served that memory.update
+    # or memory.update_by_id hands to memory.set (`update._revise_apart`), the (memory id,
+    # version) it read and drew its unsent fields from; None for any other write. The write
+    # is held to that version from its read to its commit (`held_to_read`) and refused when
+    # the version it is served is another one or none (`write._refuse_moved_revision`). It
+    # keeps a revision's meaning: the version's expiry stays unless `clear_expiry` (its
+    # `revive`), with no type retention or sensitive retention window started, and a
+    # restatement of another row is stored as that row's duplicate, not skipped
+    # (`update.status_columns`).
     _revises: tuple[str, int] | None = PrivateAttr(default=None)
-    # Not on the wire: the revision was decided on that version (`update.revise_fetched_row`),
-    # so another one answers 409 PRECONDITION_FAILED, as it does in place, not 503.
-    _revises_decided: bool = PrivateAttr(default=False)
     # Not on the wire: the columns such a revision stores as a revision in place stores
     # them, set over the ones memory.set derives for a new text (`update._apart_columns`).
     _kept_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
-    # Not on the wire: the code concepts the row stores, a revision's (`_revision`); a
+    # Not on the wire: the code concepts the row stores, a revision's (`_revises`); a
     # memory.set of its own stores none.
     _concepts: list[str] = PrivateAttr(default_factory=list)
     # The user the request named, before a label that names a person filed the row under
@@ -968,6 +964,13 @@ class MemorySetInput(
         """The namespaces the write's label names, under a row's own name for them, so a
         refusal reads them of an input as of a version row."""
         return self._label.entries if self._label is not None else ()
+
+    @property
+    def held_to_read(self) -> bool:
+        """Whether the write is held to the version it read, from its read under the key's
+        write lock to its commit: a conditional write (`if_match_sha256`) and a revision
+        memory.set writes for memory.update or memory.update_by_id (`_revises`)."""
+        return bool(self.if_match_sha256 or self._revises is not None)
 
     @field_validator("expire_reason")
     @classmethod
