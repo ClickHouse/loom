@@ -1403,10 +1403,9 @@ class _Inspect:
         document a write moved into the derived shadow keeps the episodes it left in the
         namespace. A mark row holds no label column, and a shadow address holds in turn
         documents of label sets the caller may not read, so a shadow's episodes are never
-        read: a document stored there has its open marks alone, which are its own (a
-        delete, or a write over a document its writer is not served, closes the open
-        marks of the document it removes), and a shadow lends no episode. Left null when
-        what each name holds could not be read."""
+        read: a document stored there has the open marks under its name alone, as every
+        reader of its marks reads them, and a shadow lends no episode. Left null when what
+        each name holds could not be read."""
         # not served: the row's owner alone
         if names is None:
             return

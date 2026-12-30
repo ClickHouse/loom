@@ -2327,15 +2327,17 @@ A mark row holds no label column, and one shadow address holds in turn the docum
 label sets a caller may not read: a write over a document its writer is not served
 removes it and stores its own. So a history reads no episode and no ended edge of a
 shadow (`marks_read`'s `open_only`): a document stored there shows its open marks alone,
-and the shadow lends no episode to a document moved from it. Those open marks are its
-own, since that removal and every delete close the open marks of the document they
-remove; a removal its target's legal holds refuse, or that cannot read them, leaves them
-open under the new document for every reader of its marks. A
-document stored in the shadow takes the episodes of the target when a labelled write
-moved it from there (`serving.in_history_of`), as its revisions do. The notes are worded
-from the row stored under that name when the condition admits it, by the target's review
-rules, and a code document's redraft command names the target, in every reader's notes
-(`text_owner.text_owner`).
+and the shadow lends no episode to a document moved from it. A document stored in the
+shadow takes the episodes of the target when a labelled write moved it from there
+(`serving.in_history_of`), as its revisions do. The notes are worded from the row stored
+under that name when the condition admits it, by the target's review rules, and a code
+document's redraft command names the target, in every reader's notes
+(`text_owner.text_owner`). The open marks and live edges under the stored name are those
+every reader of the document's marks and links reads (`knowledge.get` among them),
+including what the write path leaves there: a write over a document its writer is not
+served stores it as over none, so the `derived_from` edges that document left stay live
+unless the write sends its own, and a removal the store refuses (`writes.STORE_REFUSALS`)
+leaves that document's open marks and edges at the address.
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

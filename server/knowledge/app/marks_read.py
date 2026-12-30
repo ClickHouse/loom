@@ -296,7 +296,7 @@ async def _read_links(
     """The edges of `keys` (`links_read.read_links`), with their ended ones for those of
     `ended`, whose history reads its episodes: a document whose history is its open marks
     alone reads its live edges, as a page does, so no ended edge of another document at
-    its address is read or counted against the read's limit. Two statements only when a
+    its address is read or counted against the read's limit. Two edge reads only when a
     history holds both."""
     live = [k for k in keys if k not in ended]
     flags = {"replaces": replaces, "replaced_by": replaced_by, "rests_on": rests_on}
