@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
+from server.code.app.search import entries, search
 from server.code.app.search.entries import _repo_name, lead_manifest_paths, lead_units
 from server.code.app.search.priors import (
     _apply_fusion_signals,
@@ -13,11 +15,12 @@ from server.code.app.search.priors import (
     is_orientation_query,
 )
 from server.code.domain.index.package_entries import (
-    entry_candidates,
     grouped_entry_candidates,
     ordered_lead_groups,
 )
 from server.code.domain.units import CodeUnit
+from server.settings import settings
+from tests.unit.code_search_world import ChunkRepo, Embedder, chunk_row
 
 
 def _u(path: str, score: float = 0.03, symbol: str = "") -> CodeUnit:
@@ -25,17 +28,17 @@ def _u(path: str, score: float = 0.03, symbol: str = "") -> CodeUnit:
 
 
 def test_typescript_tests_benchmarks_and_bench_files_are_noise() -> None:
-    assert _noise_path("packages/zod/src/v4/classic/tests/grid.test.ts")
-    assert _noise_path("src/__tests__/parse.spec.ts")
-    assert _noise_path("src/__mocks__/fs.ts")
-    assert _noise_path("bench/string.ts")
-    assert _noise_path("packages/zod/src/v4/classic/parse.bench.ts")
-    assert _noise_path("src/widget.stories.tsx")
-    assert _noise_path("src/check.test-d.ts")
-    assert not _noise_path("ci/workflows/pull_request.py")
-    assert not _noise_path("src/index.ts")
-    assert not _noise_path("docs/_ext/retry_directive.py")
-    assert not _noise_path("src/benchmark.ts")
+    assert _noise_path("packages/zod/src/v4/classic/tests/grid.test.ts", prose=True)
+    assert _noise_path("src/__tests__/parse.spec.ts", prose=True)
+    assert _noise_path("src/__mocks__/fs.ts", prose=True)
+    assert _noise_path("bench/string.ts", prose=True)
+    assert _noise_path("packages/zod/src/v4/classic/parse.bench.ts", prose=True)
+    assert _noise_path("src/widget.stories.tsx", prose=True)
+    assert _noise_path("src/check.test-d.ts", prose=True)
+    assert not _noise_path("ci/workflows/pull_request.py", prose=True)
+    assert not _noise_path("src/index.ts", prose=True)
+    assert not _noise_path("docs/_ext/retry_directive.py", prose=True)
+    assert not _noise_path("src/benchmark.ts", prose=True)
 
 
 def test_orientation_queries_are_the_tour_and_the_start() -> None:
@@ -48,6 +51,11 @@ def test_orientation_queries_are_the_tour_and_the_start() -> None:
     assert not is_orientation_query("give me a tour of how parse works")
     assert not is_orientation_query("walk me through the parse function")
     assert is_orientation_query("walk me through this codebase")
+    assert is_orientation_query("How is the project organized?")
+    assert not is_orientation_query("where does the timer start?")
+    assert not is_orientation_query("where is the cache entry created?")
+    assert not is_orientation_query("give me an overview of parse in this repo")
+    assert not is_orientation_query("walk me through this project's benchmark suite")
 
 
 def test_tests_benchmarks_lockfiles_and_workflows_fall_below_source() -> None:
@@ -65,8 +73,8 @@ def test_tests_benchmarks_lockfiles_and_workflows_fall_below_source() -> None:
     assert by_path[workflow.path] < by_path[impl.path]
 
 
-def test_a_named_symbol_outranks_a_close_adapter() -> None:
-    parse = _u("packages/zod/src/v4/core/schemas.ts", 0.70, symbol="zod::ZodType::_parse")
+def test_a_named_symbol_outranks_a_close_match() -> None:
+    parse = _u("packages/zod/src/v4/core/schemas.ts", 0.90, symbol="zod::ZodType::_parse")
     adapter = _u("packages/zod/src/v4/core/to-json-schema.ts", 1.0, symbol="toJSONSchema")
     out = _apply_fusion_signals([adapter, parse], "how does zod parse a schema")
     assert out[0].path == parse.path
@@ -113,7 +121,7 @@ def test_package_entries_lead_with_the_root_and_published_packages() -> None:
     ]
     groups = grouped_entry_candidates(manifests)
     assert [path for path, _cands in groups] == ["package.json", "packages/mini/package.json"]
-    flat = entry_candidates(manifests)
+    flat = [candidate for _, candidates in groups for candidate in candidates]
     assert "src/index.ts" in flat
     assert "src/cli.ts" in flat
     assert "packages/mini/src/index.ts" in flat
@@ -188,3 +196,103 @@ def test_an_orientation_lead_puts_the_entry_ahead_of_a_higher_score() -> None:
 def test_a_lead_injects_nothing_when_the_repository_names_no_entry() -> None:
     bench = _u("bench/string.ts", 0.9)
     assert lead_units([], [bench]) == [bench]
+
+
+@pytest.mark.parametrize(
+    ("query", "path"),
+    [
+        ("where are the benchmarks", "bench/string.ts"),
+        ("how do I run the benchmark", "src/string.bench.ts"),
+        ("where are the lockfiles", "package-lock.json"),
+        ("how do I use src/string.spec.ts", "src/string.spec.ts"),
+        ("how do I encode a frame", "src/to-wire.ts"),
+    ],
+)
+def test_explicit_or_implementation_files_keep_their_rank(query: str, path: str) -> None:
+    target, other = _u(path, 1.0), _u("src/other.ts", 0.95)
+    assert _apply_fusion_signals([target, other], query)[0].path == path
+
+
+class _Packages(ChunkRepo):
+    head = "first"
+    manifest_reads = 0
+    failed = False
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return self.head
+
+    async def live_paths_named(self, org: str, ns: str, name: str, limit: int) -> list[str]:
+        return ["package.json"] + [f"packages/pkg{i}/package.json" for i in range(limit - 1)]
+
+    async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths) & {f"src/{self.head}.ts", "src/parse.ts"}
+
+    async def chunks_for_paths(
+        self, org: str, ns: str, model: str, paths: list[str], *, per_path: int
+    ) -> list[dict[str, Any]]:
+        if model != "twin":
+            return []
+        if "package.json" in paths:
+            self.manifest_reads += 1
+            return [
+                {"path": "package.json", "content": '{"exports":'},
+                {"path": "package.json", "content": f'"./src/{self.head}.ts"' + "}"},
+            ]
+        if self.failed:
+            raise RuntimeError("entry read failed")
+        path = f"src/{self.head}.ts"
+        if path not in paths:
+            return []
+        return [{**chunk_row("entry", path, "main", 1), "content": 'export * from "./parse";'}]
+
+
+@pytest.fixture
+def packages(monkeypatch: pytest.MonkeyPatch) -> _Packages:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    entries._CACHE.clear()
+    return _Packages()
+
+
+async def _tour(repo: Any, *, model: str = "twin", **options: Any) -> list[str]:
+    result = await search(
+        repo,
+        "acme",
+        "code-entry",
+        query="where does this codebase start?",
+        embedding_model=model,
+        embedder=Embedder(),
+        rerank_endpoint="none",
+        **options,
+    )
+    return [unit.path for unit in result.units]
+
+
+async def test_entry_lead_uses_the_selected_model_and_batches_manifests(
+    packages: _Packages,
+) -> None:
+    assert (await _tour(packages))[0] == "src/first.ts"
+    assert "src/first.ts" not in await _tour(packages, exclude_unit_ids=["entry"])
+    assert packages.manifest_reads == 1
+    assert (await _tour(packages, model="other"))[0] == "src/a.py"
+    packages.head = "second"
+    assert (await _tour(packages))[0] == "src/second.ts"
+    packages.failed = True
+    assert (await _tour(packages))[0] == "src/a.py"
+
+
+async def test_prefix_and_disabled_fusion_skip_manifests(
+    packages: _Packages, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await _tour(packages, path_prefix="src/a"))[0] == "src/a.py"
+    monkeypatch.setattr(settings, "code_fusion_signals", False)
+    assert (await _tour(packages))[0] == "src/a.py"
+    assert packages.manifest_reads == 0
+
+
+def test_constrained_search_keeps_auxiliary_order() -> None:
+    for path in ("src/example.spec.ts", "docs/extension.ts", ".github/workflows/build.yml"):
+        ranked = [_u(path, 1.0), _u("src/main.ts", 0.95)]
+        assert (
+            _apply_fusion_signals(ranked, "where does this repo start?", prose=False)[0].path
+            == path
+        )

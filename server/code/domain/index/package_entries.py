@@ -10,186 +10,97 @@ from __future__ import annotations
 import json
 import posixpath
 import re
+from collections.abc import Iterator
 from typing import Any
 
+from server.code.domain.extract.lang_typescript import IMPORT_EXTS
 from server.code.domain.extract.lang_typescript_imports import (
     exports_candidates,
     import_candidates,
 )
 
-_SOURCE_EXT = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+_MAX_CANDIDATES = 50  # One chunks_for_paths page per package.
+_RUNTIME = ("import", "module", "default", "require", "node")
 
 
 def grouped_entry_candidates(manifests: list[tuple[str, str]]) -> list[tuple[str, list[str]]]:
-    """`(manifest path, candidate paths)` for the root package.json and every
-    published package, root first. A repository whose every package is private
-    still contributes the root. Candidates name the implementation before a
-    declaration. `node_modules` manifests are left out."""
-    parsed: list[tuple[str, str, dict[str, Any]]] = []
+    """Root package first, then published packages outside dependency trees."""
+    groups: list[tuple[str, list[str]]] = []
     for path, text in manifests:
-        if _skipped(path):
+        if "node_modules" in path.split("/") or posixpath.basename(path) != "package.json":
             continue
         data = _object(text)
-        if data is None:
+        if not data or ("/" in path and data.get("private") is True):
             continue
-        parsed.append((path, text, data))
-    root = [row for row in parsed if "/" not in row[0]]
-    published = [row for row in parsed if row not in root and row[2].get("private") is not True]
-    chosen = root + published or parsed
-    return [(path, _candidates(path, text, data)) for path, text, data in chosen]
-
-
-def entry_candidates(manifests: list[tuple[str, str]]) -> list[str]:
-    """The candidate paths of `grouped_entry_candidates`, in lead order."""
-    out: list[str] = []
-    for _path, cands in grouped_entry_candidates(manifests):
-        out.extend(c for c in cands if c not in out)
-    return out
-
-
-def _skipped(path: str) -> bool:
-    return "node_modules/" in f"/{path}" or not path.endswith("package.json")
+        groups.append((path, _candidates(path, data)))
+    return sorted(groups, key=lambda group: "/" in group[0])
 
 
 def _object(text: str) -> dict[str, Any] | None:
     try:
         data = json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
 
-def _candidates(path: str, text: str, data: dict[str, Any]) -> list[str]:
-    name = str(data.get("name") or "pkg")
-    pkg = posixpath.dirname(path)
-    view = _implementation_view(data)
-    found = exports_candidates(name, pkg, view)
-    named = "" if view is None else view[0].get(".", "")
-    if named and "/src/" not in named and not named.startswith(("./src/", "src/")):
-        found.extend(exports_candidates(name, pkg, ({".": "./src/index.ts"}, "")))
-    found.extend(_bin_candidates(path, data))
-    return _source_first(found)
+def _targets(node: Any) -> Iterator[str]:
+    """Runtime exports in condition order, including package-specific source keys."""
+    if isinstance(node, str):
+        if node and not node.endswith((".d.ts", ".d.cts", ".d.mts", ".d.tsx")):
+            yield node
+    elif isinstance(node, list):
+        for item in node:
+            yield from _targets(item)
+    elif isinstance(node, dict):
+        for key in _RUNTIME:
+            if key in node:
+                yield from _targets(node[key])
+        for key, value in node.items():
+            if key not in _RUNTIME and key not in ("types", "typings"):
+                yield from _targets(value)
 
 
-_IMPL_CONDITIONS = ("import", "module", "default", "require", "node")
+def _source_rank(path: str) -> int:
+    if path.endswith((".d.ts", ".d.cts", ".d.mts")):
+        return 3
+    if "/src/" in f"/{path}":
+        return 0
+    return 1 if path.endswith((".ts", ".tsx", ".mts", ".cts")) else 2
 
 
-def _implementation_view(data: dict[str, Any]) -> tuple[dict[str, str], str] | None:
-    """The package's source entry, not its type declaration.
-
-    A `src/` or TypeScript target wins over the published `./index.js`. Otherwise
-    the runtime condition (`import`, `module`, `default`, `require`) wins, then
-    `module` or `main`.
-    """
-    target = ""
-    raw = data.get("exports")
-    if isinstance(raw, dict):
-        if "." in raw:
-            target = _source_target(raw["."])
-        elif not any(str(key).startswith(".") for key in raw):
-            target = _source_target(raw)
-    elif isinstance(raw, str):
-        target = _impl_string(raw)
-    if not target:
-        for key in ("module", "main"):
-            value = data.get(key)
-            if isinstance(value, str) and not _declaration(value):
-                target = value
-                break
-    if not target:
-        return None
-    return ({".": target}, "")
+def _entry_target(data: dict[str, Any]) -> str:
+    exports = data.get("exports")
+    if isinstance(exports, dict) and any(key.startswith(".") for key in exports):
+        exports = exports.get(".")
+    target = min(_targets(exports), key=_source_rank, default="")
+    if target:
+        return target
+    return next(_targets([data.get("module"), data.get("main")]), "")
 
 
-def _source_target(target: Any) -> str:
-    """A TypeScript source path when the export lists one, else the runtime target.
-
-    Published `import` conditions name `./index.js`, which the repository does
-    not contain. A source condition (`./src/index.ts`) is the file the index holds.
-    """
-    leaves: list[str] = []
-
-    def walk(node: Any) -> None:
-        if isinstance(node, str):
-            if not _declaration(node):
-                leaves.append(node)
-        elif isinstance(node, dict):
-            for key, value in node.items():
-                if key in ("types", "typings"):
-                    continue
-                walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                walk(value)
-
-    walk(target)
-
-    def rank(path: str) -> tuple[int, str]:
-        if "/src/" in path or path.startswith(("./src/", "src/")):
-            return (0, path)
-        if path.endswith((".ts", ".tsx", ".mts", ".cts")):
-            return (1, path)
-        return (2, path)
-
-    return sorted(leaves, key=rank)[0] if leaves else ""
-
-
-def _impl_string(target: Any) -> str:
-    if isinstance(target, str):
-        return "" if _declaration(target) else target
-    if isinstance(target, dict):
-        for cond in _IMPL_CONDITIONS:
-            if cond in target:
-                picked = _impl_string(target[cond])
-                if picked:
-                    return picked
-        for key, value in target.items():
-            if key in _IMPL_CONDITIONS or key in ("types", "typings"):
-                continue
-            picked = _impl_string(value)
-            if picked:
-                return picked
-    if isinstance(target, list):
-        for item in target:
-            picked = _impl_string(item)
-            if picked:
-                return picked
-    return ""
-
-
-def _declaration(target: str) -> bool:
-    base = target.rsplit("/", 1)[-1]
-    return base.endswith((".d.ts", ".d.cts", ".d.mts", ".d.tsx")) or ".d." in base
-
-
-def _bin_candidates(path: str, data: dict[str, Any]) -> list[str]:
-    raw = data.get("bin")
-    specs: list[str] = []
-    if isinstance(raw, str):
-        specs = [raw]
-    elif isinstance(raw, dict):
-        specs = [str(v) for v in raw.values() if isinstance(v, str)]
-    out: list[str] = []
-    for spec in specs:
-        rel = spec if spec.startswith(".") else "./" + spec.lstrip("/")
-        out.extend(import_candidates(path, rel))
-    return out
-
-
-def _source_first(paths: list[str]) -> list[str]:
-    def rank(path: str) -> tuple[int, str]:
-        base = path.rsplit("/", 1)[-1]
-        if base.endswith(".d.ts") or ".d." in base:
-            return (3, path)
-        if path.endswith((".ts", ".tsx")):
-            return (0, path)
-        if path.endswith((".mts", ".cts")):
-            return (1, path)
-        if path.endswith(_SOURCE_EXT):
-            return (2, path)
-        return (3, path)
-
-    return sorted(dict.fromkeys(paths), key=rank)
+def _candidates(path: str, data: dict[str, Any]) -> list[str]:
+    """Probe the declared library before its CLI, even when a bin sorts first."""
+    package = posixpath.dirname(path)
+    target = _entry_target(data)
+    name = str(data.get("name") or posixpath.basename(package) or "root")
+    found = exports_candidates(name, package, (target, ""))
+    if target in ("index.js", "./index.js"):
+        found.extend(import_candidates(path, "./src/index.ts"))
+    # For an explicit file, probe its sibling extensions before any CLI.
+    stem, ext = posixpath.splitext(posixpath.basename(target))
+    if ext in IMPORT_EXTS:
+        names = {stem + suffix for suffix in IMPORT_EXTS}
+        found = [p for p in found if posixpath.basename(p) in names]
+    candidates = dict.fromkeys(sorted(found, key=_source_rank))
+    bins = data.get("bin")
+    for spec in bins.values() if isinstance(bins, dict) else [bins]:
+        if len(candidates) >= _MAX_CANDIDATES:
+            break
+        if isinstance(spec, str) and spec:
+            paths = import_candidates(path, "./" + spec)
+            candidates.update(dict.fromkeys(sorted(paths, key=_source_rank)))
+    return list(candidates)[:_MAX_CANDIDATES]
 
 
 _PERIPHERAL_PKG = re.compile(

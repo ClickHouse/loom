@@ -1,204 +1,163 @@
-"""Package entry files for search ranking.
-
-A broad question about where a repository starts is answered from the entry
-files its package.json names. Ordinary prose search gives those files, and one
-hop of relative re-exports when the fan-out is small, a modest lift. The lists
-are cached per namespace and commit: a search does not re-read every manifest.
-"""
+"""The package entries a tour starts at and the files those entries re-export."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any
+from collections import defaultdict
+from collections.abc import Sequence
+from typing import NamedTuple
 
+from server.code.app import stable_head
+from server.code.app.search.priors import asks_for_implementation, is_orientation_query
+from server.code.app.search.state import _SearchState
+from server.code.domain.extract.lang_typescript import IMPORT_EXTS
 from server.code.domain.extract.lang_typescript_imports import (
     BARREL_MAX_FANOUT,
-    import_candidates,
     reexport_specs,
+    resolve_imports,
+    wanted_paths,
 )
 from server.code.domain.index.package_entries import ordered_lead_groups
+from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.units import CodeUnit, unit_from_chunk
+from server.code.store.index import CodeRepo
 from server.core.ttl_cache import TtlCache
-from server.embedding.embedder import served_model_label
-from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-_CACHE: TtlCache[tuple[str, str, str, str], tuple[tuple[str, ...], tuple[str, ...]]] = TtlCache(
+
+class EntryPrior(NamedTuple):
+    paths: frozenset[str] = frozenset()
+    lead: tuple[str, ...] = ()
+    extra: tuple[CodeUnit, ...] = ()
+
+
+type _Paths = tuple[tuple[str, ...], frozenset[str]]
+
+_CACHE: TtlCache[tuple[str, str, str, str], _Paths] = TtlCache(
     900.0, name="code.entry_paths", maxsize=64
 )
-_MANIFESTS = 40
+_MANIFESTS = 40  # Leave room for the root and name matches in one 50-path read.
 _HOPS = 12
+_PAGE_RESERVE_MS = 50
 
 
 def _repo_name(org: str, ns: str) -> str:
-    """The repository name of this namespace's entry.
-
-    The process-wide scalar can be empty, or name a different repository, when
-    several entries are configured. The lead matches the package directory to
-    the entry being searched."""
-    try:
-        from server.code.domain.index.repos import configured_repos
-
-        entries = configured_repos()
-    except Exception as e:  # noqa: BLE001 — a missing registry leaves the lead unnamed
-        log.debug("entry repo name skipped: %s", e)
-        return ""
-    for cfg in entries:
-        if cfg.org == org and cfg.namespace == ns and cfg.repo:
-            return str(cfg.repo).rsplit("/", 1)[-1]
-    return ""
+    cfg = repo_for_namespace(org, ns)
+    return cfg.repo.rsplit("/", 1)[-1] if cfg else ""
 
 
 def lead_manifest_paths(listed: list[str], preferred: str) -> list[str]:
-    """The root manifest and the package named like the repository, then `listed`.
-
-    A path-ordered page of package.json files can be full of `apps/` before
-    either of those. Manifests under `node_modules` are not entries."""
-    named: list[str] = []
+    """The named package can fall beyond the first page in a large workspace."""
+    paths = ["package.json"]
     if preferred and "/" not in preferred and preferred not in (".", ".."):
-        named = [
-            f"{preferred}/package.json",
-            f"packages/{preferred}/package.json",
-            f"apps/{preferred}/package.json",
-            f"libs/{preferred}/package.json",
-        ]
-    out: list[str] = []
-    seen: set[str] = set()
-    for path in ("package.json", *named, *listed):
-        if not path or path in seen or "/node_modules/" in f"/{path}":
-            continue
-        seen.add(path)
-        out.append(path)
-    return out
+        paths.extend(
+            f"{prefix}{preferred}/package.json" for prefix in ("", "packages/", "apps/", "libs/")
+        )
+    return list(dict.fromkeys(p for p in paths + listed if "/node_modules/" not in f"/{p}"))
 
 
-def lead_units(paths: list[str], ranked: list[CodeUnit]) -> list[CodeUnit]:
-    """One unit per entry path, the best already ranked or none, ahead of the rest."""
+def lead_units(paths: Sequence[str], ranked: list[CodeUnit]) -> list[CodeUnit]:
+    """Put the highest ranked unit from each entry ahead of the rest."""
     if not paths or not ranked:
         return ranked
-    by_path: dict[str, CodeUnit] = {}
-    for unit in ranked:
-        by_path.setdefault(unit.path, unit)
-    lead: list[CodeUnit] = []
-    seen: set[str] = set()
-    for path in paths:
-        found = by_path.get(path)
-        if found is None or path in seen:
-            continue
-        seen.add(path)
-        lead.append(found)
+    by_path = {unit.path: unit for unit in reversed(ranked)}
+    lead = [by_path[p] for p in paths if p in by_path]
     if not lead:
         return ranked
     top = max(unit.score for unit in ranked)
     for i, unit in enumerate(lead):
-        unit.score = max(unit.score, top) + (len(lead) - i) * 1e-4
+        unit.score = top + (len(lead) - i) * 1e-4
     lead_ids = {id(unit) for unit in lead}
     return lead + [unit for unit in ranked if id(unit) not in lead_ids]
 
 
-async def entry_path_set(repo: Any, org: str, ns: str) -> frozenset[str]:
-    """Entry files and their small re-export targets, or empty when the read fails."""
+async def entry_prior(
+    repo: CodeRepo, org: str, ns: str, st: _SearchState, query: str, ranked: list[CodeUnit]
+) -> EntryPrior:
+    """Read ranking hints once. Only a repository tour can add units to the pool."""
+    if not asks_for_implementation(query) or st.result.partial or not st.model:
+        return EntryPrior()
+    tour = is_orientation_query(query)
+    if not tour and not any(unit.path.endswith(IMPORT_EXTS) for unit in ranked):
+        return EntryPrior()
+    budget = st.result.budget
+    seconds = None if budget is None else (budget.left_ms() - _PAGE_RESERVE_MS) / 1000
+    if seconds is not None and seconds <= 0:
+        return EntryPrior()
     try:
-        entries, hops = await indexed_entries(repo, org, ns)
-    except Exception as e:  # noqa: BLE001 — a rank prior never fails the search
-        log.debug("entry paths skipped: %s", e)
-        return frozenset()
-    return frozenset(entries) | frozenset(hops)
+        async with asyncio.timeout(seconds):
+            entries, paths = await _indexed_entries(repo, org, ns, st.model)
+            if not entries or not tour:
+                return EntryPrior(paths)
+            present = {unit.path for unit in ranked}
+            missing = [p for p in entries if p not in present]
+            if not missing:
+                return EntryPrior(paths, entries)
+            rows = await repo.chunks_for_paths(org, ns, st.model, missing, per_path=1)
+            return EntryPrior(paths, entries, tuple(unit_from_chunk(r, score=0.0) for r in rows))
+    except Exception as e:  # noqa: BLE001 — an optional prior never fails the search
+        log.debug("entry paths skipped: %s", type(e).__name__)
+        return EntryPrior()
 
 
-async def lead_with_entries(repo: Any, org: str, ns: str, ranked: list[CodeUnit]) -> list[CodeUnit]:
-    """Prepend an indexed unit for each package entry the pool did not already hold."""
-    try:
-        entries, _hops = await indexed_entries(repo, org, ns)
-    except Exception as e:  # noqa: BLE001 — orientation falls back to the fused order
-        log.debug("entry lead skipped: %s", e)
-        return ranked
-    if not entries:
-        return ranked
-    present = {unit.path for unit in ranked}
-    missing = [path for path in entries if path not in present]
-    extra = await _units_for(repo, org, ns, missing) if missing else []
-    return lead_units(list(entries), extra + ranked)
-
-
-async def indexed_entries(repo: Any, org: str, ns: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """`(entry paths, one-hop paths)` present in the index, cached by commit."""
-    model = served_model_label(settings.embedding_model)
-    head = str(await repo.get_state(org, ns, "git_head") or "")
-    key = (org, ns, model, head)
+async def _indexed_entries(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
+    head = await stable_head.indexed_head(repo, org, ns)
+    if not head:
+        return (), frozenset()
+    key = (org, ns, model, stable_head.kept_under(org, ns, head))
     cached = _CACHE.get(key)
-    if isinstance(cached, tuple):
+    if cached is not None:
         return cached
+    generation = _CACHE.generation
     loaded = await _load(repo, org, ns, model)
-    _CACHE.put(key, loaded)
+    if await stable_head.indexed_head(repo, org, ns) != head:
+        return (), frozenset()
+    _CACHE.put(key, loaded, generation=generation)
     return loaded
 
 
-async def _load(
-    repo: Any, org: str, ns: str, model: str
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    files, _total = await repo.list_files(org, ns, glob_re=r"(^|/)package\.json$", limit=_MANIFESTS)
+async def _load(repo: CodeRepo, org: str, ns: str, model: str) -> _Paths:
+    listed = await repo.live_paths_named(org, ns, "package.json", limit=_MANIFESTS)
+    if not listed:
+        return (), frozenset()
     preferred = _repo_name(org, ns)
-    listed = [str(row.get("path") or "") for row in files]
-    manifests: list[tuple[str, str]] = []
-    for path in lead_manifest_paths(listed, preferred):
-        text = await _manifest_text(repo, org, ns, path)
-        if text:
-            manifests.append((path, text))
+    paths = lead_manifest_paths(listed, preferred)
+    rows = await repo.chunks_for_paths(org, ns, model, paths, per_path=8)
+    parts: dict[str, list[str]] = defaultdict(list)
+    for row in rows:
+        parts[row["path"]].append(row["content"])
+    manifests = [(path, "\n".join(text)) for path, text in parts.items()]
     groups = ordered_lead_groups(manifests, preferred=preferred)
-    flat = [cand for _path, cands in groups for cand in cands]
-    found = await _existing(repo, org, ns, model, flat)
+    if not groups:
+        return (), frozenset()
+    candidates = [path for _, group in groups for path in group]
+    present = await repo.live_paths_present(org, ns, candidates)
     entries: list[str] = []
-    for _path, cands in groups:
-        hit = next((cand for cand in cands if cand in found), "")
-        if hit and hit not in entries:
-            entries.append(hit)
+    for _, group in groups:
+        match = next((path for path in group if path in present), None)
+        if match and match not in entries:
+            entries.append(match)
+    if not entries:
+        return (), frozenset()
     hops = await _hops(repo, org, ns, model, entries)
-    return tuple(entries), tuple(hops)
+    return tuple(entries), frozenset(entries).union(hops)
 
 
-async def _manifest_text(repo: Any, org: str, ns: str, path: str) -> str:
-    rows = await repo.chunks_of_path(org, ns, path, limit=8)
-    parts = [str(row.get("content") or "") for row in rows if row.get("content")]
-    for text in ("\n".join(parts), *parts):
-        if text.startswith("{") and text.rstrip().endswith("}"):
-            return text
-    return ""
-
-
-async def _existing(repo: Any, org: str, ns: str, model: str, paths: list[str]) -> set[str]:
+async def _hops(repo: CodeRepo, org: str, ns: str, model: str, entries: list[str]) -> list[str]:
+    rows = await repo.chunks_for_paths(org, ns, model, entries, per_path=40)
+    parts: dict[str, list[str]] = defaultdict(list)
+    for row in rows:
+        parts[row["path"]].append(row["content"])
+    imports = {}
+    for path, lines in parts.items():
+        specs = [s for s in reexport_specs("\n".join(lines)) if s.startswith(".")]
+        if 0 < len(specs) <= BARREL_MAX_FANOUT:
+            imports[path] = specs
+    candidates = [p for path, specs in imports.items() for p in wanted_paths(path, specs)]
     found: set[str] = set()
-    for start in range(0, len(paths), 50):
-        rows = await repo.chunks_for_paths(org, ns, model, paths[start : start + 50], per_path=1)
-        found.update(str(row.get("path") or "") for row in rows)
-    return found
-
-
-async def _units_for(repo: Any, org: str, ns: str, paths: list[str]) -> list[CodeUnit]:
-    model = served_model_label(settings.embedding_model)
-    rows = await repo.chunks_for_paths(org, ns, model, paths[:50], per_path=1)
-    return [unit_from_chunk(row, score=0.0) for row in rows]
-
-
-async def _hops(repo: Any, org: str, ns: str, model: str, entries: list[str]) -> list[str]:
-    out: list[str] = []
-    for path in entries:
-        if len(out) >= _HOPS:
-            break
-        rows = await repo.chunks_of_path(org, ns, path, limit=40)
-        text = "\n".join(str(row.get("content") or "") for row in rows)
-        specs = [spec for spec in reexport_specs(text) if spec.startswith(".")]
-        if not specs or len(specs) > BARREL_MAX_FANOUT:
-            continue
-        cands: list[str] = []
-        for spec in specs:
-            cands.extend(cand for cand in import_candidates(path, spec) if cand not in cands)
-        found = await _existing(repo, org, ns, model, cands)
-        for spec in specs:
-            hit = next((cand for cand in import_candidates(path, spec) if cand in found), "")
-            if hit and hit not in entries and hit not in out:
-                out.append(hit)
-            if len(out) >= _HOPS:
-                break
-    return out
+    for start in range(0, len(candidates), 500):
+        found.update(await repo.live_paths_present(org, ns, candidates[start : start + 500]))
+    hops = [p for path, specs in imports.items() for p in resolve_imports(path, specs, found)]
+    return list(dict.fromkeys(hops))[:_HOPS]

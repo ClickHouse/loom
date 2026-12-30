@@ -786,12 +786,13 @@ no site.
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
 
-A prose question ranks files under `test`, `tests`, `__tests__`, `bench` and
-`benchmarks`, and files named `*.test.*`, `*.spec.*` or `*.bench.*`, below
-implementation files, and does the same for lockfiles, CI workflows and
-documentation trees, unless the question asks for them. A question about where
-the repository starts leads with the source entry the root `package.json`
-declares, or the published package whose directory matches the repository name.
+For a prose question, `code.search` favors implementation files over tests,
+benchmarks, lockfiles, CI workflows and documentation trees. A question that
+names a file or asks about one of those categories keeps its usual ranking.
+For a repository tour, search can lead with the source entry declared in the
+root `package.json` or a published workspace package. It favors a package whose
+directory matches the repository name. Path filters, exact symbol lookups and
+a reranker's picks keep their order.
 
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
