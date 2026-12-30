@@ -1968,7 +1968,10 @@ carry its head's label:
   target check (`link_target_checks`) carries the removals of its one link row with
   `label_set_id = 0`, and in `holder_removed` those of the rows that hold its target,
   which decide per reader whether the link resolves and never hide the row
-  ([links](links.md#target-checks)). These eight tables are the `carries_removals`
+  ([links](links.md#target-checks)). A shadow document's mark episodes
+  (`document_marks`) copy the label columns of the head each was written under, and a
+  target's carry `label_set_id = 0` and no removals
+  ([reading a shadow](#reading-a-shadow)). These nine tables are the `carries_removals`
   tables.
 - Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
   is a shadow row or carries a label set or removals derives no link, facet or record: the
@@ -2337,13 +2340,17 @@ the name that stores the row the report serves (`InspectDocument._stored_in`): a
 person's kept document and the shared one at its address each show their own, and a
 caller whose labels do not admit the shadow's row is served the target's and reads the
 target's sections alone, with the statements of an address the shadow holds nothing at.
-A mark row holds no label column, and one shadow address holds in turn the documents of
-label sets a caller may not read: a write over a document its writer is not served
-removes it and stores its own. So a history reads no episode and no ended edge of a
-shadow (`marks_read`'s `open_only`): a document stored there shows its open marks alone,
-and the shadow lends no episode to a document moved from it. A document stored in the
-shadow takes the episodes of the target when a labelled write moved it from there
-(`serving.in_history_of`), as its revisions do. The notes are worded from the row stored
+One shadow address holds in turn the documents of label sets a caller may not read: a
+write over a document its writer is not served removes it and stores its own. So each
+episode version of a shadow document carries the label set and removals of the head it
+was written under, read under the wave's claims (`mark_writes.write_wave`), and a history
+reads the shadow's episodes under the caller's label condition
+(`document_marks.history_reads`): a reader is served the closed episodes of the document
+versions it reads, and none of a document it is not served. A target's episodes carry
+neither, and its history reads them under the condition without the shadows. An edge row
+holds no label column, so a history reads a shadow's live edges alone, never its ended
+ones. A document's history takes the episodes the other name holds when a labelled write
+moved it between the two (`serving.in_history_of`), as its revisions do. The notes are worded from the row stored
 under that name when the condition admits it, by the target's review rules, and a code
 document's redraft command names the target, in every reader's notes
 (`text_owner.text_owner`). The open marks and live edges under the stored name are those

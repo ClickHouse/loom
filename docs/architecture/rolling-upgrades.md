@@ -28070,6 +28070,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reads_record.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1098. **A closed mark episode of a document stored in a derived shadow is served to the
+      readers of the document version it belongs to** (migration
+      `533_document_mark_labels.sql`: `label_set_id` and `reach_removed` on
+      `loom.document_marks`, metadata only; no setting, no wire field;
+      `mark_writes.write_wave`, `document_marks.history_reads`). N writes each episode
+      version of a shadow document with the label set and removals of the document's
+      head, read under the wave's claims (`documents.mark_label_heads`); a scrub keeps the
+      row's own, and a target's episodes carry 0 and []. N's `knowledge.inspect` history
+      reads a shadow's episodes under the caller's label condition and a target's under
+      the condition without the shadows. N-1 writes no label column, so an episode version
+      it writes in a shadow (an open, a close, a scrub, a reopen) carries 0, which no label
+      set is: N serves it to no reader, as N-1 serves no shadow episode, until N writes a
+      newer version of it, and a closed episode N-1 wrote stays withheld. No pass labels an
+      episode written before the rollout or by N-1. A target's episodes carry 0 on both
+      builds and N's condition admits each to every reader of the target, so both builds
+      serve them alike. On N the label upkeep, `loom reconcile` and a reach erasure's count
+      of the rows it leaves read the removals the table carries; N-1 writes none. A
+      rollback leaves the columns, which N-1 neither reads nor writes, and N-1 serves a
+      shadow document's open marks alone again. `tests/unit/test_mark_writes.py`,
+      `tests/unit/test_document_marks_reads_sql.py` and
+      `tests/unit/test_inspect_shadow_sections.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

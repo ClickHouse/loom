@@ -4,8 +4,11 @@ now), `loom.document_marks` (every version of every episode: history) and
 
 This module builds their rows and holds their statements. `mark_writes.write_wave` is
 the one caller of the inserts, so every mark version lands in one wave under the claims
-of its documents. The erasure statements live in
-`server/erasure/store/steps_living_documents.py`.
+of its documents. An episode version of a document stored in a derived shadow carries the
+label set and removals of the head it was written under (`DocRow`), and a history reads
+the episodes under the reader's label condition (`history_reads`): one shadow address
+holds in turn the documents of label sets a reader may not read. The erasure statements
+live in `server/erasure/store/steps_living_documents.py`.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from datetime import UTC, date, datetime
 from typing import Any, NamedTuple, TypedDict, cast
 
 from server.code.domain.index.repo_documents import address_prefix
+from server.core import label_scope, naming
 from server.core.background import gather_or_cancel
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain import marks
@@ -74,13 +78,16 @@ class _MarkCols(TypedDict):
 
 
 class MarkRow(_MarkCols):
-    """A row of `loom.document_marks`."""
+    """A row of `loom.document_marks`, with the label set and removals of the document
+    head it was written under: a target document's 0 and []."""
 
     open: int
     closed_at: datetime | None
     closed_how: str
     closed_by: str
     closed_channel: str
+    label_set_id: int
+    reach_removed: list[str]
 
 
 class OpenMarkRow(_MarkCols):
@@ -125,13 +132,17 @@ def _naive(at: datetime) -> datetime:
 
 class DocRow(NamedTuple):
     """What a mark row carries beyond the mark: its document's org and identity, who
-    wrote the version, the options its flags follow and its version."""
+    wrote the version, the options its flags follow and its version, and for an episode
+    version the label set and removals of the document head it is written under (those of
+    a document stored in a derived shadow; none for a target's)."""
 
     org: str
     identity: DocIdentity
     actor: str
     body_marks: BodyMarks
     version: int
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
 
 def _cols(mark: Mark, w: DocRow) -> _MarkCols:
@@ -164,7 +175,7 @@ def _cols(mark: Mark, w: DocRow) -> _MarkCols:
 
 
 def mark_row(mark: Mark, w: DocRow) -> MarkRow:
-    """One episode version of `mark`."""
+    """One episode version of `mark`, with `w`'s label set and removals."""
     return MarkRow(
         **_cols(mark, w),
         open=int(mark.open),
@@ -172,6 +183,8 @@ def mark_row(mark: Mark, w: DocRow) -> MarkRow:
         closed_how=mark.closed_how,
         closed_by=mark.closed_by,
         closed_channel=mark.closed_channel,
+        label_set_id=w.label_set_id,
+        reach_removed=list(w.reach_removed),
     )
 
 
@@ -660,12 +673,23 @@ async def closed_by_delete(
 async def history_reads(
     org: str, namespace: str, source_uri: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[OpenRead]:
-    """The document's episodes with the flags each version stores, newest first, ties by
-    id: a prefix of the episode key, one key per episode, so a relocated episode reads
-    once."""
+    """The episodes stored under `namespace` at the address with the flags each version
+    stores, newest first, ties by id, at most `limit`: one key per episode, so a relocated
+    episode reads once. Each is judged on its newest version by the request's label
+    condition over the name's target (`label_scope.namespaces_sql`): a derived shadow's
+    alone for a shadow, whose episodes carry the label of the head each was written under,
+    so one written under a set the reader does not read, or by a build that wrote none, is
+    neither served nor counted against `limit`; the target's own for a target. The
+    condition binds the name, so the statement reads a prefix of the episode key."""
+    scope = await label_scope.scope(org, [naming.target_of(namespace)])
+    shadow = naming.is_shadow(namespace)
+    held = scope if shadow else label_scope.without_shadows(scope)
+    params: dict[str, Any] = {"org": org, "uri": source_uri, "limit": int(limit)}
+    names = label_scope.namespaces_sql(held, params, shadows_only=shadow)
     rows = await (ch or _default_client()).query_all(
-        f"{_DOCUMENT_EPISODES} ORDER BY opened_at DESC, mark_id LIMIT {{limit:UInt32}}",
-        {"org": org, "ns": namespace, "uri": source_uri, "limit": int(limit)},
+        f"SELECT * FROM {EPISODES} FINAL WHERE org = {{org:String}} AND {names}"
+        " AND source_uri = {uri:String} ORDER BY opened_at DESC, mark_id LIMIT {limit:UInt32}",
+        params,
     )
     return [
         OpenRead(mark_of(r), str(r["worst_state"]), bool(r["demotes"]), bool(r["sorts_last"]))

@@ -1,7 +1,7 @@
-"""The stale list's, worklist's, reminder's and inspect's reads of open marks, parse
-records, anchors and mark events, run as real SQL on clickhouse-local: each sees a key's
-newest version, filters a repository after FINAL, pages by its keyset and counts what it
-names."""
+"""The stale list's, worklist's, reminder's and inspect's reads of open marks, episodes,
+parse records, anchors and mark events, run as real SQL on clickhouse-local: each sees a
+key's newest version, filters a repository or a label after FINAL, pages by its keyset and
+counts what it names."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope, naming
+from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.document_links import target_key
@@ -31,6 +33,7 @@ def ch(tmp_path: Path) -> KeptCH:
     return KeptCH(
         tmp_path,
         *(ddl(t) for t in ("document_open_marks", "document_mark_events", "document_parses")),
+        ddl("document_marks"),
         *(ddl(t) for t in ("document_anchors", "documents")),
     )
 
@@ -347,3 +350,70 @@ async def test_repos_of_namespaces_and_anchor_totals(ch: KeptCH) -> None:
     }
     (rolled,) = [r for r in rows if r["rolled"]]
     assert (rolled["anchors"], rolled["documents"]) == (3, 2)
+
+
+SHADOW = naming.shadow_of("docs")
+# A removal entry the reader's scope leaves out.
+LAPSED = "docs#1:user:kim:shared"
+
+
+async def _episode(
+    ch: KeptCH,
+    n: int,
+    *,
+    namespace: str = SHADOW,
+    label: int = 0,
+    removed: tuple[str, ...] = (),
+    opened: timedelta = timedelta(0),
+    version: int = 1,
+) -> None:
+    """One version of a closed episode of `doc://a.md`, written under a head of `label`
+    with the removals `removed`."""
+    at = T0 + opened
+    await ch.execute(
+        "INSERT INTO loom.document_marks (org, namespace, source_uri, section_key, cause,"
+        " mark_id, open, worst_state, opened_at, changed_at, closed_at, closed_how, version,"
+        " label_set_id, reach_removed) VALUES"
+        f" ('acme', '{namespace}', 'doc://a.md', 's{n}', 'code', '{MARK.format(n)}', 0,"
+        f" 'changed', toDateTime64('{at}', 3), toDateTime64('{at}', 3),"
+        f" toDateTime64('{at}', 3), 'document_deleted', {version}, {label}, {list(removed)})"
+    )
+
+
+async def test_a_history_reads_each_episode_under_the_label_of_the_head_it_was_written_under(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One shadow address held in turn by documents of label sets 7, which the reader reads,
+    and 9, which it does not: the reader's history of the address serves the episodes whose
+    newest version was written under a head of set 7 and carries no removal its scope
+    leaves out, newest first, and its limit counts those alone. The target's episodes at
+    the address are read under the target's name alone. Fails when an episode of set 9, of
+    no set (an older build's), of a removal the reader does not hold or of the other name is
+    read, or when the label is judged on an older version than the newest."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        unheld = {t: (LAPSED,) for t in targets or ()}
+        return LabelScope(targets=targets, unheld=unheld, shadows={SHADOW: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await _episode(ch, 1, label=7, opened=timedelta(hours=1))
+    await _episode(ch, 2, label=9, opened=timedelta(hours=2))
+    # Written under set 7, then rewritten under a head of set 9: the newest version decides.
+    await _episode(ch, 3, label=7, opened=timedelta(hours=3))
+    await _episode(ch, 3, label=9, opened=timedelta(hours=3), version=2)
+    await _episode(ch, 4, label=9, opened=timedelta(hours=4))
+    await _episode(ch, 4, label=7, opened=timedelta(hours=4), version=2)
+    await _episode(ch, 5, opened=timedelta(hours=5))
+    await _episode(ch, 6, label=7, removed=(LAPSED,), opened=timedelta(hours=6))
+    await _episode(ch, 7, label=9, opened=timedelta(hours=7))
+    await _episode(ch, 8, namespace="docs", opened=timedelta(hours=8))
+
+    async def history(namespace: str, limit: int) -> list[str]:
+        reads = await document_marks.history_reads(
+            "acme", namespace, "doc://a.md", limit=limit, ch=ch
+        )
+        return [r.mark.mark_id for r in reads]
+
+    assert await history(SHADOW, 10) == [MARK.format(4), MARK.format(1)]
+    assert await history(SHADOW, 1) == [MARK.format(4)]
+    assert await history("docs", 10) == [MARK.format(8)]

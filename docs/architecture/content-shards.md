@@ -125,10 +125,10 @@ marks, derivations, held items, item links, address aliases and audit labels of 
 document (`census.CONTENT_MOVED`). Each keeps the cell table's columns, adds `doc_key` and
 `content_version`, and seals a column that holds the document's text or a participant under
 the document key: the sealed column takes the cell column's name with `_enc`, and no key or
-skip index reads it. The four that carry removals on the cell (`document_facets`,
-`item_derivations`, `item_links` and `item_link_ends`, `label_scope.CARRYING_DERIVED`) leave
-out `label_set_id` and `reach_removed`: a shard serves their rows only through their head,
-which carries the label. A table whose key puts other columns ahead of `doc_key` indexes
+skip index reads it. The five that carry removals on the cell (`document_facets`,
+`document_marks`, `item_derivations`, `item_links` and `item_link_ends`,
+`label_scope.CARRYING_DERIVED`) leave out `label_set_id` and `reach_removed`: a shard serves
+their rows only through their head, which carries the label. A table whose key puts other columns ahead of `doc_key` indexes
 `doc_key` with a bloom filter, so a document's rows are found without reading the
 namespace's range; no skip index reads the document's address.
 `discussion_turns.speaker_keys` holds a per-org keyed HMAC of each normalised speaker key,

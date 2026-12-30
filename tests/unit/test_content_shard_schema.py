@@ -55,7 +55,7 @@ MOVED_ADDS = {"org_id", "ns_id", "doc_key", "content_version", "ins_time"}
 # (`label_scope.CARRYING_DERIVED`) leaves out: a shard serves its rows only through their
 # head, which carries the label.
 DROPPED = dict.fromkeys(
-    ("document_facets", "item_derivations", "item_links", "item_link_ends"),
+    ("document_facets", "document_marks", "item_derivations", "item_links", "item_link_ends"),
     {"label_set_id", "reach_removed"},
 )
 # The tables the cell keeps (drafts, ingestions, uploads, decisions, removal records, kept

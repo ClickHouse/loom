@@ -15,12 +15,14 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.knowledge.app import mark_writes, source_claims
 from server.knowledge.app.mark_writes import MarkWrites, WavePlan
 from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import version_ns
 from server.knowledge.domain.marks import PartChange
 from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity
 from tests.unit.source_claims_fake import FakeLeases
 
@@ -289,3 +291,59 @@ def test_a_write_stamp_names_its_own_repositorys_newest_anchor() -> None:
     ]
     plan = WavePlan(anchors=anchors, touched={(ORG, "acme-billing")})  # type: ignore[arg-type]
     assert mark_writes._stamps(plan) == {(ORG, "acme-billing"): ("12", "")}
+
+
+SHADOW = naming.shadow_of("docs")
+REMOVED = ["docs#1:user:kim:shared"]
+
+
+async def test_an_episode_carries_the_label_of_the_shadow_head_it_is_written_under(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A wave's episode versions of a document stored in a derived shadow carry the label
+    set and removals of the document's head, read under the wave's claims, a deleted head
+    too: one read for the wave's documents of each shadow. A target document's carry none
+    and read no head; a shadow document with no head carries no set, which no reader reads;
+    a row the wave rewrites as it was (`WavePlan.episodes`) keeps its own; an open row holds
+    no label. Fails when a shadow document's episode is written with no label, which no
+    history would serve, or with another document's, or when a target's head is read."""
+    claims = FakeLeases.install(monkeypatch, heads=False)
+    store = _Store(claims)
+    store.install(monkeypatch)
+    asked: list[tuple[str, list[str], bool]] = []
+
+    async def mark_label_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
+        held = {source_claims.claim_name(org, namespace, u) for u in uris} <= claims.held
+        asked.append((namespace, sorted(uris), held))
+        head = {"source_uri": "doc://a.md", "label_set_id": 7, "reach_removed": REMOVED}
+        return {"doc://a.md": head}
+
+    monkeypatch.setattr(documents_repo, "mark_label_heads", mark_label_heads, raising=False)
+    docs = [(SHADOW, "doc://a.md"), (SHADOW, "doc://b.md"), ("docs", "doc://c.md")]
+    kept = document_marks.mark_row(
+        replace(_mark("doc://a.md"), namespace=SHADOW, mark_id="e-kept", open=False),
+        document_marks.DocRow(ORG, DocIdentity("-", "ada", "-"), "human:ada", {}, 3),
+    )
+    kept = {**kept, "label_set_id": 9, "reach_removed": []}
+
+    async def plan(held: list[tuple[str, str]]) -> WavePlan:
+        written = MarkWrites()
+        for ns, uri in held:
+            after = replace(_mark(uri), namespace=ns)
+            written.add(ORG, DocIdentity("-", "ada", "-"), before=None, after=after, actor="a")
+        return WavePlan(marks=written, episodes=[kept])  # type: ignore[list-item]
+
+    assert await mark_writes.for_each_claimed_wave(ORG, docs, plan) == []
+    assert asked == [(SHADOW, ["doc://a.md", "doc://b.md"], True)]
+    labels = {
+        (r["namespace"], r["source_uri"], r["mark_id"]): (r["label_set_id"], r["reach_removed"])
+        for r in store.rows[document_marks.EPISODES]
+    }
+    ids = {uri: _mark(uri).mark_id for _, uri in docs}
+    assert labels == {
+        (SHADOW, "doc://a.md", ids["doc://a.md"]): (7, REMOVED),
+        (SHADOW, "doc://b.md", ids["doc://b.md"]): (0, []),
+        ("docs", "doc://c.md", ids["doc://c.md"]): (0, []),
+        (SHADOW, "doc://a.md", "e-kept"): (9, []),
+    }
+    assert not any("label_set_id" in r for r in store.rows[document_marks.OPEN])

@@ -35,6 +35,7 @@ from server.auth.authz import CachedGate, readable_among
 from server.auth.context import current_auth
 from server.code.app.repo_scope import shown_reference
 from server.code.domain.index.repos import derived_once
+from server.core import naming
 from server.core.background import gather_or_cancel
 from server.core.datetimes import as_aware_utc
 from server.knowledge.api.models_anchors import (
@@ -233,7 +234,6 @@ async def marks_for(
     replaces: bool = False,
     replaced_by: bool = False,
     rests_on: bool = False,
-    open_only: Collection[Key] = (),
 ) -> PageMarks:
     """The open marks, parse records, tracking sections, readability and check states of
     `docs`, in two dependent rounds of concurrent statements, and beside them what the
@@ -241,15 +241,16 @@ async def marks_for(
     and readability are read with no document naming them. Without `tracking` (a get, an
     outline or a history, whose answer names no tracking section) round two reads only for
     the repositories the code marks name and `repos`. With `history`, each document's
-    marks are its episodes, open and closed, newest first, at most HISTORY_MAX + 1
-    (`with_history`), and its ended edges are read too, but a document of `open_only`
-    reads no episode and no ended edge: its history is its open marks alone. With
-    `replaces`, the documents each replaces are read too; with `replaced_by` (a get, a
-    search page, a history's `replaced` closes), the documents that replace them. Round
-    two also reads what the reader may know of the decisions the decision marks name;
-    with `rests_on` (a get of one document), round one reads the document's Rests on
-    entries with its parse record, its rests_on edges come with its other edges, and its
-    decision read waits for them."""
+    marks are its episodes, open and closed, newest first, at most HISTORY_MAX + 1, those
+    of a document stored in a derived shadow as the reader's label condition admits them
+    (`with_history`, `document_marks.history_reads`), and the ended edges of a document
+    stored in a namespace are read too: an edge row holds no label, so a shadow document
+    reads its live edges alone. With `replaces`, the documents each replaces are read too;
+    with `replaced_by` (a get, a search page, a history's `replaced` closes), the
+    documents that replace them. Round two also reads what the reader may know of the
+    decisions the decision marks name; with `rests_on` (a get of one document), round one
+    reads the document's Rests on entries with its parse record, its rests_on edges come
+    with its other edges, and its decision read waits for them."""
     keys = sorted(set(docs))
     known = configured_repositories(org)
     names = display_names(known)
@@ -257,7 +258,7 @@ async def marks_for(
     if not keys and not repos:
         return PageMarks(org, {}, {}, {}, names, owners)
     got = keys[0] if rests_on and keys else None
-    ended = [k for k in keys if k not in open_only] if history else []
+    ended = [k for k in keys if not naming.is_shadow(k[0])] if history else []
     links = asyncio.create_task(
         _read_links(
             org, keys, ended, replaces=replaces, replaced_by=replaced_by, rests_on=got is not None
@@ -266,16 +267,7 @@ async def marks_for(
     sources = asyncio.create_task(_serve_links(org, links))
     try:
         page = await _rounds(
-            org,
-            keys,
-            names,
-            owners,
-            repos,
-            links,
-            tracking=tracking,
-            history=history,
-            got=got,
-            open_only=frozenset(open_only),
+            org, keys, names, owners, repos, links, tracking=tracking, history=history, got=got
         )
         return replace(page, links=await sources)
     finally:  # nothing read beside the rounds outlives them
@@ -294,10 +286,11 @@ async def _read_links(
     rests_on: bool,
 ) -> PageLinks | None:
     """The edges of `keys` (`links_read.read_links`), with their ended ones for those of
-    `ended`, whose history reads its episodes: a document whose history is its open marks
-    alone reads its live edges, as a page does, so no ended edge of another document at
-    its address is read or counted against the read's limit. Two edge reads only when a
-    history holds both."""
+    `ended`: a history's document stored in a derived shadow, whose address holds in turn
+    the edges of documents of other label sets and whose edge rows carry no label, reads
+    its live edges, as a page does, so no ended edge of another document at its address is
+    read or counted against the read's limit. Two edge reads only when a history holds
+    both."""
     live = [k for k in keys if k not in ended]
     flags = {"replaces": replaces, "replaced_by": replaced_by, "rests_on": rests_on}
     if not live or not ended:
@@ -330,21 +323,22 @@ async def _rounds(
     tracking: bool,
     history: bool,
     got: Key | None,
-    open_only: frozenset[Key],
 ) -> PageMarks:
     """`marks_for` without the sources: its two rounds. Only a get's (`got`) decision read
     waits for the edges (`links`)."""
-    read = [k for k in (keys if history else ()) if k not in open_only]
+    reads = [
+        document_marks.history_reads(org, ns, uri, limit=HISTORY_MAX + 1)
+        for ns, uri in (keys if history else ())
+    ]
     rows_m, rows_p, episodes = await asyncio.gather(
         document_marks.open_reads(org, keys),
         document_parses.section_index(org, keys, links=got is not None),
-        asyncio.gather(
-            *(document_marks.history_reads(org, *k, limit=HISTORY_MAX + 1) for k in read)
-        ),
+        asyncio.gather(*reads),
     )
     if history:
-        found = dict(zip(read, episodes, strict=True))
-        rows_m = {k: with_history(rows_m.get(k, []), found.get(k, ())) for k in keys}
+        rows_m = {
+            k: with_history(rows_m.get(k, []), ep) for k, ep in zip(keys, episodes, strict=True)
+        }
     index = {k: SectionIndex.of(r) for k, r in rows_p.items()}
     scoped = [k for k in keys if k in index and index[k].repo_ids] if tracking else []
     code = [r.mark for rs in rows_m.values() for r in rs if r.mark.cause == "code"]

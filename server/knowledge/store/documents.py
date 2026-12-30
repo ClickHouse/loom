@@ -825,6 +825,24 @@ async def share_heads(
         )
 
 
+# What an episode version of a document stored in a derived shadow carries of its head.
+_MARK_LABEL = ("label_set_id", "reach_removed")
+
+
+async def mark_label_heads(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each source's newest row as `get_many_by_uris` finds it with `own_write`, a deleted
+    one included, `_MARK_LABEL` only, no text (`head_columns`), whatever the request's label
+    scope admits: the label each episode version of a document stored in a derived shadow
+    carries (`mark_writes.write_wave`), read under the documents' claims. That label decides
+    who reads the episode, so each statement is a decision statement."""
+    with query_step_tag("mark_label_heads"), decision_reads():
+        return await head_columns(
+            org, namespace, source_uris, _MARK_LABEL, deleted=True, own_write=True, ch=ch
+        )
+
+
 _SOURCE_METADATA = (
     "source_uri",
     "version",

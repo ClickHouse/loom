@@ -4871,6 +4871,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["a.md", "b.md"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # The label a shadow document's mark episodes carry decides who reads them.
+    "label heads of shadow documents' episodes": lambda c: documents.mark_label_heads(
+        "acme",
+        "team~derived",
+        ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A search's facet counts admit a mirror's copies by the list each group carries, and
     # count them by the admission term that picks the copies of the admitted lists.
     "facet counts' access-list groups": _facet_mirror_lists,

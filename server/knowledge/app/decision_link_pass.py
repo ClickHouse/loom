@@ -856,7 +856,8 @@ async def _scrub_rows(
         for episode in found:
             if (*d, str(episode["mark_id"])) in written:
                 continue
-            if (got := _scrubbed(org, episode, gone[d], at)) is not None:
+            label = (int(episode["label_set_id"]), tuple(episode["reach_removed"]))
+            if (got := _scrubbed(org, episode, gone[d], at, label)) is not None:
                 plan.episodes.append(document_marks.mark_row(*got))
     for state in open_rows:
         d = (state["namespace"], state["source_uri"])
@@ -869,10 +870,15 @@ async def _scrub_rows(
 
 
 def _scrubbed(
-    org: str, row: MarkRow | OpenMarkRow, gone: Collection[str], at: datetime
+    org: str,
+    row: MarkRow | OpenMarkRow,
+    gone: Collection[str],
+    at: datetime,
+    label: tuple[int, tuple[str, ...]] = (0, ()),
 ) -> tuple[Mark, DocRow] | None:
-    """The mark of a stored row with the addresses of `gone` scrubbed, and the identity
-    and version its new row takes; None when it names none of them."""
+    """The mark of a stored row with the addresses of `gone` scrubbed, and the identity,
+    version and label its new row takes: an episode keeps the label set and removals its
+    row carries (`label`). None when it names none of them."""
     mark = document_marks.mark_of(row)
     scrubbed = marks.scrub_addresses(mark, gone)
     if scrubbed is mark:
@@ -883,6 +889,7 @@ def _scrubbed(
         marks.WORKER_ACTOR,
         {},
         version_after(int(row["version"]), at),
+        *label,
     )
     return scrubbed, w
 

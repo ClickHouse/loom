@@ -6,7 +6,8 @@ episode versions, then open marks, then the anchors and the document links (with
 repositories' write stamps), then the parse records with the events. Marks land before
 anchors: a crash in between leaves an anchor the next pass still sees as moved, so its
 mark is raised again, where the other order would leave a changed anchor that never
-raises.
+raises. Each episode version of a document stored in a derived shadow carries the label
+set and removals of the document's head, read under the same claims (`_shadow_labels`).
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from itertools import batched
 from server.code.app import memory_links as code
 from server.code.app.repo_scope import repositories_by_id
 from server.code.domain.index import repo_documents
+from server.core import naming
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
@@ -43,6 +45,7 @@ from server.knowledge.store import (
     document_marks,
     document_parses,
 )
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import (
     DocIdentity,
@@ -235,17 +238,45 @@ async def _floors(keys: Sequence[OpenKey]) -> dict[OpenKey, int]:
     return out
 
 
+# (org, namespace, source_uri) -> the label set and removals of the document's head
+Labels = Mapping[tuple[str, str, str], tuple[int, tuple[str, ...]]]
+
+
+async def _shadow_labels(writes: MarkWrites) -> Labels:
+    """The label set and removals of the head of each document stored in a derived shadow
+    that a transition of `writes` names, a deleted head included (a tombstone carries the
+    label of the document it replaced): one read for the documents of each shadow, made
+    under the wave's claims, so it is the head the wave's plan read. A document with no
+    head has none, and its episodes carry no set, which no reader reads. A target's
+    document reads nothing: its episodes carry no label."""
+    wanted: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for t in writes.transitions:
+        if naming.is_shadow(t.after.namespace):
+            wanted[(t.org, t.after.namespace)].add(t.after.source_uri)
+    groups = sorted(wanted.items())
+    found = await gather_or_cancel(
+        *(documents_repo.mark_label_heads(org, ns, sorted(uris)) for (org, ns), uris in groups)
+    )
+    return {
+        (org, ns, uri): (int(r.get("label_set_id") or 0), tuple(r.get("reach_removed") or ()))
+        for ((org, ns), _), heads in zip(groups, found, strict=True)
+        for uri, r in heads.items()
+    }
+
+
 def _rows(
     writes: MarkWrites,
     options: Mapping[str, BodyMarks],
     at: datetime,
     floors: Mapping[OpenKey, int],
+    labels: Labels,
 ) -> _Rows:
     """The rows of every transition: one episode version and one open-state version each
     (the version past the one read, past the open key's newest when its row was not read,
     and past a version this wave already gave the key, as when a write closes a section's
     mark and opens a new episode there), a tombstone of a relocated mark's old open key,
-    and the events."""
+    and the events. An episode version takes its document's head's label (`labels`), none
+    for a document it does not name."""
     out = _Rows()
     given: dict[OpenKey, int] = {}
     for t in writes.transitions:
@@ -256,7 +287,8 @@ def _rows(
         )
         given[key] = version
         body_marks = t.body_marks if t.body_marks is not None else options.get(t.org, {})
-        whose = DocRow(t.org, t.identity, t.actor, body_marks, version)
+        label = labels.get((t.org, t.after.namespace, t.after.source_uri), (0, ()))
+        whose = DocRow(t.org, t.identity, t.actor, body_marks, version, *label)
         out.episodes.append(document_marks.mark_row(t.after, whose))
         out.open_rows.append(document_marks.open_row(t.after, whose))
         if t.before is not None and t.before.section_key != t.after.section_key:
@@ -291,10 +323,13 @@ async def _stamp(stamps: dict[tuple[str, str], tuple[str, str]]) -> None:
 async def write_wave(plan: WavePlan, *, at: datetime | None = None) -> None:
     """Insert `plan` under the caller's claims: one insert per non-empty table, in four
     steps: episode versions; open marks; anchors and edges with the write stamps; parse
-    records with the events. Counts the parts raised and cleared once for the wave."""
+    records with the events. Each episode version of a document stored in a derived shadow
+    carries its head's label (`_shadow_labels`); a row `plan.episodes` rewrites keeps its
+    own. Counts the parts raised and cleared once for the wave."""
     floors = await _floors(_unread_keys(plan.marks)) if plan.marks else {}
     options = await _wave_body_marks(plan.marks)
-    rows = _rows(plan.marks, options, at or naive_utc_now_ms(), floors)
+    labels = await _shadow_labels(plan.marks)
+    rows = _rows(plan.marks, options, at or naive_utc_now_ms(), floors, labels)
     await document_marks.insert(document_marks.EPISODES, rows.episodes + plan.episodes)
     await document_marks.insert(document_marks.OPEN, rows.open_rows + plan.open_rows)
     stamps = _stamps(plan)

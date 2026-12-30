@@ -176,8 +176,8 @@ DEPENDENT_TABLES: Final = frozenset(
 # the label scope; `carries_removals`, it holds text of its own and carries the removals
 # of its sources (`DEPENDENT_COLUMNS_DDL`), read through `where`. A row derived from heads
 # carries their removals and a `label_set_id` of 0, since a derivation never reads a shadow
-# row (`labels.derivable`); an item's links, facets and derivation record copy the owner
-# head's label columns, its set id included.
+# row (`labels.derivable`); an item's links, facets and derivation record, and a shadow
+# document's mark episodes, copy their head's label columns, its set id included.
 DerivedRule = Literal["resolves_source", "carries_removals"]
 # A derived table another plane adds registers here in its own change
 # (`tests/unit/test_derived_tables.py`).
@@ -235,6 +235,9 @@ DERIVED_TABLES: Final[Mapping[str, DerivedRule]] = MappingProxyType(
         # A link's target check: the link row's removals, and in `holder_removed` those of
         # the rows that hold its target, which decide per reader whether it resolves.
         "loom.link_target_checks": "carries_removals",
+        # A shadow document's mark episodes, each with the label columns of the head it was
+        # written under (`mark_writes.write_wave`); a target's carry 0 and [].
+        "loom.document_marks": "carries_removals",
     }
 )
 # The derived tables that carry `label_set_id` and `reach_removed`.
@@ -2828,7 +2831,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.datasets",
                 "loom.document_blobs",
                 "loom.document_drafts",
-                "loom.document_marks",
                 "loom.document_open_marks",
                 "loom.document_parses",
                 "loom.knowledge_held_items",
