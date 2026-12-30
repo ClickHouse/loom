@@ -27994,6 +27994,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1097. **The ledger row of a request that holds its store parts back has no statement
+      figures** (no migration, no stored form, no wire field): N leaves
+      `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+      `out_pg_statements` and `out_pg_elapsed_ms` out of the `args` of the row of a request
+      that holds its store parts back (`request_work.withhold_store_parts`): one that finds
+      a live mirror for per-item decisions outside a private check, an `audit.list` whose
+      filters allow `memory.sensitive_read`, and a lookup by id that clears the row's
+      namespace. Its `Server-Timing` already has no `ch` and no `pg` part on both builds.
+      The row keeps `out_ch_refused`, `out_ch_share_wait_ms`, `out_ch_share_peak` and
+      `out_pg_wait_ms`. N-1 writes every figure on such a row, so `erasure.export` serves
+      the figures of a row N-1 wrote to an admin of the row's namespace until ledger
+      retention removes it. A reader of the ledger finds the entries absent on a held row N
+      writes, as on a row of a request that ran no statement. A rollback needs no step.
+      `tests/unit/test_server_timing.py` and `tests/unit/test_request_ch_cost.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

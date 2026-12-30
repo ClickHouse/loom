@@ -256,6 +256,26 @@ def test_request_work_columns_flatten_the_bag() -> None:
     }
 
 
+def test_a_bag_that_holds_its_store_parts_back_keeps_only_its_waits_and_refusals() -> None:
+    """A request that holds its store parts back leaves its statements' figures off the
+    row, as its `Server-Timing` does: their bytes count rows its caller may not be
+    admitted to. Its waits for a slot or a connection and its refusals stay."""
+    bag = rw.begin()
+    rw.note_ch_summary(_CLOUD_SUMMARY)
+    rw.note_ch_refused()
+    rw.note_share_wait(4.0)
+    rw.note_pg_wait(0.3)
+    rw.note_pg_statement(2.0)
+    rw.withhold_store_parts()
+    assert request_work_columns(bag) == {
+        "out_ch_refused": "1",
+        "out_ch_share_wait_ms": "4.0",
+        "out_pg_wait_ms": "0.3",
+    }
+    bag.pg_wait_ms = 0.0
+    assert "out_pg_wait_ms" not in request_work_columns(bag)
+
+
 def test_refusals_and_the_pool_share_reach_the_row_and_a_marked_row_keeps_counts() -> None:
     from server.observability.event_args import marked_request_args
 
