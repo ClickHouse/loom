@@ -22,6 +22,8 @@ import { must } from "../../test/must";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { queueRow } from "../../test/reviewQueue";
+import { repositoryText } from "../../test/opNames";
+import { worklistKindLabel } from "../assistant/cards/WorklistBody";
 import { decidedLine, onlyAnswerReports, OTHER_KINDS, ReviewQueue, useConflictDecisions } from "./ReviewQueue";
 import { useFactResolves } from "./CuratorDraftReview";
 import { ApiError } from "../../lib/errors";
@@ -4548,6 +4550,18 @@ describe("ReviewQueue", () => {
     expect(vi.mocked(namespaceWorklist).mock.calls[0][1]).toMatchObject({ kinds: OTHER_KINDS, limit: 20 });
     await userEvent.click(screen.getByRole("button", { name: "Open refund_window in the Review queue" }));
     await waitFor(() => selected(/Owners & review dates/), WAIT);
+  });
+
+  // Fails when Other lists a kind whose section the Other bullet of the dashboard page does
+  // not name by its heading, or the bullet names a section Other does not list. The kinds
+  // and their headings are read as the page reads them, whatever form declares them.
+  it("is named section by section in the Other bullet of the dashboard page", async () => {
+    const page = await repositoryText("docs", "features/dashboard.md");
+    // A checkout without the docs tree has no page to hold.
+    if (page === null) return;
+    const bullet = /^- \*\*Other\*\*: [^(]*\(([^)]*)\)/m.exec(page);
+    const named = (bullet?.[1] ?? "").replace(/\s+/g, " ").split(/, | and /);
+    expect(named.sort()).toEqual(OTHER_KINDS.map(worklistKindLabel).sort());
   });
 
   // Fails when the Review queue stops counting the Slack channels that wait for their
