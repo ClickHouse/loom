@@ -539,6 +539,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
         (
             "admin.users",
             "assistant.feedback.list",
+            "audit.mirror_purges",
             "compliance.export",
             "content.screen_terms.list",
             "credentials.list",

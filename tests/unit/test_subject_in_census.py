@@ -987,6 +987,10 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "an audit tail row's `subject` column (`namespace_tail`), no token",
     ),
+    "server/identity/app/orgs.py::_mail_receipt": (
+        1,
+        "the caller's own login email, read in the token's own org",
+    ),
     "server/identity/app/registration.py::admin_grantee": (
         1,
         "a delegated token's own subject (its creator set), which wields no platform grant "
