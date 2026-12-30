@@ -192,9 +192,9 @@ def _credit_owners(
 
 async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | None = None) -> int:
     """Under `include_usage`, every served hit carries its reliance counters —
-    `reinforcement_count` (`greatest(folded, write-time base)`, the greatest folded count
-    of the copies of its key the read serves, each copy's own under the name it is stored
-    in, as the fact leg takes it), `used_count` (an agent's label),
+    `reinforcement_count` (`greatest(folded, write-time base)`, the key's: the largest
+    folded count of the copies of the key the read serves, each copy's own under the name
+    it is stored in, as the fact leg takes it), `used_count` (an agent's label),
     `used_cited_count` (memory.ask's own credit), `harm_count`, `evidence_count`,
     `acted_count` and `pinned`. Three keyed statements over the served fact keys only; chunk /
     digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
@@ -258,8 +258,8 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                     acc[name] += int(c.get(name) or 0)
         from server.memory.app.reinforcement import fetch_folds
 
-        # Each served copy takes the folded row of its own memory under its own name, and
-        # only the served copies' rows are read.
+        # Each served copy takes the folded row of its own memory under its own name, only
+        # the served copies' rows are read, and the key takes the largest.
         copies = {
             (ns, key): [(ns, str(a), str(u), key, str(m)) for a, u, m in r.get("copies") or ()]
             for (ns, key), r in rows_by_key.items()

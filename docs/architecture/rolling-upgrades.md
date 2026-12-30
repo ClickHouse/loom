@@ -3048,23 +3048,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
      their totals and raise them again. N's fold also writes the memory's id and the totals
      it folds into the memory's `memory_reinforcement` row (migration
-     `164_reinforcement_usage_counters.sql`). N's `memory.list` by score and stack join
-     that row by the id for their order, so a row N-1's fold writes there, which names no
-     memory, joins none and N orders that memory by its `loom.memory` row. N's search, in
-     the fact leg's rank and in a hit's `reinforcement_count` under `include_usage`,
-     takes the row only for the memory of the namespace it names, so a row N-1's fold
-     wrote there boosts no memory on N, where N-1's search takes every row by its
-     identity, until a refold names its memory (rule 711). The same migration stamps the
-     totals' `bumped_at` with the time an event arrived: N-1's fold takes that as a
-     memory's last activity, seconds after the event's own time and later for an event
-     that lands late, where N's takes the event's time. The authority mover
-     still lets N-1's counter `UPDATE` through without passing its scope back; the exemption
-     and `tests/fixtures/previous_usage_fold.py` go once N-1 has no such fold. N no longer
-     reads `memory_usage_fold_max_pending_mutations`, and a settings file that still sets it
-     is logged as an unknown key. An N-1 erasure leaves the scope's counter rows, which hold
-     no content. N's sweep of their ids' deletion evidence removes them; once N-1 has swept
-     that evidence, they stay until N erases the namespace, and a snapshot restore that
-     brings one of those ids back serves its old counts until then.
+     `164_reinforcement_usage_counters.sql`), and N's `memory.list` by score and stack join
+     that row by the id for their order; a row N-1's fold writes there names no memory, so N
+     orders that memory by its `loom.memory` row. The same migration stamps the totals'
+     `bumped_at` with the time an event arrived: N-1's fold takes that as a memory's last
+     activity, seconds after the event's own time and later for an event that lands late,
+     where N's takes the event's time. The authority mover still lets N-1's counter `UPDATE`
+     through without passing its scope back; the exemption and
+     `tests/fixtures/previous_usage_fold.py` go once N-1 has no such fold. N no longer reads
+     `memory_usage_fold_max_pending_mutations`, and a settings file that still sets it is
+     logged as an unknown key. An N-1 erasure leaves the scope's counter rows, which hold no
+     content. N's sweep of their ids' deletion evidence removes them; once N-1 has swept that
+     evidence, they stay until N erases the namespace, and a snapshot restore that brings one
+     of those ids back serves its old counts until then.
      `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_usage_fold_worker.py` and
      `tests/integration/test_pg_authority.py` check N's side, and the mixed-version gate does
      not check this rule.
@@ -28124,7 +28120,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_usage_copies.py` and `tests/unit/test_negative_escalation.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1099. **A memory's folded count is a row of its own, under the name the memory is stored
+1099. **A curator count counts only the rows its reader reads, and the search reads the
+      rows' holds with the fold** (no migration, setting or wire field). The statements
+      that change: the search's holds read (`reads.fetch_holds`) also selects the memory
+      each row holds, and runs with the fold read whenever that runs, as one read, with no
+      wait bound and no free-slot check; and the curator's `flagged`, `pin`, `unpin` and
+      `primer` reads bind each total, label, served day and pin to the live rows the
+      reader reads, under the name each is stored in (`curator._read_rows`,
+      `curator.used_since`, `curator.served_days_of`, `curator.shown_chars`). Which folded
+      row each read of a folded count takes, on N and on N-1, is rule 1100. N-1's
+      `flagged`, `pin` and `unpin` sections count the harm reports, served days and `used`
+      labels of an id under both names, the rows its reader does not read included, and
+      its `unpin` section probes the totals for a label of any such row; N counts and
+      probes only the rows the reader reads. While both builds serve, `curator.status` and
+      the scheduled pass can list and count a fact on N-1 that N leaves out. Rows of the
+      shadow exist only with labels. Rollback: nothing is stored, and N-1 counts as
+      before. `tests/unit/test_personalization_arm.py`,
+      `tests/unit/test_reinforcement_own_memory.py` and
+      `tests/unit/test_curator_usage_rows.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1100. **A memory's folded count is a row of its own, under the name the memory is stored
       in** (`533_memory_folds.sql`, a new table `loom.memory_folds` filled from
       `loom.memory_reinforcement`): N's usage fold writes one row per memory, keyed by
       `(org, namespace, agent, user_id, memory_key, memory_id)`, into `loom.memory_folds`,
@@ -28133,7 +28149,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       instructions plan's order) is the row of the memory it serves, a row of the derived
       shadow included. N-1 keeps one row per `(namespace, agent, user_id, memory_key)` in
       `loom.memory_reinforcement`, the values of the memory it folded last, and reads and
-      writes that table alone; N writes nothing there. The migration copies each identity's
+      writes that table alone; N writes nothing there. N-1's search takes that row by its
+      identity, stamped or not, for a row of either name, so a served row can rank by the
+      fold of a copy its reader is not served; its score orders of `memory.list` and the
+      stack join the namespace's folded rows to a kept version by the shared row's id, and
+      its instructions plan gives a rule of the shadow the folded row stamped with its
+      memory. N takes none of those. The migration copies each identity's
       newest row of the old table that names a memory into the new table at its own
       version, so from its first boot N serves a namespace's row the count N-1 serves it,
       and a row of the shadow the count of its own memory where N-1 folded that memory
@@ -28164,9 +28185,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `loom.memory_folds` once every N process has exited: N-1 never reads it. No other
       operator step is needed.
       `tests/unit/test_fold_per_memory.py`, `tests/unit/test_usage_fold_worker.py`,
-      `tests/unit/test_reinforcement_own_memory.py` and
-      `tests/unit/test_search_usage_copies.py` check N's side; the mixed-version gate does
-      not check this rule.
+      `tests/unit/test_reinforcement_own_memory.py`, `tests/unit/test_search_usage_copies.py`,
+      `tests/unit/test_usage_counter_reads.py` and `tests/unit/test_instructions_plan.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

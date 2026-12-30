@@ -71,7 +71,7 @@ def test_ranks_within_the_pool_and_never_exceeds_the_weight() -> None:
 
 def test_no_fold_rows_still_scales_the_sql_bases() -> None:
     rows, now = _rows()
-    changed = apply_folded_reinforcement(rows, {}, weight=0.1, half_life_days=90, now=now)
+    changed = apply_folded_reinforcement(rows, {}, weight=0.1, half_life_days=90, holds={}, now=now)
     g, s, f = (r["reinforcement_sql"] for r in rows)
     assert changed == 3 and g > s > f and abs(g + s + f) < 1e-9
 

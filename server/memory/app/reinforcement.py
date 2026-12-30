@@ -206,7 +206,7 @@ class _Plan(NamedTuple):
 def own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, memory_id: str) -> Folded | None:
     """The folded row of the memory `memory_id` that the row of `ident` holds, under the
     name the row is stored in; None when the fold wrote it none, or the id is unknown (a
-    hold that was not read)."""
+    row with no hold)."""
     namespace, agent, user, _session, key = ident
     return folded.get((namespace, agent, user, key, memory_id)) if memory_id else None
 
@@ -257,7 +257,7 @@ def apply_folded_reinforcement(
     weight: float,
     half_life_days: float,
     use_scale: float = 0.0,
-    holds: Mapping[HoldKey, Hold] | None = None,
+    holds: Mapping[HoldKey, Hold],
     eligible: Collection[str] | None = None,
     now: datetime | None = None,
 ) -> int:
@@ -273,7 +273,7 @@ def apply_folded_reinforcement(
     re-scored."""
     if weight <= 0.0:
         return 0
-    plan = _plan_rows(rows, folded, holds or {})
+    plan = _plan_rows(rows, folded, holds)
     # The pool is centred on its mean: in it, a pinned row at a share of 0 would be pushed
     # down and move the others.
     pool = [p for p in plan if not p.hold.pinned]

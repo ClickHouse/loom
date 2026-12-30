@@ -1314,7 +1314,7 @@ class _Planner:
             # A derived shadow has no directory row: its target is the one a caller owns.
             namespace_is_own(self.org, target_of(ns)),
             served_days_of(
-                self.org, ns, [e.memory_id for e in entries], window_days=SERVED_WINDOW_DAYS
+                self.org, [(ns, e.memory_id) for e in entries], window_days=SERVED_WINDOW_DAYS
             ),
         )
         for entry in entries:

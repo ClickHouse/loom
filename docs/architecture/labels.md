@@ -949,16 +949,18 @@ memory's identity less its session and by its id, under the name the memory is s
 with no session and no label column. So each row takes the folded count of the memory it
 holds under its own name, a row of the derived shadow and a kept version, which keeps the
 shared row's id, included: in the fact leg's rank (`reinforcement.own_fold`, by the memory
-the holds read names beside its hold), the score order of `memory.list` and of the stack's
-recent section (`usage_counters.folded_join`), the instructions plan's order of a
-namespace's rules (`instructions_plan._read_helped`), and a hit's `reinforcement_count`
-under `include_usage` (by the copies of the key the read serves). A copy the reader is not
-served, in another session or under another label set, neither lends a row its count nor
-takes it away. A row whose hold was not read takes no folded count and ranks by its
-write-time base. A procedure's key vector comes from the newest row of its key that holds
-one and that the whole condition admits within the request's read scope, named by the target
-(`procedure._load_key_embeddings`). Under the Postgres authority the chunk leg reads a
-chunk's parent head in the namespace the chunk is stored in
+the holds read with the fold names beside its hold), the score order of `memory.list` and of
+the stack's recent section (`usage_counters.folded_join`) and the instructions plan's order
+of a namespace's rules (`instructions_plan._read_helped`). A hit's `reinforcement_count`
+under `include_usage` is its key's: the largest folded count of the copies of the key the
+read serves, each copy's own, so two hits of one key in two sessions show the same count. A
+copy the reader is not served, in another session or under another label set, neither lends
+a row its count nor takes it away, and no later fold of it moves a served row. A row with no
+hold takes no folded count and ranks by its write-time base. A procedure's key vector comes
+from the newest row of its key that holds one and that the whole condition admits within the
+request's read scope, named by the target (`procedure._load_key_embeddings`). Under the
+Postgres authority the chunk leg reads a chunk's parent head in the namespace the chunk is
+stored in
 (`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
 `NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A hit's usage counters
 (`include_usage`) are its own copy's: a ledger credit counts for the row of its id stored
@@ -985,11 +987,15 @@ version's under its target's name too, where a build that recorded every label u
 namespace's name put them. The curator's harm, use and served-day reads (`curator.harmed`,
 `curator.usage_labelled`, `curator.served_days`) count a credit or a served day for the live
 row the request reads under the name it was recorded under (`curator._read_rows`), and
-`curator.used_since` reads a pin's labels under the name `curator.pinned_rows` returned for
-it, each with no version an open publication request lets in: a kept version's credit, or a
-hidden row's credit or served day, neither lists an id, counts toward the read's bound nor
-decides whether the namespace labels usage. A retraction reads the namespace's labels under
-both names and cancels each under the name it was recorded under. A `bodies="source"`
+`curator.used_since` and `curator.served_days_of` read a pin's labels and a candidate's days
+under the name `curator.pinned_rows` or `curator.unpinned_ids` returned for it, each with no
+version an open publication request lets in and with the request's own rows of a set it
+reads on those alone: a kept version's credit or served day, or a hidden row's, neither
+lists an id, counts toward the read's bound nor decides whether the namespace labels usage.
+A kept version's harm reports count for its own person, who reads it, summed with the
+shared row's on the id.
+A retraction reads the namespace's labels under both names and cancels each under the name
+it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against

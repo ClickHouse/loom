@@ -314,10 +314,11 @@ class World:
         return found
 
     async def served_days_of(
-        self, org: str, ns: str, ids: list[str], *, window_days: int
+        self, org: str, rows: list[tuple[str, str]], *, window_days: int
     ) -> dict[str, int]:
         assert window_days == 14
-        self.served_reads.append(list(ids))
+        ids = [i for _ns, i in rows]
+        self.served_reads.append(ids)
         return {i: self.served[i] for i in ids if i in self.served}
 
     async def fetch_folds(
