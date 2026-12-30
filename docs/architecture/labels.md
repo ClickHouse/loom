@@ -1331,34 +1331,36 @@ The label is gathered from:
   on the shadow's other sets or on what the request's other reads loaded, which decide the
   bounds of a read's own check, so a row a read of the writer's own rows served is read
   here too. A cited head that a lapsed removal the writer does not hold hides is left out
-  before a cited set is read by its id or an item is checked. Under removals past
-  `label_removals_max`, which hide a row that carries an entry whose namespace the writer
-  does not hold, the scope judges the head by the namespaces, named by the shadow's loaded
-  sets or the cited sets read by id, that the gate admits, and is built again over the
-  sets of the heads it admits until those hold, so it holds what a citation without a
-  hidden head holds: no set read by id, and no set with items, that only a hidden head
-  carries. A cited set the shadow's loaded sets lack, one stored since this process cached
-  them, which the label set watermark has not dropped yet, the shadow's first among them,
-  or one past the 50,000 sets one read loads, is read by its id and judged as a loaded
-  one: one whose entries the writer lacks adds what a missing row does, one of no items
-  whose entries it holds is read, and the items of one that carries them are loaded and
-  checked. An address left out only because what its namespace withholds could not be read
-  refuses the write, as an item that cannot be read does, and so does a memory or document
-  read under a scope that may leave out a cited row: the namespace's label sets, a grant
-  one names, an item's check or load, the removals or the gate check that holds a lapsed
-  removal went unread, a cited set the loaded sets lack could not be read by its id, a
-  memory whose cited head was stored again as the write read it, or more than 20,000 heads
-  of the cited memories in one shadow (503 `derivation_pending`). Cited sets whose entries
-  the writer holds that carry items, more than 1,000 of them in one shadow or more than
-  20,000 item rows together, refuse the write 503 `label_state_unavailable`, which the
-  same write meets again; a cited set the writer lacks refuses nothing. Such a refusal can
-  depend on a cited head the writer may not read, one hidden under removals past
+  before a cited set is read by its id or an item is checked. The scope is built again
+  over the sets of the cited heads it admits until those hold, so it holds what a citation
+  without a hidden head holds: no set read by id, and no set with items, that only a
+  hidden head carries. Under removals past `label_removals_max`, which hide a row that
+  carries an entry whose namespace the writer does not hold, the scope judges the head by
+  the namespaces, named by the shadow's loaded sets or the cited sets read by id, that the
+  gate admits. A cited set the shadow's loaded sets lack, one stored since this process
+  cached them, which the label set watermark has not dropped yet, the shadow's first among
+  them, or one past the 50,000 sets one read loads, is read by its id and judged as a
+  loaded one: one whose entries the writer lacks adds what a missing row does, one of no
+  items whose entries it holds is read, and the items of one that carries them are loaded
+  and checked. An address left out only because what its namespace withholds could not be
+  read refuses the write, as an item that cannot be read does, and so does a memory or
+  document read under a scope that may leave out a cited row: the namespace's label sets,
+  a grant one names, an item's check or load, the removals or the gate check that holds a
+  lapsed removal went unread, a cited set the loaded sets lack could not be read by its
+  id, a memory whose cited head was stored again as the write read it, or more than 20,000
+  heads of the cited memories in one shadow (503 `derivation_pending`). Cited sets whose
+  entries the writer holds that carry items, more than 1,000 of them in one shadow or more
+  than 20,000 item rows together, refuse the write 503 `label_state_unavailable`, which
+  the same write meets again; a cited set the writer lacks refuses nothing. Such a refusal
+  can depend on a cited head the writer may not read, one hidden under removals past
   `label_removals_max` included: the read by id of its set; a gate check of a namespace
   its set names, or the read of whom the writer reads as, that cannot verify, which
   refuses 503 `derivation_pending` even where another namespace already hides the head;
-  and, for a set whose entries the writer holds that carries items, the set's item load
-  and check and the 1,000-set and 20,000-row bounds they count toward, whose
-  `label_state_unavailable` the same write meets again;
+  for a set whose entries the writer holds that carries items, the set's item load and
+  check and the 1,000-set and 20,000-row bounds they count toward, whose
+  `label_state_unavailable` the same write meets again; and a read that the build over a
+  hidden head's set repeats, which a citation without that head does not run, such as the
+  incarnation reads each build makes, when it fails (503 `derivation_pending`);
 - the namespaces `labels` names, with those their default labels name when the writer
   reads the namespace. One it does not read adds only itself, and no removal drops it, so
   neither a refusal nor the width says what its settings or grants hold. `labels: []`

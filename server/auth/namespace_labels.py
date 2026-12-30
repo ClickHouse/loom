@@ -2306,9 +2306,10 @@ async def citing(
     set when the loaded copy lacks it; a gate check of a namespace its set names, or the
     read of whom the writer reads as (`_person_context`, `_reader_handle`), that cannot
     verify, which leaves the scope `shadows_unread` even where another namespace already
-    hides the head; and, for a set whose entries the writer holds that carries items, the
-    set's item load and check and the bounds they count toward, which decide whether the
-    head is hidden."""
+    hides the head; for a set whose entries the writer holds that carries items, the set's
+    item load and check and the bounds they count toward, which decide whether the head is
+    hidden; and a read the build over a hidden head's set repeats, which a citation without
+    that head does not run, such as the incarnation reads each build makes."""
     shadow = naming.shadow_of(namespace) if cited else ""
     scopes: dict[_ScopeKey, LabelScope] = {}
     gates = GateChecks()
