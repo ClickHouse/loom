@@ -697,9 +697,11 @@ async def _copy_pairs(org: str, user_id: str, *, ch: _CHClient) -> list[tuple[st
 async def user_copy_keys(org: str, user_id: str, *, ch: _CHClient) -> list[str]:
     """The keys of the shared copies `delete_shared_by_user` deletes, the key a window
     lists a copy under: those of the copies ClickHouse holds and, under Postgres, of the
-    heads the saga's Postgres pages removed (`_shared_erased`)."""
-    keys = {key for _, key in await _copy_pairs(org, user_id, ch=ch)}
-    keys.update(key for _, key, _ in (await _shared_erased(org))[0])
+    heads the saga's Postgres pages removed (`_shared_erased`). Read as a decision: these
+    keys alone select the answers the step deletes, and no census counts an answer by them."""
+    with decision_reads():
+        keys = {key for _, key in await _copy_pairs(org, user_id, ch=ch)}
+        keys.update(key for _, key, _ in (await _shared_erased(org))[0])
     return sorted(keys)
 
 
