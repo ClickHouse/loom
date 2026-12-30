@@ -85,7 +85,10 @@ test("the installed Cursor hooks and plugin hooks exchange a project note and br
   const write = (rows) => fs.writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
   const row = (role, content) => ({ role, message: { content } });
   const rows = [
-    row("user", "<user_query>Fix the parser</user_query>"),
+    row("user", [
+      { type: "text", text: "<user_info>editor context</user_info>" },
+      { type: "text", text: "<user_query>Fix the parser</user_query>\n<attachment>file context</attachment>" },
+    ]),
     row("assistant", [{ type: "tool_use", id: "a", name: "Edit", input: { file_path: "main.py" } }]),
     row("assistant", [{ type: "tool_use", id: "b", name: "Shell", input: { command: "pytest -q" } }]),
     row("user", [{ type: "tool_result", tool_use_id: "b", content: "2 passed in 0.5s" }]),
@@ -101,6 +104,7 @@ test("the installed Cursor hooks and plugin hooks exchange a project note and br
   assert.match(note.content, /Parser fixed/);
   assert.match(note.content, /pytest -q.*2 passed/);
   const brief = posts.find((p) => p.op === "session.brief_save")?.body;
+  assert.doesNotMatch(JSON.stringify([note, brief]), /editor context|file context|user_query/);
   assert.equal(brief?.brief_key, "auto/demo/topic");
   assert.equal(brief.event_cursor, String(fs.statSync(transcript).size));
   const primer = await run("claude-code", "session-start", "SessionStart", "second");
@@ -128,9 +132,15 @@ test("the installed Cursor hooks and plugin hooks exchange a project note and br
   assert.doesNotMatch(await start(), /From Claude/);
   const count = posts.length;
   await run("cursor", "working-memory", "Stop", "empty", { transcript_path: null });
-  write([row("user", "<user_query>loom: off-record</user_query>"), ...rows]);
-  await run("cursor", "working-memory", "Stop", "private");
-  await run("cursor", "session-brief", "SessionEnd", "private");
+  for (const [id, prompt] of [
+    ["private", "<user_query>loom: off-record</user_query>"],
+    ["wrapped", "<user_info>editor context</user_info>\n<user_query>loom: off-record\nPrivate task</user_query>"],
+    ["plain", "loom: off-record\nExplain <user_query>example</user_query>"],
+  ]) {
+    write([row("user", prompt), ...rows]);
+    await run("cursor", "working-memory", "Stop", id);
+    await run("cursor", "session-brief", "SessionEnd", id);
+  }
   write(rows);
   fs.truncateSync(transcript, 8 * 1024 * 1024 + 1);
   await run("cursor", "working-memory", "Stop", "oversized");

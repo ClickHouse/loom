@@ -1,3 +1,4 @@
+import { parseSwitch, promptText } from "./session-switches.mjs";
 import { fileSize, parseLines, readLinesFrom } from "./transcript.mjs";
 
 // Cursor JSONL names the speaker in role. Adapt after reading so brief cursors
@@ -9,14 +10,21 @@ function cursorRow(row) {
   const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
   if (!Array.isArray(blocks)) return null;
   if (row.isMeta || row.isSidechain) return null;
-  const parts = blocks.map((block) => {
-    if (block?.type === "tool_use" && block.name === "Shell") return { ...block, name: "Bash" };
-    if (type === "user" && block?.type === "text" && typeof block.text === "string") {
-      const query = block.text.match(/^\s*<user_query>([\s\S]*?)<\/user_query>\s*$/);
-      if (query) return { ...block, text: query[1].trim() };
+  let parts = blocks.map((block) =>
+    block?.type === "tool_use" && block.name === "Shell" ? { ...block, name: "Bash" } : block,
+  );
+  if (type === "user") {
+    // Cursor can put editor context beside the query, even in a separate block.
+    // A switch typed directly still wins over an example in the prompt.
+    const text = promptText(blocks);
+    const start = text.indexOf("<user_query>");
+    const end = text.indexOf("</user_query>", start);
+    if (start >= 0 && end >= 0 && !parseSwitch(text).kind) {
+      const query = text.slice(start + "<user_query>".length, end).trim();
+      parts = parts.filter((b) => b?.type !== "text" && b?.type !== "input_text");
+      parts.unshift({ type: "text", text: query });
     }
-    return block;
-  });
+  }
   return { type, timestamp: row.timestamp, uuid: row.uuid, message: { content: parts } };
 }
 
