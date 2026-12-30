@@ -888,11 +888,20 @@ reply names (`search_types.stored_namespace`). Every later read of the row by it
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled
 row in its shadow, and only for the hits the legs' condition admitted. A hit's usage
 counters (`include_usage`) are its own copy's: each ledger credit counts for the served row
-of its id under the name the credit was recorded under, and a credit recorded under the
-target's name, as `memory.outcome` and `run.complete` record one for a row they address
-there, counts for a row of the shadow only when no row of the target the read served holds
-that id and the shadow row is not a kept version, which keeps the shared row's id
-(`payload._credit_owners`). A `bodies="source"`
+of its id under the name the credit was recorded under (`payload._credit_owners`). Every
+writer of a usage credit (`memory.outcome`, `memory.outcome_run`, `run.complete`, a
+merge's, a restatement's and a capture's evidence, `memory.ask`'s citation and
+contradiction marks, the recall touch and the usage fold) records it under the name the
+credited row is stored in, a labelled row's under its shadow, so a kept version's credit is
+told apart from the shared row's of its id. A credit an earlier build recorded under the
+target's name for a row of the shadow stays in the ledger; it counts for a row of the
+shadow only when no row of the target the read served holds that id and the shadow row is
+not a kept version, which keeps the shared row's id (`usage_counters.credit_owners`). The
+reads of a row's usage totals by id (`memory.get`, `memory.list`, the stack, the outcome's
+answer, `memory.proposals`, team promotion), the check that a report sent again labels
+nothing twice and the quarantine's count take the same rule. A retraction reads the
+namespace's labels under both names and cancels each under the name it was recorded under.
+A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against

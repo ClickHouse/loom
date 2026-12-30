@@ -12,11 +12,11 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, NamedTuple
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, usage_counters
 from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
 from server.core.hashing import hash_text
-from server.core.naming import SENTINEL, is_shadow, target_of
+from server.core.naming import SENTINEL, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -187,26 +187,17 @@ def _credit_owners(
     rows_by_key: dict[tuple[str, str], dict[str, Any]],
 ) -> dict[tuple[str, str], tuple[str, str]]:
     """The (namespace, memory_key) of the served row each ledger credit counts for, by the
-    (namespace, memory id) the credit was recorded under. A credit counts for the row of
-    its id stored under that name. A writer that addresses a row by its namespace records
-    its credit under the namespace's name, a labelled row's too, so a credit under a
-    namespace's name also counts for a row of its derived shadow when no row of the
-    namespace the read served holds that id and the shadow row is not a kept version: a
-    kept version stored under the identity of the shared row keeps the shared row's id
-    (`kept_mids`), so such a credit is the shared row's, and a reader who is not served
-    that row is served none of it."""
-    owners: dict[tuple[str, str], tuple[str, str]] = {}
-    for (ns, key), r in rows_by_key.items():
-        for mid in r.get("mids") or ():
-            owners[(ns, str(mid))] = (ns, key)
-    for (ns, key), r in rows_by_key.items():
-        if not is_shadow(ns):
-            continue
-        kept = {str(m) for m in r.get("kept_mids") or ()}
-        for mid in r.get("mids") or ():
-            if str(mid) not in kept:
-                owners.setdefault((target_of(ns), str(mid)), (ns, key))
-    return owners
+    (namespace, memory id) the credit was recorded under (`usage_counters.credit_owners`).
+    Every writer records a credit under the name its row is stored in. A credit under a
+    namespace's name also counts for a row of its derived shadow only for what a build
+    before that recorded there, which the ledger keeps: never for a kept version
+    (`kept_mids`), which keeps the shared row's id, so a reader who is not served the
+    shared row is served none of its credits."""
+    return usage_counters.credit_owners(
+        (ns, str(mid), str(mid) in {str(m) for m in r.get("kept_mids") or ()}, (ns, key))
+        for (ns, key), r in rows_by_key.items()
+        for mid in r.get("mids") or ()
+    )
 
 
 async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | None = None) -> int:

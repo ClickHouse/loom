@@ -64,7 +64,7 @@ class _CH:
             rows = [self.heads[key] for key in params["keys"] if key in self.heads]
             live = "tombstoned_at IS NULL" in sql
             return [r for r in rows if not live or r.get("tombstoned_at") is None]
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return self.usage_totals
         return []
 
@@ -608,7 +608,13 @@ async def test_a_merge_after_an_unfolded_merge_names_a_pinned_set(monkeypatch) -
         existing_by_id=_existing_row(evidence_count=1),
     )
     ch.usage_totals = [
-        {"memory_id": _PEER_ID, "evidence_count": 1, "recall_count": 0, "last_recalled_at": None}
+        {
+            "namespace": "personal",
+            "mid": _PEER_ID,
+            "evidence_count": 1,
+            "recall_count": 0,
+            "last_recalled_at": None,
+        }
     ]
     out = await write_mod.handle_memory_set(_input())
     assert "memory.set(memory_key='deploy_day', value=..., pinned=true)" in out.next

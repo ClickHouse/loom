@@ -229,7 +229,7 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
 
     reinforced: list[str] = []
 
-    async def _reinforce(state, memory_ids):
+    async def _reinforce(state, memory_ids, names):
         reinforced.extend(memory_ids)
 
     monkeypatch.setattr(mp, "_verify_clients", lambda state: [_Scripted(answer)])

@@ -1170,9 +1170,12 @@ async def _stored_neighbours(state: WorkflowState, facts: list[dict[str, Any]]) 
     ]
 
 
-async def _reinforce_restated(state: WorkflowState, memory_ids: list[str]) -> None:
+async def _reinforce_restated(
+    state: WorkflowState, memory_ids: list[str], names: dict[str, str]
+) -> None:
     """Reinforce: one `evidence` usage event on each stored row a dropped fact
-    restated, as a merge at the write records. Fail-open."""
+    restated, as a merge at the write records, under the name the row is stored in
+    (`names`, by id, of the rows the verifier was shown). Fail-open."""
     from server.memory.store.usage import record_usage_event
 
     for memory_id in dict.fromkeys(memory_ids):
@@ -1180,7 +1183,7 @@ async def _reinforce_restated(state: WorkflowState, memory_ids: list[str]) -> No
             await record_usage_event(
                 memory_id=memory_id,
                 org=state.org,
-                namespace=state.namespace,
+                namespace=names.get(memory_id) or state.namespace,
                 event_type="evidence",
                 event_count=1,
                 agent=state.agent,
@@ -1266,7 +1269,11 @@ async def _step_verify_durable(
     )
     adopting, kept, dropped = _route_decides(state, result)
     state.adopting = [(_clean(f), memory_id) for f, memory_id in adopting]
-    await _reinforce_restated(state, [f["_stored"] for f in dropped if "_stored" in f])
+    await _reinforce_restated(
+        state,
+        [f["_stored"] for f in dropped if "_stored" in f],
+        {str(r.memory_id): str(r.namespace) for rows in near for r in rows},
+    )
     state.extracted_facts = [_clean(f) for f in kept] + held
     state.tokens_in = int(getattr(state, "tokens_in", 0) or 0) + result.tokens_in
     state.tokens_out = int(getattr(state, "tokens_out", 0) or 0) + result.tokens_out

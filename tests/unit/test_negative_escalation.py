@@ -37,6 +37,7 @@ def _row(monkeypatch):
             memory_type="semantic",
             lock_mode="",
             lock_until=None,
+            input_namespaces=[],
         )
 
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)

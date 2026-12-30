@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import server.memory.store as memory
-from server.core import leases, pg
+from server.core import label_scope, leases, pg
 from server.core.ch import decision_reads, sequential_reads
 from server.core.hashing import sha256_value
 from server.memory.app import curator_gates
@@ -61,12 +61,16 @@ async def _supported(org: str, namespace: str, rows: list[Any], ch: Any) -> set[
     if not await run_feedback.labels_landed("run.grade"):
         return set()
     consent = await _consents(org, namespace, ch)
-    used = await usage.usage_totals(org, namespace, [r.memory_id for r in rows], ch=ch)
+    used = await usage.usage_totals_of(
+        org,
+        [(r.namespace, r.memory_id, label_scope.holds_kept(r.input_namespaces)) for r in rows],
+        ch=ch,
+    )
     return {
         r.memory_id
         for r in rows
         if (r.source_trace, r.cross_promoted_from_namespace, trust.subject_of(r.actor)) in consent
-        and not used.get(r.memory_id, (0, 0, 0))[1]
+        and not used.get((r.namespace, r.memory_id), (0, 0, 0))[1]
     }
 
 

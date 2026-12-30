@@ -27900,6 +27900,45 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mirror_checked_synthesize.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1094. **A usage credit is recorded under the name its row is stored in** (no migration,
+      setting or wire field; a `loom.memory_usage_events` row of a labelled memory names
+      another namespace by build). N records each credit of `memory.outcome`,
+      `run.complete`, a merge's, a restatement's and a capture's evidence and
+      `memory.ask`'s citation and contradiction marks under the name of the row it credits,
+      a labelled row's under its namespace's derived shadow, as both builds record the
+      recall touch and the usage fold's `acted` (`memory.outcome_run` credits the
+      namespace's own rows alone, on both builds). N-1 records those credits under
+      the namespace's name, and `memory.ask`'s mark of a labelled hit on the namespace's
+      row of the key, where N marks the labelled row. N counts a credit under the
+      namespace's name for a row of the shadow of its id unless that row is a kept version,
+      whose id is the shared row's, so on N a kept version's credit that N-1 recorded
+      counts for the shared row and not for its person. N-1's reads of a credit N recorded
+      under the shadow: a search hit's counters (`include_usage`) take it, as N-1 takes the
+      recall and `acted` credits there, also on the hit of the namespace's row of the same
+      id; `memory.get` and the usage fold take it for the labelled row, and
+      `memory.bulk_get` and `memory.list` for a page whose first row is in the shadow; the
+      stack, `memory.list` by score, `memory.outcome`'s answer, `memory.proposals` and team
+      promotion read the namespace's name, so N-1 shows no count of it on the labelled row
+      (team promotion can promote a labelled row whose harm N recorded), and
+      `memory.health` and the owner
+      report, which match a memory's totals by its id alone, show it on the namespace's
+      row of that id on both builds. N-1's `run.retract_credit` reads the namespace's
+      name alone: it leaves N's labels of labelled rows standing, and a retraction on N,
+      which reads both names and writes each compensation under its label's name, cancels
+      them. A report N labelled and N-1 takes again labels a labelled memory a second time
+      under the namespace's name, which counts for the row on N and which N's retraction
+      of the run cancels with the rest. N-1's quarantine counts no rejection N recorded
+      under the shadow, so it rejects a labelled memory later than N, and an OKF import
+      served by N-1 can add one evidence event to a labelled peer N already reinforced; the
+      curator misses N's credits of labelled rows on N-1, and a session's served-memory
+      steps can. Every count differs by build only in which rows it names, and no reader is
+      served a count of a row it cannot read that N-1 alone would not serve. A rollback
+      keeps the credits N recorded: N-1 then reads them as above, and a later N reads them
+      as its own. No operator step is needed.
+      `tests/unit/test_usage_credit_stored_names.py`,
+      `tests/unit/test_search_usage_copies.py` and `tests/unit/test_ask_cited_used.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

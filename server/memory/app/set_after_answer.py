@@ -496,7 +496,9 @@ async def _land_duplicate(
         return ""
     await _audit_verdict(w, judged, verdict=result.verdict, status="duplicate", peers=[canonical])
     if result.verdict == "merge" and input._reinforce and _peer_in_read_scope(canonical_row):
-        await conflicts.auto_reinforce_peer(input, canonical, ch=ch, cfg=cfg)
+        await conflicts.auto_reinforce_peer(
+            input, canonical, peer_namespace=canonical_row.namespace, ch=ch, cfg=cfg
+        )
     return "duplicate"
 
 

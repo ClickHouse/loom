@@ -97,10 +97,16 @@ def test_a_compensation_is_stamped_now_and_a_put_back_after_its_credit() -> None
     """A put-back from a replica whose clock runs behind the label's would be a second
     positive row at or before the credit time; it lands a second after it."""
     credit = datetime(2026, 6, 1, 13, 0, 0)
-    group = {"mid": M1, "agent": "bot", "consumer": "", "run_id": "r1", "actor": ALICE}
+    group = {
+        "namespace": "n",
+        "mid": M1,
+        "agent": "bot",
+        "consumer": "",
+        "run_id": "r1",
+        "actor": ALICE,
+    }
     rows = usage_credit.compensating_rows(
         "o",
-        "n",
         [
             {**group, "event_type": "used", "credited_at": credit, "net": 1},
             {**group, "event_type": "harm", "credited_at": credit, "net": -1},
@@ -355,9 +361,9 @@ async def test_the_quarantine_counts_the_rejections_inside_the_window(
     N = 365, those of ten days back stay, and with no retention both count."""
     old, new = _ago(400), _ago(10)
     await _rows(kept, ("rejection", 2, old, old, ""), ("rejection", 3, new, new, ""))
-    assert await usage.rejection_count("o", "n", M1, ch=kept) == 3
+    assert await usage.rejection_count("o", "n", M1, kept=False, ch=kept) == 3
     retention(0)
-    assert await usage.rejection_count("o", "n", M1, ch=kept) == 5
+    assert await usage.rejection_count("o", "n", M1, kept=False, ch=kept) == 5
 
 
 # ---- the recalculation after N is set ----

@@ -1520,7 +1520,9 @@ async def test_graded_copy_is_published_once_across_member_keys(
     monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(True))
     monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
     # A harm report on the second group must leave the first group eligible.
-    monkeypatch.setattr(team.usage, "usage_totals", AsyncMock(return_value={_id(4): (0, 1, 0)}))
+    monkeypatch.setattr(
+        team.usage, "usage_totals_of", AsyncMock(return_value={("n", _id(4)): (0, 1, 0)})
+    )
     if single or case in ("scheduled", "bounded"):
         monkeypatch.setattr(team.settings, "memory_proposals_scan_cap", 2)
     if case == "ambiguous":

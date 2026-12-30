@@ -49,18 +49,18 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
     ch = RecordingCH()
 
     def stored(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        scope = (params["org"], params["ns"], params["agent"])
         start = params["usage_from"] if usage.USAGE_WINDOW in sql else datetime.min
         hit = {
-            e["memory_id"]
+            (e["namespace"], e["memory_id"])
             for e in ch.inserted("memory_usage_events")
             if e["memory_id"] in params["ids"]
-            and (e["org"], e["namespace"], e["agent"]) == scope
+            and e["namespace"] in params["nss"]
+            and (e["org"], e["agent"]) == (params["org"], params["agent"])
             and e["event_type"] == "evidence"
             and not e["actor"]
             and e["ts"] >= start
         }
-        return [{"mid": mid} for mid in sorted(hit)][: params["lim"]]
+        return [{"namespace": ns, "mid": mid} for ns, mid in sorted(hit)][: params["lim"]]
 
     return ch.on(EVENTS, stored).install(monkeypatch)
 
@@ -90,7 +90,7 @@ async def _merge(
         value="Deploys run on Tuesday and Thursday.",
         source_trace=trace,
     )
-    await conflicts.auto_reinforce_peer(write, peer, ch=ch, cfg=_CFG)
+    await conflicts.auto_reinforce_peer(write, peer, peer_namespace=NS, ch=ch, cfg=_CFG)
 
 
 async def test_the_first_merge_of_an_import_records_one_event(ledger: RecordingCH) -> None:
@@ -289,22 +289,23 @@ def _buffered(**fields: Any) -> dict[str, Any]:
 
 
 async def test_the_read_is_a_key_range_of_its_ids_filtered_to_the_agent_and_the_window() -> None:
-    ch = RecordingCH().on(EVENTS, [{"mid": OTHER}])
-    found = await usage.evidence_recorded_by(ORG, NS, [PEER, OTHER, PEER, ""], IMPORT_AGENT, ch=ch)
-    assert found == {OTHER}
+    ch = RecordingCH().on(EVENTS, [{"namespace": NS, "mid": OTHER}])
+    rows = [(NS, PEER), (NS, OTHER), (NS, PEER), (NS, "")]
+    found = await usage.evidence_recorded_by(ORG, rows, IMPORT_AGENT, ch=ch)
+    assert found == {(NS, OTHER)}
     (read,) = ch.statements()
     sql = " ".join(read.sql.split())
     # The table's sort key is (org, namespace, memory_id, ts).
     assert (
-        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}"
-        in sql
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
+        " AND memory_id IN {ids:Array(UUID)}" in sql
     )
     assert "event_type = 'evidence' AND agent = {agent:String} AND actor = ''" in sql
     assert usage.USAGE_WINDOW in sql and sql.endswith("LIMIT {lim:UInt32}")
     assert read.params == {
         "org": ORG,
-        "ns": NS,
-        "ids": [PEER, OTHER],
+        "nss": [NS],
+        "ids": sorted([PEER, OTHER]),
         "agent": IMPORT_AGENT,
         "lim": 2,
         "usage_from": read.params["usage_from"],
@@ -314,18 +315,19 @@ async def test_the_read_is_a_key_range_of_its_ids_filtered_to_the_agent_and_the_
 
 async def test_no_id_sends_no_statement() -> None:
     ch = RecordingCH()
-    assert await usage.evidence_recorded_by(ORG, NS, [], IMPORT_AGENT, ch=ch) == set()
+    assert await usage.evidence_recorded_by(ORG, [], IMPORT_AGENT, ch=ch) == set()
     assert ch.calls == []
 
 
 async def test_an_id_the_buffer_answers_is_not_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(usage, "_USAGE_BUFFER", [_buffered()])
     ch = RecordingCH().on(EVENTS, [])
-    assert await usage.evidence_recorded_by(ORG, NS, [PEER, OTHER], IMPORT_AGENT, ch=ch) == {PEER}
+    rows = [(NS, PEER), (NS, OTHER)]
+    assert await usage.evidence_recorded_by(ORG, rows, IMPORT_AGENT, ch=ch) == {(NS, PEER)}
     (read,) = ch.statements()
     assert (read.params["ids"], read.params["lim"]) == ([OTHER], 1)
     # The buffer alone answers: no statement.
-    assert await usage.evidence_recorded_by(ORG, NS, [PEER], IMPORT_AGENT, ch=ch) == {PEER}
+    assert await usage.evidence_recorded_by(ORG, [(NS, PEER)], IMPORT_AGENT, ch=ch) == {(NS, PEER)}
     assert len(ch.statements()) == 1
 
 
@@ -346,7 +348,7 @@ async def test_a_buffered_event_of_another_kind_or_scope_answers_nothing(
 ) -> None:
     monkeypatch.setattr(usage, "_USAGE_BUFFER", [_buffered(**other)])
     ch = RecordingCH().on(EVENTS, [])
-    assert await usage.evidence_recorded_by(ORG, NS, [PEER], IMPORT_AGENT, ch=ch) == set()
+    assert await usage.evidence_recorded_by(ORG, [(NS, PEER)], IMPORT_AGENT, ch=ch) == set()
     assert [s.params["ids"] for s in ch.statements()] == [[PEER]]
 
 

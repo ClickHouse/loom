@@ -1461,33 +1461,38 @@ async def _bulk_settle_verdicts(
     # evidence event into memory_embeddings.reinforcement_count, the search-side boost; the
     # row itself is not rewritten or re-embedded.
     if state.reinforce:
+        # Each row's evidence is recorded under the name it is stored in; a keeper is a row
+        # of the batch's own namespace.
+        names = {**state.restated_names, **plan.reinforce_names}
         merged, duplicated, restated = await _evidence_due(
-            ch, input, plan.reinforce_ids, state.identity_dup_ids, state.restated_ids
+            ch, input, names, plan.reinforce_ids, state.identity_dup_ids, state.restated_ids
         )
-        await _record_evidence(input, merged, "auto_reinforce bump")
-        await _record_evidence(input, duplicated, "identity-dedup reinforcement")
-        await _record_evidence(input, restated, "restatement reinforcement")
+        await _record_evidence(input, names, merged, "auto_reinforce bump")
+        await _record_evidence(input, names, duplicated, "identity-dedup reinforcement")
+        await _record_evidence(input, names, restated, "restatement reinforcement")
 
 
 async def _evidence_due(
-    ch: Any, input: MemoryBulkSetInput, *id_lists: list[str]
+    ch: Any, input: MemoryBulkSetInput, names: dict[str, str], *id_lists: list[str]
 ) -> list[list[str]]:
     """The ids of each list that take an `evidence` event: every one as listed, unless
     the batch is an OKF import's (every entry's trace is one, `is_okf_trace`). An import
     sends its bundle again on every run, so it reinforces a row once: each id once
-    across the lists, and none that already holds such an event of the batch's agent. A
-    batch with nothing to record, or that is not an import's, sends no statement."""
+    across the lists, and none that already holds such an event of the batch's agent
+    under the name it is stored in (`names`, else the batch's namespace). A batch with
+    nothing to record, or that is not an import's, sends no statement."""
     if not any(id_lists) or not all(is_okf_trace(e.source_trace) for e in input.entries):
         return list(id_lists)
     from server.memory.store.usage import evidence_recorded_by
 
-    wanted = [i for ids in id_lists for i in ids]
+    wanted = [(names.get(i) or input.namespace, i) for ids in id_lists for i in ids]
     try:
-        seen = await evidence_recorded_by(input.org, input.namespace, wanted, input.agent, ch=ch)
+        held = await evidence_recorded_by(input.org, wanted, input.agent, ch=ch)
     except Exception as e:  # noqa: BLE001 — a usage bump; the write stands
         # Unread, an import records none: recording would add one event on every run.
         log.warning("bulk_set: evidence read failed, none recorded (non-fatal): %s", e)
         return [[] for _ in id_lists]
+    seen = {mid for _ns, mid in held}
     due: list[list[str]] = []
     for ids in id_lists:
         fresh = [i for i in dict.fromkeys(ids) if i not in seen]
@@ -1496,8 +1501,11 @@ async def _evidence_due(
     return due
 
 
-async def _record_evidence(input: MemoryBulkSetInput, memory_ids: list[str], what: str) -> None:
-    """One `evidence` usage event per id, each fail-open."""
+async def _record_evidence(
+    input: MemoryBulkSetInput, names: dict[str, str], memory_ids: list[str], what: str
+) -> None:
+    """One `evidence` usage event per id, under the name its row is stored in (`names`,
+    else the batch's namespace), each fail-open."""
     from server.memory.store.usage import record_usage_event
 
     for memory_id in memory_ids:
@@ -1505,7 +1513,7 @@ async def _record_evidence(input: MemoryBulkSetInput, memory_ids: list[str], wha
             await record_usage_event(
                 memory_id=memory_id,
                 org=input.org,
-                namespace=input.namespace,
+                namespace=names.get(memory_id) or input.namespace,
                 event_type="evidence",
                 event_count=1,
                 agent=input.agent,

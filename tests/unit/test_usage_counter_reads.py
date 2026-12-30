@@ -448,7 +448,11 @@ async def test_an_outcome_answers_the_evidence_count_a_read_serves(
 
     async def get_by_id(_memory_id: str, **_: Any) -> Any:
         return SimpleNamespace(
-            memory_id=UUID(memory_id), memory_key=key, namespace=NS, evidence_count=row_count
+            memory_id=UUID(memory_id),
+            memory_key=key,
+            namespace=NS,
+            evidence_count=row_count,
+            input_namespaces=[],
         )
 
     async def record(**_: Any) -> None:

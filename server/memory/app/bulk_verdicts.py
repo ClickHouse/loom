@@ -35,6 +35,9 @@ class BulkVerdictPlan:
         self.refines: list[tuple[str, str, list[Any]]] = []
         self.refined: list[str] = []
         self.reinforce_ids: list[str] = []
+        # The name each of them is stored in (`ConflictResult.existing_namespace`), where its
+        # evidence is recorded; one missing is the batch's namespace.
+        self.reinforce_names: dict[str, str] = {}
         # id() of a merged row -> the stored row it merged into. By row, not key: a key
         # written twice can merge twice.
         self.merged_into: dict[int, str] = {}
@@ -115,6 +118,8 @@ def _fold_verdict(
         plan.merged.append(key)
         if getattr(v, "existing_memory_id", ""):
             plan.reinforce_ids.append(str(v.existing_memory_id))
+            if getattr(v, "existing_namespace", ""):
+                plan.reinforce_names[str(v.existing_memory_id)] = str(v.existing_namespace)
             plan.merged_into[id(row)] = str(v.existing_memory_id)
     elif verdict == "rejected":
         drop.add(idx)

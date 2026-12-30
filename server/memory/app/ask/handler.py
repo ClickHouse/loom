@@ -24,6 +24,7 @@ from server.memory.app import after_write
 from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search import past_time as past_time_search
 from server.memory.app.search.hit_labels import label_memory_hits
+from server.memory.domain.search_types import hit_row
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -918,7 +919,9 @@ def _schedule_cited_used(input: MemoryAskInput, res: Any) -> None:
     for h in hits:
         key = str(getattr(h, "memory_key", "") or "")
         if key in cited:
-            ns_keys.setdefault(getattr(h, "namespace", "") or input.namespace, []).append(key)
+            # The row's own name: a labelled row's derived shadow, where the reply names
+            # its target.
+            ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(key)
 
     async def _bg() -> None:
         try:
@@ -1030,7 +1033,7 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
     ns_keys: dict[str, list[str]] = {}
     for h in hits:
         if str(getattr(h, "memory_key", "") or "") == key:
-            ns_keys.setdefault(getattr(h, "namespace", "") or input.namespace, []).append(key)
+            ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(key)
             break
     if not ns_keys:
         return  # the judge named a key the pool did not carry: nothing to mark
