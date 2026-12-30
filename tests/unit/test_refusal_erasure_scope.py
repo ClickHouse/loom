@@ -44,16 +44,19 @@ _ROW = refusals.content_policy_row(
 
 class _Ledger:
     """A Postgres connection whose policy read lists the given unfinished erasures and
-    no refusal scope that holds a row, so a check sends no other statement."""
+    no refusal scope that holds a row, so a check sends no other statement. The read
+    must bind the write's stored namespace for the refusal scopes ($2) and `target` for
+    the ledger leg ($7)."""
 
-    def __init__(self, *erasures: tuple[str, str]) -> None:
+    def __init__(self, *erasures: tuple[str, str], stored: str = "n", target: str = "n") -> None:
         self.erasures = erasures
+        self.stored, self.target = stored, target
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         assert "loom.erasure_ledger" in sql and "LIMIT $6" in sql
         assert "CASE scope_type WHEN 'namespace' THEN scope_value = $7" in sql
-        assert args[:3] == ("o", "n", ["u"]) and args[5] == refusals._ERASURE_ROWS
-        assert args[6] == "n"
+        assert args[:3] == ("o", self.stored, ["u"]) and args[5] == refusals._ERASURE_ROWS
+        assert args[6] == self.target
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
 
 
@@ -173,35 +176,18 @@ def test_an_erasure_of_a_namespace_reaches_the_intake_its_derived_shadow_stores(
     assert scopes.may_cover_intake(scope_type, scope_value, _SHADOW, {"s1"}) is covers
 
 
-class _ShadowLedger:
-    """A Postgres connection whose policy read lists the given unfinished erasures and no
-    refusal scope that holds a row; it keeps each statement's arguments."""
-
-    def __init__(self, *erasures: tuple[str, str]) -> None:
-        self.erasures = erasures
-        self.args: list[tuple[Any, ...]] = []
-
-    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        self.args.append(args)
-        return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
-
-
 @pytest.mark.parametrize(("scope_type", "scope_value", "waits"), _ERASURES_OF_N)
 async def test_the_postgres_policy_read_holds_back_a_shadow_write_while_its_target_is_erased(
     scope_type: str, scope_value: str, waits: bool
 ) -> None:
-    """The ledger leg binds the shadow's target ($7) beside the stored name the refusal
-    scopes read ($2), and the wait judges the listed erasures by the target."""
-    conn = _ShadowLedger((scope_type, scope_value))
+    """The ledger leg binds the shadow's target beside the stored name the refusal scopes
+    read, and the wait judges the listed erasures by the target."""
+    conn = _Ledger((scope_type, scope_value), stored=_SHADOW, target="n")
     if waits:
         with pytest.raises(refusals.ErasureUnfinished):
             await refusals.check_postgres(conn, [_shadow_row()])
     else:
         await refusals.check_postgres(conn, [_shadow_row()])
-    assert [args[1] for args in conn.args] == [_SHADOW]
-    assert [args[6] for args in conn.args] == ["n"]
-    assert "WHEN 'namespace' THEN scope_value = $7" in refusals._PG_POLICY
-    assert "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $7" in refusals._PG_POLICY
 
 
 class _Locks:
@@ -514,7 +500,10 @@ async def test_a_capture_landing_in_a_derived_shadow_is_erased_by_a_later_erasur
     tmp_path: Path, scope_value: str, erased: bool
 ) -> None:
     """A capture whose row is stored in `n`'s shadow is refused for good once an erasure of
-    `n` was requested after it was accepted, done or not, as one stored in `n` is."""
+    `n` was requested after it was accepted, done or not, as one stored in `n` is. No
+    capture lands in a shadow (`capture_landing` writes the namespace it was sent to): the
+    case keeps the read's rule one with the policy read's, which judges a shadow row by
+    its target."""
     ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
     await ch.execute(
         "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, status) "

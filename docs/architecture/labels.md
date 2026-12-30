@@ -4537,10 +4537,9 @@ already lost an item for good is left as it is.
 
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),
 so every namespace step and census count reaches the shadow's rows. While it is unfinished,
-memory intake into the shadow waits for it as intake into its target does: the refusal
-policy judges a row stored in a shadow by its target (`scopes.may_cover_intake`), so no
-labelled write lands in the shadow after the steps swept it
-([memory consent](memory-consent.md)). Its first step,
+memory intake into the shadow waits for it ([memory consent](memory-consent.md)) as intake
+into its target does, so no labelled memory write lands in the shadow after the steps swept
+it: `scopes.may_cover_intake` judges a shadow row by its target. The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
 the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
 same row and a replayed older erasure never takes a newer one back. A label entry of an

@@ -691,7 +691,9 @@ _CH_OPEN_ERASURES = (
 # The erasures requested since the captures a write lands were accepted, done or not, but
 # those abandoned (`landing_captures`), of the scopes whose saga erases loom.memory rows:
 # none of a session or a speaker, and of the user scopes the captures' user's only. A
-# namespace's is read by the captures' target, as `_CH_OPEN_ERASURES` reads it.
+# namespace's is read by the captures' target, as `_CH_OPEN_ERASURES` reads it: a capture
+# lands in the namespace it was sent to (`capture_landing`), never in a shadow, so the
+# target is that namespace, and the read keeps one rule with the policy read's.
 _CH_ERASED_SINCE = (
     f"SELECT toInt64({_ERASED_SINCE}) AS units, scope_type, scope_value "
     "FROM loom.erasure_requests FINAL "
