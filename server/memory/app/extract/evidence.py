@@ -218,12 +218,12 @@ async def _link_apart(
     stored under that label, and a later version under another may admit other readers (a
     declassification's). A failed write or recheck retires the call's links of those rows
     up to the first retirement that fails (`_retire_own`), since a recheck that did not
-    run leaves no link known to stand, as private work (`labels.privately`). It is
-    recorded for the repair loop
+    run leaves no link known to stand. It is recorded for the repair loop
     (`BELIEF_SOURCES_APART`) under that shadow and under each user the rows are stored
     under, naming their ids and what the write stored of each, the version and its label
     columns: a retry links those rows alone, not another user's row of the same key, and
-    only while each stands for that version; that user's erasure finds the record."""
+    only while each stands for that version; that user's erasure finds the record. The
+    retirement, the log line and the records run as private work (`labels.privately`)."""
     from server.memory.app.evidence import unlink_moved
     from server.memory.app.labels import privately
 

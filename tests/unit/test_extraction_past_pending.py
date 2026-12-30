@@ -359,7 +359,6 @@ async def test_an_import_links_its_categories_then_answers_the_refusal(
     ]
 
 
-@pytest.mark.parametrize("projection", ["memory_belief_sources", "memory_belief_sources_apart"])
 @pytest.mark.parametrize(
     ("published", "live", "resolved", "links"),
     [
@@ -372,14 +371,13 @@ async def test_an_import_links_its_categories_then_answers_the_refusal(
 )
 async def test_a_failed_link_is_tried_again_until_every_live_row_is_published(
     monkeypatch: pytest.MonkeyPatch,
-    projection: str,
     published: list[str],
     live: list[str],
     resolved: bool,
     links: list[str],
 ) -> None:
     """Fails when the repair ends while a live row is still to come, which then has no
-    link, or never ends for one that was deleted; a row stored apart is waited for too."""
+    link, or never ends for one that was deleted."""
     linked: list[tuple[str, str]] = []
 
     async def link(*, memory_links: Any, **_: Any) -> None:
@@ -403,7 +401,7 @@ async def test_a_failed_link_is_tried_again_until_every_live_row_is_published(
         org="o",
         namespace="n",
         agent="a",
-        projection=projection,
+        projection="memory_belief_sources",
         source_operation="memory.set_from_messages",
         source_resource_id="r",
         memory_keys=["k-m1", "k-m2"],
@@ -416,6 +414,94 @@ async def test_a_failed_link_is_tried_again_until_every_live_row_is_published(
     ended = await projection_failures._retry(failure, ch=ch)
     assert (ended.resolved, ended.abandoned) == (resolved, False)
     assert linked == [(f"k-{m}", m) for m in links]
+
+
+@pytest.mark.parametrize(
+    ("heads", "outcome", "links"),
+    [
+        ({"m1": (3, 0), "m2": (3, 0)}, (True, False, "", ""), ["m1", "m2"]),
+        ({"m1": (3, 0), "m2": (4, 0)}, (True, False, "", ""), ["m1", "m2"]),
+        ({"m1": (3, 0), "m2": (4, 5)}, (True, False, "", ""), ["m1"]),
+        ({"m1": (3, 0)}, (True, False, "", ""), ["m1"]),
+        ({}, (False, True, "version_changed", ""), []),
+        (None, (False, False, "", "ConnectionError"), []),
+    ],
+    ids=["stored", "revised_under_its_label", "revised_under_another", "deleted", "none", "fails"],
+)
+async def test_a_failed_link_of_rows_stored_apart_links_each_while_its_head_stands(
+    monkeypatch: pytest.MonkeyPatch,
+    heads: dict[str, tuple[int, int]] | None,
+    outcome: tuple[Any, ...],
+    links: list[str],
+) -> None:
+    """The repair of rows a capture stored apart in the derived shadow, past a write
+    committed but not yet published. Fails when it waits for a row to be published, links
+    a row whose head (version, label set) no longer stands for the version its capture
+    stored (version 3 under no label set: a later version under the same label set stands),
+    leaves one unlinked that stands, keeps the failure active once none stands, or is done
+    when the read of the heads fails. The heads are read by id from the authority, which
+    holds a committed row whether or not ClickHouse shows it, and a link names the row's
+    key and id, so the row takes it once published. A row that no longer stands has the
+    failure's links retired under its key; with none left standing the failure is given up
+    (`version_changed`)."""
+    linked: list[tuple[str, str]] = []
+    retired: list[tuple[str, str]] = []
+    rechecked: list[dict[str, Any]] = []
+
+    async def link(*, memory_links: Any, **_: Any) -> None:
+        linked.extend(memory_links)
+
+    async def read(_org: str, namespace: str, ids: list[str], **_: Any) -> dict[str, Any]:
+        assert namespace == "n~derived"
+        if heads is None:
+            raise ConnectionError("the authority is unreachable")
+        return {
+            i: SimpleNamespace(
+                memory_key=f"k-{i}", version=heads[i][0], label_set_id=heads[i][1], reach_removed=[]
+            )
+            for i in ids
+            if i in heads
+        }
+
+    async def retire(_org: str, _shadow: str, key: str, memory_id: str, **_: Any) -> None:
+        retired.append((key, memory_id))
+
+    async def recheck(_org: str, _shadow: str, at: Any, *_a: Any, **_k: Any) -> None:
+        rechecked.append(dict(at))
+
+    monkeypatch.setattr("server.memory.app.evidence.link_belief_sources", link)
+    monkeypatch.setattr("server.memory.app.evidence.unlink_moved", recheck)
+    monkeypatch.setattr("server.memory.store.apart_turns.retire_links", retire)
+    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", read)
+    monkeypatch.setattr(
+        "server.memory.store.conflict_resolver.under_erasure", AsyncMock(return_value=False)
+    )
+    stored = {"version": 3, "label_set_id": 0, "reach_removed": []}
+    failure = projection_failures.ProjectionFailureRow(
+        failure_id="f1",
+        org="o",
+        namespace="n~derived",
+        agent="a",
+        projection=projection_failures.BELIEF_SOURCES_APART,
+        source_operation="memory.set_from_messages",
+        source_resource_id="r",
+        memory_keys=["k-m1", "k-m2"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "evidence_ids": ["ev-1"],
+            "memory_ids": ["m1", "m2"],
+            "versions": {"m1": stored, "m2": stored},
+        },
+    )
+    ch = SimpleNamespace(query_all=AsyncMock(return_value=[]))
+    ended = await projection_failures._retry(failure, ch=ch)
+    assert (ended.resolved, ended.abandoned, ended.reason, ended.error) == outcome
+    assert linked == [(f"k-{m}", m) for m in links]
+    assert rechecked == ([{m: (f"k-{m}", 3, (0, ())) for m in links}] if links else [])
+    gone = [] if heads is None else [(f"k-{m}", m) for m in ("m1", "m2") if m not in links]
+    assert retired == gone
+    ch.query_all.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("user", "session"), [("-", "s1"), ("-", "s2"), ("u2", "s1")])

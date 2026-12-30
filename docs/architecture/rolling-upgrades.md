@@ -28748,34 +28748,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       row that is live under that agent and user, by its key and id, beside the rows of
       the failure's keys under the capture's session, and links neither when that session
       does not read (`unread_session`). It links each row to every turn of the capture, as
-      it does the rows the capture wrote. N links the rows of a `memory_belief_sources` or
-      `memory_belief_sources_apart` failure that `loom.memory` holds live, and keeps the
-      failure active, those rows linked again on each pass, while a row it names that
-      `loom.memory` does not show is a live head or the read of it fails: by id, a row of
-      its `memory_ids` or an adopted row, and under the Postgres memory authority, the
-      capture's row of one of its keys under its session (a deleted row's restore or
-      rollback not published yet, or a ClickHouse restored from a backup before
-      `loom reconcile` publishes the head again). With no row of it live, a failure that
-      names a row by id, in `memory_ids` or `adopted`, is done: a row deleted since is
-      waited for no longer. One that finds no row and names none by id fails its retry on
-      every pass and stays active, on both builds. A delete leaves a row's links in place,
-      so a `memory.restore` or `namespace.rollback` that brings the row back under its id
-      once the failure is done brings it back without the capture's turns as its evidence.
-      N-1 waits only for the rows a failure names in `memory_ids`: it resolves a failure
-      once it linked the rows `loom.memory` shows while a row of one of its keys, or an
-      adopted row, is live only in the authority, and fails its retry, on every pass, of a
-      failure whose adopted rows are all deleted and that names no `memory_ids` and has no
-      row of its keys live, which N is done with. A failure N-1 recorded names no adopted
-      row: N links what it names, the rows of its keys, and the rows its capture adopted
-      stay without that link, as they do on N-1. One that names no key either, from a
-      capture that only adopted, N gives up as `no_rows_named` before any read, since no
-      pass can tell which rows its capture adopted; N-1 fails its retry on every pass and
-      leaves it active. N-1 reads no `adopted`: it replays N's failure by its keys alone,
-      so an adopted row stays without that link when an N-1 replica resolves the failure,
-      and an N failure from a capture that only adopted fails N-1's retry and stays active
-      until an N replica links it. No pass removes a link an earlier repair wrote. A
-      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N gave
-      up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
+      it does the rows the capture wrote. N links the rows of a `memory_belief_sources`
+      failure that `loom.memory` holds live, and keeps the failure active, those rows
+      linked again on each pass, while a row it names that `loom.memory` does not show is
+      a live head or the read of it fails: by id, a row of its `memory_ids` or an adopted
+      row, and under the Postgres memory authority, the capture's row of one of its keys
+      under its session (a deleted row's restore or rollback not published yet, or a
+      ClickHouse restored from a backup before `loom reconcile` publishes the head again).
+      With no row of it live, a failure that names a row by id, in `memory_ids` or
+      `adopted`, is done: a row deleted since is waited for no longer. One that finds no
+      row and names none by id fails its retry on every pass and stays active, on both
+      builds. A delete leaves a row's links in place, so a `memory.restore` or
+      `namespace.rollback` that brings the row back under its id once the failure is done
+      brings it back without the capture's turns as its evidence. N-1 waits only for the
+      rows a failure names in `memory_ids`: it resolves a failure once it linked the rows
+      `loom.memory` shows while a row of one of its keys, or an adopted row, is live only
+      in the authority, and fails its retry, on every pass, of a failure whose adopted
+      rows are all deleted and that names no `memory_ids` and has no row of its keys live,
+      which N is done with. A failure N-1 recorded names no adopted row: N links what it
+      names, the rows of its keys, and the rows its capture adopted stay without that
+      link, as they do on N-1. One that names no key either, from a capture that only
+      adopted, N gives up as `no_rows_named` before any read, since no pass can tell which
+      rows its capture adopted; N-1 fails its retry on every pass and leaves it active.
+      N-1 reads no `adopted`: it replays N's failure by its keys alone, so an adopted row
+      stays without that link when an N-1 replica resolves the failure, and an N failure
+      from a capture that only adopted fails N-1's retry and stays active until an N
+      replica links it. No pass removes a link an earlier repair wrote. A rollback
+      restores N-1's replay, which ignores `adopted` and leaves a failure N gave up
+      abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
       checks N's side; the mixed-version gate does not check this rule.
 
 1118. **A read of memory at a past time dates the namespace's history from the oldest
@@ -28880,10 +28880,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       version whose row lands in the shadow on a deleted head of another version or a live
       one it reads wider, N's `namespace.rollback` and copy rule run whose row, put back in
       the shadow, lands over a deleted head or a head of another id or leaves out an entry,
-      a removal or an item of the live head it replaces, N's memory.set, rollback and copy
-      rule run whose row carries an id onto no head at its identity in the shadow and leaves
-      out an entry, a removal or an item of every live head of that id under its key at the
-      other identities, or finds none live, and N's `namespace.restore` (per batch, in
+      a removal or an item of the live head it replaces, N's memory.set and copy rule run
+      whose row carries an id onto no head at its identity in the shadow and leaves out an
+      entry, a removal or an item of every live head of that id under its key at the other
+      identities, or finds none live, and N's `namespace.restore` (per batch, in
       `snapshot_rows.insert_version_rows`) whose row lands over a deleted head of its id at
       its identity in the shadow or leaves out an entry, a removal or an item of the live
       one, or, with none there, of every live head of its id under its key there, read again
@@ -28891,24 +28891,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       version of under its key, write a tombstone version of each of the row's links in the
       shadow that names a turn stored there (`apart_turns.retire_links_of`), before the
       row's insert and again once its insert or commit is sent, whatever that and the steps
-      after it answered. A declassify confirm that supersedes a row left live in the shadow
-      behind a newer version in the target retires that row's links first. A retirement over
-      a version the request may not be served, and the reads and judgements of heads it
-      depends on, run as private work under the op's name. A link this build wrote stands
-      only while no head of its id under its key, a deleted one included, reads it wider
-      than its turn's label, which N's capture recheck (rule 1123) and these retirements
-      keep, so a row no wider than a live head retires none. A deleted head serves no
-      reader, and one N-1 stored may read the links wider, so it keeps none: a row stored
-      over a deleted head, or beside deleted heads alone, retires the links, so a restore or
-      rollback that puts a deleted version back takes the turns its capture linked out of
-      its evidence. So `memory.evidence`, `memory.ask`'s deep pass and search's source
-      passages no longer open those turns through the row's new version or a later version
-      of its id stored in the shadow again. A kept row's copy into the target retires
-      nothing. A failure of the second retirement, or a write whose row was sent and not
-      confirmed in, is recorded as a `memory_belief_sources_retire` projection failure with
-      its writer's clock as its bound (`through`), one per identity of the write's rows; a
-      refusal before the insert was sent, or by a Postgres commit that wrote nothing,
-      records none. Its repair on N waits until its clock is past `through` plus
+      after it answered. A rollback always lands on its key's head, a deleted one included.
+      A declassify confirm that supersedes a row left live in the shadow behind a newer
+      version in the target retires that row's links first. A retirement over a version the
+      request may not be served, and the reads and judgements of heads it depends on, run as
+      private work under the op's name. A link this build wrote stands only while no head of
+      its id under its key, a deleted one included, reads it wider than its turn's label,
+      which N's capture recheck (rule 1123) and these retirements keep, so a row no wider
+      than a live head retires none. A deleted head serves no reader, and one N-1 stored may
+      read the links wider, so it keeps none: a row stored over a deleted head, or beside
+      deleted heads alone, retires the links, so a restore or rollback that puts a deleted
+      version back takes the turns its capture linked out of its evidence. So
+      `memory.evidence`, `memory.ask`'s deep pass and search's source passages no longer
+      open those turns through the row's new version or a later version of its id stored in
+      the shadow again. A kept row's copy into the target retires nothing. A failure of the
+      second retirement, or a write whose row was sent and not confirmed in, is recorded as
+      a `memory_belief_sources_retire` projection failure with its writer's clock as its
+      bound (`through`), one per identity of the write's rows; a refusal before the insert
+      was sent, or by a Postgres commit that wrote nothing, records none. Its repair on N
+      waits until its clock is past `through` plus
       `projection_failures.LINKS_RETIRE_MARGIN_S`, retires the row's links written by then,
       and gives up one with no bound with nothing retired; N-1 leaves it active as
       `unsupported_projection` (rule 17). N-1 writes no tombstone, so a row it declassifies,
@@ -28948,11 +28949,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       writes, from a capture or a failure N recorded, can name the turns under the row's
       later version, a declassified one included, until every replica runs N, unless the
       second retirement of a write N makes runs after it lands. N keeps a link only beside a
-      live head a row is no wider than (rule 1122), so the link N-1 wrote that N keeps is
-      one beside a live head that reads it wider than its turn's label: that head serves it
-      already, and a row N writes no wider than that head serves it on after the head is
-      gone. A rollback needs no step and no operator step is needed.
-      `tests/unit/test_declassified_evidence_links.py` and
+      live head a row is no wider than (rule 1122), and N-1 leaves such a link live beside a
+      head that reads it wider than its turn's label two ways: it writes a link beside such
+      a head, as above, and its restore, rollback or copy stores such a head beside a link N
+      wrote and retires nothing. That head serves the link already, and a row N writes no
+      wider than it keeps serving the link after that head is gone. A rollback needs no step
+      and no operator step is needed. `tests/unit/test_declassified_evidence_links.py` and
       `tests/unit/test_extraction_stored_apart.py` check N's side; the mixed-version gate
       does not check this rule.
 

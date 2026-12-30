@@ -1829,11 +1829,11 @@ async def _retiring(
     writer that tombstoned the shadow version (`namespace.rollback`, `namespace.restore`, a
     copy rule's copy into the target), whose links stayed; and a restore that wrote the id
     at another agent, or filed it under its person, leaves its heads at another identity.
-    The turns those links
-    name were read under such a head's label, and a read judges them by the label of the
-    version whose link it follows. A row stored in the target reads no link of the shadow,
-    so a version it leaves keeps its links. The heads and items it reads, which depend on
-    versions the request may not be served, are read as private work (`privately`)."""
+    The turns those links name were read under such a head's label, and a read judges them
+    by the label of the version whose link it follows. A row stored in the target reads no
+    link of the shadow, so a version it leaves keeps its links. The heads and items it
+    reads, which depend on versions the request may not be served, are read as private
+    work (`privately`)."""
     shadow = str(row.get("namespace") or "")
     memory_id = str(row.get("memory_id") or "")
     if not naming.is_shadow(shadow):

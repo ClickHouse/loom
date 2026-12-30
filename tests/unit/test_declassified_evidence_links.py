@@ -890,9 +890,10 @@ def _rollback(
     meanwhile: str = "",
     *,
     lost: bool = False,
+    head: Any = _CAPTURED_HEAD,
 ) -> None:
-    """A rollback of the shadow that puts `put_back` back over the fact's head
-    (`_CAPTURED_HEAD`), through its own batch write (`namespace_rollback._write`): the
+    """A rollback of the shadow that puts `put_back` back over the fact's `head` (by
+    default `_CAPTURED_HEAD`), through its own batch write (`namespace_rollback._write`): the
     insert funnel reports the send, stores the fact's version 2 in `ch` under `put_back`'s
     label set, reports it in and is recorded in `done`; `meanwhile`, a statement that
     lands right after the send: a capture's link stored then. `lost`: the insert's answer
@@ -902,7 +903,7 @@ def _rollback(
         return [put_back]
 
     async def heads(keys: Any, **kw: Any) -> dict[Any, Any]:
-        return {k: _CAPTURED_HEAD for k in keys}
+        return {k: head for k in keys}
 
     async def marks(*a: Any, **kw: Any) -> dict[Any, Any]:
         return {}
@@ -988,6 +989,25 @@ async def test_a_rollback_that_puts_back_the_heads_label_keeps_its_links(
     _rollback(monkeypatch, ch, _stored(0, ("hr#0", "legal#0"), CAPTURED), done)
     await _roll_back(ch)
     assert done == ["written"] and await _linked(ch) == _ALL_LINKS
+
+
+@needs_ch
+async def test_a_rollback_over_a_deleted_head_retires_its_links_under_the_heads_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact's head in the shadow is deleted, under `hr` and `legal`, and a rollback puts
+    its version 0 back under that label: a rollback always lands on its key's head, a
+    deleted one included. A deleted head serves no reader, and one an older build stored
+    may read the links wider than their turns' label, so it keeps none. Fails when the
+    rollback judges the deleted head by its label alone (`labels.links_wider`), which reads
+    the row no wider and keeps the links."""
+    ch = _world(tmp_path, monkeypatch)
+    done: list[str] = []
+    deleted = _stored(1, CAPTURED_ENTRIES, CAPTURED, tombstoned_at=datetime(2024, 10, 3))
+    _rollback(monkeypatch, ch, _stored(0, CAPTURED_ENTRIES, CAPTURED), done, head=deleted)
+    assert await _linked(ch) == _ALL_LINKS
+    await _roll_back(ch)
+    assert done == ["written"] and await _linked(ch) == sorted([TURN_HOME, SOURCE])
 
 
 async def test_links_a_rollback_cannot_retire_leave_its_batch_unwritten(
@@ -1407,8 +1427,13 @@ async def test_a_set_over_a_shadow_version_a_put_back_deleted_serves_no_turn_of_
 
 
 @needs_ch
+@pytest.mark.parametrize(
+    ("entries", "label"),
+    [(CAPTURED_ENTRIES, CAPTURED), (OPS_ENTRIES, OPS)],
+    ids=["its_label", "an_entry_added"],
+)
 async def test_a_set_over_a_shadow_version_a_put_back_deleted_retires_its_links_under_any_label(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: tuple[str, ...], label: int
 ) -> None:
     """A deleted head serves no reader, and one an older build stored may read the links
     wider than their turns' label, so it keeps no link. Fails when a write that stores the
@@ -1416,16 +1441,15 @@ async def test_a_set_over_a_shadow_version_a_put_back_deleted_retires_its_links_
     them."""
     ch = _world(tmp_path, monkeypatch)
     deleted = await _deleted_by_a_put_back(ch)
-    for entries, label in ((("hr#0", "legal#0"), CAPTURED), (("hr#0", "legal#0", "ops#0"), OPS)):
-        row = {**_revision(entries=entries), "version": 4, "label_set_id": label}
-        items = {CAPTURED: (), OPS: ()}
+    row = {**_revision(entries=entries), "version": 4, "label_set_id": label}
 
-        async def items_of_sets(org: str, wanted: Any, items: Any = items) -> dict[Any, Any]:
-            return {(shadow, s): (0, items[s]) for shadow, s in wanted}
+    async def items_of_sets(org: str, wanted: Any) -> dict[Any, Any]:
+        return {(shadow, s): (0, ()) for shadow, s in wanted}
 
-        monkeypatch.setattr(app_labels, "items_of_sets", items_of_sets)
-        await set_commit._store_label_state(_set_write(row, _SHARED, deleted))  # type: ignore[arg-type]
-        assert await _linked(ch) == sorted([TURN_HOME, SOURCE])
+    monkeypatch.setattr(app_labels, "items_of_sets", items_of_sets)
+    assert await _linked(ch) == _ALL_LINKS
+    await set_commit._store_label_state(_set_write(row, _SHARED, deleted))  # type: ignore[arg-type]
+    assert await _linked(ch) == sorted([TURN_HOME, SOURCE])
 
 
 @needs_ch

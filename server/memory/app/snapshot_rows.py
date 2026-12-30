@@ -780,8 +780,9 @@ class ShadowHeads:
     # The id each identity key's head holds, so a row that gives a key another id takes
     # that head from the id it held.
     owner: dict[IdentityKey, tuple[str, str, str]]
-    # The ids read since the last batch was judged, whose heads are not read again for it.
-    fresh: set[tuple[str, str, str]] = field(default_factory=set)
+    # Whether the heads were read since the last batch was judged: `read` reads every id
+    # of the restore, so the batch right after it reads none again.
+    fresh: bool = False
 
     @classmethod
     async def read(cls, rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> ShadowHeads:
@@ -792,7 +793,7 @@ class ShadowHeads:
         heads = cls({}, {})
         shadowed = [r for r in rows if naming.is_shadow(str(r["namespace"]))]
         await heads._read(shadowed, ch=ch)
-        heads.fresh = {_id_of(r) for r in shadowed}
+        heads.fresh = True
         return heads
 
     async def widened(
@@ -820,9 +821,9 @@ class ShadowHeads:
         kept = [
             i
             for i, (r, w) in enumerate(zip(shadowed, wider, strict=True))
-            if not w and self._own(r) is None and _id_of(r) not in self.fresh
+            if not (w or self.fresh) and self._own(r) is None
         ]
-        self.fresh = set()
+        self.fresh = False
         if kept:
             again = [shadowed[i] for i in kept]
             await self._read(again, ch=ch)
