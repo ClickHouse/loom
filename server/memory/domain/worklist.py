@@ -47,6 +47,10 @@ STALE_SECTION = "stale_section"
 # The kind of the accepted vocabulary entries whose code refs read renamed, changed or
 # missing, listed by the identity plane: one entry a vocabulary entry.
 STALE_TERM = "stale_term"
+# The kind of the published skills whose served revision cites evidence that is now gone,
+# superseded, expired, set aside, contradicted, upstream changed or out of date
+# (`server.identity.app.skill_worklist.stale_published_skills`): one entry a skill.
+SKILL_EVIDENCE_CHANGED = "skill_evidence_changed"
 # The kind of the rows that rest on a memory that changed after they were written or last
 # confirmed (`server.memory.app.upstream_worklist`): one entry a row and edge.
 UPSTREAM_CHANGED = "upstream_changed"
@@ -254,6 +258,18 @@ KINDS: tuple[Kind, ...] = (
         settle_role="admin",
         row=False,
         listing_role="admin",
+    ),
+    Kind(
+        kind=SKILL_EVIDENCE_CHANGED,
+        reason=(
+            "The published revision of this skill cites a run or memory that is now gone, "
+            "superseded, expired, set aside, contradicted, upstream changed or out of date. "
+            "A writer reads what changed and saves a new draft, or an admin archives the skill."
+        ),
+        settle_op="skill.save",
+        settle_role="writer",
+        row=False,
+        listing_role="writer",
     ),
     Kind(
         kind="report",

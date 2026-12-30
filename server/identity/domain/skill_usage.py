@@ -43,6 +43,9 @@ EVIDENCE_CHECKS_MAX = 1_000
 # The stale codes, a closed set: each is proven by rows the skill holds.
 DRAFT_WAITING = "draft_waiting"  # the open draft has waited past DRAFT_WAITING_DAYS
 DRAFT_EVIDENCE_GONE = "draft_evidence_gone"  # the open draft names a row that is gone
+# The served revision names evidence that is gone, superseded, expired, set aside,
+# contradicted, upstream changed or out of date.
+PUBLISHED_EVIDENCE_CHANGED = "published_evidence_changed"
 UNKNOWN_OPERATION = "unknown_operation"  # the published text names an op this build lacks
 # The skill a fork was copied from serves a hash that is neither the one forked nor the
 # fork's own, or serves nothing. Answered only where the caller may read the original.
@@ -60,6 +63,10 @@ _STALE_SENTENCE = {
     DRAFT_EVIDENCE_GONE: (
         "A draft names evidence that no longer exists, so it cannot be published. Save it "
         "again without that evidence."
+    ),
+    PUBLISHED_EVIDENCE_CHANGED: (
+        "The published revision cites evidence that has changed or is gone. Revise or "
+        "archive this skill."
     ),
     UNKNOWN_OPERATION: "The published revision names an operation this server does not serve.",
     FORK_ORIGINAL_CHANGED: "The original skill now serves another revision.",
@@ -230,6 +237,44 @@ def drafts_checked(cited: Mapping[str, Sequence[Any]]) -> tuple[list[str], int]:
     return taken, 0
 
 
+def evidence_checked(
+    draft_cited: Mapping[str, Sequence[Any]],
+    published_cited: Mapping[str, Sequence[Any]],
+) -> tuple[list[str], int, list[str], int]:
+    """Which published revisions and open drafts one report checks under the shared
+    `EVIDENCE_CHECKS_MAX` cap, and how many of each it skips.
+
+    Published revisions (currently served to sessions) are taken whole first in skill
+    name order, followed by open drafts whole in skill name order, until the next skill's
+    entries would pass `EVIDENCE_CHECKS_MAX`. Returns
+    `(taken_published, unchecked_published, taken_drafts, unchecked_drafts)`.
+    """
+    pub_names = sorted(name for name, entries in published_cited.items() if entries)
+    draft_names = sorted(name for name, entries in draft_cited.items() if entries)
+    taken_pub: list[str] = []
+    unchecked_pub = 0
+    entries = 0
+    pub_capped = False
+    for at, name in enumerate(pub_names):
+        if entries + len(published_cited[name]) > EVIDENCE_CHECKS_MAX:
+            unchecked_pub = len(pub_names) - at
+            pub_capped = True
+            break
+        entries += len(published_cited[name])
+        taken_pub.append(name)
+    if pub_capped:
+        return taken_pub, unchecked_pub, [], len(draft_names)
+    taken_drafts: list[str] = []
+    unchecked_drafts = 0
+    for at, name in enumerate(draft_names):
+        if entries + len(draft_cited[name]) > EVIDENCE_CHECKS_MAX:
+            unchecked_drafts = len(draft_names) - at
+            break
+        entries += len(draft_cited[name])
+        taken_drafts.append(name)
+    return taken_pub, unchecked_pub, taken_drafts, unchecked_drafts
+
+
 def stale_codes(
     state: SkillState,
     *,
@@ -238,11 +283,13 @@ def stale_codes(
     now: datetime,
     fork: str = "",
     evidence_gone: bool = False,
+    published_evidence_changed: bool = False,
 ) -> list[str]:
     """The stale codes of one skill. `draft_waiting` and `draft_evidence_gone` are a
     writer's to read, as the draft is. `evidence_gone` says the open draft names a row
-    that no longer exists. `fork` is the skill's `fork_code`. A skill nobody fetched
-    has no code for that: a copy pulled to disk is read without a fetch."""
+    that no longer exists. `published_evidence_changed` says the served revision cites
+    evidence that has changed or is gone. `fork` is the skill's `fork_code`. A skill
+    nobody fetched has no code for that: a copy pulled to disk is read without a fetch."""
     codes = []
     if writer and state.open_draft:
         saved = state.revisions[state.open_draft].row["at"]
@@ -250,6 +297,8 @@ def stale_codes(
             codes.append(DRAFT_WAITING)
         if evidence_gone:
             codes.append(DRAFT_EVIDENCE_GONE)
+    if published_evidence_changed:
+        codes.append(PUBLISHED_EVIDENCE_CHANGED)
     if unknown_operation:
         codes.append(UNKNOWN_OPERATION)
     if fork:
@@ -261,8 +310,39 @@ def _count(n: int, noun: str) -> str:
     return f"{n:,} {noun}" if n == 1 else f"{n:,} {noun}s"
 
 
+def _published_evidence_sentence(count: int, positions: Sequence[int]) -> str:
+    if count <= 0:
+        return _STALE_SENTENCE[PUBLISHED_EVIDENCE_CHANGED]
+    entries = "1 evidence entry that has" if count == 1 else f"{count:,} evidence entries that have"
+    if not positions:
+        return (
+            f"The published revision cites {entries} changed or gone. Revise or archive this skill."
+        )
+    shown = (
+        f"entry {positions[0]}"
+        if len(positions) == 1
+        else f"entries {', '.join(str(p) for p in positions)}"
+    )
+    withheld = count - len(positions)
+    detail = (
+        f"{shown}; {withheld:,} more in namespaces this token cannot read"
+        if withheld > 0
+        else shown
+    )
+    return (
+        f"The published revision cites {entries} changed or gone ({detail}). "
+        "Revise or archive this skill."
+    )
+
+
 def skill_statement(
-    fetches: Sequence[Fetches], codes: Sequence[str], window: int, *, cut: bool
+    fetches: Sequence[Fetches],
+    codes: Sequence[str],
+    window: int,
+    *,
+    cut: bool,
+    published_changed_count: int = 0,
+    published_changed_positions: Sequence[int] = (),
 ) -> str:
     """What the counts of one skill say: a sentence for each revision that was fetched,
     or the one sentence of a skill that was not, then a sentence for each stale code
@@ -289,7 +369,13 @@ def skill_statement(
             f"{none} A copy pulled to a folder is read without a fetch, so the skill may "
             "still be read from one."
         )
-    said += [_STALE_SENTENCE[code] for code in codes if code in _STALE_SENTENCE]
+    for code in codes:
+        if code == PUBLISHED_EVIDENCE_CHANGED:
+            said.append(
+                _published_evidence_sentence(published_changed_count, published_changed_positions)
+            )
+        elif code in _STALE_SENTENCE:
+            said.append(_STALE_SENTENCE[code])
     return " ".join(said)
 
 
@@ -302,14 +388,17 @@ def report_statement(
     forks_unreadable: int = 0,
     forks_over_cap: int = 0,
     evidence_unchecked: int = 0,
+    published_evidence_unchecked: int = 0,
 ) -> str:
     """What every count of a report means, and what the report cannot see. `listed` is
     how many of the namespace's skills a session's listing may carry; `cut` says the
     ledger read stopped at `FETCH_GROUPS_MAX`. `forks_unreadable` and `forks_over_cap`
     count the reported forks that were not compared with their original: the caller
     may not read its namespace, or it is past `FORK_NAMESPACES_MAX`.
-    `evidence_unchecked` counts the open drafts whose evidence was not checked, past
-    `EVIDENCE_CHECKS_MAX` entries. No sentence names a namespace or a skill."""
+    `evidence_unchecked` counts the open drafts whose evidence was not checked, and
+    `published_evidence_unchecked` counts the published skills whose evidence was not
+    checked, past `EVIDENCE_CHECKS_MAX` entries. No sentence names a namespace or a
+    skill."""
     window = window_days(days, kept_days)
     said = [
         f"Counts cover the last {_count(window, 'day')} and are lower bounds: the request "
@@ -338,6 +427,14 @@ def report_statement(
             f"A report compares the forks of at most {FORK_NAMESPACES_MAX} original "
             "namespaces, in the order of the forks' names; forks not compared for that: "
             f"{forks_over_cap:,}."
+        )
+    if published_evidence_unchecked:
+        were = (
+            "published skill was" if published_evidence_unchecked == 1 else "published skills were"
+        )
+        said.append(
+            f"{published_evidence_unchecked:,} {were} not checked for changed evidence: "
+            f"a report checks at most {EVIDENCE_CHECKS_MAX:,} entries."
         )
     if evidence_unchecked:
         were = "draft was" if evidence_unchecked == 1 else "drafts were"
