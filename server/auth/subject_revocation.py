@@ -28,7 +28,7 @@ from server.auth import revocation
 from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.listed_names import quoted_name
-from server.core.principals import org_of_end_user_revocation
+from server.core.principals import has_aliases, org_of_end_user_revocation
 from server.observability import audit
 
 log = logging.getLogger(__name__)
@@ -227,24 +227,27 @@ async def revoke_subject(
 async def revoke_in_org(
     org: str, subject: str, *, by: str, reason: str = "", at: datetime | None = None
 ) -> list[tuple[str, Revoked]]:
-    """`revoke_subject` in `org` for `subject` and every spelling `org`'s directory
-    pairs with it, its email verified or not (`aliases.spellings`): an email
-    (and its lower case) reaches the login handle of the account naming it, a
-    handle its email. Raises, revoking nothing, when the directory cannot be read.
-    A subject that more pairs name than that read takes is revoked as written, an
-    email under its lower case too, under each spelling, as stored, of the accounts
-    that hold it as their handle or verified email (the same read of the verified
-    pairs alone; past its bound too, under none of them) and under each stored
-    handle that is the subject in another case (`aliases.account_handles`), as any
-    spelling is, and under no other spelling the directory pairs with it: the call
-    then raises `aliases.TooManySpellings`, which names what it revoked."""
+    """`revoke_subject` in `org` for `subject`, every spelling `org`'s directory
+    pairs with it, its email verified or not (`aliases.spellings`), and each stored
+    handle that is the subject in another case, with or without an address
+    (`aliases.account_handles`, a second directory read): an email (and its lower
+    case) reaches the login handle of the account naming it, a handle its email, and
+    a token carries its handle as stored, which the token check reads by exact
+    subject. Raises, revoking nothing, when the directory cannot be read. A subject
+    that more pairs name than that read takes is revoked as written, an email under
+    its lower case too, under each spelling, as stored, of the accounts that hold it
+    as their handle or verified email (the same read of the verified pairs alone;
+    past its bound too, under none of them) and under those handles, and under no
+    other spelling the directory pairs with it; a subject that more stored handles
+    than `aliases.WHOLE_TIE_ROWS` are in another case is revoked under its spellings
+    and the first of those handles in order. Either call then raises
+    `aliases.TooManySpellings`, which names what it revoked."""
     from server.auth.aliases import (
         TooManySpellings,
         account_handles,
         spellings,
         written_spellings,
     )
-    from server.core.ch import decision_reads
 
     subject = subject.strip()
     over: TooManySpellings | None = None
@@ -256,10 +259,14 @@ async def revoke_in_org(
             reached = await spellings(org, subject, verified_only=True)
         except TooManySpellings:
             reached = written_spellings(subject)
-        # The verified pairs leave out a handle whose every pair is unverified.
-        with decision_reads():
-            handles = await account_handles(org, subject)
+    if has_aliases(subject):
+        # A handle that stores no address is in no pair, the read of the pairs folds ASCII
+        # letters alone, and the verified pairs leave out a handle whose every pair is
+        # unverified.
+        handles, more = await account_handles(org, subject)
         reached += [h for h in handles if h not in reached]
+        if more and over is None:
+            over = TooManySpellings()
     recorded = []
     errors = []
     for s in reached:

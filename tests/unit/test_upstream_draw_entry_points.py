@@ -67,6 +67,11 @@ _SCOPED: dict[str, tuple[str, str]] = {
         "dependency_checks.down on a re-strip's failure: it fetches nothing, so none names the "
         "upstream",
     ),
+    "server.knowledge.app.catalog_admin": (
+        _NONE,
+        "collection_wide_ack.stamp_mailboxes: a due stamp judged on the card's mailboxes and "
+        "the fleet's builds, written to the source's own row",
+    ),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.collection_wide_ack": (_UNDER, "exposure_of: sources' add and update"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
@@ -94,6 +99,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     ),
     "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
+    "server.knowledge.app.mail_ingest": (
+        _NONE,
+        "collection_wide_ack.withheld, judged on the registration of the upload's source",
+    ),
     "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
     "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.mining_notice": (_NONE, "notice_hold: a sync state read"),

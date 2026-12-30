@@ -1871,7 +1871,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--sender-exclusion",
         action="append",
         default=None,
-        metavar="ADDRESS_OR_@DOMAIN",
+        metavar="EMAIL_OR_@DOMAIN",
         help="A sender whose messages are left out, an address or an @domain; repeatable. "
         "The exclusions given replace the stored list",
     )

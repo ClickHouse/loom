@@ -1,0 +1,316 @@
+"""The content tier's cutover copy of one document, pure
+(docs/architecture/content-shards.md#the-cutover-copy): the source a document is sealed
+under, the version its head serves and the state of each version main keeps, its segments
+from its chunks, its vectors of record from the provider's vectors, its head's plain
+columns and sealed metadata, and the checksum the verify compares.
+
+The copy reads the head's text whole, and every retained version's chunks. A head serves
+the chunks of the last commit that wrote any (`served`): a delete, a metadata edit or a
+list refresh commits a version that keeps an earlier one's, so the head, at its own
+version, holds those. Its segments are cut from its text by those chunks' windows, as a
+write cuts them, so its chunk boundaries and with them its vectors stay valid; the copy
+refuses a head they do not hold the text of (`head_hash`). An earlier version is rebuilt
+from its chunks: each one placed where it starts, or on a line of its own past the text
+before it where it holds no start. A hidden chunk of a rebuilt version keeps its passage,
+which then covers its whole window, so the copy never shows more than main showed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Final
+from uuid import UUID
+
+from server.core.hashing import sha256_document_text
+from server.core.vectors.prefix import project
+from server.knowledge.domain import segments as seg
+from server.knowledge.domain.content_seal import DIRECT
+from server.knowledge.domain.content_vectors import Int8Vector, int8_of
+from server.knowledge.domain.document_heads import TEXT_KEYS
+from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
+from server.knowledge.domain.section_split import blank_markers, marker_lines
+from server.knowledge.domain.segments import ChunkWindow, Segment
+from server.knowledge.domain.sources import SOURCE_ID_TAG_PREFIX, SOURCE_TAG_PREFIX
+
+# The head columns main's head row carries as they are, beside the identity the copy sets.
+_CARRIED: Final = (
+    "agent",
+    "user_id",
+    "session_id",
+    "source_link",
+    "title",
+    "actor",
+    "source_class",
+    "author_kind",
+    "published_by",
+    "protected_by",
+    "protected_channel",
+    "hidden_visible_by",
+    "derived_from_run",
+)
+_COUNTS: Final = ("retention_days", "org_retention_days", "warm_days", "label_set_id")
+_LISTS: Final = ("tags", "input_namespaces", "reach_removed")
+_TIMES: Final = ("hidden_visible_at", "protected_at")
+_PASSAGES: Final = ("hidden_visible", "hidden_reviewed")
+# The text fields no segment holds, which the head's sealed metadata keeps.
+SEALED_TEXT: Final = ("description", "change_note")
+# The keys of main's head row the copy writes to plain columns or leaves to the shard's own
+# columns; the rest is the version's sealed metadata (`enc`).
+_PLAIN: Final = frozenset(
+    {
+        *_CARRIED,
+        *_COUNTS,
+        *_LISTS,
+        *_TIMES,
+        *_PASSAGES,
+        *(k for k in TEXT_KEYS if k not in SEALED_TEXT),
+        "org",
+        "namespace",
+        "source_uri",
+        "version",
+        "revision",
+        "deleted",
+        "content_sha256",
+        "hidden_checked",
+        "access_json",
+    }
+)
+# The head states whose content hash the verify compares with main's.
+CHECKED_STATES: Final = ("live", "deleted")
+
+
+@dataclass(frozen=True)
+class Sources:
+    """The sources whose documents a namespace can hold, each as (id, whether its writer
+    classes its lists), inactive ones and ones being deleted among them: by name its own,
+    which tag their documents `source:<name>`, and by id those of every namespace whose
+    mirror it is, which tag theirs `source-id:<id>` and end their addresses `#<id>`."""
+
+    by_name: Mapping[str, tuple[UUID, bool]] = field(default_factory=dict)
+    by_id: Mapping[str, tuple[UUID, bool]] = field(default_factory=dict)
+
+
+def source_of(tags: Iterable[object], source_uri: str, sources: Sources) -> tuple[UUID, bool]:
+    """The source a document is sealed under, with whether its writer classes its lists: a
+    mirrored copy's by its `source-id:` tag or its address's `#<id>` end, any other's by
+    its `source:<name>` tag; a direct write's for none, or for a source the registry no
+    longer holds."""
+    names = [str(t) for t in tags]
+    for tag in names:
+        if tag.startswith(SOURCE_ID_TAG_PREFIX):
+            if found := sources.by_id.get(tag.removeprefix(SOURCE_ID_TAG_PREFIX)):
+                return found
+    address, sep, source_id = source_uri.rpartition("#")
+    if sep and address and (found := sources.by_id.get(source_id)):
+        return found
+    for tag in names:
+        if tag.startswith(SOURCE_TAG_PREFIX):
+            if found := sources.by_name.get(tag.removeprefix(SOURCE_TAG_PREFIX)):
+                return found
+    return DIRECT, False
+
+
+@dataclass(frozen=True)
+class OldChunk:
+    """One chunk row main keeps of a version: its index, text and context, where its
+    window starts in the version's text (None when the row holds no start), its heading
+    path and speakers, its hidden mark and its embedding (empty when not embedded)."""
+
+    chunk: int
+    text: str
+    context: str = ""
+    start: int | None = None
+    path: tuple[str, ...] = ()
+    speakers: tuple[str, ...] = ()
+    mark: ChunkMark = ChunkMark()
+    embedding: Sequence[float] = ()
+
+
+@dataclass(frozen=True)
+class OldVersion:
+    """A version main keeps: its number, when it was written, its revision, its chunks in
+    chunk order and the head columns its chunk rows name (its writer and its class)."""
+
+    version: int
+    at: datetime
+    revision: int
+    chunks: tuple[OldChunk, ...]
+    columns: Mapping[str, str] = field(default_factory=dict)
+
+
+def served(versions: Iterable[int], head: int, recorded: int | None) -> int | None:
+    """The version whose chunks a head at version `head` serves, of the `versions` main
+    keeps chunks of: `recorded`, the head's `chunks_version` where its commit recorded them
+    for its revision, else the newest at or below `head`. None where main keeps none of
+    them: the head then has no chunks."""
+    kept = set(versions)
+    if recorded is not None:
+        return recorded if recorded in kept else None
+    return max((v for v in kept if v <= head), default=None)
+
+
+def copied_versions(
+    versions: Iterable[int], head: int, recorded: int | None, *, deleted: bool
+) -> dict[int, tuple[str, int | None]]:
+    """The head rows the copy writes of a document whose head is at version `head`, of the
+    `versions` main keeps chunks of: each one's content version, its state and the version
+    whose chunks it holds (None for none). The head's own version is live, or deleted for a
+    deleted document, and holds the chunks it serves (`served`), so a metadata edit, a list
+    refresh or a delete's tombstone, which commit no chunks, holds those of the version it
+    kept; each version main keeps below that one is superseded and holds its own. A version
+    between the two was never served and is left out."""
+    kept = set(versions)
+    serving = served(kept, head, recorded)
+    below = head if serving is None else serving
+    out: dict[int, tuple[str, int | None]] = {v: ("superseded", v) for v in kept if v < below}
+    out[head] = ("deleted" if deleted else "live", serving)
+    return out
+
+
+def _starts(text: str, chunks: Sequence[OldChunk]) -> list[int] | None:
+    """Where each chunk's window starts in `text`: its stored start when every chunk's text
+    is the text at its start, the marker lines blanked as the text chunker blanks them,
+    else each found from just past where the one before starts. None when a chunk is not
+    in the text."""
+    blanked = blank_markers(text)
+    if all(
+        c.start is not None and blanked[c.start : c.start + len(c.text)] == c.text for c in chunks
+    ):
+        return [int(c.start or 0) for c in chunks]
+    found, after = [], 0
+    for c in chunks:
+        at = text.find(c.text, after)
+        if at < 0:
+            return None
+        found.append(at)
+        after = at + 1
+    return found
+
+
+def rebuilt(chunks: Sequence[OldChunk]) -> tuple[str, list[int]]:
+    """A version's text rebuilt from its chunks, with where each one's window starts: a
+    chunk with a stored start at or past the one before it at that start, a gap before it
+    as spaces, and one without on a line of its own after the text before it, as main joins
+    an extracted file's blocks."""
+    text, starts = "", list[int]()
+    for c in chunks:
+        if c.start is not None and (not starts or c.start >= starts[-1]):
+            at = c.start
+            text = text[:at].ljust(at) + c.text + text[at + len(c.text) :]
+        else:
+            at = len(text) + 1 if text else 0
+            text = f"{text}\n{c.text}" if text else c.text
+        starts.append(at)
+    return text, starts
+
+
+def _windows(chunks: Sequence[OldChunk], starts: Sequence[int], text: str) -> list[ChunkWindow]:
+    return [
+        ChunkWindow(at, min(at + len(c.text), len(text)), c.path, c.speakers, c.mark)
+        for c, at in zip(chunks, starts, strict=True)
+    ]
+
+
+def _chunk_spans(chunks: Sequence[OldChunk], starts: Sequence[int], text: str) -> list[HiddenSpan]:
+    """The hidden passage of each hidden chunk of a rebuilt version, over its whole window
+    up to the next hidden chunk's, so the spans lie in order and apart."""
+    hidden = [(at, c) for c, at in zip(chunks, starts, strict=True) if c.mark.passage]
+    spans = []
+    for i, (at, c) in enumerate(hidden):
+        end = min(at + len(c.text), len(text))
+        if i + 1 < len(hidden):
+            end = min(end, hidden[i + 1][0])
+        spans.append(HiddenSpan(c.mark.passage, c.mark.reason, "", at, max(end, at)))
+    return spans
+
+
+def version_segments(
+    chunks: Sequence[OldChunk], text: str | None = None, hidden: Sequence[HiddenSpan] = ()
+) -> list[Segment]:
+    """A version's segments: cut from its text `text` with its hidden passages `hidden`
+    when main holds it and its chunks lie in it, else from its chunks' rebuilt text."""
+    if text is not None and (starts := _starts(text, chunks)) is not None:
+        blanks = [(o, o + len(line)) for o, line in marker_lines(text)]
+        try:
+            return seg.split(text, _windows(chunks, starts, text), blanks, hidden)
+        except ValueError:
+            pass
+    whole, starts = rebuilt(chunks)
+    spans = _chunk_spans(chunks, starts, whole)
+    return seg.split(whole, _windows(chunks, starts, whole), (), spans)
+
+
+def vector_of_record(embedding: Sequence[float], dims: int) -> Int8Vector | None:
+    """A chunk's vector of record: the first `dims` coordinates of its provider vector,
+    renormalised, as int8. None for a chunk main has not embedded."""
+    if not embedding:
+        return None
+    return int8_of(project(list(embedding), dims))
+
+
+def _time(value: Any) -> datetime | None:
+    """A stored time as a naive UTC datetime, None for none."""
+    if value in (None, ""):
+        return None
+    at = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
+
+
+def head_columns(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The plain head columns of main's head row `row`, typed as the shard's columns."""
+    out: dict[str, Any] = {c: str(row[c]) for c in _CARRIED if row.get(c) is not None}
+    out |= {c: int(row[c] or 0) for c in _COUNTS if c in row}
+    out |= {c: [str(v) for v in row[c] or ()] for c in _LISTS if c in row}
+    out |= {c: _time(row[c]) for c in _TIMES if c in row}
+    out |= {
+        c: [seg.passage_id(str(p)) for p in row[c] or ()]
+        for c in _PASSAGES
+        if isinstance(row.get(c), list)
+    }
+    if "hidden_checked" in row:
+        out["hidden_checked"] = int(bool(row["hidden_checked"]))
+    return out
+
+
+def sealed_fields(row: Mapping[str, Any]) -> dict[str, Any]:
+    """What of main's head row `row` and its text fields no plain column or segment holds:
+    the version's metadata, its description and its change note, which the copy seals into
+    the head's `enc`, a time as its ISO text."""
+    return {
+        k: v.isoformat() if isinstance(v, datetime) else v
+        for k, v in row.items()
+        if k not in _PLAIN
+    }
+
+
+def text_hash(row: Mapping[str, Any], text: str) -> str:
+    """The `content_sha256` main keeps of a document whose head row is `row` and whose text
+    is `text`: the hash of its title and text (`documents.build_document_row`)."""
+    return sha256_document_text(f"{row.get('title') or ''}\n{text}")
+
+
+def head_hash(row: Mapping[str, Any], text: str, *, purged: bool) -> str | None:
+    """The `content_sha256` of the head copied from main's head row `row` whose segments
+    join to `text`: where they hold main's text, the hash of it, which the verify compares
+    with main's stored one, or '' as stored for a row stored without one. A `purged` head,
+    deleted with no chunks left (a tombstone whose versions the retired purge deleted),
+    keeps main's stored hash. None for any other head, which would serve other text than
+    main's."""
+    stored = str(row.get("content_sha256") or "")
+    if text == row.get("content"):
+        return text_hash(row, text) if stored else ""
+    return stored if purged else None
+
+
+def checksum(rows: Iterable[tuple[bytes, int, str, str]]) -> int:
+    """The verify's checksum of head rows, each (doc_key, content_version, state,
+    content_sha256): the sum, modulo 2^64, of the first 8 bytes of each one's SHA-256 read
+    little-endian, as `content_cutover.HEAD_SUMS` computes it on a shard."""
+    total = 0
+    for doc_key, version, state, sha in rows:
+        digest = hashlib.sha256(doc_key + f"\x1f{version}\x1f{state}\x1f{sha}".encode()).digest()
+        total += int.from_bytes(digest[:8], "little")
+    return total % 2**64

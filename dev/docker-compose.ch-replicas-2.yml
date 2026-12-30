@@ -29,8 +29,9 @@ x-replica: &replica
       condition: service_started
     keeper-3:
       condition: service_started
+  # Healthy once Keeper answers it too: the first CREATE DATABASE needs Keeper.
   healthcheck:
-    test: ["CMD", "clickhouse", "client", "-q", "SELECT 1"]
+    test: ["CMD", "clickhouse", "client", "-q", "SELECT count() FROM system.zookeeper WHERE path = '/'"]
     interval: 2s
     retries: 60
 
