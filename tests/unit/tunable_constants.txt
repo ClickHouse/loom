@@ -17,7 +17,6 @@ server/auth/grant_claims.py::_STATEMENT_S
 server/auth/jit.py::_JIT_WAIT_S
 server/auth/keyring.py::_ANNOUNCE_S
 server/auth/keyring.py::_RECORD_RETRY_S
-server/auth/login.py::_JWT_TTL_SECONDS
 server/auth/machines.py::TOKEN_TTL
 server/auth/machines.py::_ASSERTION_MAX_S
 server/auth/machines.py::_LEEWAY_S
@@ -139,8 +138,6 @@ server/code/app/search/priors.py::_BOOST_HALF_LIFE_DAYS
 server/code/app/search/priors.py::_STEM_BOOST_CAP
 server/code/app/search/rerank.py::_PAGE_RESERVE_MS
 server/code/app/search/rerank.py::_RERANK_MIN_MS
-server/code/app/search/shared.py::_SETTLE_POLLS
-server/code/app/search/shared.py::_SETTLE_WAIT_S
 server/code/app/search/shared.py::_SETTLE_WINDOW_S
 server/code/app/search/track.py::_TRACK_MAX_FILES
 server/code/app/search_fanout.py::MAX_NAMESPACES
@@ -547,7 +544,6 @@ server/workers/status_store.py::FLUSH_ROWS
 server/workers/status_store.py::_DETAIL_LIMIT
 server/workers/status_store.py::_ERROR_LIMIT
 server/workers/status_store.py::_NAMESPACE_LIMIT
-server/workers/supervisor.py::OVERDUE_SPREAD_SECONDS
 server/workers/supervisor.py::ALERT_THRESHOLD
 server/workers/supervisor.py::_OUTCOME_ARGS_MAX
 server/workers/supervisor.py::_STALE_LEASE_RECHECK_SECONDS

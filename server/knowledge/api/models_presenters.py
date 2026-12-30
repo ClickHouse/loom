@@ -99,10 +99,10 @@ class KnowledgeSourcePresentable(BaseModel):
     )
     readable_from: datetime | None = Field(
         default=None,
-        description="When your last complete listing started (UTC): the source stores the "
-        "items it held under your presenter set while it is within the source's bound. An "
-        "observed source's copies admit no reader in this build. Null before your first "
-        "complete listing, and when you are not presenting.",
+        description="When your last complete listing started (UTC): you read the items it "
+        "held that the source stores, under your presenter set, while it is within the "
+        "source's bound. Null before your first complete listing, and when you are not "
+        "presenting.",
     )
     readable_count: int = Field(
         default=0,

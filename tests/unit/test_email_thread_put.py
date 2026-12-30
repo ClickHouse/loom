@@ -19,7 +19,7 @@ import pydantic
 import pytest
 from loom import push_session
 
-from server.core import ch_params, instances, ttl_cache
+from server.core import ch_params
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError
 from server.identity.domain import relations
@@ -28,7 +28,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
 )
 from server.knowledge.api.ops_source_worker import knowledge_source_worker_put_batch
-from server.knowledge.app import discussion_writes, mail_guard, worker_mail
+from server.knowledge.app import discussion_writes, mail_access, mail_guard, worker_mail
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.item_links_write import normalised
@@ -167,6 +167,17 @@ def maps(monkeypatch: pytest.MonkeyPatch) -> dict[str, TurnMap]:
     return stored
 
 
+@pytest.fixture(autouse=True)
+def inside(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org verified example.com, so every sender of these threads is inside it and
+    each message keeps its body."""
+
+    async def inside_domains(org: str) -> frozenset[str]:
+        return frozenset({"example.com"})
+
+    monkeypatch.setattr(mail_access, "inside_domains", inside_domains)
+
+
 @pytest.fixture
 def heads(library: ops._Library, monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
     """The heads of the copies, read from the library as the statement reads them, and
@@ -190,8 +201,6 @@ def heads(library: ops._Library, monkeypatch: pytest.MonkeyPatch) -> dict[str, d
 def _open(world: ops._World) -> None:
     """Every live process reads mail sources and composes email threads."""
     world.fleet.update({rules.MAIL_SOURCES_MIGRATION, email_thread.EMAIL_THREAD_SHAPE_MIGRATION})
-    instances._fleet.clear()
-    ttl_cache.clear_all()  # the fleet answers a process keeps
 
 
 def _admitted(world: ops._World, *boxes: str) -> str:
@@ -509,7 +518,6 @@ def test_a_thread_before_every_process_composes_one_is_refused_and_writes_nothin
     world.assign()
     box = _Mail(monkeypatch, HELP)
     world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
-    ttl_cache.clear_all()
     claim = ops._claim()
     assert email_thread.PUT_FEATURE not in claim.server_features
     with pytest.raises(OverloadedError) as refused:

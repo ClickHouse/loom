@@ -384,6 +384,63 @@ describe("runBatch", () => {
     expect(row).toMatchObject({ state: "not_sent", line: "Stopped" });
   });
 
+  // Fails when a server a release behind that queued a mail file without its mailbox, or
+  // without its being the uploader's own, as one text document every reader of the
+  // namespace reads, is followed as a success.
+  it("cancels a mail file's job a server queued without who it is for, saying so", async () => {
+    const mail = { format: "mail", extensions: ["eml", "mbox"], media_types: [], available: true };
+    const mailPlan = (names: string[]) =>
+      planBatch(
+        names.map((n) => ({ file: file(n), path: "" })),
+        { ...FORMATS, formats: [...FORMATS.formats, mail] },
+        () => ID,
+      );
+    const sent = { mailbox: "help@example.com", mail_source: "help-mail" };
+    vi.mocked(ingestKnowledge).mockImplementation(async (_id, o) => ({
+      ingestion_id: o.source_uri,
+      state: "pending",
+      source_uri: o.source_uri,
+      ignored_args: [...(o.mailbox ? ["mailbox", "mail_source"] : []), ...(o.own_mail ? ["own_mail"] : [])],
+    }));
+    vi.mocked(knowledgeIngestStatus).mockResolvedValue(status("ready"));
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, cancelled: true, state: "cancelled" });
+    const rows = new Map<string, BatchRow>();
+    await runBatch(mailPlan(["help.mbox", "notes.md"]), {
+      fields: { tags: [], allow_partial: false },
+      fieldsOf: (r) => (r.sourceUri === "help.mbox" ? sent : {}),
+      signal: new AbortController().signal,
+      onRow: (r) => rows.set(r.sourceUri, r),
+    });
+    expect(cancelIngestion).toHaveBeenCalledExactlyOnceWith(ID, "help.mbox");
+    expect(rows.get("help.mbox")).toMatchObject({
+      state: "failed",
+      line: "Not applied by this server: mailbox and mail source. The upload was cancelled; nothing was stored.",
+    });
+    expect(rows.get("notes.md")?.state).toBe("done");
+    // One that published before the cancel stands, without them.
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, cancelled: false, state: "ready" });
+    await runBatch(mailPlan(["help.mbox"]), {
+      fields: { tags: [], allow_partial: false },
+      fieldsOf: () => sent,
+      signal: new AbortController().signal,
+      onRow: (r) => rows.set(r.sourceUri, r),
+    });
+    expect(rows.get("help.mbox")).toMatchObject({ state: "done", line: "Added without mailbox and mail source." });
+    // The uploader's own threads, the same.
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, cancelled: true, state: "cancelled" });
+    await runBatch(mailPlan(["mine.eml"]), {
+      fields: { tags: [], allow_partial: false },
+      fieldsOf: () => ({ own_mail: true }),
+      signal: new AbortController().signal,
+      onRow: (r) => rows.set(r.sourceUri, r),
+    });
+    expect(cancelIngestion).toHaveBeenLastCalledWith(ID, "mine.eml");
+    expect(rows.get("mine.eml")).toMatchObject({
+      state: "failed",
+      line: "Not applied by this server: own mail. The upload was cancelled; nothing was stored.",
+    });
+  });
+
   it("calls a transcript added when Stop finds it published and writing its turns", async () => {
     const ctrl = new AbortController();
     vi.mocked(ingestKnowledge).mockImplementation(async (_id, o) => {

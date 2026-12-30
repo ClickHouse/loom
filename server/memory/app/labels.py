@@ -72,7 +72,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast, overload
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
@@ -214,6 +214,15 @@ DECISION_FROM_ITEMS_TEXT: Final = (
     "was written. Save it with memory.set, which serves it only to readers those documents "
     "admit, or send it from a run that read none once this writer's reads of them have left "
     "labels_token_run_window_s."
+)
+# The same for a decision stored in an access mirror (`refuse_drawn_from_other_items`),
+# read through its own document's list alone: refused for text drawn from any other.
+DECISION_FROM_OTHER_ITEMS_TEXT: Final = (
+    "This text draws on restricted documents this writer read besides the one the decision "
+    "is read through, and the decision and its reviews are served by that document's list "
+    "alone; nothing was written. Save it with memory.set, which serves it only to readers "
+    "those documents admit, or send it from a run that read none once this writer's reads "
+    "of them have left labels_token_run_window_s."
 )
 LABEL_TOO_WIDE_TEXT: Final = (
     "This write's label names {n} namespaces after removals, past "
@@ -361,7 +370,8 @@ class EvidenceRef:
 
     @property
     def text(self) -> str:
-        """The reference as the write sends it and its audit row keeps it."""
+        """The reference as the write sends it. Its audit row keeps it, except a
+        document's when the write's label carries per-item items (`audited_refs`)."""
         return f"{self.kind}:{self.namespace}/{self.key}"
 
 
@@ -428,7 +438,8 @@ class Declared:
 
     @property
     def sent(self) -> tuple[str, ...]:
-        """The items as references, which the write's audit row keeps."""
+        """The items as references, which the write's audit row keeps
+        (`audited_refs`)."""
         return tuple(r.text for r in self.derived_from)
 
     @classmethod
@@ -929,12 +940,47 @@ async def _hold(ctx: WriteContext, ev: rules.ItemEvidence) -> None:
 async def refuse_drawn_from_items(ctx: WriteContext, text: str = DECISION_FROM_ITEMS_TEXT) -> None:
     """Refuse a decision's, a review's or a typed record's text, served across its
     namespace with no item, when per-item reads attribute it (`item_reads_for_write`, whose
-    own refusals pass through): 422 `derived_from_mirror` with `text`, counted as a refused
-    write drawn from a mirror. Nothing with no writer."""
-    if not (await item_reads_for_write(ctx)).entries:
+    own refusals pass through): 422 `derived_from_mirror` with `text` (`_refuse_drawn`).
+    Nothing with no writer."""
+    if (await item_reads_for_write(ctx)).entries:
+        _refuse_drawn(ctx, text)
+
+
+async def refuse_drawn_from_other_items(
+    ctx: WriteContext, own: Callable[[], Awaitable[ItemRef | None]]
+) -> None:
+    """Refuse the text of a review of a decision stored in an access mirror when per-item
+    reads attribute it (`item_reads_for_write`, whose own refusals pass through) to any
+    item but the one the decision is read through (`own`, asked only once the reads hold
+    an item; None leaves every item another): 422 `derived_from_mirror` with
+    `DECISION_FROM_OTHER_ITEMS_TEXT` (`_refuse_drawn`), naming at most
+    `write_label_max_items` of those items and counting them all only to a caller every
+    one of their lists admits. Each read of the decision checks the list of
+    its own item as it stands, and neither the decision nor its review records keep any
+    other item, so text drawn from one is refused whatever its list admits now. Nothing
+    with no writer."""
+    found = await item_reads_for_write(ctx)
+    if not found.entries:
         return
-    metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
-    raise DerivedFromMirrorError(text, namespaces=())
+    read_through = await own()
+    others = sorted({e.item for e in found.entries if e.item != read_through})
+    if not others:
+        return
+    if not await _caller_admitted(ctx.org, others):
+        _refuse_drawn(ctx, DECISION_FROM_OTHER_ITEMS_TEXT)
+    named = [_item_ref(i) for i in others[: int(settings.write_label_max_items)]]
+    _refuse_drawn(ctx, DECISION_FROM_OTHER_ITEMS_TEXT, items=(named, len(others)))
+
+
+def _refuse_drawn(
+    ctx: WriteContext, text: str, *, items: tuple[Sequence[str], int] | None = None
+) -> NoReturn:
+    """422 `derived_from_mirror` with `text` and, for a caller who may be told, `items`:
+    the items named and the count of them all. Counted as a refused write drawn from a
+    mirror unless it is a dry run, which stores nothing."""
+    if not ctx.dry_run:
+        metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
+    raise DerivedFromMirrorError(text, namespaces=(), items=items)
 
 
 async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:
@@ -2202,10 +2248,12 @@ async def target_facts(
 
 
 def _person_writer(ctx: WriteContext) -> str:
-    """The person the write's credential acts as when its writer follows the person rules
-    (`own_namespace.person_behind`); '' for any other writer."""
+    """The person the write's credential acts as in its org when its writer follows the
+    person rules (`own_namespace.person_behind`); '' for any other writer."""
     p = ctx.principal
-    return own_namespace.person_behind(ctx.auth) if p is not None and p.rule == "person" else ""
+    if p is None or p.rule != "person":
+        return ""
+    return own_namespace.person_behind(ctx.auth, ctx.org)
 
 
 async def _target_facts(
@@ -2224,7 +2272,9 @@ async def _target_facts(
         public_reachable=g.public_reachable,
         granted_public=g.granted_public,
         granted_everyone=everyone,
-        mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
+        # The target itself is no source its label carries (`rules.compute` drops it): a
+        # decision mined from a mirror's document into that mirror names no mirror.
+        mirrors=frozenset(n for n in names if naming.is_mirror_name(n) and n != target),
         personal_collection=await _personal_collection(org, person, names),
         label_person_writes=person_reads,
     )
@@ -2917,6 +2967,26 @@ async def sets_carrying(
     return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
 
 
+async def rows_carrying_items(
+    org: str, items: Collection[label_scope.ItemRef], limit: int
+) -> tuple[int, bool]:
+    """How many live rows carry a label whose item set holds one of `items`, at most
+    `limit`, and whether more do: what a retirement of the items leaves served to nobody.
+    No label scope: the caller is told counts alone."""
+    from server.memory.store import label_item_upkeep
+
+    by_shadow: dict[str, list[int]] = {}
+    for shadow, set_id in sorted(await sets_carrying(org, items)):
+        by_shadow.setdefault(shadow, []).append(set_id)
+    counted = 0
+    for shadow, set_ids in by_shadow.items():
+        rows = await label_item_upkeep.rows_carrying(org, shadow, set_ids, limit - counted + 1)
+        counted += len(rows)
+        if counted > limit:
+            return limit, True
+    return counted, False
+
+
 # A re-point's label sets name no principal: `worker:` is a kind no token's actor takes, and
 # `process:items-repoint` would read as a service account of that name (`trust.subject_of`).
 REPOINT_ACTOR: Final = "worker:items-repoint"
@@ -2934,17 +3004,15 @@ async def repoint_items(org: str, mapping: Mapping[ItemRef, ItemRef]) -> int:
     `RETIRED_ITEM`) is left as it is: no list admits it again. A row whose head moved since
     it was read is left to the next call. Returns the rows re-pointed. Raises what a read
     or a write raises: what was re-pointed stays so, and a call again re-points the rest."""
-    moved = {
-        old: new for old, new in mapping.items() if old != new and old != label_scope.RETIRED_ITEM
-    }
+    moved = _moved(mapping)
     if not moved:
         return 0
     done = 0
     for shadow, old_set in sorted(await sets_carrying(org, moved)):
-        item_set, items = await items_of_set(org, shadow, old_set)
-        entries = (await namespace_labels.sets_by_id(org, shadow, [old_set])).get(old_set)
-        if not item_set or label_scope.RETIRED_ITEM in items or entries is None:
+        found = await _repointable(org, shadow, old_set)
+        if found is None:
             continue
+        items, entries = found
         new_items = tuple(sorted({moved.get(i, i) for i in items}))
         label = LabelSet(
             entries=tuple(entries),
@@ -2958,6 +3026,40 @@ async def repoint_items(org: str, mapping: Mapping[ItemRef, ItemRef]) -> int:
             await set_stored(org, naming.target_of(shadow))
         done += await _repoint_rows(org, shadow, old_set, label.label_set_id)
     return done
+
+
+async def repoint_left(org: str, mapping: Mapping[ItemRef, ItemRef]) -> bool:
+    """Whether a live row still carries a label set that `repoint_items` re-points for
+    `mapping`: one it left because the row's head moved or its write was contended, which
+    a call again re-points. A set it leaves as it is is not counted."""
+    from server.memory.store import label_item_upkeep
+
+    for shadow, label_set_id in sorted(await sets_carrying(org, _moved(mapping))):
+        if await label_item_upkeep.rows_carrying(
+            org, shadow, [label_set_id], 1
+        ) and await _repointable(org, shadow, label_set_id):
+            return True
+    return False
+
+
+def _moved(mapping: Mapping[ItemRef, ItemRef]) -> dict[ItemRef, ItemRef]:
+    return {
+        old: new for old, new in mapping.items() if old != new and old != label_scope.RETIRED_ITEM
+    }
+
+
+async def _repointable(
+    org: str, shadow: str, label_set_id: int
+) -> tuple[tuple[ItemRef, ...], tuple[str, ...]] | None:
+    """The items and entries of a label set of `shadow` that a re-point stores again; None
+    for one it leaves as it is: a set that lost an item for good (it carries
+    `RETIRED_ITEM`), which no list admits again, or one whose item set or entries are not
+    found."""
+    item_set, items = await items_of_set(org, shadow, label_set_id)
+    entries = (await namespace_labels.sets_by_id(org, shadow, [label_set_id])).get(label_set_id)
+    if not item_set or label_scope.RETIRED_ITEM in items or entries is None:
+        return None
+    return items, entries
 
 
 async def _repoint_rows(org: str, shadow: str, old_set: int, new_set: int) -> int:
@@ -3164,9 +3266,10 @@ def count_stored(op: str, label: LabelSet) -> None:
 def audit_fields(label: LabelSet | None) -> dict[str, Any]:
     """The label fields of a write's audit row, when its wire handler computed a label:
     the writer rule and kind, whether the label was computed, the declaration it rests on,
-    the run it cites, and, when there are any, the `derived_from` references it sent, the
-    namespaces only a bot's token run read (`token_run_excluded`), those a declared-complete
-    label leaves out (`excluded_reads`) and a public client's bot (`act`)."""
+    the run it cites, and, when there are any, the `derived_from` references it sent
+    (`audited_refs`), the namespaces only a bot's token run read (`token_run_excluded`),
+    those a declared-complete label leaves out (`excluded_reads`) and a public client's bot
+    (`act`)."""
     if label is None:
         return {}
     out: dict[str, Any] = {
@@ -3177,7 +3280,7 @@ def audit_fields(label: LabelSet | None) -> dict[str, Any]:
         "derived_from_run": label.derived_from_run,
     }
     if label.derived_from:
-        out["derived_from"] = list(label.derived_from)
+        out["derived_from"] = audited_refs(label)
     if label.token_run_excluded:
         out["token_run_excluded"] = list(label.token_run_excluded)
     if label.excluded_reads:
@@ -3185,6 +3288,22 @@ def audit_fields(label: LabelSet | None) -> dict[str, Any]:
     if label.act:
         out["act"] = label.act
     return out
+
+
+def audited_refs(label: LabelSet) -> list[str]:
+    """The `derived_from` references of `label` its write's audit row keeps: every one,
+    unless the label carries per-item items, when its documents' (`knowledge:`) are left
+    out. A stored write whose own read resolves a citation to a per-item item carries that
+    item (`resolve_outcome`); one it does not resolve, as of an item whose list no longer
+    admits the writer, adds no item, as a missing document adds none. A reference names
+    its document by an address, which can end in an upstream title's words, while
+    `loom.audit_log` outlives the item and every erasure. The label does not say which
+    reference reached which item, so every document reference of such a write is left
+    out; one of any other write stays, for the cited items of `governance.labelled_list`
+    (`declassify.cited`). A memory key stays."""
+    if not label.items:
+        return list(label.derived_from)
+    return [r for r in label.derived_from if parse_ref(r).kind != "knowledge"]
 
 
 # What `audit_fields` says, past the writer rule and kind, of a label computed from the

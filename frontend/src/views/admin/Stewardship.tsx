@@ -167,7 +167,7 @@ function targetKey(t: StewardTarget): string {
 
 const NONE_YET = <span className="text-text-muted">—</span>;
 
-const GONE = "That item is not under stewardship any more.";
+const GONE = "This item is no longer scheduled for review.";
 
 const COUNT_LABELS: Record<string, string> = {
   missing: "unavailable",
@@ -365,9 +365,9 @@ export function StewardshipPanel() {
     return isOpAbsent(error) ? (
       <p className="m-0 text-sm text-text-muted">{ABSENT}</p>
     ) : (
-      <ListState kind="error" things="stewardship" error={error} onRetry={() => setReload((n) => n + 1)} />
+      <ListState kind="error" things="owners and review dates" error={error} onRetry={() => setReload((n) => n + 1)} />
     );
-  if (list === null) return <TableSkeleton label="Loading stewardship" />;
+  if (list === null) return <TableSkeleton label="Loading owners and review dates" />;
 
   const change = async (item: StewardshipItem, to: { steward?: string; review_every_days?: number }, done: string) => {
     try {
@@ -375,7 +375,7 @@ export function StewardshipPanel() {
       toast(done, "ok");
       setReload((n) => n + 1);
     } catch (e) {
-      toastError(`Couldn't change stewardship of ${item.target_key}`, e);
+      toastError(`Couldn’t update the review settings for ${item.target_key}`, e);
     }
   };
   const end = async (item: StewardshipItem) => {
@@ -647,7 +647,9 @@ export function StewardshipPanel() {
                           ) : (
                             !!item.responsible &&
                             item.responsible !== item.steward && (
-                              <div className="text-xs text-text-muted">falls to {stewardName(item.responsible)}</div>
+                              <div className="text-xs text-text-muted">
+                                Backup owner {stewardName(item.responsible)}
+                              </div>
                             )
                           )}
                         </div>
@@ -755,7 +757,11 @@ export function StewardshipPanel() {
                                     label: "Remove owner",
                                     reason: assignReason,
                                     onSelect: () =>
-                                      void change(item, { steward: "" }, `Removed the steward of ${item.target_key}`),
+                                      void change(
+                                        item,
+                                        { steward: "" },
+                                        `Removed the review owner for ${item.target_key}`,
+                                      ),
                                   },
                                 ]
                               : []),

@@ -17,6 +17,7 @@ from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
     MINED_ORIGINS,
     NO_PARTICIPANT_EMAILS,
+    NO_REVIEWER,
     NOT_PARTICIPANT,
     PERSON_REQUIRED,
     PROPOSED_REVISION_STALE,
@@ -114,6 +115,12 @@ EVERY_ORIGIN = {
 EVERY_ORIGIN |= dict.fromkeys(
     ((action, REDERIVING) for action in REVIEW_ACTIONS),
     "Being updated from its remaining sources; review it after the update finishes.",
+)
+# Every action waits while no person a per-item decision's item admits may review it.
+EVERY_ORIGIN |= dict.fromkeys(
+    ((action, NO_REVIEWER) for action in REVIEW_ACTIONS),
+    "No one this decision's item admits may review it. An admin of this namespace can "
+    "review it once they can read the item, or a member of the item with writer access can.",
 )
 EMAILS = ["ana", "ana@acme.com", "ana.ruiz@acme.com"]
 

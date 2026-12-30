@@ -1235,12 +1235,12 @@ run of the erasure runs it, a resumed one whose checkpoint names it too. While a
 document still names the user after three rewrites the step fails: the erasure's status
 names the step and counts the versions that still name the user, `erasure_recovery`
 retries it, the erasure ends abandoned after 5 attempts, and the server log
-names how many addresses still name the user and their namespaces. A run of the step
-that finds no name waits for no write, a resumed one too: where the run before it
-stopped during a rewrite or the wait after it, and the resume comes within the claim's
-60 seconds and the margin of that rewrite's end, a write the stopped run met can store
-the name after the erasure, and `loom erasure-re-verify --completed-since … --resume`
-rewrites it. A write reads the
+names how many addresses still name the user and as many of their namespaces as one line
+holds, with a count of the rest. A run of the step that finds no name waits for no write,
+a resumed one too: where the run before it stopped during a rewrite or the wait after it,
+and the resume comes within the claim's 60 seconds and the margin of that rewrite's end,
+a write the stopped run met can store the name after the erasure, and
+`loom erasure-re-verify --completed-since … --resume` rewrites it. A write reads the
 rewritten row with sequential consistency under the ClickHouse authority; under the
 Postgres authority the head, rewritten first, answers for the name, and a source with no
 head or with a row newer than its head is read again with sequential consistency
@@ -1504,9 +1504,9 @@ days (`document_marks.event_namespaces_page`, one key range of the events), gate
 capped as `repo`'s are, so marks that all closed in the 30 days still show the days they
 closed. `namespace.worklist`'s `stale_section` kind counts the alarming open marks
 (`returned_only = 0`) up to 1,000 and lists the oldest, with the section's address and
-no code detail, so every viewer is answered the same. Both statements leave the withheld
-copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the count or
-the page.
+no code detail, so every viewer is listed the same sections. Both statements leave the
+withheld copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the
+count or the page.
 `stewardship.list` counts each document item's open marks in one statement, and
 `stewardship.get`, `stewardship.assign` and `stewardship.review` count their document's
 with the same read, so every stewardship answer's document item carries `open_marks`.

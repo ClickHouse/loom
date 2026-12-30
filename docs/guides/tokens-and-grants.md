@@ -15,8 +15,8 @@ of the token. This guide holds the procedures;
 | `POST /v1/admin/token.mint`                        | an `org_admin` token                                                                            | a service-account token [delegated](#delegated-tokens) from the caller's, inside the caller's own org, saved to the caller's token list; body fields `name`, `namespaces`, `roles`, `ns_roles`, `consumer`, `ttl_seconds`, `saves_to` |
 | `POST /v1/me/service_accounts.create`              | any signed-in person (**Settings → Tokens**, `loom token create`, `agent.account.create_token`) | a token [delegated](#delegated-tokens) from the person's, saved to their token list: everything they belong to (`*`) or only the namespaces listed ([one token for every use](#one-token-for-every-use))                              |
 | `loom login`, `loom.login()`                       | a person, on any browser                                                                        | an hour-long user token and a rotating refresh token, stored in `~/.loom/credentials` ([below](#sign-in-from-a-terminal-or-a-notebook))                                                                                               |
-| `POST /v1/auth/login`, OAuth                       | a person                                                                                        | a user token for their own subject                                                                                                                                                                                                    |
-| `POST /v1/auth/self-signup`                        | anyone, when `LOOM_SELF_SIGNUP=open`                                                            | a writer token on the namespace the caller claims                                                                                                                                                                                     |
+| `POST /v1/auth/login`, OAuth                       | a person                                                                                        | a sign-in session for their own subject: an hour-long user token and a rotating refresh token                                                                                                                                         |
+| `POST /v1/auth/self-signup`                        | anyone, when `LOOM_SELF_SIGNUP=open`                                                            | the namespace the caller claims, as a password account, and its sign-in session: an hour-long writer token and a rotating refresh token                                                                                               |
 | `POST /v1/auth/agent-signup` (`loom init --agent`) | a bot, when `LOOM_SELF_SIGNUP=open`                                                             | a service-account writer token on `agent-<slug>` plus a claim code that works once ([headless bots](headless-bots.md))                                                                                                                |
 
 ```bash
@@ -38,7 +38,7 @@ refuses to start with it (except the `make dev` stack).
 | Flag                       | Default      | Meaning                                                                                                                                                                                                                                                                                                                                                               |
 | -------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row. `-`, an empty or padded name, a grant principal's spelling (`user:`, `group:`, `agent:`, `everyone`) and `unmapped:` are refused.                                                                                                                                                                                |
-| `--org`                    | _(required)_ | The org. `*` is a cross-org wildcard.                                                                                                                                                                                                                                                                                                                                 |
+| `--org`                    | _(required)_ | The org: the token's namespaces are this org's alone. `*` only with `--platform-admin`.                                                                                                                                                                                                                                                                               |
 | `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. `-` names no namespace and is refused. Exclusive with `--namespace-role`.                                                                                                                                                                                                       |
 | `--roles`                  | `writer`     | `viewer`, `writer` and/or `admin`, applied to every namespace the token names.                                                                                                                                                                                                                                                                                        |
 | `--namespace-role NS=ROLE` | none         | Repeatable. Makes a **scoped** token: exactly these namespaces, in this order (the read priority), each with its own role (`ns_roles` claim).                                                                                                                                                                                                                         |
@@ -149,6 +149,7 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `reads_as_creator`                                     | Boolean, absent means false: an explicitly minted personal-agent or assistant answer token names its creator for mirrored permission checks. Ordinary delegation never copies it.                                                                                                                                                                 |
 | `live_accounts`                                        | Boolean, absent means false: a personal-agent token that also carries `reads_as_creator` searches its creator's connected accounts live, and reads on-behalf-of sources upstream, as its creator ([My coding agent token](#my-coding-agent-token)). A token without `reads_as_creator` names nobody with it. Ordinary delegation never copies it. |
 | `reads_as_bot`                                         | Boolean, absent means false: an assistant answer token minted from a registered bot's own token reads mirrored documents through the bot's `reads_as` mappings, as that token does. Ordinary delegation never copies it.                                                                                                                          |
+| `impersonated_by`                                      | An assistant answer token only, made for the person a trusted bot acted for through `X-Loom-On-Behalf-Of`: that bot (`sa:<bot>`), so each tool call of the answer names the bot and the person as the call it answers did. Any other token that carries it is refused (401 `AUTH_INVALID`), and ordinary delegation never copies it.              |
 | `exp`                                                  | Expiry, when minted with a TTL.                                                                                                                                                                                                                                                                                                                   |
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                                                                                                                     |
 
@@ -179,9 +180,11 @@ have separate access rules. When a read the list needs (a grant, the collections
 token reads) fails without an outage, it answers 503 `BACKEND_UNAVAILABLE`, retryable,
 rather than a shorter list.
 
-> **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
-> it. Mint them only for operator tooling. They never count for a
-> [restricted namespace](#restricted-namespaces-classificationrestricted).
+> **Warning: wildcards are wide.** `namespaces=["*"]` reads every namespace of the token's
+> org. Mint it only for operator tooling. It never counts for a
+> [restricted namespace](#restricted-namespaces-classificationrestricted). A token's claim
+> never reaches another org: a token of org `*` claims no org's namespaces, so
+> `loom mint-token` mints `--org '*'` only with `--platform-admin`.
 
 ### Signing keys
 
@@ -211,13 +214,13 @@ Verification accepts only `HS256` and `RS256`; `alg=none` is rejected. The
 Roles are ordered; a higher role satisfies every check for a lower one. Each op declares its
 `required_role` (`GET /v1/operations`, and the [operations reference](../reference/operations.md)).
 
-| Role             | Grants                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                        |
-| `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                                                                                                                                                                                 |
-| `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Administers access (the grant ops and adoption) on every namespace of its org but a personal collection. Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                |
-| `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. |
+| Role             | Grants                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer`         | Read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `writer`         | Read and write memory, knowledge and the other data planes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `admin`          | Administer the namespace: grants, configuration, policy, restore into it. Not org-wide visibility.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `org_admin`      | Every standard namespace of its own org, never a restricted one, a repository or another org's, with the org's accounts and its org-wide views (for example `cost.summary` without a namespace). Administers access (the grant ops and adoption) on every namespace of its org but a personal collection. Carried from sign-in by the org's org admins ([org admins](#org-admins)).                                                                                                                                                                       |
+| `platform_admin` | Every namespace of every org but restricted ones and repositories (which it reads), and the cross-org operator views. Conferred at login to the handles in `LOOM_PLATFORM_ADMINS`, to its emails only when an IdP verified them, and to members of the IdP group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names; to every token of a bot registered `--platform-admin`; minted only for a service account, with an expiry. In an org other than its own it acts as `platform:<subject>`, and a [platform grant](#platform-grants) lets it into a namespace there. |
 
 Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except an
 [org admin's](#org-admins) and a `platform_admin` one. A `platform_admin` token is a bot's
@@ -293,6 +296,33 @@ holds the user's rows. On the dashboard, the namespace picker and **Namespaces i
 list the org's memory namespaces for an org admin, and a link to one opens. The account menu names
 the role a token carries, **Org admin** or **Platform admin**
 ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
+
+### Platform grants
+
+A platform grant lets one operator of the deployment, a platform admin, into one namespace
+of an org. It is a namespace grant whose subject is `platform:<subject>`, the operator's
+subject with the `platform:` prefix, which no account, sign-up or token takes:
+
+- only an org admin of the org gives one, on its own token: `grants.create` with the
+  `platform:` subject, `viewer` or `writer`, an `expires_at` at most 30 days out and a
+  `reason`. A namespace admin, a delegated or scoped token, the `admin` role, a restricted
+  namespace and a collection are refused, and so are `grants.invite`, `grants.approve` and
+  `namespace.join` for a `platform:` subject. On a repository the grant is `viewer`: the
+  operator reads the index and writes no file rule or decision there;
+- `org.platform_grants` lists the org's live ones, soonest expiry first, to the org's own
+  admins, and `grants.revoke` ends one at once. On the dashboard they are the
+  **Operator access** tab of the **Users** page;
+- each namespace a platform grant lets the operator into writes a
+  `namespace.platform_access` audit row in the org, once per request, naming the op, the
+  transport and the token, a stored answer replayed for an idempotent retry included;
+- in that org the operator is `platform:<subject>`: its grants are read under that subject
+  alone, never those of a member who shares its handle, and the rows it writes, its
+  attestations, locks and audit rows name it as their actor.
+
+A platform admin with no platform grant on a namespace still reaches it through its role
+([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)). A
+namespace snapshot's restore and an instance import leave platform grants out
+(`grants_platform_dropped`).
 
 ## Namespace access
 
@@ -800,7 +830,7 @@ keeps memory read-only even if the client changes the URL.
 `admin/token.mint` mint a token from the caller's own, through one policy (`server/auth/delegation.py`). The child gets
 what was asked for, cut to what the caller's token allows and to the caller's live grants:
 
-- the caller's org only (an org-wide `*` token names one);
+- the caller's own org only: a token of org `*` mints no child;
 - `viewer`, `writer` or `admin` only; `admin/token.mint` reads its `roles` and `ns_roles`
   as written and refuses any other spelling (another case, white space around the name)
   with 422, `VALIDATION_FAILED` for a `roles` entry and the list of failed checks for an
@@ -836,7 +866,7 @@ what was asked for, cut to what the caller's token allows and to the caller's li
 - an expiry: `ttl_days`/`ttl_seconds`, 90 days when unset, `0` for never, and never past
   the caller's own token's `exp` (a longer TTL is clipped, and a token that expires cannot
   make one that never does), except from a sign-in session's hour-long token (`loom login`,
-  dashboard SSO), whose children last what was asked;
+  a dashboard sign-in), whose children last what was asked;
 - a name: unique in its org while its token lives (`409
 TOKEN_NAME_TAKEN`, which does not say whose it is), free again once the token is revoked
   or has expired; names starting `agent · ` are agents' own, and a name holds no `:`;
@@ -858,7 +888,7 @@ them active any more, or who held grants and has none live, as after a claim rel
 every token they delegated). An op with no namespace that writes needs the person to hold
 that role on some namespace of the org. Revoking any ancestor's `jti` or `sub` (the
 dashboard revokes a service account by its `sub`) or the person's `sub` kills the token, its
-children and theirs. Tokens minted from a `loom login` or dashboard SSO session outlive its
+children and theirs. Tokens minted from a `loom login` or dashboard sign-in session outlive its
 logout and the end of the session for any other reason; they are revoked by subject or one
 by one. Tokens a third-party MCP client's session minted end with that session. A revoke
 with an issued-before cutoff judges each ancestor by its own `iat` and the person by the
@@ -954,12 +984,11 @@ loom token create --personal --no-live-accounts
 ### Personal-agent reader identity
 
 `POST /v1/me/personal_tokens.create` accepts the same token options as
-`service_accounts.create`, from your primary first-party sign-in session alone: a single
-sign-on sign-in of the dashboard, or `loom login`. A password sign-in to the dashboard is
-refused (`reason: sign_in_required`): it is a one-year token with no sign-in session. A
-dashboard signed in with a password, or opened with a token from a `/me#token=` link,
-shows the **My coding agent** type disabled and says to sign in with single sign-on or run
-`loom login`. It creates a token carrying `reads_as_creator: true`, and
+`service_accounts.create`, from your primary first-party sign-in session alone: a sign-in
+to the dashboard, with a password or single sign-on, or `loom login`. Any other token is
+refused (`reason: sign_in_required`). A dashboard opened with a token that holds no sign-in
+session, such as a minted token from a `/me#token=` link, shows the **My coding agent** type
+disabled and says to sign out and sign in again or run `loom login`. It creates a token carrying `reads_as_creator: true`, and
 `live_accounts: true` unless the body sends `live_accounts: false` (a value that is not a
 Boolean is refused with 422), and lists it as `kind: personal_agent` in
 `GET /v1/me/service_accounts`. Revoke it with

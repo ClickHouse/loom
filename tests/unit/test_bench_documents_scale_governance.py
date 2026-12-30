@@ -12,6 +12,7 @@ import contextlib
 import io
 import itertools
 import json
+import random
 import re
 import subprocess
 import sys
@@ -19,12 +20,14 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from loom import cli_erasure_export
 
+from bench import documents_scale_arms as arms
 from bench import documents_scale_class as dsc
 from bench import documents_scale_governance as gov
 from server.core import naming, replicas, set_ids
@@ -42,8 +45,8 @@ from server.knowledge.api.models_vector_search import (
 )
 from server.knowledge.domain.chunk_terms import VERSION_ID_SQL
 from server.memory.app import decision_cascade
-from server.memory.app.decisions import decision_key
 from server.memory.domain import lineage, refusals, run_reads
+from server.memory.domain.decision_scope import decision_key
 from server.memory.store import label_sets_pg
 from server.observability import otel_probes
 from server.operations.arguments import CARRIED_KEYS
@@ -386,6 +389,8 @@ def test_a_server_lacking_an_op_or_a_field_is_named() -> None:
     wants = {**gov.PUBLIC_GRANT, **gov.VECTOR_REPORT}
     assert gov.unserved(served, wants) == [
         "grants.create.preview_sha256",
+        "org.public_grants",
+        "org.set_public_grants",
         "knowledge.vector_search_report",
     ]
     assert gov.unserved({**served, "grants.create": ["dry_run", "preview_sha256"]}, {}) == []
@@ -737,16 +742,19 @@ def test_the_confirm_carries_the_dry_runs_hash_as_preview_sha256() -> None:
 
 
 class _FakeApi:
-    """An `Api` answering grants.create with a dry run's answer every time, each body
-    checked against its op's input model."""
+    """An `Api` answering grants.create with a dry run's answer every time, and the org's
+    public grants switch as `switch_on`, each body checked against its op's input model."""
 
-    def __init__(self, *_a: Any, **_k: Any) -> None:
+    def __init__(self, *_a: Any, switch_on: bool = False, **_k: Any) -> None:
         self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.switch_on = switch_on
 
     def ok(self, op: str, body: dict[str, Any], rid: str = "") -> dict[str, Any]:
         self.sent.append((op, _served(op, body)))
         if op == "grants.create":
             return {"granted": False, "preview": {"preview_sha256": "ab12"}}
+        if op == "org.public_grants":
+            return {"enabled": self.switch_on}
         return {}
 
     def post(self, op: str, body: dict[str, Any], rid: str = "") -> Any:
@@ -755,6 +763,17 @@ class _FakeApi:
 
     def close(self) -> None:
         pass
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_a_public_grant_turns_the_org_s_switch_on_only_when_it_is_off(on: bool) -> None:
+    api = _FakeApi(switch_on=on)
+    gov.grant_public(api, "col-a", "rid-1")  # type: ignore[arg-type]
+    sent = [op for op, _ in api.sent]
+    assert sent[0] == "org.public_grants"
+    turned = [body for op, body in api.sent if op == "org.set_public_grants"]
+    assert turned == ([] if on else [{"org": gov.ds.ORG, "enabled": True, "reason": "benchmark"}])
+    assert sent[-2:] == ["grants.create", "grants.create"]
 
 
 def test_a_grant_not_applied_fails_the_trial_before_the_zone_stops(
@@ -969,8 +988,9 @@ def test_a_server_without_grant_previews_withholds_the_zone_loss_trials_alone(
     monkeypatch.setattr(gov, "zone_trial", lambda *a: pytest.fail("no trial runs"))
     leg = _leg()
     gov.zone_loss(leg, gov.parse_shape(_shape("two_replica")), True)
-    assert leg.parts_withheld == ["zone-loss trials: not built: the server lacks grants.create"]
-    assert leg.measured["zone_loss"] == {"withheld": "not built: the server lacks grants.create"}
+    lacks = "not built: the server lacks grants.create, org.public_grants, org.set_public_grants"
+    assert leg.parts_withheld == [f"zone-loss trials: {lacks}"]
+    assert leg.measured["zone_loss"] == {"withheld": lacks}
     assert leg.misses == [] and leg.row()["verdict"] == "withheld"
     shared = _leg()
     gov.zone_loss(shared, gov.parse_shape(_shape("shared")), True)
@@ -1462,12 +1482,60 @@ def test_the_shadow_copy_inserts_copy_rows_chunks_and_documents_and_changes_no_r
     assert "NOT IN (SELECT source_uri FROM loom.documents" in gov.SHADOW_DOCUMENTS_SQL
 
 
+def _pairs(inside: list[float], outside: list[float]) -> arms.Paired:
+    ok = httpx.Response(200)
+    return arms.Paired.of(
+        [
+            (i, arms.Sent(a, ok), arms.Sent(b, ok))
+            for i, (a, b) in enumerate(zip(inside, outside, strict=True))
+        ]
+    )
+
+
 def test_the_run_read_cost_misses_past_its_added_p95() -> None:
-    cheap = gov.Paired(inside=[100.0 + i % 10 for i in range(500)], outside=[95.0] * 500)
-    assert gov.paired_miss(cheap) == ""
-    dear = gov.Paired(inside=[150.0] * 500, outside=[100.0] * 500)
-    assert "adds 50.0 ms" in gov.paired_miss(dear)
-    assert gov.paired_miss(gov.Paired()) != ""
+    cheap = _pairs([100.0 + i % 10 for i in range(500)], [95.0] * 500)
+    # The labelled leg's figures on these samples: p95 inside 109, outside 95.
+    assert (cheap.p95_a_ms, cheap.p95_b_ms, cheap.delta_ms) == (109.0, 95.0, 14.0)
+    assert arms.run_read_miss(cheap) == ""
+    dear = _pairs([150.0] * 500, [100.0] * 500)
+    assert "adds 50.0 ms" in arms.run_read_miss(dear)
+    assert arms.run_read_miss(arms.Paired.of([])) == "the paired reads answered nothing"
+
+
+async def test_the_paired_reads_run_through_the_shared_paired_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[tuple[str, dict[str, str]]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append((json.loads(request.content)["query"], dict(request.headers)))
+        return httpx.Response(200, json={})
+
+    async def paired(send_a: Any, send_b: Any, *, pairs: int, rate: float) -> arms.Paired:
+        assert (pairs, rate) == (gov.PAIRED_CALLS, 1.0)
+        await send_a(3)
+        await send_b(3)
+        return arms.Paired.of([])
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        gov.httpx, "AsyncClient", lambda **kw: real(**kw, transport=httpx.MockTransport(handle))
+    )
+    monkeypatch.setattr(gov, "paired_delta", paired)
+    load = dsc.dsl.LoadRun(
+        dsc.ds.Run("http://x", {}, None, dsc.ds.SIZES["fifth"], 1.0, random.Random(0), {}),
+        {"bot": {"Authorization": "Bearer bot"}},
+        [],
+    )
+    monkeypatch.setattr(gov, "need_load", lambda _run: load)
+    run = SimpleNamespace(base_url="http://x")
+    await gov.paired_reads(run, "run-1", "p", "writer")  # type: ignore[arg-type]
+    (q_in, inside), (q_out, outside) = sent
+    # A pair sends one query inside the run as the writer and outside it as the bot.
+    assert q_in == q_out
+    assert inside[gov.RUN_HEADER.lower()] == "run-1"
+    assert inside["authorization"] == "Bearer writer"
+    assert gov.RUN_HEADER.lower() not in outside and outside["authorization"] == "Bearer bot"
 
 
 def test_the_status_must_list_the_derived_scope_with_its_rows() -> None:

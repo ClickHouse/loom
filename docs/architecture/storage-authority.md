@@ -678,7 +678,8 @@ lose the claim only with every commit after it in the WAL, and each commit that 
 key under `g + 1` waited for the standbys, so none that returned is lost.
 
 Each page of the retirement re-wraps the rows under `g` that no other transaction holds in
-one statement, then waits for a row a delete in flight holds alone, one row a transaction
+one statement, which reads the org's wraps `g` and `g + 1` once, in a materialized CTE, not
+once a row. It then waits for a row a delete in flight holds alone, one row a transaction
 under a 1 s lock timeout, re-wrapping it if the delete rolled back, and moves its cursor
 past the page once none of it is left under `g`. An org with at least one key a heap page of
 its partition records the partition's file and size at the claim and walks the heap in pages
@@ -932,6 +933,16 @@ none of this.
   `discussion_turns.speaker_keys` holds the HMAC-SHA-256 of each normalised speaker key
   under it, and a speaker preview asks for the HMACs of the keys it looks for. The key has a
   table of its own, so the directory's tables hold no key and keep one writer.
+- **Legal hold keys** (`loom.content_hold_keys`, one row a hold;
+  `server/knowledge/store/hold_keys.py`): 32 random bytes Postgres makes and wraps under the
+  org's newest wrap the first time an erasure step needs the hold's key. The transaction
+  that deletes a namespace's source keys first re-wraps under each active hold's key the
+  source keys that seal a version the hold keeps (`loom.content_hold_source_keys`), in SQL,
+  so their bytes never leave the statement; a read whose source key is gone opens it through
+  an active hold's row. The document keys a `document` target keeps are wrapped under a
+  subkey of the hold's key into `held_keys` rows on the shard. The release leg deletes a
+  released hold's rows once the erasure it delayed has run ([legal
+  holds](legal-holds.md#holds-on-content-shards)).
 
 A request or a batch reads its source keys in one statement. The read statement returns the
 keys of the numbers a request's heads name, unwrapped, and makes none; it takes no lock. A
@@ -978,9 +989,10 @@ first page's re-wrap and its count of held rows each read the whole partition. T
 once a table pass and again after every wait for its held rows, and that wait reads the
 partition too. No row under `g` joins those behind the cursor after the claim, whose lock
 every statement that makes such a key takes shared. The list holds the source keys and the
-speaker key; a table of keys under another key, such as a legal hold's, needs no re-wrap.
+speaker key and the legal holds' keys; a table of keys under another key, such as the source
+keys under a hold's key (`content_keys.HOLD_WRAPPED_TABLES`), needs no re-wrap.
 `tests/unit/test_content_source_keys.py` fails on a `loom.content_*_keys` table, or a table
-a statement makes keys in under the org's newest wrap, that the list leaves out. A sealed
+a statement makes keys in under the org's newest wrap, that the lists leave out. A sealed
 row under a deleted source key stays readable to whoever holds the Postgres base backups and
 WAL from before the deletion until they expire, as for a content key.
 
@@ -1272,8 +1284,8 @@ an SQL function, as `loom.task_stamp()` takes one, are left to review. The drive
 session starts with `jit` off, so neither changes it.
 
 Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
-Postgres work is its statements. A request's `Server-Timing` `pg` metric, sent when the
-request reads the whole namespace and is not [marked](live-broker.md#marked-requests), and
+Postgres work is its statements. A request's `Server-Timing` `pg` metric, when [the response
+includes database details](../reference/http-api.md#headers), and
 its ledger row's `out_pg_statements` and `out_pg_elapsed_ms` give the statements it ran on
 pooled connections and their time, each from send to answer as the driver measures it. The
 ledger row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait
@@ -4228,7 +4240,10 @@ keys](#content-keys)). Every connection sets `synchronous_commit = on`. At boot 
 | `synchronous` (default) | refuses to start                  | warns (commits wait for one)        |
 | `local`                 | warns                             | warns                               |
 
-The server's own `synchronous_commit` default does not matter: Loom's sessions set it.
+The server's own `synchronous_commit` default does not matter: Loom's sessions set it. Nor
+does its `timezone`: every session starts with `TimeZone` set to `UTC`, so a bound of N days
+in a Postgres statement is the N times 24 hours a ClickHouse statement of Loom counts
+([Postgres operations](../operations/postgres.md#what-the-boot-checks)).
 
 |                               | ClickHouse Managed Postgres                   | Self-hosted Postgres                                                                                                               |
 | ----------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |

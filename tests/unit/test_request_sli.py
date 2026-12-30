@@ -479,8 +479,14 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
         return False, False
 
     monkeypatch.setattr(mcp_auth, "_may_read", _no)
+    # A `*` token acting for a subject: the one `*` token that acts in an org.
     ops = AuthInfo(
-        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     call = {"name": "loom_memory_set", "arguments": {"org": "acme", "namespace": "n"}}
     asyncio.run(mcp_auth._screen_tool_call({"id": 1, "method": "tools/call", "params": call}, ops))
@@ -496,8 +502,9 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
 def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypatch) -> None:
     """Fails when the row of an HTTP refusal before authorization, or the trace row of a
     refused code call, names an org the token may not act in, or the namespace named with
-    it: the row is in the token's org with no namespace. A token of every org (`*`) has no
-    org of its own, and with no token the row names what the body declares."""
+    it: the row is in the token's org with no namespace. A token of every org (`*`), here
+    acting for a subject, has no org of its own, and with no token the row names what the
+    body declares."""
     from server.auth import org_host
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
@@ -517,7 +524,12 @@ def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypat
         subject="eve", org="eve-org", namespaces=(), roles=(Role.WRITER,), is_service_account=False
     )
     every_org = AuthInfo(
-        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     op = OPERATIONS_BY_NAME["memory.get"]
 
@@ -1505,6 +1517,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # `identity: source_overlaps_unverified`)
         ("server/knowledge/app/source_covering.py", "warning_for", never),
         ("server/knowledge/app/overlap.py", "shown", never),
+        # (the other sources a consolidation's dry run lists under an offered grant, in the
+        # collections at and under the survivor's that the caller reads:
+        # `identity: source_opens_unverified`)
+        ("server/knowledge/app/consolidate.py", "_opened", never),
         # (the namespaces a coding session's rows lie in, that a listing names or else the
         # caller's runs', or the one a lookup of a request's receipts names:
         # `identity: session_reach_unverified`; a receipt, listing or lookup an unverified
@@ -1622,8 +1638,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
         # The writer check of a review queue list of the owner_inactive kind, which names
-        # whose account left: it refuses the whole list `writer_required` and serves no
-        # part of it without the check, and an unverified verdict refuses and marks.
+        # whose account left: without it the list serves none of the namespace's own
+        # decisions, and is refused `writer_required` unless the collection has per-item
+        # decisions, of which it serves those the caller reviews; an unverified verdict
+        # marks.
         ("server/memory/app/review_queue.py", "departed_owner_tags", cond),
         # The admin check that adds the suggestions naming an entity address to the first
         # page of its `entity.history`: an unread check leaves them out and marks (also

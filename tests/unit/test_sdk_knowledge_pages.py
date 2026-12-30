@@ -67,6 +67,14 @@ def _page(content: str, offset: int | None) -> dict[str, Any]:
     return answer
 
 
+def test_paging_a_collection_uses_its_namespace_throughout() -> None:
+    first = _page("start", 5)
+    first["cut"]["next"]["arguments"]["namespace"] = "col-team"
+    pages, sent = _run([first, _page("end", None)], lambda a: _pages(a, namespace="col-team"))
+    assert [page["content"] for page in pages] == ["start", "end"]
+    assert [body["namespace"] for _, body in sent] == ["col-team", "col-team"]
+
+
 def test_get_sends_chars_and_reply_chars_only_when_given() -> None:
     _, sent = _run([_page("abc", None)], lambda a: a.knowledge.get("a.md", chars=(4, 9)))
     ((_, body),) = sent

@@ -35,7 +35,7 @@ logger = logging.getLogger("loom.workers.tracker_test_daily")
 
 # The tables this pass fills. A configured namespace with no
 # rolled day in the ledger (written last, so a half-rolled day is not one)
-# or no test row runs at boot instead of after the 761 s stagger.
+# or no test row runs at boot instead of after the boot wait.
 OWNED_TABLES = (
     OwnedTable("loom.qa_rollup_days", namespace_column="qa_namespace"),
     OwnedTable("loom.qa_test_daily", namespace_column="qa_namespace"),

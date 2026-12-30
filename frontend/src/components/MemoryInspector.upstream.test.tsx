@@ -176,7 +176,87 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  useStore.getState().inspect(null);
   useStore.setState({ whoami: null, myNamespaces: null, identity: null, inspectedSection: undefined });
+});
+
+describe("MemoryInspector links to a changed source", () => {
+  const unnamed = { ...revisedY, agent: "", key: "", version_then: "10", version_now: "12" };
+
+  it("opens the source with an empty key by ID and selects both versions", async () => {
+    const section = await open({ ...FLAGGED, upstream_changes: [unnamed] });
+    await userEvent.click(within(section).getByRole("button", { name: "Open upstream u-3" }));
+    expect(useStore.getState().inspectedCompare).toEqual({ key: "", versions: ["10", "12"] });
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "",
+      inspectedAgent: "",
+      inspectedScope: { namespace: "team", exact: true, memoryId: "u-3" },
+    });
+  });
+
+  it.each(["team", "elsewhere"])("checks a successor read in %s before offering its link", async (namespace) => {
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce({
+      found: true,
+      memory_id: "successor-id",
+      namespace,
+      memory_key: "",
+      agent: "",
+      value: "replacement",
+      version: 1,
+      pinned: false,
+      created_at: null,
+    });
+    await open({ ...FLAGGED, status: "superseded", superseded_by: "successor-id" });
+    expect(api.getMemoryById).toHaveBeenCalledWith(
+      "dev",
+      "successor-id",
+      expect.objectContaining({ omit_high_value: true }),
+    );
+    if (namespace === "team") {
+      await userEvent.click(await screen.findByRole("button", { name: "successor-id" }));
+      expect(useStore.getState()).toMatchObject({
+        inspectedMemoryKey: "",
+        inspectedAgent: "",
+        inspectedScope: { namespace, exact: true, memoryId: "successor-id" },
+      });
+    } else {
+      expect(await screen.findByText("Superseded by a newer version")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "successor-id" })).toBeNull();
+    }
+  });
+
+  it("opens the successor with its own writer and ID", async () => {
+    const section = await open();
+    await userEvent.click(within(section).getByRole("button", { name: successor.key }));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: successor.key,
+      inspectedAgent: successor.agent,
+      inspectedScope: { namespace: "team", exact: true, memoryId: successor.memory_id },
+      inspectedCompare: null,
+    });
+  });
+
+  it("keeps an upstream comparison in the Graph drawer", async () => {
+    vi.mocked(api.getMemory).mockResolvedValue({ ...FLAGGED, upstream_changes: [unnamed] });
+    useStore.setState({ authed: true, whoami: bob, myNamespaces: [writer], identity });
+    const onInspectMemory = vi.fn();
+    render(
+      <MemoryInspector
+        identity={identity}
+        memoryKey="decisions/db"
+        onClose={() => {}}
+        onChanged={() => {}}
+        onInspectMemory={onInspectMemory}
+      />,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Open upstream u-3" }));
+    expect(onInspectMemory).toHaveBeenCalledWith("", {
+      identity: { ...identity, agent: "", user_id: "-", session_id: "-" },
+      memoryId: "u-3",
+      versions: ["10", "12"],
+    });
+    expect(useStore.getState().inspectedMemoryKey).toBeNull();
+  });
 });
 
 describe("MemoryInspector whole-row settles of upstream notes", () => {

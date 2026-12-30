@@ -369,11 +369,12 @@ _ENTITY_TYPE_OPTION: dict[str, Any] = {
 # unlisted, and a write drawn from restricted items is settled as `per_item_outcome: auto`
 # settles it. The coding tier leaves out decision.record's `owner`, `due` and `evidence`
 # too: a coding session records its own choice, and a client with an owner, a date or a turn
-# to name still sends them. The atomic tier leaves out the entity type, and the overflow
-# options of working_memory.append, which its text there does not name. `context` alone
-# lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps `include_superseded`
-# off each listing that joins `context` to another tier, since `core+context` has no room
-# for it.
+# to name still sends them. The atomic tier leaves out the entity type, and the summary
+# and lifetime of the archive working_memory.append makes on overflow, which take their
+# defaults: of its overflow options it lists `on_overflow` alone. `context` alone lists
+# its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps `include_superseded` off
+# each listing that joins `context` to another tier, since `core+context` has no room for
+# it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {
         *_TAG_OPTIONS,
@@ -395,7 +396,7 @@ _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     "context": {_LOOM_SEARCH_TOOL_NAME: frozenset({"include_superseded"})},
     "atomic": {
         _LOOM_SEARCH_TOOL_NAME: frozenset(_ENTITY_TYPE_OPTION),
-        "working_memory.append": frozenset({"on_overflow", "compact_summary", "ttl_seconds"}),
+        "working_memory.append": frozenset({"compact_summary", "ttl_seconds"}),
     },
 }
 
@@ -1362,9 +1363,12 @@ def _emit_mcp_event(
         ledger_identity,
         ledger_keeps_error_message,
         ledger_keeps_result_names,
+        ledger_withholds_arguments,
         sli_columns,
     )
 
+    answer = team_part(result)
+    keep_names = ledger_keeps_result_names(op_name)
     emit_agent_event(
         op_name=op_name,
         identity=connection_identity(raw_args)
@@ -1376,13 +1380,15 @@ def _emit_mcp_event(
         error_code=error_code,
         # What the row holds of the call beside its identity (`ledger_arguments`).
         raw_args={} if connection else ledger_arguments(op_name, raw_args, failed=not success),
-        result=team_part(result),
+        result=answer,
         error=error,
         answered=answered,
         keep_error_message=ledger_keeps_error_message(op_name),
-        keep_result_names=ledger_keeps_result_names(op_name),
+        keep_result_names=keep_names,
         impersonated_by=acting_party(current_auth()),
         server_fault=answered_unverified(),
+        withhold_args=not connection
+        and ledger_withholds_arguments(raw_args, answer, keep_result_names=keep_names, error=error),
         **sli_columns(op_name, "mcp"),
     )
 
@@ -2008,11 +2014,11 @@ def _knowledge_hit_lines(
 
 def _untrusted(text: str) -> str:
     """`text` of an item copied from outside Loom or read live, fenced as data on its one
-    line with its links written as text, under a nonce drawn for it that no text can know;
-    '' as it is."""
+    line with its links written as text (`prompt_fence.data_on_line`), under a nonce drawn
+    for it that no text can know; '' as it is."""
     if not text:
         return text
-    return prompt_fence.fence_data("content", text, prompt_fence.new_nonce()).replace("\n", " ")
+    return prompt_fence.data_on_line("content", text, prompt_fence.new_nonce())
 
 
 def _passage_copied(hit: dict[str, Any]) -> bool:

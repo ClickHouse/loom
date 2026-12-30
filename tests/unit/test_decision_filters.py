@@ -377,9 +377,9 @@ def test_an_empty_person_filter_at_another_time_is_refused(field: str) -> None:
 @pytest.fixture
 def list_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
     from server.memory import store as memory_repo
-    from server.memory.app.query import reset_list_counts_cache
+    from server.memory.app import query
 
-    reset_list_counts_cache()
+    query.reset_list_counts_cache()
     seen: dict[str, list[dict[str, Any]]] = {"list": [], "count": []}
 
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:
@@ -396,6 +396,9 @@ def list_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]
     monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
     monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
     monkeypatch.setattr(memory_repo, "count_by_namespace", count_by_namespace)
+    # The key of a list's remembered counts ends in the UTC day: the lists of a case fall
+    # on one day.
+    monkeypatch.setattr(query, "naive_utc_now", lambda: datetime(2031, 5, 1, 12))
     return seen
 
 

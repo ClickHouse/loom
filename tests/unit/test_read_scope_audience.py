@@ -5,6 +5,7 @@ caller alone nothing changes."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 from collections.abc import Iterator
@@ -66,6 +67,31 @@ def test_a_call_naming_a_user_s_rows_is_refused(fields: dict[str, Any]) -> None:
     with pytest.raises(AuthInsufficientError) as refused:
         _call(**fields)
     assert refused.value.extra["reason"] == "audience_user_rows"
+
+
+def test_a_saved_message_listing_naming_a_user_is_refused_under_an_audience() -> None:
+    """`conversation.list_saved_messages` answers the saved messages of the user the call
+    names, so under an audience that narrows the read the scope step refuses a call that
+    names one before its handler runs. A call for the rows of no one user is bound to
+    that scope."""
+    op = OPERATIONS_BY_NAME["conversation.list_saved_messages"]
+    with pytest.raises(AuthInsufficientError) as refused:
+        _call(op, user_id="alice")
+    assert refused.value.extra["reason"] == "audience_user_rows"
+    assert _call(op, user_id="-") == ReadFilters(scope="own_user", user_id="-", session_id=None)
+
+
+def test_the_saved_status_is_read_for_the_caller_alone_whatever_audience_is_named() -> None:
+    """`conversation.saved_status` answers message ids and no content, so the audience
+    step resolves the caller alone whatever audience the request names. Its reach is
+    never narrowed, and the scope step serves a call that names a user as it does for
+    the caller alone."""
+    op = OPERATIONS_BY_NAME["conversation.saved_status"]
+    auth = principal("viewer")
+    body = SimpleNamespace(org=ORG, user_id="alice")
+    resolved, _ = asyncio.run(gates.audience(op, auth, body, "group:g", transport="http"))
+    assert resolved.audience is reach.SELF
+    assert _call(op, auth=auth, bound=resolved, user_id="alice").user_id == "alice"
 
 
 @pytest.mark.parametrize("name", ["knowledge.reports.list", "assistant.feedback.list"])

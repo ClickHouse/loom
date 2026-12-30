@@ -751,8 +751,8 @@ jobs:
           on=(--set analyticsExport.enabled=true --set analyticsExport.bucket=ci --set analyticsExport.nameKeySecret.name=ci)
           extractor=(--set extractor.enabled=true --set secrets.extractorToken="$(openssl rand -hex 24)")
           transcriber=(--set transcriber.enabled=true)
-          # The content embedder and its previous model's server need postgres.host, so they
-          # render with the overlays that set it.
+          # The content embedder and its previous model's server need the Postgres authority,
+          # so they render with the overlays that set postgres.host.
           embedder=(--set contentEmbedder.enabled=true --set contentEmbedder.model=ci/embed --set contentEmbedder.revision=0123456789abcdef0123456789abcdef01234567 --set contentEmbedder.previous.model=ci/embed-old --set contentEmbedder.previous.revision=89abcdef0123456789abcdef0123456789abcdef --set contentEmbedder.maxInputTokens=512 --set secrets.contentEmbedderKey="$(openssl rand -hex 24)" --set-json 'contentEmbedder.download.to=[{"ipBlock":{"cidr":"192.0.2.10/32"}}]')
           # The transcriber's other backend, with a models volume and every file it mounts.
           remote=(--set transcriber.enabled=true --set transcriber.backend=openai_compatible --set transcriber.remote.url=https://stt.example.com/v1 --set transcriber.remote.model=ci --set transcriber.remote.tokenSecret.name=ci --set transcriber.remote.tokenSecret.key=token --set transcriber.remote.caSecret.name=ci --set transcriber.remote.caSecret.key=ca.pem --set-json 'transcriber.remote.to=[{"ipBlock":{"cidr":"192.0.2.10/32"}}]' --set-json 'transcriber.models.volume={"persistentVolumeClaim":{"claimName":"ci","readOnly":true}}' --set transcriber.qualification.configMap.name=ci --set transcriber.qualification.configMap.key=record.json)
@@ -2236,6 +2236,7 @@ jobs:
           tests/integration/test_worker_source_hints.py
           tests/integration/test_live_mapped_ops.py
           tests/integration/test_live_alert_prefetch.py
+          tests/integration/test_mail_live.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py
@@ -2278,6 +2279,7 @@ jobs:
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_bench_documents_ladder_pg.py
+          tests/integration/test_bench_documents_scale_observed_pg.py
           tests/integration/test_pg_lanes.py
           tests/integration/test_usage_cost_live.py
           tests/integration/test_worker_refused_picks.py
@@ -2508,12 +2510,21 @@ jobs:
           tests/integration/test_directory_control_cleanup.py
           tests/integration/test_cell_org_triggers_pg.py
           tests/integration/test_tenancy_fence_pg.py
+          tests/integration/test_cell_move_copy_pg.py
+          tests/integration/test_cell_move_copy_ch.py
+          tests/integration/test_cell_move_fence_ch.py
+          tests/integration/test_cell_move_apply_pg.py
+          tests/integration/test_cell_move_apply_cells.py
+          tests/integration/test_cell_retire_census.py
+          tests/integration/test_router_moves_pg.py
+          tests/integration/test_cell_move_abort.py
           tests/integration/test_org_registry_pg.py
           tests/integration/test_org_directory_pg.py
           tests/integration/test_identity_index_pg.py
           tests/integration/test_org_usage_counts_pg.py
           tests/integration/test_org_scan_slots_pg.py
           tests/integration/test_search_side_legs_scan_slots.py
+          tests/integration/test_shared_loads_scan_slots.py
           tests/integration/test_budget_warning_claims_pg.py
           tests/integration/test_lease_rows_pg.py
           tests/integration/test_pg_upgrade_floor.py
@@ -2528,13 +2539,30 @@ jobs:
           tests/integration/test_content_postings_pg.py
           tests/integration/test_shard_segments_pg.py
           tests/integration/test_content_writers_pg.py
+          tests/integration/test_content_erasure_pg.py
+          tests/integration/test_content_holds_pg.py
+          tests/integration/test_content_passes_pg.py
+          tests/integration/test_content_backups_pg.py
+          tests/integration/test_content_restore_pg.py
+          tests/integration/test_content_metering_pg.py
+          tests/integration/test_permission_feeds_pg.py
+          tests/integration/test_vector_training_pg.py
+          tests/integration/test_vector_leg_pg.py
+          tests/integration/test_org_lists_pg.py
+          tests/integration/test_content_search_pg.py
+          tests/integration/test_bench_content_scale_pg.py
+          tests/integration/test_shard_reads_pg.py
+          tests/integration/test_recall_check_pg.py
           tests/integration/test_content_vectors_shard.py
+          tests/integration/test_embed_drain_pg.py
+          tests/integration/test_content_sync_pg.py
           tests/integration/test_content_embedder.py
           tests/integration/test_content_term_stats_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
           tests/integration/test_org_admin_administers_access.py
+          tests/integration/test_platform_grants.py
           tests/integration/test_sign_in_reaches_restricted.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
@@ -2589,6 +2617,7 @@ jobs:
           tests/integration/test_conversation_unsave_message_live_ch.py
           tests/integration/test_conversation_embed_repair_live_ch.py
           tests/integration/test_knowledge_source_lists_pg.py
+          tests/integration/test_conversation_lists_pg.py
           tests/integration/test_source_sync_pods.py
           tests/integration/test_conversation_saves_pg.py
           tests/integration/test_context_offloads_pg.py
@@ -2598,6 +2627,8 @@ jobs:
           tests/integration/test_decision_maker_backfill_pg.py
           tests/integration/test_decision_lineage_pg.py
           tests/integration/test_decision_version_cascade_pg.py
+          tests/integration/test_decision_moves_pg.py
+          tests/integration/test_decision_narrowing_pg.py
           tests/integration/test_decision_rederive_pg.py
           tests/integration/test_decision_rederive_strip_ch.py::test_a_retired_change_is_not_found_once_a_stripped_version_is_current
           tests/integration/test_records_writers_pg.py
@@ -3646,3 +3677,59 @@ jobs:
             "$GITHUB_WORKSPACE" "$RUNNER_TEMP/langflow-extension-dist" \
             "$RUNNER_TEMP/langflow-rebuilt-dist" \
             "$RUNNER_TEMP/langflow-sdk-dist" "$LFX_VERSION"
+
+  pipecat-clickhouse-loom:
+    needs: validate-ref
+    name: Pipecat package wheel (py ${{ matrix.python }}, ${{ matrix.pipecat }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The two published pipecat-ai releases the SDK extra admits: 1.16.0 and 1.19.0.
+    # 1.17 and 1.18 are excluded by clickhouse-loom's pipecat extra.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.11"
+            pipecat: "pipecat-ai==1.16.0"
+          - python: "3.12"
+            pipecat: "pipecat-ai==1.19.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Build the SDK wheel and the Pipecat package
+        run: |
+          uv build sdk/python --out-dir "$RUNNER_TEMP/pipecat-sdk-dist"
+          uv build integrations/pipecat-clickhouse-loom --out-dir "$RUNNER_TEMP/pipecat-dist"
+          mkdir "$RUNNER_TEMP/pipecat-sdist"
+          tar -xzf "$RUNNER_TEMP"/pipecat-dist/*.tar.gz -C "$RUNNER_TEMP/pipecat-sdist"
+          uv build --wheel "$RUNNER_TEMP"/pipecat-sdist/* --out-dir "$RUNNER_TEMP/pipecat-rebuilt-dist"
+      - name: Install the rebuilt wheel outside the checkout
+        env:
+          PIPECAT: ${{ matrix.pipecat }}
+        run: |
+          uv venv --python "$(command -v python)" "$RUNNER_TEMP/pipecat-venv"
+          uv pip install --python "$RUNNER_TEMP/pipecat-venv/bin/python" \
+            "$RUNNER_TEMP"/pipecat-sdk-dist/*.whl \
+            "$RUNNER_TEMP"/pipecat-rebuilt-dist/*.whl \
+            "$PIPECAT" \
+            "pytest>=8.0" \
+            "mypy==2.3.1" \
+            "ruff==0.16.9"
+          uv pip check --python "$RUNNER_TEMP/pipecat-venv/bin/python"
+      - name: Test, typecheck and lint the installed package
+        run: |
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m pytest -q \
+            "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom/tests"
+          env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m mypy --strict \
+            --python-version "${{ matrix.python }}" \
+            "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom/src/pipecat_clickhouse_loom"
+          env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m ruff check \
+            "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom"

@@ -48,15 +48,12 @@ REQUIRED_ROOT = (
 # What the sealing check prints when a stored value does not open (exit 1), and when it
 # could not run (any other exit).
 REFUSAL = (
-    "This release opens stored credentials only under the sealing root, and the values "
-    "above do not open under it. Enter again each value named above, or: from a release "
-    "older than Loom {release}, upgrade to Loom {release} first with secrets.sealingSecret "
-    "set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let its post-upgrade reseal "
-    "finish (`loom secrets reseal` in one of its pods runs it again); from Loom {release} or "
-    "later, set the root that sealed them as secrets.sealingSecretPrevious (or "
-    "LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret), which this release opens and "
-    "its post-upgrade reseal moves them from, or run `loom secrets reseal` in a pod of the "
-    "running release, which moves those it opens. Then upgrade again. Nothing was changed."
+    "The values above do not open under the configured sealing roots. For Loom 1.4 on ClickHouse "
+    "alone, stop every server and worker and follow the offline import procedure in "
+    "docs/operations/upgrades.md (`loom secrets reseal --from-1-4` in the destination image) "
+    "before upgrading the chart. For Loom {release} or later, set secrets.sealingSecretPrevious "
+    "(LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret) to the root that sealed the "
+    "values, or enter the values again. Then retry the upgrade. Nothing was changed."
 )
 NOT_RUN = (
     "The sealing check could not run: see its output above. Fix what it names, then "

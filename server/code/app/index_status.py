@@ -39,6 +39,7 @@ from server.code.api.models_status import (
 )
 from server.code.app import groups, pr_decisions_state, repo_settings
 from server.code.app.common import require_code_intel, resolve_code_identity
+from server.code.app.index import risk_fit
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.app.stable_head import unread
@@ -62,7 +63,8 @@ from server.core.ch import sequential_reads, set_quota_key, shared_context
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError
 from server.core.single_flight import SingleFlight
-from server.core.slots import acquire_slot
+from server.core.slots import acquire_slot, enter_slot
+from server.core.tenant_pool import TenantPool
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -95,9 +97,11 @@ logger = logging.getLogger(__name__)
 #   its caller handed over past the TTL, and a key whose computation hangs refuses its
 #   own callers alone. A key whose callers share its computation has one computation
 #   waiting per TTL at most: the wait ends at the TTL read when it starts, so a lowered
-#   TTL leaves the older, longer wait beside the next. One status is built outside the
-#   turn and the slots: `code.index_status`'s for an entry another Loom instance indexes,
-#   which is built on that call's own state read (`handle_code_index_status`).
+#   TTL leaves the older, longer wait beside the next. The slots keep the tenant reserve
+#   (`TenantPool`), a status counted under its org, and a slot freed as the wait for it
+#   runs out is taken. One status is built outside the turn and the slots:
+#   `code.index_status`'s for an entry another Loom instance indexes, which is built on
+#   that call's own state read (`handle_code_index_status`).
 # The entry keeps the notes of the reads its status fell back on, and each answer it serves
 # names them again. The cap bounds memory, since a whole status is up to about 235 KiB: a
 # listing of more entries than it holds reads each status once, from the cache, a published
@@ -116,9 +120,10 @@ def _status_clock() -> float:
 
 
 _status_computing: SingleFlight[tuple[str, str], _Kept] = SingleFlight(_status_clock)
-# The statuses the process computes at once.
+# The statuses the process computes at once; the slots keep the tenant reserve, a status
+# counted under its org.
 _STATUS_SLOTS = 8
-_status_sem = asyncio.Semaphore(_STATUS_SLOTS)
+_status_slots = TenantPool(lambda: _STATUS_SLOTS)
 # Each key's turn to compute, one permit: a computation refers to its key's entry while
 # it holds the turn or waits for it, so the entry goes with the last of them.
 _status_turns: weakref.WeakValueDictionary[tuple[str, str], asyncio.Semaphore] = (
@@ -133,22 +138,23 @@ _TURN_BUSY = (
 
 
 async def _acquire_by(held: asyncio.Semaphore, deadline: float) -> None:
-    """A permit of `held`, waited for until the status clock reads `deadline` and then
-    refused (`_SLOTS_BUSY`). A free one is taken past the deadline too."""
+    """The permit of a key's turn `held`, waited for until the status clock reads
+    `deadline` and then refused (`_SLOTS_BUSY`). A free one is taken past the deadline
+    too."""
     left = deadline - time.monotonic()
     await acquire_slot(held, "code index status slot", wait_s=max(0.0, left), reason=_SLOTS_BUSY)
 
 
 @contextlib.asynccontextmanager
 async def _status_slot(key: tuple[str, str], began: float) -> AsyncIterator[None]:
-    """The turn of `key`, then one of the process's status slots, for a status dated
-    `began`: both waited for until that status would be a TTL old, then refused (the
-    module's rules). So a key holds one slot at most, and the wait for the key's earlier
-    computation is part of the same wait. A refusal in the wait for the turn says so
-    (`_TURN_BUSY`) and is logged with its key, which the answer does not name. Only what
-    was acquired is released, the slot first."""
+    """The turn of `key`, then one of the process's status slots, the slot counted under
+    the key's org, for a status dated `began`: both waited for until that status would be
+    a TTL old, then refused (the module's rules). So a key holds one slot at most, and the
+    wait for the key's earlier computation is part of the same wait. A refusal in the wait
+    for the turn says so (`_TURN_BUSY`) and is logged with its key, which the answer does
+    not name. Only what was acquired is released, the slot first."""
     turn = _status_turns.setdefault(key, asyncio.Semaphore(1))
-    slots = _status_sem
+    slots, org = _status_slots, key[0]
     deadline = began + settings.code_status_ttl_s
     try:
         await _acquire_by(turn, deadline)
@@ -156,11 +162,14 @@ async def _status_slot(key: tuple[str, str], began: float) -> AsyncIterator[None
         logger.warning("code index status of %s/%s refused behind its earlier computation", *key)
         raise OverloadedError(_TURN_BUSY, **refused.extra) from None
     try:
-        await _acquire_by(slots, deadline)
+        left = deadline - time.monotonic()
+        await enter_slot(
+            slots, org, "code index status slot", wait_s=max(0.0, left), reason=_SLOTS_BUSY
+        )
         try:
             yield
         finally:
-            slots.release()
+            slots.give(org)
     finally:
         turn.release()
 
@@ -1092,6 +1101,9 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         st.state, st.workers, st.counts = {}, {}, {}
         st.ops, st.request_fields = [], {}
         st.op_maturity, st.op_reach, st.op_toolsets = {}, {}, {}
+    else:
+        # a map of its own where a row is left out: the kept status's stays whole
+        st.state = await risk_fit.state_rows_served(org, ns, st.state)
     set_code_span_attributes(
         lag_commits=st.fast_tier_lag,
         stale=unfinished or st.fast_tier_lag > settings.code_stale_after_commits,

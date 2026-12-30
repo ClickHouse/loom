@@ -1035,7 +1035,7 @@ def test_under_postgres_a_sync_pass_feeds_the_gauge(monkeypatch: pytest.MonkeyPa
     async def _copied(record: str) -> None:
         return None
 
-    async def _sync() -> source_sync.PassResult:
+    async def _sync(**_: Any) -> source_sync.PassResult:
         return source_sync.PassResult()
 
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)

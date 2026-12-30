@@ -11,7 +11,9 @@ declared:
 
 - The code that holds a row while the op runs notes its revision (`note_memory`,
   `note_document` and the helpers over them). A note is kept only while a receipted op
-  is running.
+  is running. A mirrored copy a bot's read admitted under a bound group audience is
+  noted with the digest of the group's member set (`note_admitted`), which its receipt
+  records as its `op_digest` beside the audience: never a member.
 - When the handler returns, the wrapper asks the answer which items it carried
   (`items_of`) and writes a row for each, with a row for each live leg the answer served
   from and each hit it served (`_live_legs` on the answer). An item the op trimmed has no
@@ -69,6 +71,7 @@ from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_mirror_name, is_reserved_name, named, target_of
 from server.core.past_time import record_bound_ns
+from server.core.principals import subject_in
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
 from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
@@ -117,6 +120,9 @@ class _Bag:
 
     notes: Notes = dataclasses.field(default_factory=dict)
     private_notes: Notes = dataclasses.field(default_factory=dict)
+    # Each mirrored copy a read admitted under a bound group audience, by (mirror, source
+    # URI), with the digest of the group's member set (`note_admitted`).
+    admitted: dict[tuple[str, str], str] = dataclasses.field(default_factory=dict)
 
     @property
     def private(self) -> bool:
@@ -128,6 +134,7 @@ class _Bag:
         return _Bag(
             {key: dict(held) for key, held in self.notes.items()},
             {key: dict(held) for key, held in self.private_notes.items()},
+            dict(self.admitted),
         )
 
     def paired(self) -> Notes:
@@ -638,6 +645,31 @@ def note_document(
 
 
 @_never_fails
+def note_admitted(namespace: str, source_uri: str, digest: str) -> None:
+    """Note a mirrored copy, at its mirror and address, that a read admitted under a bound
+    group audience, with the digest of the group's member set: the copy's receipt records
+    it as its `op_digest`, beside the audience it was served for, and names no member."""
+    bag = _notes.get()
+    if bag is not None and namespace and source_uri and digest:
+        bag.admitted[(namespace, source_uri)] = digest
+
+
+def _with_admission(
+    served: list[tuple[Item, Noted]], admitted: Mapping[tuple[str, str], str]
+) -> list[tuple[Item, Noted]]:
+    """`served` with each item a read admitted under a bound group audience carrying its
+    member set's digest (`note_admitted`)."""
+    if not admitted:
+        return served
+    return [
+        (item._replace(op_digest=digest), noted)
+        if not item.op_digest and (digest := admitted.get((item.namespace, item.key)))
+        else (item, noted)
+        for item, noted in served
+    ]
+
+
+@_never_fails
 def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None:
     """Note the revision of a namespace's skill the running op serves, with the hash of
     its files."""
@@ -938,6 +970,7 @@ def _served(
     notes = bag.paired()
     items = None if items_of is None else items_of(input, out)
     served = every_noted(notes) if items is None else receipts(items, notes)
+    served = _with_admission(served, bag.admitted)
     served += receipts(live_receipt_items(getattr(out, "_live_legs", ())), notes)
     if keep is not None:
         served = [(item, noted) for item, noted in served if keep(item)]
@@ -985,10 +1018,11 @@ def _reset_for_tests() -> None:
     _unrecorded, _raised = 0, 0
 
 
-def _caller_subject(auth: AuthInfo | None) -> str:
-    """The subject of the request's token `auth`, '' with authentication off: the `actor`
-    a receipt names, and the caller a request match (`recorded`) is made for."""
-    return str(getattr(auth, "subject", "") or "")
+def _caller_subject(auth: AuthInfo | None, org: str) -> str:
+    """Who the request's token `auth` is in `org` (`subject_in`: `platform:<subject>` for an
+    operator in another org), '' with authentication off: the `actor` a receipt names, and
+    the caller a request match (`recorded`) is made for."""
+    return subject_in(auth, org) if auth is not None else ""
 
 
 async def recorded(
@@ -1000,7 +1034,7 @@ async def recorded(
     reads nothing and matches nothing. A failed read raises."""
     if not settings.read_receipts_enabled or not items:
         return set()
-    caller = _caller_subject(auth_context.current_auth())
+    caller = _caller_subject(auth_context.current_auth(), org)
     return await store.request_items(org, namespace, request_id, caller, items)
 
 
@@ -1009,15 +1043,16 @@ def _principal_recorded(auth: AuthInfo | None) -> bool:
     the bot behind it, the person it reads for and its audience (`_principal`) and no
     other party, so they tell its reads from another caller's only when no other party
     stands behind it (the cases below)."""
-    from server.auth import agents, answer_tokens, unmapped_person
+    from server.auth import agents, answer_tokens, reach, unmapped_person
     from server.observability.genai import admitted_identity
 
     # A trusted caller naming an unmapped person reads for them, whichever user it names:
     # its receipts name that person (`_person`).
     if unmapped_person.person():
         return False
-    # The transports record a request that names no user as the token's subject; one that
-    # names another user files its receipts under that user (`_read_as`).
+    # The transports record a request that names no user as the token's subject as it is
+    # in the org (`op_audit_actor`); one that names another user, the member who shares an
+    # operator's handle included, files its receipts under that user (`_read_as`).
     named_user = named(admitted_identity().get("user_id"))
     if auth is None:
         return named_user is None
@@ -1033,7 +1068,7 @@ def _principal_recorded(auth: AuthInfo | None) -> bool:
     # when minted from a delegation token: its receipts would file the assistant's reads
     # as the caller's own. An end user's agent and a token that reads as an end user or
     # under a read scope read for that end user.
-    return named_user in (None, auth.subject) and not (
+    return named_user in (None, subject_in(auth, reach.org_of(auth))) and not (
         answer_tokens.is_answer_token(auth)
         or unnamed_creator
         or unnamed_bearer
@@ -1090,7 +1125,11 @@ async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
         return 0
     with own_write_reads():
         return await store.cursor_watermark(
-            org, namespace, CODE_CATCH_UP, item_key, _caller_subject(auth_context.current_auth())
+            org,
+            namespace,
+            CODE_CATCH_UP,
+            item_key,
+            _caller_subject(auth_context.current_auth(), org),
         )
 
 
@@ -1199,8 +1238,9 @@ def _principal(auth: AuthInfo | None, bound: Reach | None) -> _Principal:
     (`_audience`)."""
     from server.auth import agents
 
+    org = bound.org if bound is not None else str(getattr(auth, "org", "") or "")
     return _Principal(
-        actor=_caller_subject(auth),
+        actor=_caller_subject(auth, org),
         bot=as_valid_unicode(agents.bot_of(auth)),
         person=as_valid_unicode(_person(auth, bound)),
         audience=_audience(bound),
@@ -1246,10 +1286,10 @@ def _read_as(input: Any, subject: str, named_to_transport: Mapping[str, Any]) ->
         scope = request_scope()
     except (AuthInsufficientError, IdentityIncompleteError):
         return "", ""
-    # A transport traces a request that names no user under the token's subject. That is
-    # `actor` on the receipt: a read made as no end user says so. A request that names
-    # the token's own subject as its user, on an op whose input has no `user_id`, is
-    # filed under `-` too: the two are one string when the receipt is built.
+    # A transport traces a request that names no user under the token's subject as it is
+    # in the org. That is `actor` on the receipt: a read made as no end user says so. A
+    # request that names the token's own subject as its user, on an op whose input has no
+    # `user_id`, is filed under `-` too: the two are one string when the receipt is built.
     traced_user = named(named_to_transport.get("user_id"))
     user_id = (
         named(getattr(input, "user_id", None))

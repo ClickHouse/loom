@@ -93,22 +93,38 @@ _PERSON_BLOCK_TEXT: Final = (
     "by its exact identity: write it with user_id {user!r}"
 )
 
+# What the refusal of an append that overflows its block adds where the same append sent
+# with the option archives (`_compact_remedy`): the option that archives the block's
+# oldest text in place of refusing.
+_COMPACT_REMEDY: Final = (
+    '; send on_overflow="compact" to archive the block\'s oldest text and append'
+)
+
 log = logging.getLogger(__name__)
 
 
+def _over_limit(value_length: int, char_limit: int, *, remedy: str = "") -> HTTPException:
+    """The 422 `WORKING_MEMORY_LIMIT_EXCEEDED` of content of `value_length` characters in
+    a block of `char_limit`; `remedy` ends the message with what the caller can send
+    instead."""
+    return HTTPException(
+        status_code=422,
+        detail={
+            "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
+            "message": (
+                f"working-memory content length {value_length} exceeds char_limit "
+                f"{char_limit}{remedy}"
+            ),
+            "value_length": value_length,
+            "char_limit": char_limit,
+        },
+    )
+
+
 def _trim_to_limit(content: str, char_limit: int) -> None:
+    """Refuse `content` longer than `char_limit` (`_over_limit`)."""
     if len(content) > char_limit:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
-                "message": (
-                    f"working-memory content length {len(content)} exceeds char_limit {char_limit}"
-                ),
-                "value_length": len(content),
-                "char_limit": char_limit,
-            },
-        )
+        raise _over_limit(len(content), char_limit)
 
 
 def fill_ratio(value_length: int, char_limit: int) -> float:
@@ -912,6 +928,41 @@ def _refuse_labelled_compaction(stored: LabelSet) -> None:
         )
 
 
+def _archive_request(
+    input: Any, archived_slice: str, summary: str, ttl_seconds: int
+) -> tuple[ContextOffloadInput, str]:
+    """The offload that archives `archived_slice` of the caller's block and the key it
+    stores the slice under, decided with no I/O. Raises each refusal an archive meets
+    before its lease: 403 for a token that reads below the namespace, which could not
+    read the text back with `context.fetch`, and the offload's own
+    (`context_offload.parked`)."""
+    if request_narrowed():
+        raise AuthInsufficientError(
+            "Working memory compaction requires a namespace-scoped token to recover "
+            "archived text with context.fetch."
+        )
+    offload = ContextOffloadInput(
+        **_row_identity(input), content=archived_slice, summary=summary, ttl_seconds=ttl_seconds
+    )
+    return offload, context_offload.parked(offload, archive=True).blob_key
+
+
+def _compact_remedy(input: Any, planned: Callable[[], tuple[str, str, str]]) -> str:
+    """`_COMPACT_REMEDY` for an overflowing append that `on_overflow="compact"` archives,
+    else ''. It reads each refusal that append meets before a write from the code that
+    makes it: `planned`, the plan that append makes, raises the refusal of a labelled
+    block or of an addition with no room beside the pointer, and `_archive_request`
+    those of the archive the plan asks for: a token that reads below the namespace, a
+    slice over `context_offload_max_bytes` and, under the Postgres authority, a summary
+    Postgres cannot store."""
+    try:
+        archived_slice, _tail, summary = planned()
+        _archive_request(input, archived_slice, summary, input.ttl_seconds)
+    except (HTTPException, AuthInsufficientError, ValidationError):
+        return ""
+    return _COMPACT_REMEDY
+
+
 def _metadata_pointer(archived_slice: str, blob_key: str) -> str:
     """Server-generated offload bookmark carrying only key and byte/line counts (no user
     text or summary), safe to return on non-content write responses."""
@@ -929,18 +980,13 @@ async def _offload_slice(
     """Serialize the expiry decision and write across blocks sharing an archive.
 
     The block lease or row transaction is already released. This separate lease uses
-    KeeperMap or Postgres rows and covers only the content key in this namespace.
+    KeeperMap or Postgres rows and covers only the content key in this namespace. An
+    archive refused before any write (`_archive_request`) takes no lease.
     """
-    if request_narrowed():
-        raise AuthInsufficientError(
-            "Working memory compaction requires a namespace-scoped token to recover "
-            "archived text with context.fetch."
-        )
-    _, blob_key = context_offload.content_key(archived_slice, archive_user=input.user_id)
+    offload, blob_key = _archive_request(input, archived_slice, summary, ttl_seconds)
     key = json.dumps([input.org, input.namespace, blob_key], separators=(",", ":")).encode()
     name = "working_memory_archive/" + hashlib.sha256(key).hexdigest() + "/0"
-    identity = _row_identity(input)
-    request = ContextFetchInput(**identity, blob_key=blob_key)
+    request = ContextFetchInput(**_row_identity(input), blob_key=blob_key)
     ch = None if pg.enabled() else _lease_client(get_client())
     async with lease_writes.fenced_many([name], ch=ch, wait_s=_admission_wait_s()) as uncertain:
         with own_write_reads():
@@ -958,9 +1004,6 @@ async def _offload_slice(
                 response_pointer=_metadata_pointer(archived_slice, blob_key),
             )
 
-        offload = ContextOffloadInput(
-            **identity, content=archived_slice, summary=summary, ttl_seconds=ttl_seconds
-        )
         offload_out = await context_offload._write_offload(
             offload,
             archive=True,
@@ -1126,7 +1169,13 @@ async def handle_working_memory_append(
     label added: the separator stands between two texts only, and nothing may be left of
     one. When `on_overflow="compact"` and appending would exceed `char_limit`, archives the
     oldest prefix outside the lease, rechecks the head under the lease, prepends the
-    pointer bookmark, and appends atomically. `label`'s set is already stored (`_label`)."""
+    pointer bookmark, and appends atomically. Under the Postgres authority an append past
+    a stored block's `char_limit` whose text Postgres cannot store is refused as the store
+    refuses its row (`pg_working_memory.refuse_unstorable_content`), whatever `on_overflow`
+    holds, so it archives nothing. An addition to a missing block that is longer than the
+    default limit is refused for its size first, under either authority: it has nothing
+    to archive, so its refusal names no `on_overflow` option. `label`'s set is already
+    stored (`_label`)."""
     kept = await private_echo.unechoed(input.org, input.namespace, input.addition)
     kept_summary = (
         await private_echo.unechoed(input.org, input.namespace, input.compact_summary)
@@ -1144,13 +1193,19 @@ async def handle_working_memory_append(
         content = input.separator.join(t for t in (existing, kept) if t)
         if len(content) <= char_limit:
             return content, char_limit
+        if pg.enabled():
+            # The store checks a row, and past the limit an archive is written before one.
+            pg_working_memory.refuse_unstorable_content(content)
+
+        def planned() -> tuple[str, str, str]:
+            _refuse_labelled_compaction(stored)
+            return _plan_overflow_compaction(
+                existing, kept, input.separator, char_limit, kept_summary, input.user_id
+            )
+
         if input.on_overflow != "compact":
-            _trim_to_limit(content, char_limit)
-            return content, char_limit
-        _refuse_labelled_compaction(stored)
-        archived_slice, tail, eff_summary = _plan_overflow_compaction(
-            existing, kept, input.separator, char_limit, kept_summary, input.user_id
-        )
+            raise _over_limit(len(content), char_limit, remedy=_compact_remedy(input, planned))
+        archived_slice, tail, eff_summary = planned()
 
         def rebuild(ptr: str) -> str:
             prefix_block = _join_pointer_and_tail(ptr, tail)
@@ -1492,11 +1547,15 @@ async def render_run_blocks(
     blocks or the read fails; a refused read scope raises, as the rest of the call would.
     Each block the text carries, in part or whole, is noted for the run's record.
 
-    A block's key and content are its writer's text. The content is fenced under a
-    heading that prints the key by the fence's label rule (`prompt_fence.fence_label`),
-    as a memory's text is in the window. `max_chars` bounds the blocks' content, which
-    is cut before it is fenced, so the bound cuts no marker; the nonce is drawn from the
-    blocks carried, so the same blocks render the same text."""
+    A block's key and content are its writer's text. The content is fenced, as a memory's
+    text is in the window, under a heading that prints the block's label: `run:` and then
+    the key, by the fence's label rule (`prompt_fence.fence_label`). The marker carries
+    the same label. The label shares the key space of memory keys: a memory's key is any
+    string, so a memory whose key is `run:` and then a block's key opens under the same
+    label as that block. The heading the synthesis prompt prints over the blocks
+    (`ask.rendering._SCRATCHPAD_HEAD`) says what they are. `max_chars` bounds the
+    blocks' content, which is cut before it is fenced, so the bound cuts no marker; the
+    nonce is drawn from the blocks carried, so the same blocks render the same text."""
     if not run_id or run_id == "-":
         return ""
     request_scope()  # a refusal is the caller's error, not a failed read
@@ -1522,5 +1581,6 @@ async def render_run_blocks(
         return ""
     nonce = new_nonce(*(f"{key}\x00{content}" for key, content in blocks))
     return "\n\n".join(
-        f"## {fence_label(key)}\n{fence(key, content, nonce)}" for key, content in blocks
+        f"## {fence_label(f'run:{key}')}\n{fence(f'run:{key}', content, nonce)}"
+        for key, content in blocks
     )

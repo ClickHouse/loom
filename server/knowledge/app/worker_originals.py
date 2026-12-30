@@ -36,7 +36,6 @@ from server.core import admission, instances
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import codes_only
-from server.core.document_formats import format_of
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutInput,
@@ -64,7 +63,7 @@ from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
 from server.knowledge.domain.source_fields import BYTES_KEY, PARTITION_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object, retention_governed
 from server.knowledge.domain.unfurl import Sections
-from server.knowledge.domain.worker_originals import ObjectKind, kind_of
+from server.knowledge.domain.worker_originals import ObjectKind, kind_of, original_format
 from server.knowledge.store import blobs
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import sources as store
@@ -154,7 +153,7 @@ async def _plan(
     except media.MediaOptionsInvalid as e:
         raise ValidationError(str(e)) from None
     try:
-        fmt = format_of(input.filename, input.media_type)
+        fmt = original_format(input.filename, input.media_type)
     except ValueError:
         raise ValidationError(
             "filename, media_type: a format this server reads", field="filename"

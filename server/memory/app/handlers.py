@@ -11,6 +11,7 @@ import asyncio
 import functools
 import logging
 from collections.abc import Awaitable, Callable, Collection, Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
@@ -40,6 +41,7 @@ from server.core.ch import (
     query_step_tag,
 )
 from server.core.datetimes import naive_utc_now
+from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
@@ -47,10 +49,11 @@ from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
 )
-from server.core.hashing import served_content_sha256
+from server.core.hashing import served_content_sha256, sha256_value_json
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
+from server.core.principals import subject_in
 from server.core.read_envelope import Coverage
 from server.embedding import get_embedder
 from server.identity.app.per_item_facts import caller_own_kept
@@ -81,6 +84,7 @@ from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_labels import disclosure_sent
 from server.memory.app import (
+    decision_mirror,
     graph_write_marks,
     labels,
     names_replaced,
@@ -99,7 +103,13 @@ from server.memory.app.code_state import (
     wants_dependencies,
     wants_states,
 )
-from server.memory.app.decision_trust import apply_row_trust, masked_revision, row_trust
+from server.memory.app.decision_trust import (
+    RowTrust,
+    apply_row_trust,
+    keep_item_words,
+    masked_revision,
+    row_trust,
+)
 from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
@@ -118,7 +128,11 @@ from server.memory.app.write import handle_memory_set
 from server.memory.domain import fact_scope, protection
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
-from server.memory.domain.delete_marks import delete_version_trace
+from server.memory.domain.delete_marks import (
+    CORRECTION_TRACE,
+    delete_version_trace,
+    trace_body,
+)
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
@@ -666,8 +680,10 @@ def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
 
 class ReadableRow(NamedTuple):
     """A row `readable_version` found: its version, its served content hash, the identity
-    tuple it is stored under, its status, whether it awaits review and its provenance
-    pointer, never its value."""
+    tuple it is stored under, its status, whether it awaits review, its provenance
+    pointer as `memory.get` serves it (`delete_marks.trace_body`) and, for a row an
+    accepted correction plan published, the hash its write took of its value, never its
+    value."""
 
     version: int
     content_sha256: str
@@ -677,6 +693,27 @@ class ReadableRow(NamedTuple):
     status: str
     requires_review: bool
     source_trace: str
+    # '' for a row no plan published and for one read without its text.
+    written_sha256: str = ""
+
+
+def _readable(row: MemoryRow) -> ReadableRow:
+    """`row`, a row a point read found, as a `ReadableRow`."""
+    trace = trace_body(row.source_trace)
+    written = ""
+    if row.value_text and trace.startswith(CORRECTION_TRACE):
+        written = sha256_value_json(row.value_text)
+    return ReadableRow(
+        int(row.version or 0),
+        served_content_sha256(row.value),
+        row.agent,
+        row.user_id,
+        row.session_id,
+        row.status,
+        row.requires_review,
+        trace,
+        written,
+    )
 
 
 async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:
@@ -699,35 +736,13 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
     )
     with own_write_reads():
         row = await _point_lookup(identity, input, wide=not exact)
-    if row is None:
-        return None
-    return ReadableRow(
-        int(row.version or 0),
-        served_content_sha256(row.value),
-        row.agent,
-        row.user_id,
-        row.session_id,
-        row.status,
-        row.requires_review,
-        row.source_trace,
-    )
+    return None if row is None else _readable(row)
 
 
 async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRow | None:
     """What `live_row_by_id` finds for `memory_id` in `namespace`, as a `ReadableRow`."""
     row = await live_row_by_id(org, namespace, memory_id)
-    if row is None:
-        return None
-    return ReadableRow(
-        int(row.version or 0),
-        served_content_sha256(row.value),
-        row.agent,
-        row.user_id,
-        row.session_id,
-        row.status,
-        row.requires_review,
-        row.source_trace,
-    )
+    return None if row is None else _readable(row)
 
 
 async def live_row_by_id(org: str, namespace: str, memory_id: str) -> Any | None:
@@ -851,7 +866,10 @@ async def handle_memory_get(
     with own_write_reads():  # the value a set/update just wrote
         out = await _handle_memory_get(input, fallback_at_once=fallback_at_once)
     out._projection = keep
-    if out.found and not out.unchanged:  # an unchanged poll exposes no body
+    # An unchanged poll exposes no body. A per-item decision is recorded in no exposure
+    # row, since the namespace's admins read the ledger's counts, and its item's list may
+    # leave them out.
+    if out.found and not out.unchanged and out.access != decision_mirror.PER_ITEM:
         from server.memory.app.query import _record_read_exposure
 
         _record_read_exposure("memory.get", input, [input.memory_key])
@@ -956,7 +974,14 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
     return past_output(answer, read.coverage)
 
 
-async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow) -> None:
+async def _audit_sensitive_get(
+    input: MemoryGetInput, row: MemoryRow, namespace: str, governed_by: str
+) -> None:
+    """The `memory.sensitive_read` row of a read of a `high` row, filed under `namespace`.
+    `governed_by`: the item of `input`'s namespace, a mirror, that the per-item decision
+    read governs from, which the row names by its keyed hash (`decision_mirror.item_hmac`)
+    so only a reader the decision is served to is served it
+    (`audit_label.per_item_field`); '' for any other row."""
     if str(getattr(row, "sensitivity", "") or "") == "high":
         from server.observability import audit as _audit
 
@@ -964,13 +989,18 @@ async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow) -> None:
         await _audit.emit(
             "memory.sensitive_read",
             org=input.org,
-            namespace=input.namespace,
+            namespace=namespace,
             # The reader, from the token: a bulk or wildcard read names no agent.
             actor=writer_actor(input.agent),
             subject={
                 "memory_key": input.memory_key,
                 "memory_id": str(row.memory_id),
-                **audit_label.subject_field(row),
+                **audit_label.per_item_field(
+                    row,
+                    namespace,
+                    input.namespace,
+                    decision_mirror.item_hmac(input.namespace, governed_by),
+                ),
             },
         )
 
@@ -1029,12 +1059,22 @@ async def _recall_breakdown_rows(
 async def _handle_memory_get(
     input: MemoryGetInput, *, fallback_at_once: bool = False
 ) -> MemoryGetOutput:
-    import server.memory.store as memory_repo
-
     # Chunk-prefixed keys come from memory.search chunk hits; route to
     # loom.memory_chunks (with ±1 neighbors), not loom.memory.
     if input.memory_key.startswith("chunk:"):
         return await _get_chunk_with_neighbors(input)
+
+    identity, row = await _read_row(input, fallback_at_once)
+    if row is not None:
+        return await _row_get(input, identity, row)
+    if (per_item := await _per_item_get(input, fallback_at_once)) is not None:
+        return per_item
+    return await _get_miss(identity, input.memory_key)
+
+
+async def _read_row(input: MemoryGetInput, fallback_at_once: bool) -> tuple[Any, MemoryRow | None]:
+    """The identity `input` reads and the row its point lookup finds there."""
+    import server.memory.store as memory_repo
 
     identity = memory_repo.Identity(
         org=input.org,
@@ -1050,9 +1090,21 @@ async def _handle_memory_get(
         fallback_at_once=fallback_at_once,
         own_kept=per_item_scope.current().own_kept,
     )
-    if row is None:
-        return await _get_miss(identity, input.memory_key)
+    return identity, row
 
+
+async def _row_get(
+    input: MemoryGetInput,
+    identity: Any,
+    row: MemoryRow,
+    *,
+    audited_in: str = "",
+    governed_by: str = "",
+) -> MemoryGetOutput:
+    """memory.get's answer of the row its point lookup found; its sensitive read is audited
+    under `audited_in`, else the namespace read. `governed_by`: the item of the namespace
+    read that a per-item decision there governs from, whose words alone it serves
+    (`_item_words`) and which its sensitive read's audit row names."""
     # `follow` serves the canonical a duplicate points to.
     resolved_from: str | None = None
     if input.follow:
@@ -1064,7 +1116,8 @@ async def _handle_memory_get(
 
     # The caller holds this version already; say so and stop.
     # No body, no sensitive-read audit (nothing was read out), no breakdown. The class is
-    # named as the full answer names it, so the fence reads a copied row's type as copied.
+    # the row's own, as a read that reads no people names it, so the fence reads a copied
+    # row's type as copied.
     if input.if_version is not None and int(row.version or 0) == int(input.if_version):
         return MemoryGetOutput(
             found=True,
@@ -1077,7 +1130,7 @@ async def _handle_memory_get(
             source_class=fenced_class(row.source_class),
         )
 
-    await _audit_sensitive_get(input, row)
+    await _audit_sensitive_get(input, row, audited_in or input.namespace, governed_by)
 
     # content_sha256 isn't stored on loom.memory; compute from canonical
     # JSON so the wire shape matches the SDK precondition.
@@ -1182,10 +1235,56 @@ async def _handle_memory_get(
     set_states([out], states)
     set_dependencies(out, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    if governed_by:
+        _item_words(out, trust, input.namespace, governed_by)
     await asyncio.gather(
         mark_protected(input.org, [(out, row)]), _read_flagged_fields(input, row, sha, out)
     )
     return out
+
+
+async def _per_item_get(input: MemoryGetInput, fallback_at_once: bool) -> MemoryGetOutput | None:
+    """memory.get of a key the namespace holds no row at, for a read that serves per-item
+    content: the namespace's per-item decision at the key, read in its mirror once the
+    list of the item it governs from admits the caller (`decision_mirror.by_key`), audited
+    under the namespace naming that item, with `access: per_item`, no label view and a
+    citation of that item alone, at its address in the namespace (`served_citation`),
+    since either would name the mirror, and its quote and check flags only when said in
+    that item (`_item_words`); None for any other key and every refusal, which answers as
+    the namespace's miss."""
+    found = await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
+    if found is None:
+        return None
+    mirror, item = found
+    in_mirror = input.model_copy(update={"namespace": mirror})
+    identity, row = await _read_row(in_mirror, fallback_at_once)
+    if row is None:
+        return None
+    out = await _row_get(in_mirror, identity, row, audited_in=input.namespace, governed_by=item)
+    if not out.found:
+        return None
+    out.access, out.label = decision_mirror.PER_ITEM, None
+    out.source_resource_id = decision_mirror.served_citation(
+        out.source_resource_id, mirror, input.namespace, item
+    )
+    return out
+
+
+def _item_words(
+    out: MemoryGetOutput | MemoryGetByIdOutput, trust: RowTrust, mirror: str, item: str
+) -> None:
+    """Keep on `out`, a per-item decision of `mirror` read alone, the words of `item`, the
+    item it governs from, alone, as `trust` read where its quote and its proposed revision
+    were said (`keep_item_words`), as a search hit and a review queue row of it keep
+    them."""
+    fields = trust.fields
+    keep_item_words(
+        out,
+        quoted=fields.quote_source if fields is not None else None,
+        stated=fields.revision_source if fields is not None else None,
+        mirror=mirror,
+        item=item,
+    )
 
 
 async def _read_flagged_fields(
@@ -1664,12 +1763,13 @@ async def delete_unread_row(row: Any) -> bool:
     row's id, takes the row's label and is served only to the readers the row is
     (`audit_label`). While another version of its key
     stays live, the row's own vectors and chunks go and the key's ledger, record and
-    summaries stay; else they go too, the summaries the caller reads left as they are. A
-    version only a person may delete is refused 423 before anything is written. A lock on
-    the row does not refuse it, unlike `memory.delete`: `memory.unlock` reads the row by
-    its key, and a row that reads for nobody is read by no caller, so its lock would keep
-    it forever. Whether the tombstone was written: false when the head moved since it was
-    read."""
+    summaries stay; else they go too, the summaries the caller reads left as they are. The
+    check that picks those serves no row, so it marks no mirror read
+    (`per_item_scope.checking_rows`). A version only a person may delete is refused 423
+    before anything is written. A lock on the row does not refuse it, unlike
+    `memory.delete`: `memory.unlock` reads the row by its key, and a row that reads for
+    nobody is read by no caller, so its lock would keep it forever. Whether the tombstone
+    was written: false when the head moved since it was read."""
     await protection_gate.refuse_early([row], "delete")
     version = version_over(row)
     async with _removal("memory.delete", row, {"ids": [str(row.memory_id)]}):
@@ -1681,12 +1781,10 @@ async def delete_unread_row(row: Any) -> bool:
         key_live = await _key_still_live(row)
         await _retire_followers(row, version=version, op="memory.delete", key_live=key_live)
         if not key_live:
-            await _retire_summaries(
-                row,
-                op="memory.delete",
-                served=await _admits(row.org, row.namespace),
-                leave_served=True,
-            )
+            # The answer is `deleted` alone, so nothing the check admits reaches it.
+            with per_item_scope.checking_rows(serves=False):
+                served = await _admits(row.org, row.namespace)
+            await _retire_summaries(row, op="memory.delete", served=served, leave_served=True)
     return True
 
 
@@ -1978,7 +2076,7 @@ async def _audit_deferred(input: MemoryDeleteVersionInput) -> None:
         "memory.delete_version",
         org=input.org,
         namespace=input.namespace,
-        actor=auth.subject if auth is not None else "anonymous",
+        actor=subject_in(auth, input.org) if auth is not None else "anonymous",
         subject={**audit.input_subject(input), "outcome": "deferred"},
         request_id=request_id_var.get() or "",
     )
@@ -3065,10 +3163,28 @@ async def _memory_get_by_id_at(
     live = namespace is not None
     if namespace is None:
         namespace = await _history_namespace_of_id(input.org, memory_id)
+    collection = ""
+    if namespace is None and (
+        found := await decision_mirror.collection_of_id(input.org, memory_id)
+    ):
+        # A per-item decision with a live head: its versions are read once the list of
+        # the item it governs from admits the caller now.
+        (collection, namespace), live = found, True
     if namespace is None:
         return missing()
-    key = await past_time.key_of_id(input.org, namespace, memory_id, live=live)
+    # A per-item decision's key is read as private work until its item's list admits the
+    # caller, so a refused one answers as an id nobody holds, its `Server-Timing` included.
+    with private_work() if collection else nullcontext():
+        key = await past_time.key_of_id(input.org, namespace, memory_id, live=live)
     if key is None:
+        return missing()
+    # The item a per-item decision governs from, whose list admits the caller; '' else.
+    item = (
+        await decision_mirror.admitted_item(input.org, collection, namespace, key[3])
+        if collection
+        else ""
+    )
+    if collection and not item:
         return missing()
     read = await past_time.read_keys(
         input.org,
@@ -3079,6 +3195,7 @@ async def _memory_get_by_id_at(
         stated_dates_only=input.stated_dates_only,
         widen=False,
         admitted=True,
+        shown=collection,
     )
     answer = read.answers[key[3]]
     row = answer.row
@@ -3096,14 +3213,24 @@ async def _memory_get_by_id_at(
             found=False, verdict=answer.verdict, status=status, coverage=read.coverage
         )
     if not answer.serves_value:
-        return _by_id_marker(row, answer, read.coverage)
+        marker = _by_id_marker(row, answer, read.coverage)
+        if collection:
+            _as_per_item(marker, collection)
+        return marker
     fields = item_fields(answer)
     omit_value = answer.high and input.omit_high_value
     from server.memory.app.read_receipts import note_row
 
     note_row(row, high=answer.high)
     if answer.high and not omit_value:
-        await past_time.audit_high_reads(input.org, namespace, "-", [(row.memory_key, row)])
+        await past_time.audit_high_reads(
+            input.org,
+            collection or namespace,
+            "-",
+            [(row.memory_key, row)],
+            mirror=namespace,
+            item_hmac=decision_mirror.item_hmac(namespace, item),
+        )
     out = _by_id_output(
         row,
         sha=served_content_sha256(row.value),
@@ -3113,6 +3240,8 @@ async def _memory_get_by_id_at(
         **fields,
     )
     out.sensitivity = answer.sensitivity
+    if collection:
+        _as_per_item(out, collection)
     return out
 
 
@@ -3145,9 +3274,10 @@ def _by_id_marker(
 
 def _not_served() -> MemoryGetByIdOutput:
     """memory.get_by_id's answer for a row its namespace holds and the read does not serve
-    (outside the caller's read scope, or `high` and past its retention). It is the answer
-    for an id no namespace holds, so the call's ledger row names no namespace either
-    (`request_work.drop_row_namespace`)."""
+    (outside the caller's read scope, or `high` and past its retention), and for an id
+    whose lookup found no namespace the caller reads it in. It is the answer for an id no
+    namespace holds, so the call's ledger row names no namespace either and the answer
+    carries no `mirrored` mark (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryGetByIdOutput(found=False)
 
@@ -3177,24 +3307,43 @@ async def handle_memory_get_by_id(
         return await _memory_get_by_id_at(input, instants)
     # Addressed by an org-wide id: the transport had no namespace to bind, so a
     # namespace the caller cannot read is hidden, not refused.
+    # The collection a per-item decision is served under; '' for any other row.
+    collection = ""
     if in_namespace is None:
         # A row an open publication request lets the caller read is resolved too: the label
         # scope of the read below serves that version alone.
         namespace = await namespace_for_id(
             input.org, input.memory_id, strong=False, via_request=True
         )
+        if namespace is None and to_reader:
+            # No grant opens a mirror: a reader reads a per-item decision through its
+            # collection and the list of the item it governs from.
+            found = await decision_mirror.collection_of_id(input.org, input.memory_id)
+            if found is not None:
+                collection, namespace = found
     else:
         namespace = await namespace_named(input.org, in_namespace)
     if namespace is None:
-        return MemoryGetByIdOutput(found=False)
-    row = await memory_repo.get_by_id(
-        input.memory_id,
-        org=input.org,
-        namespace=namespace,
-        fresh=True,
-        scope=request_scope(),
-    )
-    if row is None or (in_namespace is None and await requested_only(input.org, namespace, row)):
+        # A lookup by the id serves no row: its answer is `_not_served`'s. A caller in
+        # process named the namespace, and its call keeps its own note and marks.
+        return _not_served() if in_namespace is None else MemoryGetByIdOutput(found=False)
+    # A per-item decision's row is read as private work until its item's list admits the
+    # caller, so a refused one answers as an id nobody holds, its `Server-Timing` included.
+    with private_work() if collection else nullcontext():
+        row = await memory_repo.get_by_id(
+            input.memory_id,
+            org=input.org,
+            namespace=namespace,
+            fresh=True,
+            scope=request_scope(),
+        )
+    if row is None or (
+        in_namespace is None and not collection and await requested_only(input.org, namespace, row)
+    ):
+        return _not_served()
+    # The item a per-item decision governs from, whose list admits the caller; '' else.
+    item = await _per_item_admitted(input.org, collection, namespace, row) if collection else ""
+    if collection and not item:
         return _not_served()
     # A 'high' row past its retention window is never served, as memory.bulk_get leaves it out.
     if lapsed(row.sensitivity, row.expires_at, naive_utc_now()):
@@ -3216,13 +3365,21 @@ async def handle_memory_get_by_id(
         await _audit.emit(
             "memory.sensitive_read",
             org=input.org,
-            namespace=row.namespace,
+            namespace=collection or row.namespace,
             # The reader, from the token; get_by_id names no agent to fall back on.
             actor=writer_actor("-"),
             subject={
                 "memory_id": str(row.memory_id),
                 "memory_key": row.memory_key,
-                **audit_label.subject_field(row),
+                # A per-item decision's row, filed under its collection, names the item
+                # whose list admitted the caller by its keyed hash: only a reader the
+                # decision is served to is served it.
+                **audit_label.per_item_field(
+                    row,
+                    collection,
+                    namespace,
+                    decision_mirror.item_hmac(namespace, item),
+                ),
             },
         )
     from server.memory.app.instructions import instruction_refs_of
@@ -3251,7 +3408,8 @@ async def handle_memory_get_by_id(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
-        label=await labels.view_of(input.org, row, disclosable=True),
+        # A per-item decision's label view would name the mirror.
+        label=None if collection else await labels.view_of(input.org, row, disclosable=True),
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if to_reader:
@@ -3264,7 +3422,24 @@ async def handle_memory_get_by_id(
     if omit_value:
         # A proposed revision's changes and quotes hold the decision's words.
         out.proposed_revision = masked_revision(out.proposed_revision)
+    if collection:
+        _as_per_item(out, collection)
+        _item_words(out, trust, namespace, item)
     return out
+
+
+async def _per_item_admitted(org: str, collection: str, mirror: str, row: Any) -> str:
+    """The item `row`, read by id in `collection`'s mirror, governs from when it is a
+    per-item decision the list of that item admits the caller to now; '' otherwise."""
+    if row.memory_type != "decision":
+        return ""
+    return await decision_mirror.admitted_item(org, collection, mirror, str(row.memory_key))
+
+
+def _as_per_item(out: MemoryGetByIdOutput, collection: str) -> None:
+    """Serve a per-item decision under its collection, with `access: per_item` and no
+    label view, which would name the mirror."""
+    out.namespace, out.access, out.label = collection, decision_mirror.PER_ITEM, None
 
 
 async def handle_memory_get_by_id_op(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:

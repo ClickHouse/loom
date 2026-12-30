@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,7 @@ from server.memory.store import names_replaced as store
 from server.memory.store import operator_edges
 from server.memory.store.past_time import KeyId
 from server.memory.store.rows import MemoryRow
+from tests.unit.clock_fake import ManualClock, idle_time
 
 pytestmark = [pytest.mark.names_replaced, pytest.mark.upstream_edges]
 
@@ -166,7 +168,35 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
 
 
 @pytest.fixture
-def team(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> Team:
+async def idle_loop(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[Callable[..., Any]]]:
+    """The loop of the test on a clock that moves only while every task waits
+    (`clock_fake.idle_time`), with the comparison a build hands to a thread run on the
+    loop: a wait for a thread is a wait of every task, which moves that clock. The wait
+    for a first list (`COLD_WAIT_S`) and the slice of a confirmation (`SLICE_S`) then
+    expire only where a case holds a read back (`Team.delay`), whatever the host's load.
+    Yields the functions handed to a thread, in the order they were handed."""
+    handed: list[Callable[..., Any]] = []
+
+    async def on_the_loop(work: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        handed.append(work)
+        return work(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", on_the_loop)
+    loop = asyncio.get_running_loop()
+    with idle_time(loop, ManualClock(t=loop.time())):
+        yield handed
+
+
+@pytest.fixture
+def handed(idle_loop: list[Callable[..., Any]]) -> list[Callable[..., Any]]:
+    """The functions handed to a thread (`idle_loop`), in the order they were handed."""
+    return idle_loop
+
+
+@pytest.fixture
+def team(
+    monkeypatch: pytest.MonkeyPatch, clock: Clock, idle_loop: list[Callable[..., Any]]
+) -> Team:
     t = Team()
     monkeypatch.setattr(store, "replaced_rows", t.replaced_rows)
     monkeypatch.setattr(store, "rows_naming", t.rows_naming)
@@ -237,6 +267,15 @@ async def _refreshed(clock: Clock, after: float = names_replaced.REFRESH_S + 1) 
     build = names_replaced._BUILDING.running(KEY)
     assert build is not None
     await build
+
+
+async def test_a_list_build_hands_its_comparison_to_a_thread(
+    team: Team, handed: list[Callable[..., Any]]
+) -> None:
+    """The comparison of a build's texts runs off the loop: the build hands it to a thread
+    (`asyncio.to_thread`), which this file runs on the loop (`idle_loop`)."""
+    assert await _named() == [("REDIS_URL", "Redis")]
+    assert names_replaced._dropped in handed
 
 
 async def test_a_page_without_a_candidate_costs_no_statement(team: Team) -> None:

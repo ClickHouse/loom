@@ -5,10 +5,13 @@ columns by key afterwards (server/memory/app/review_queue.py).
 
 S-Q1 lists each decision once with every review kind it holds (`review_state.REVIEW_KINDS`):
 the mined decisions no person stands behind (`unconfirmed`, the CTEs `n`, `e`, `m`, `k`),
-and the decisions with a pending proposed revision, an owner or decision maker no person
-confirmed, or an open decision whose owner left (`x`, `xe`, `xm`, `xk`). Each kind's arm
-applies its own window: an unconfirmed decision by its item's time, a proposed revision by
-when it was said, a people lead by its record's time, and an owner who left at every date.
+and the decisions with a pending proposed revision, an active version a narrowing stated
+again from the collection's sources that no person confirmed since, an owner or decision
+maker no person confirmed, an open decision whose owner left, or a per-item decision whose
+owner its item's list does not admit (`x`, `xe`, `xm`, `xk`). Each kind's arm applies its
+own window: an unconfirmed decision by its item's time, a proposed revision by when it was
+said, a people lead by its record's time, and a version stated again and an owner who left
+or is not admitted at every date.
 A mined decision with no live edge of a listed origin is left out; any other decision with
 none is listed as `recorded`. The kinds are grouped by decision (`g`), which takes its edge,
 origin and time from its first kind, and whether it is the caller's: they took part in its
@@ -59,7 +62,7 @@ from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import REVIEW_KINDS
 from server.memory.store import decision_rederivations
-from server.memory.store.decision_owners import open_owned_sql
+from server.memory.store.decision_owners import SAID_AT, open_owned_sql
 from server.memory.store.sql import attested_sql
 
 # The extractor's rows of one namespace's identity: after the org and the namespace, the
@@ -126,8 +129,6 @@ _MARKED_AFTER: Final = (
 )
 # The people fields whose basis makes a lead (`review_state.LEAD_FIELDS`).
 _LEAD_BASES: Final = ("decision_maker_basis", "owner_basis")
-# The time each kind of `x` is ordered and windowed by, as `at`.
-_ROW_AT: Final = "toDateTime64(ifNull(valid_at, created_at), 3, 'UTC')"
 # The order that picks a key's live edge: one naming no proposal first, then the newest.
 _EDGE_ORDER: Final = (
     f"memory_key, {not_proposal_sql('namespace = {ns:String}')} DESC,"
@@ -145,8 +146,10 @@ def _rank(column: str) -> str:
 
 
 # Each kind of `x`: the identities of the decisions holding it in its window, and its
-# time. A pending proposal by when it was said; a lead by its record's time; a departed
-# owner's decision at every date.
+# time. A pending proposal by when it was said; a lead by its record's time; a version a
+# narrowing stated again and a departed owner's decision at every date; a per-item
+# decision whose owner its item's list does not admit, which the handler names by id
+# (`unadmitted`), at every date.
 _X_ARMS: Final = {
     "proposed_revision": f"""SELECT agent, user_id, session_id, memory_key,
            'proposed_revision' AS kind, max(said_at) AS at
@@ -154,11 +157,25 @@ _X_ARMS: Final = {
     WHERE org = {{org:String}} AND namespace = {{ns:String}} AND state = 'pending'{_KEY_AT}
       AND {_WINDOW.format(at="said_at")}
     GROUP BY agent, user_id, session_id, memory_key""",
+    "returned": f"""SELECT agent, user_id, session_id, memory_key,
+           'returned' AS kind, {SAID_AT} AS at
+    FROM loom.memory FINAL
+    WHERE org = {{org:String}} AND /*names*/ AND namespace = {{ns:String}}{_KEY_AT}
+      AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
+      AND NOT (startsWith(verified_by, 'human:') AND {attested_sql()})
+      AND (agent, user_id, session_id, memory_key) IN (
+          SELECT identity_agent, user_id, session_id, memory_key
+          FROM loom.memory_records FINAL
+          WHERE org = {{org:String}} AND /*names*/ AND schema_name = '{SCHEMA_NAME}'
+            AND status = 'active' AND tombstoned_at IS NULL
+            AND (identity_agent, user_id, session_id, memory_key, record_id)
+                IN ({decision_rederivations.RETURNED_SQL})
+      )""",
     "people_lead": f"""SELECT identity_agent AS agent, user_id, session_id, memory_key,
-           'people_lead' AS kind, {_ROW_AT} AS at
+           'people_lead' AS kind, {SAID_AT} AS at
     FROM loom.memory_records FINAL
     WHERE org = {{org:String}} AND /*names*/ AND schema_name = '{SCHEMA_NAME}'{_KEY_AT}
-      AND status = 'active' AND tombstoned_at IS NULL AND {_WINDOW.format(at=_ROW_AT)}
+      AND status = 'active' AND tombstoned_at IS NULL AND {_WINDOW.format(at=SAID_AT)}
       AND record_id IN (
           SELECT record_id FROM loom.memory_record_fields FINAL
           WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -166,10 +183,16 @@ _X_ARMS: Final = {
             AND value_string IN {_strings(UNCONFIRMED_BASES)} AND tombstoned_at IS NULL
       )""",
     "owner_inactive": f"""SELECT agent, user_id, session_id, memory_key,
-           'owner_inactive' AS kind, {_ROW_AT} AS at
+           'owner_inactive' AS kind, {SAID_AT} AS at
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*names*/ AND namespace = {{ns:String}}{_KEY_AT}
       AND /*owned*/""",
+    "owner_unadmitted": f"""SELECT agent, user_id, session_id, memory_key,
+           'owner_unadmitted' AS kind, {SAID_AT} AS at
+    FROM loom.memory FINAL
+    WHERE org = {{org:String}} AND /*names*/ AND namespace = {{ns:String}}{_KEY_AT}
+      AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
+      AND toString(memory_id) IN {{unadmitted:Array(String)}}""",
 }
 
 
@@ -376,7 +399,8 @@ def queue_keys_sql(
     """S-Q1 for `f`, over the decision rows and records the namespace condition `names`
     keeps, with the cursor condition when `after`, and for the `owner_inactive` kind the
     open decisions whose tags hold one of `owner_tags`, the departed owners' (none matches
-    no decision), bound in `params`. The decisions the caller confirmed are theirs when
+    no decision), bound in `params`. The `owner_unadmitted` kind lists the decisions whose
+    ids `params` binds as `unadmitted`. The decisions the caller confirmed are theirs when
     `params` names a caller."""
     params = {} if params is None else params
     narrow = (_URI if f.source_uri else "") + (_KEY if f.memory_key else "")
@@ -476,6 +500,7 @@ async def queue_keys(
     owner_tags: tuple[str, ...] = (),
     person_keys: Collection[str] = (),
     people_tags: tuple[str, ...] = (),
+    unadmitted: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> KeyPage:
     """One page of S-Q1, newest first, after the `(item_time, memory_key, memory_id)`
@@ -483,7 +508,8 @@ async def queue_keys(
     rerun with no cursor and `limit` 0 for the counts alone. `aliases` and `person_keys`
     (whose items), `people_tags` (whose owned or decided decisions) and `caller` (whose
     confirmations, '' for no caller) are what `participant_mine` keeps; `owner_tags` the
-    departed owners' tags the `owner_inactive` kind matches."""
+    departed owners' tags the `owner_inactive` kind matches, and `unadmitted` the ids of
+    the decisions the `owner_unadmitted` kind lists."""
     params = queue_keys_params(
         org,
         namespace,
@@ -495,6 +521,8 @@ async def queue_keys(
         person_keys=person_keys,
         people_tags=people_tags,
     )
+    if "owner_unadmitted" in f.kinds:
+        params["unadmitted"] = list(unadmitted) or [""]
     names = await label_scope.where(params, org=org, targets=[namespace])
     sql = queue_keys_sql(f, names, after=after is not None, params=params, owner_tags=owner_tags)
     rows = await (ch or _default_client()).query_all(sql, params)

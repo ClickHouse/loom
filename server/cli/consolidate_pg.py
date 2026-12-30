@@ -174,10 +174,17 @@ LEFT_BEHIND: Mapping[str, str] = {
     "content shards, which the copy does not read",
     "content_orgs": "the orgs' ids on the source's content shards, which the copy does not read",
     "content_shards": "the source's content shards, which the copy does not read",
+    "content_restores": "the restores of the source's content shards, which the copy does not read",
     "content_source_keys": "the keys the source's content shards' rows are sealed under, "
     "which the copy does not read",
     "content_speaker_keys": "the key of the speaker HMACs on the source's content shards, "
     "which the copy does not read",
+    "content_hold_keys": "the keys of legal holds on the source's content shards, which the "
+    "copy does not read",
+    "content_hold_source_keys": "the source keys legal holds keep on the source's content "
+    "shards, which the copy does not read",
+    "permission_feeds": "the permission feeds of the source's mirrored sources in content "
+    "namespaces, which the copy does not read",
 }
 # Derived here from the copied rows.
 REBUILT: Mapping[str, str] = {

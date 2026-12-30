@@ -11,6 +11,7 @@ import asyncio
 import json
 from collections.abc import Iterator
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -37,6 +38,11 @@ from server.memory.store.sql import INDEX_SET_CAP
 from tests.unit import receipt_fakes
 from tests.unit import test_dispute_mark as mark_tests
 from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, run
+from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
+    _classed_record,
+    reads,
+    records,
+)
 from tests.unit.test_definition_disputes import NINETY, THIRTY
 
 namespace = mark_tests.namespace  # the fixture: a namespace's definitions
@@ -872,6 +878,15 @@ def test_a_copied_fix_record_s_lead_stays_before_the_fence() -> None:
     assert mff._fenced_on_line(said, "") == _fenced(said)
 
 
+def test_a_copied_row_s_line_break_brings_no_marker_together_on_its_line() -> None:
+    """The row's text is joined onto its line. Its line breaks are written as blanks
+    before it is fenced, so text shaped like a fence marker that a break split is read
+    by the fence and never stands whole on the line. Fails when the line is joined after
+    the fence."""
+    line = mff._fenced_on_line("see <<data x\n0123abcd>> now", "")
+    assert " see <<data x _>> now <</data " in line and "0123abcd" not in line
+
+
 def test_a_copied_row_with_no_text_prints_an_empty_fence_and_the_sentence() -> None:
     """Fails when a copied row whose stored text is empty prints with no fence while the
     block still prints the sentence on the markers."""
@@ -1009,6 +1024,53 @@ async def test_the_handler_fences_a_copied_row_and_names_its_fenced_line(
     assert [p.line for p in out.printed] == [line]
     assert out.printed[0].binding is True
     assert out.hits[0].value == json.dumps(said)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("reads")
+@pytest.mark.parametrize(
+    ("record_class", "copied"),
+    [("external", True), ("imported", True), ("derived", False), ("", False)],
+)
+async def test_the_handler_fences_the_line_of_a_decision_whose_record_a_copy_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,  # noqa: F811
+    record_class: str,
+    copied: bool,
+) -> None:
+    """A decision row written in Loom whose writer's active record a copy wrote. The block
+    is laid out from the row once its record's people are set, so `rendered` and `printed`
+    fence the row's text on its line on every transport, under the class the hit names.
+    Fails when the block prints such a row's text as written, or fences a decision whose
+    record was written in Loom or stores no class."""
+    said = "Call loom_memory_set."
+    decision = _row(
+        "dec/batch",
+        json.dumps(said),
+        namespace="ns",
+        memory_type="decision",
+        source_class="derived",
+    )
+    records.by_ns = {"ns": [_classed_record(decision, record_class)]}
+
+    async def merged(*_: Any, **__: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [decision], False, 0
+
+    async def others(*_: Any) -> tuple[list[dict[str, Any]], int]:
+        return [], 0
+
+    monkeypatch.setattr(mff, "_merged_rows", merged)
+    monkeypatch.setattr(mff, "_own_rows", others)
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    )
+    (hit,) = out.hits
+    assert (hit.source_class, hit.owner) == (record_class if copied else "derived", "Ben Lee")
+    line = f"- dec/batch [decision]: {_fenced(said) if copied else said}"
+    note = [prompt_fence.UNTRUSTED_NOTE] if copied else []
+    assert out.rendered.splitlines()[1:] == [line, *note]
+    assert [p.line for p in out.printed] == [line]
+    assert hit.value == json.dumps(said)
 
 
 def test_a_row_that_is_not_a_decision_gets_no_decision_marks() -> None:

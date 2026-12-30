@@ -219,11 +219,11 @@ any other writer's `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
 `knowledge.ingest`, `knowledge.update_metadata`, `knowledge.delete`,
 `knowledge.bulk_delete`, `knowledge.move`, `knowledge.restore` or
 `knowledge.dedup_resolve` at a card's address answers 422 `LIVE_CARD_LOCKED`. A write that
-leaves the card exactly as it is and sends no `derived_from`, `replaces` or `change_note`
-passes, so `loom rechunk` cuts a card again under new window settings or a new embedder,
-and the card stays the cards writer's. No other document replaces a card: a `replaces`
-entry naming one answers 422 `replaces_unknown`, and a frontmatter `replaces` or
-`supersedes` entry naming one is a `link_warning`.
+leaves the card exactly as it is, its `source_class` too, and sends no `derived_from`,
+`replaces` or `change_note` passes, so `loom rechunk` cuts a card again under new window
+settings or a new embedder, and the card stays the cards writer's. No other document
+replaces a card: a `replaces` entry naming one answers 422 `replaces_unknown`, and a
+frontmatter `replaces` or `supersedes` entry naming one is a `link_warning`.
 
 An applied `live.source.remove` retires every document under the source's card prefix,
 `live-card:<name>:`, whoever wrote it, and `cards_retired` counts them. One a legal hold
@@ -395,14 +395,19 @@ back and reset before another call takes it, or closed
 The calls of a request share the reply budget, the `reply_chars` the request sends or
 the transport's ceiling. Each call needs what its rows add to the reply, measured as they
 were read and, over MCP, as they are sent: a row copied from outside Loom with the fences
-around its text, and the reply with the line before the text that says what they mean.
-The budget left after the reply's other fields is shared in equal parts. Over MCP those
-fields are measured as the reply writes them: each cut's `next` as the connection calls
-it (through `loom_op` it is longer than its dump), the coverage sentence on its line
-before the JSON and what the reply adds from the request, with room kept for a hint. A
-part a call does not need goes back to the others: a call within its share answers whole
-beside a large one, which answers the rest. A call larger than its share answers the
-whole rows that fit, a preview, never a row cut in two, with:
+around its text, a `table` row with those around the `constants` fenced beside it, and
+the reply with the line before the text that says what they mean. The budget left after
+the reply's other fields is shared in equal parts. Among those fields every time the
+reply names (a call's `stats.elapsed_ms`, a coverage leg's `ms`, and for a composite call
+each part's `elapsed_ms` and the times its parts' answers name) is counted at its widest,
+six digits before any fraction, or as written when that is longer, so the same call sent
+again is fitted alike whatever time it takes, a composite call's entry to its share too.
+Over MCP those fields are measured as the reply writes them: each cut's `next` as the
+connection calls it (through `loom_op` it is longer than its dump), the coverage sentence
+on its line before the JSON and what the reply adds from the request, with room kept for
+a hint. A part a call does not need goes back to the others: a call within its share
+answers whole beside a large one, which answers the rest. A call larger than its share
+answers the whole rows that fit, a preview, never a row cut in two, with:
 
 - `truncated` and `cut`: `reason` is `reply_budget`, or `transport_ceiling` when the
   transport's own ceiling (over MCP, `mcp_reply_max_chars`) is the bound, and
@@ -721,6 +726,11 @@ written after the answer as its asker. Its value holds:
 - `registration` and `source_id`, the live source it ran on, `as_of`, when it ran, and
   `run`, 12 hex of the answer's run, which never holds the run's id.
 
+Under the ClickHouse authority `memory.get` serves the value as its JSON column renders it
+([versions](memory/history-and-provenance.md#versions-memoryhistory)): without the
+`example` of a statement with no parameter, without an `as_of` that is null, and with a
+whole `Float64` value of `example` as an integer.
+
 An answer is offered ad hoc SQL only beside the approved operations it may run: its system
 block lists those operations, and a call names a live source as their addresses do. A set
 whose live sources have no operation the answer may run offers no `live.query`, so an
@@ -790,9 +800,10 @@ recorded once as a rejected candidate that holds no value, with the reason, coun
 only while one of its records in the window may be copied into a spec, one not classed
 `high` and with no label of its own, since an approval takes its golden parameters from
 such a record. Only records still present count: a deleted or erased record stops counting
-at once, and so does a record of a removed source of the same name. A worker pass proposes
-nothing until every live process runs the migration that indexes the records' writers for
-erasure.
+at once, and so does a record of a removed source of the same name. Each record counts for
+the person whose answer kept it: someone else who pins it, or revises it without changing
+its text, adds no one to the count. A worker pass proposes nothing until every live
+process runs the migration that indexes the records' writers for erasure.
 
 Only the namespace's admins see a draft or decide it. They review it in Review queue →
 Definitions, under **Proposed operations**, or list it with `loom definitions list`

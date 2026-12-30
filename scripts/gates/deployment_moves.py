@@ -5,10 +5,10 @@ of team deployments into a central one, with the same data read back after each.
    release its chart pins, and `deployment_scenario.py seed` writes one of each kind of
    state through it, a volume of users, memories and documents, and an indexed repository.
 2. A move refuses the deployment until it runs this version. The strict dry run names the
-   table rebuild the code index needs, `scripts.ops.table_rebuild` moves it, and this
-   build serves the same ClickHouse, which it migrates at boot; the scenario reads every
-   item back and writes once more: the upgrade from N-1. The moves' targets run
-   LOOM_CLICKHOUSE_IMAGE.
+   table rebuild the code index needs and `scripts.ops.table_rebuild` moves it. On
+   ClickHouse alone the 1.4 upgrade migrates and imports stored credentials before
+   boot. The scenario reads every item back, writes once more and runs a report.
+   The moves' targets run LOOM_CLICKHOUSE_IMAGE.
 3. With `--bulk N`, N agent events go straight into ClickHouse, spread over months, so
    each move copies many partitions, and up to 3000 memories through `memory.bulk_set`.
 4. `loom deployment move --to-clickhouse` onto a second ClickHouse.
@@ -38,6 +38,7 @@ stage, step 7 `lite`, step 8 `consolidate` and step 9 `consolidate-pg`.
     python scripts/gates/deployment_moves.py [--base v1.4.2] [--bulk 20000] [--require]
         [--stage ladder|lite|consolidate|consolidate-pg ...] [--work DIR]
 
+Run `--stage consolidate --base current` to seed every team from the checkout.
 Needs Docker and this checkout's virtualenv. A release is run on the ClickHouse it shipped
 with: a newer ClickHouse can refuse an older release's migrations.
 """
@@ -56,7 +57,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -72,6 +73,7 @@ from scripts.gates.mixed_version import (  # noqa: E402
     _free_port,
     base_tree,
     clickhouse_options,
+    container,
 )
 from server.core.moved_away import lite_release  # noqa: E402
 
@@ -176,14 +178,14 @@ class Stores:
         self.keep = keep
         self.names: list[str] = []
         self.prefix = f"loom-moves-{os.getpid()}"
+        self._stack = contextlib.ExitStack()
 
     def start(self, name: str, options: list[str]) -> None:
-        """`docker create` with `options`, then `docker start`: a name another container
-        holds fails the create and leaves that container alone, and a failed start (a port
-        taken since `_free_port`) leaves this run's container for `close` to remove."""
-        subprocess.run(["docker", "create", *options], check=True, capture_output=True)
+        """`docker create` with `options`, then `docker start`. A failed start removes the
+        container at once; a started one is removed by `close`. Neither happens under
+        `keep`."""
+        self._stack.enter_context(container(name, options, self.keep))
         self.names.append(name)
-        subprocess.run(["docker", "start", name], check=True, capture_output=True)
 
     def clickhouse(self, label: str, image: str = CH_IMAGE) -> int:
         port = _free_port()
@@ -222,6 +224,23 @@ class Stores:
         )
         return f"postgres://loom:{CH_PASSWORD}@127.0.0.1:{port}/loom"
 
+    def sql_surface_host(self, label: str) -> str:
+        """ClickHouse reaches Postgres on the bridge. Only Loom uses the published port."""
+        name = f"{self.prefix}-pg-{label}"
+        address = subprocess.check_output(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{.NetworkSettings.Networks.bridge.IPAddress}}",
+                name,
+            ],
+            text=True,
+        ).strip()
+        if not address:
+            raise GateFailed(f"no Docker bridge address for {name}")
+        return f"{address}:5432"
+
     def s3(self) -> str:
         """An S3-compatible store; its endpoint. Each stage of a run starts its own."""
         port = _free_port()
@@ -231,13 +250,20 @@ class Stores:
         _wait(lambda: httpx.get(endpoint, timeout=2).status_code == 200, "the S3 store")
         return endpoint
 
+    @contextlib.contextmanager
+    def source(self) -> Iterator[Stores]:
+        """Retire one source after its cutover checks. If a check raises, leave its
+        stores until the outer cleanup stops the servers and their transfer workers."""
+        team = Stores(self.keep)
+        self._stack.callback(team.close)
+        yield team
+        if not self.keep:
+            team.close()
+
     def close(self) -> None:
         if self.keep:
             print("kept: " + " ".join(self.names))
-            return
-        for name in self.names:
-            # `-v`: both images keep their data in an anonymous volume.
-            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+        self._stack.close()
 
 
 def _wait(ok: Callable[[], bool], what: str, seconds: float = 120) -> None:
@@ -370,7 +396,7 @@ class Deployment:
         """Keep new originals as objects under `prefix` of `bucket`, which it creates."""
         client = _s3(endpoint)
         if bucket not in {b["Name"] for b in client.list_buckets().get("Buckets", [])}:
-            client.create_bucket(Bucket=bucket)
+            client.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=True)
         self.env.update(
             S3_ENV,
             LOOM_DOCUMENT_OBJECT_STORE="s3",
@@ -415,7 +441,9 @@ class Deployment:
 def _base_env(name: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
     env.update(
-        LOOM_ENV_FILE="/dev/null",  # a checkout's own .env never reaches the gate's stores
+        # An empty value skips the checkout's .env. The code sandbox hides any named
+        # file from Git, which needs to open /dev/null.
+        LOOM_ENV_FILE="",
         LOOM_EMBEDDING_MODEL="fake-ngram-1024",
         LOOM_LLM_PROVIDER="fake",
         LOOM_ASSISTANT_ENABLED="false",
@@ -530,12 +558,15 @@ def objects_under(endpoint: str, bucket: str, prefix: str) -> list[str]:
 
 
 def drop_objects(endpoint: str, bucket: str, prefix: str) -> int:
-    """Delete every object under `prefix`: a source taking its bucket away."""
-    keys = objects_under(endpoint, bucket, prefix)
+    """Remove a team's objects without matching its sibling journal prefix."""
+    directory = prefix.rstrip("/") + "/"
+    keys = objects_under(endpoint, bucket, directory)
     for start in range(0, len(keys), 1000):
         _s3(endpoint).delete_objects(
             Bucket=bucket, Delete={"Objects": [{"Key": k} for k in keys[start : start + 1000]]}
         )
+    if objects_under(endpoint, bucket, directory):
+        raise GateFailed(f"source objects remain under {bucket}/{directory}")
     return len(keys)
 
 
@@ -591,18 +622,21 @@ def verify_code(url: str, token: str, code: dict[str, Any]) -> None:
     if got.get("total") != n:
         raise GateFailed(f"code.files on {org}/{CODE_NS}: {got.get('total')} files, {n} indexed")
     for k in sorted({0, n // 2, n - 1}):
-        name = f"handler_{org}_{k}"
+        name = f"handler_{code.get('source_org', org)}_{k}"
         found = _call(url, token, "code.symbol", {**base, "name": name})
         if f"src/pkg_{k // 20}/mod_{k}.py" not in json.dumps(found):
             raise GateFailed(f"code.symbol {name} on {org}/{CODE_NS}: {json.dumps(found)[:400]}")
     print(f"✓ code: {n} files of {org}/{CODE_NS} listed, their symbols resolve")
 
 
-def upgrade_in_place(d: Deployment) -> None:
+def upgrade_in_place(d: Deployment, base: str) -> None:
     """This build on stores the base release served, as an operator upgrades
     (docs/operations/upgrades.md#upgrade-procedure, step 2): the strict dry run names the
     table a migration moves onto another key while it holds rows, the base's code index in
-    `loom.code_chunks`; the image's tool moves it, and the boot migrates the rest."""
+    `loom.code_chunks`. The 1.4 ClickHouse upgrade imports credentials before boot."""
+    import_secrets = base.startswith("v1.4.") and not d.env.get("LOOM_PG_DSN")
+    if import_secrets:
+        d.loom("secrets", "reseal", "--from-1-4", "--dry-run")
     refused(
         lambda: d.loom("migrate", "--dry-run", "--strict"),
         "python -P -m scripts.ops.table_rebuild --table <t> --dry-run",
@@ -613,6 +647,12 @@ def upgrade_in_place(d: Deployment) -> None:
     d.loom(*tool, "--dry-run", extra=at, module="scripts.ops.table_rebuild")
     d.loom(*tool, "--yes", extra=at, module="scripts.ops.table_rebuild")
     print(f"✓ {d.name}: loom.code_chunks moved onto its key")
+    if import_secrets:
+        d.loom("migrate", "--dry-run", "--strict")
+        d.loom("migrate")
+        d.loom("secrets", "reseal", "--from-1-4")
+        d.loom("secrets", "reseal", "--check-open")
+        print(f"✓ {d.name}: stored credentials open under the sealing root")
     d.serve()
 
 
@@ -755,9 +795,18 @@ def upgrade(stores: Stores, work: Path, base: str) -> tuple[Deployment, int, Pat
         "upgrade the deployment in place first",
         f"a move of a deployment still on {base}",
     )
-    upgrade_in_place(a)
+    upgrade_in_place(a, base)
     scenario("verify", a.url, mint(), "--expect", str(exp))
     verify_code(a.url, mint(), code)
+    # Readiness alone does not exercise the analyst credential saved by the base.
+    report = _call(
+        a.url,
+        mint(),
+        "insights.query",
+        {"org": ORG, "namespace": "team", "sql": "SELECT actor FROM memory LIMIT 1"},
+    )
+    if not report["row_count"]:
+        raise GateFailed("the upgraded analyst could not read the seeded memory")
     # Each move from here carries a derived shadow.
     derive(a.url, mint(), exp)
     return a, ch, exp, code
@@ -765,9 +814,19 @@ def upgrade(stores: Stores, work: Path, base: str) -> tuple[Deployment, int, Pat
 
 def move(src: Deployment, dst: Deployment, *flags: str, secrets: dict[str, str]) -> float:
     started = time.monotonic()
+    if host := dst.env.get("LOOM_SQL_SURFACE_PG_HOST"):
+        secrets = {**secrets, "LOOM_SQL_SURFACE_PG_HOST": host}
     print(src.loom("deployment", "move", *flags, extra=secrets)[-1500:])  # the plan
-    print(src.loom("deployment", "move", *flags, "--apply", extra=secrets)[-2500:])
+    applied = src.loom("deployment", "move", *flags, "--apply", extra=secrets)
+    print(applied[-2500:])
+    if "LOOM_MOVE_PG_DSN" in secrets:
+        check_sql_surface(applied)
     return time.monotonic() - started
+
+
+def check_sql_surface(applied: str) -> None:
+    if "✓ Postgres: the SQL surface reads its grants from Postgres" not in applied:
+        raise GateFailed("ClickHouse could not read the SQL surface's Postgres grants")
 
 
 def ladder(stores: Stores, work: Path, base: str, bulk_n: int) -> None:
@@ -783,28 +842,30 @@ def ladder(stores: Stores, work: Path, base: str, bulk_n: int) -> None:
     stage("ClickHouse to another ClickHouse")
     ch_b = stores.clickhouse("b")
     secrets = {"LOOM_MOVE_CH_PASSWORD": CH_PASSWORD}
-    took = move(a, a, "--to-clickhouse", f"http://loom@127.0.0.1:{ch_b}/loom", secrets=secrets)
     b = Deployment.clickhouse("b", work, ch_b)
+    took = move(a, b, "--to-clickhouse", f"http://loom@127.0.0.1:{ch_b}/loom", secrets=secrets)
     _check(b, exp, bulk, ch_b, took, token, shape="clickhouse", code=code)
     sli_history_verify(ch_b, ORG)
     a.refuses()
 
     stage("Postgres beside the same ClickHouse (the switch)")
     pg_1 = stores.postgres("1", PG_OLD)
-    took = move(b, b, secrets={"LOOM_MOVE_PG_DSN": pg_1})
     b_pg = Deployment.clickhouse("b-pg", work, ch_b, pg_1)
+    b_pg.env["LOOM_SQL_SURFACE_PG_HOST"] = stores.sql_surface_host("1")
+    took = move(b, b_pg, secrets={"LOOM_MOVE_PG_DSN": pg_1})
     _check(b_pg, exp, bulk, ch_b, took, token, shape="clickhouse+postgres", code=code)
 
     stage("ClickHouse and Postgres to another pair, a newer Postgres major")
     ch_c, pg_2 = stores.clickhouse("c"), stores.postgres("2", PG_NEW)
+    c = Deployment.clickhouse("c", work, ch_c, pg_2)
+    c.env["LOOM_SQL_SURFACE_PG_HOST"] = stores.sql_surface_host("2")
     took = move(
         b_pg,
-        b_pg,
+        c,
         "--to-clickhouse",
         f"http://loom@127.0.0.1:{ch_c}/loom",
         secrets={**secrets, "LOOM_MOVE_PG_DSN": pg_2},
     )
-    c = Deployment.clickhouse("c", work, ch_c, pg_2)
     _check(c, exp, bulk, ch_c, took, token, shape="clickhouse+postgres", code=code)
     sli_history_verify(ch_c, ORG)
     b_pg.refuses()
@@ -867,7 +928,12 @@ def lite(stores: Stores, work: Path) -> None:
     code = seed_code(src, "dev", work)
     ch, pg = stores.clickhouse("lite"), stores.postgres("lite", PG_OLD)
     url = f"http://loom@127.0.0.1:{ch}/loom"
-    secrets = {"LOOM_MOVE_CH_PASSWORD": CH_PASSWORD, "LOOM_MOVE_PG_DSN": pg}
+    host = stores.sql_surface_host("lite")
+    secrets = {
+        "LOOM_MOVE_CH_PASSWORD": CH_PASSWORD,
+        "LOOM_MOVE_PG_DSN": pg,
+        "LOOM_SQL_SURFACE_PG_HOST": host,
+    }
     # Without Lite's key the move would run under another root: it points at `loom lite`.
     try:
         src.loom("deployment", "move", "--to-clickhouse", url, extra=secrets)
@@ -882,10 +948,12 @@ def lite(stores: Stores, work: Path) -> None:
     print(src.loom(*lite_move, extra=secrets)[-1500:])  # the plan
     applied = src.loom(*lite_move, "--apply", extra=secrets)
     print(applied[-2500:])
+    check_sql_surface(applied)
     if "LOOM_SEALING_SECRET=<the same value as LOOM_JWT_SECRET" not in applied:
         raise GateFailed("the Lite move's settings do not name the root Lite sealed under")
     took = time.monotonic() - started
     dst = Deployment.clickhouse("lite-target", work, ch, pg)
+    dst.env["LOOM_SQL_SURFACE_PG_HOST"] = host
     # Lite with auth off sealed its saved credentials under its root secret: the moved
     # deployment keeps that as its sealing root, as the move's settings say, and turns auth
     # on under a root secret of its own, recorded and published as a new root is.
@@ -943,8 +1011,8 @@ CENTRAL_SECRET = "central-root-secret-0123456789abcdef"
 def consolidate(stores: Stores, work: Path, base: str) -> None:
     """Two team deployments absorbed into a central one that serves an org of its own:
     one by a pass while it serves and a last one once it stopped, the other, which holds
-    two orgs and started on the base release, refused until it is upgraded in place, then
-    one org at a time, serving its other org in between; then a third merged in by its
+    two orgs, one org at a time, serving its other org in between. On a release base,
+    the second team must upgrade before it can be absorbed. A third merges by its
     address under another name. Every deployment keeps its originals in a bucket of its
     own or under a prefix of its own in the central one's: the absorbed ones are copied
     into the central deployment's, so they read back once the teams' objects are gone.
@@ -970,117 +1038,127 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         out=own,
         require_label=True,
     )
-    tree = base_build(work, base)
+    tree = ROOT if base == "current" else base_build(work, base)
     # Each team's originals: a bucket of its own, or a prefix of the central one's bucket
     # that shares no key with the central deployment's.
     buckets = {"globex": ("team-globex", "loom/originals"), "initech": ("central", "teams/initech")}
-    teams: dict[str, tuple[Deployment, int, Path, str]] = {}
     codes: dict[str, dict[str, Any]] = {}
-    for org, tag in (("globex", "g"), ("initech", "i")):
-        on_base = org == "initech"
-        ch = stores.clickhouse(org, release_clickhouse(base) if on_base else CH_IMAGE)
-        d = Deployment.clickhouse(org, work, ch)
-        secret = f"{org}-root-secret-0123456789abcdef"
-        d.use_roots(secret)
-        d.use_bucket(s3, *buckets[org])
-        d.serve(tree if on_base else ROOT)
-        exp = work / f"exp-{tag}.json"
-        seed(
-            d.url,
-            functools.partial(mint, secret, org=org),
-            "--org",
-            org,
-            "--tag",
-            tag,
-            out=exp,
-            require_label=not on_base,
-        )
-        codes[org] = seed_code(d, org, work, tree if on_base else ROOT)
-        teams[org] = (d, ch, exp, secret)
-        sli_history_seed(ch, org)
+    expected: dict[str, Path] = {}
     pw = {"LOOM_ABSORB_CH_PASSWORD": CH_PASSWORD}
-    initech, initech_ch, initech_exp, initech_secret = teams["initech"]
-    initech.stop()
-    (work / "initech.key").write_text(sealing_root(initech_secret))
-    of_initech = [
-        "instance",
-        "absorb",
-        "--from-clickhouse",
-        f"http://loom@127.0.0.1:{initech_ch}/loom",
-        "--source-secret-file",
-        str(work / "initech.key"),
-    ]
-    refused(
-        lambda: central.loom(*of_initech, extra=pw),
-        "the source is on an older Loom version than this deployment",
-        f"an absorb of a deployment on {base}",
-    )
-    # The team upgrades in place, on its type, and serves its orgs at this version.
-    upgrade_in_place(initech)
-    upgraded = mint(initech_secret, org="initech")
-    scenario("verify", initech.url, upgraded, "--expect", str(initech_exp))
-    verify_code(initech.url, upgraded, codes["initech"])
-    # A second org on initech's deployment: absorbed after initech, by a run of its own.
+    # The central team already holds this exact key with two revisions.
+    later = {"org": "globex", "namespace": "team", "agent": "agent-c", "memory_key": "fact-c-0"}
     hooli = work / "exp-h.json"
-    seed(
-        initech.url,
-        lambda: mint(initech_secret, org="hooli"),
-        "--org",
-        "hooli",
-        "--tag",
-        "h",
-        out=hooli,
-        require_label=True,
-    )
-    sli_history_seed(initech_ch, "hooli")
-    later = {"org": "globex", "namespace": "team", "agent": "agent-g", "memory_key": "after-live"}
-    for org, (d, ch, _exp, secret) in teams.items():
-        url = f"http://loom@127.0.0.1:{ch}/loom"
-        key_file = work / f"{org}.key"
-        key_file.write_text(sealing_root(secret))
-        absorb = [
-            "instance",
-            "absorb",
-            "--from-clickhouse",
-            url,
-            "--source-secret-file",
-            str(key_file),
-        ]
-        started = time.monotonic()
-        if org == "globex":
-            print(central.loom(*absorb, "--live", extra=pw)[-1500:])  # the plan
-            print(central.loom(*absorb, "--live", "--apply", extra=pw)[-1500:])
-            # Written after the pass: the last pass brings what changed since. A fresh
-            # token has read nothing, so the write declares content from outside Loom.
-            late = {**later, "value": "landed late", "labels": []}
-            _call(d.url, mint(secret, org=org), "memory.set", late)
-        d.stop()
-        print(central.loom(*absorb, "--org", org, "--apply", extra=pw)[-2500:])
-        print(f"absorbed {org} in {time.monotonic() - started:.0f} s")
-        if org == "initech":
-            _partly_absorbed(d, secret, hooli)
-            again = central.loom(*absorb, "--org", org, "--apply", extra=pw)
-            if "absorbed here already" not in again:
-                raise GateFailed(f"a rerun after the cutover did not stop: {again[-800:]}")
-            d.stop()
-            # The last org by the central deployment's servers (`instance.absorb`), as the
-            # dashboard runs it: the source, left with no org, refuses to boot.
-            hooli_body = {"from_clickhouse": url, "clickhouse_password": CH_PASSWORD}
-            _absorb_api(
-                central,
-                {**hooli_body, "source_secret": sealing_root(secret)},
-                orgs=["hooli"],
-                apply=True,
+    # Retire each source before starting the next. The central server stays up for all
+    # three transfers and must serve every org after its source stores are gone.
+    for org, tag in (("globex", "g"), ("initech", "i")):
+        on_base = org == "initech" and base != "current"
+        # The first team calls its org what the central deployment calls its own.
+        source_org = ORG if org == "globex" else org
+        with stores.source() as source:
+            ch = source.clickhouse(org, release_clickhouse(base) if on_base else CH_IMAGE)
+            d = Deployment.clickhouse(org, work, ch)
+            secret = f"{org}-root-secret-0123456789abcdef"
+            d.use_roots(secret)
+            d.use_bucket(s3, *buckets[org])
+            d.serve(tree if on_base else ROOT)
+            exp = work / f"exp-{tag}.json"
+            seed(
+                d.url,
+                functools.partial(mint, secret, org=source_org),
+                "--org",
+                source_org,
+                "--tag",
+                tag,
+                out=exp,
+                require_label=not on_base,
             )
-    massive = _merge_one(central, stores, work)
+            code = seed_code(d, source_org, work, tree if on_base else ROOT)
+            codes[org] = {**code, "org": org, "source_org": source_org}
+            expected[org] = exp
+            sli_history_seed(ch, source_org)
+            url = f"http://loom@127.0.0.1:{ch}/loom"
+            key_file = work / f"{org}.key"
+            key_file.write_text(sealing_root(secret))
+            absorb = [
+                "instance",
+                "absorb",
+                "--from-clickhouse",
+                url,
+                "--source-secret-file",
+                str(key_file),
+            ]
+            if on_base:
+                d.stop()
+                refused(
+                    functools.partial(central.loom, *absorb, extra=pw),
+                    "the source is on an older Loom version than this deployment",
+                    f"an absorb of a deployment on {base}",
+                )
+                upgrade_in_place(d, base)
+                upgraded = mint(secret, org=org)
+                scenario("verify", d.url, upgraded, "--expect", str(exp))
+                verify_code(d.url, upgraded, codes[org])
+            if org == "initech":
+                # A second org on initech's deployment: absorbed after initech, by a run of its own.
+                seed(
+                    d.url,
+                    functools.partial(mint, secret, org="hooli"),
+                    "--org",
+                    "hooli",
+                    "--tag",
+                    "h",
+                    out=hooli,
+                    require_label=True,
+                )
+                sli_history_seed(ch, "hooli")
+            started = time.monotonic()
+            selected = [*absorb, "--org", source_org]
+            if org == "globex":
+                selected += ["--as-org", org]
+                print(central.loom(*selected, "--live", extra=pw)[-1500:])
+                print(central.loom(*selected, "--live", "--apply", extra=pw)[-1500:])
+                refused(
+                    functools.partial(
+                        central.loom, *absorb, "--org", source_org, "--live", extra=pw
+                    ),
+                    f"--org {source_org} --as-org {org}",
+                    "a retry that omitted the rename",
+                )
+                # Written after the pass: the last pass brings what changed since. A fresh
+                # token has read nothing, so the write declares content from outside Loom.
+                late = {**later, "org": source_org, "value": "landed late", "labels": []}
+                _call(d.url, mint(secret, org=source_org), "memory.set", late)
+            d.stop()
+            print(central.loom(*selected, "--apply", extra=pw)[-2500:])
+            print(f"absorbed {org} in {time.monotonic() - started:.0f} s")
+            if org == "initech":
+                _partly_absorbed(d, secret, hooli)
+                again = central.loom(*absorb, "--org", org, "--apply", extra=pw)
+                if "absorbed here already" not in again:
+                    raise GateFailed(f"a rerun after the cutover did not stop: {again[-800:]}")
+                d.stop()
+                # The last org by the central deployment's servers (`instance.absorb`), as the
+                # dashboard runs it: the source, left with no org, refuses to boot.
+                hooli_body = {"from_clickhouse": url, "clickhouse_password": CH_PASSWORD}
+                _absorb_api(
+                    central,
+                    {**hooli_body, "source_secret": sealing_root(secret)},
+                    orgs=["hooli"],
+                    apply=True,
+                )
+            d.refuses("were absorbed into")
+            if org == "globex":
+                _released_absorbed(d, secret)
+    with stores.source() as source:
+        massive = _merge_one(central, source, work)
     # The teams take their buckets away: the central deployment reads its own copies.
     for org in ("globex", "initech", "hooli"):
         if not objects_under(s3, "central", f"loom/originals/{org}/"):
             raise GateFailed(f"no original of {org} was copied into the central bucket")
     for org, (bucket, prefix) in buckets.items():
         print(f"dropped {drop_objects(s3, bucket, prefix)} objects of {org}'s deployment")
-    # Read unrestarted: the landings told the central deployment's processes.
-    try:
+
+    def verify_central() -> None:
         scenario(
             "verify",
             central.url,
@@ -1092,23 +1170,35 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
             "--merged",
         )
         scenario("verify", central.url, mint(CENTRAL_SECRET), "--expect", str(own))
-        for org, (_d, _ch, exp, _secret) in teams.items():
+        _verify_merged_history(central)
+        for org, exp in expected.items():
             token = mint(CENTRAL_SECRET, org=org)
-            scenario("verify", central.url, token, "--expect", str(exp))
+            rename = ["--rename", f"{ORG}={org}"] if org == "globex" else []
+            scenario("verify", central.url, token, "--expect", str(exp), *rename)
             verify_code(central.url, token, codes[org])
         scenario("verify", central.url, mint(CENTRAL_SECRET, org="hooli"), "--expect", str(hooli))
         got = _call(central.url, mint(CENTRAL_SECRET, org="globex"), "memory.get", later)
         if "landed late" not in json.dumps(got):
             raise GateFailed(f"the write after the live pass did not land: {got}")
-        print("✓ a write made after the live pass landed with the last pass")
+        print("✓ the late write landed under its new org and the central key kept its history")
         for org in ("globex", "initech", "hooli"):
             sli_history_verify(central_ch, org)
+
+    try:
+        # The running server picks up the landed orgs. A fresh process must read them
+        # from the central stores alone.
+        verify_central()
+        central.stop()
+        central.serve()
+        verify_central()
+        # An empty journal also exports successfully. Check that the new deployment
+        # actually signed records and can verify them from its bucket.
+        with tempfile.TemporaryDirectory(dir=work) as journal:
+            print(central.loom("governance-journal", "export", "--out", journal))
+            if not any((Path(journal) / "seq").iterdir()):
+                raise GateFailed("the central governance journal has no signed records")
     finally:
         central.stop()
-    for d, *_ in teams.values():
-        d.refuses("were absorbed into")
-    globex, _ch, _exp, globex_secret = teams["globex"]
-    _released_absorbed(globex, globex_secret)
 
 
 def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
@@ -1176,7 +1266,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     )
     # The team upgrades in place, on its type: this build migrates its ClickHouse and its
     # Postgres at boot, and serves what the base release wrote.
-    upgrade_in_place(team)
+    upgrade_in_place(team, base)
     scenario("verify", team.url, token, "--expect", str(exp))
     verify_code(team.url, token, code)
     # The absorb into ClickHouse and Postgres carries a derived shadow.
@@ -1206,7 +1296,9 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
         raise GateFailed("no original of umbrella was copied into the central bucket")
     if not objects_under(s3, "central-pg", OFFLOADS_OF_UMBRELLA):
         raise GateFailed("umbrella's context offload was not copied into the central bucket")
-    print(f"dropped {drop_objects(s3, 'team-umbrella', '')} objects of umbrella's deployment")
+    removed = drop_objects(s3, "team-umbrella", "loom/originals")
+    removed += drop_objects(s3, "team-umbrella", OFFLOADS_OF_UMBRELLA)
+    print(f"dropped {removed} objects of umbrella's deployment")
     try:
         for key in (IN_CLICKHOUSE, AS_OBJECT):
             got = _call(
@@ -1250,14 +1342,20 @@ def _absorb_api(central: Deployment, body: dict[str, Any], **flags: Any) -> dict
     """`instance.absorb` on the central deployment's servers, followed to its end: the
     transfer, which shows its report and names no credential, and, from a last pass (`apply`
     without `live`), that the orgs landed."""
+    from scripts.gates.deployment_scenario import Api, ApiError
+
     admin = mint(central.env["LOOM_JWT_SECRET"], platform=True)
     t = _call(central.url, admin, "instance.absorb", {**body, **flags})
+    api = Api(central.url, admin)
     deadline = time.monotonic() + 900
     while t["status"] in ("queued", "running"):
         if time.monotonic() > deadline:
             raise GateFailed(f"instance.absorb {flags} did not end: {t['status']}")
         time.sleep(2)
-        t = _call(central.url, admin, "instance.transfer.get", {"transfer_id": t["id"]})
+        try:
+            t = api.retry("instance.transfer.get", {"transfer_id": t["id"]}, tries=4, wait=5)
+        except ApiError as e:
+            raise GateFailed(str(e)) from e
     report = "\n".join(t["result"].get("lines", []))
     if t["status"] != "done":
         raise GateFailed(f"instance.absorb {flags}: {t['status']}: {t['error']}\n{report[-2500:]}")
@@ -1317,7 +1415,58 @@ def _merge_one(central: Deployment, stores: Stores, work: Path) -> Path:
     if (work / "merge-massive").exists():
         raise GateFailed("the merge left its work directory behind after it applied")
     team.stop()
+    _merge_with_history(central, team, work, "massive")
     return exp
+
+
+def _merge_with_history(central: Deployment, team: Deployment, work: Path, org: str) -> None:
+    """Bring a namespace into an org that already holds the source namespace's name."""
+    bundle = work / "history-bundle"
+    team.loom(
+        "instance",
+        "export",
+        "--org",
+        org,
+        "--namespace",
+        "team",
+        "--with-memory-history",
+        "--out",
+        str(bundle),
+    )
+    mapping = work / "history-map.yaml"
+    mapping.write_text(
+        f"namespaces:\n  {org}/team: {{rename: team-west}}\n"
+        f"subjects:\n  {org}/viewer-m: drop\n  {org}/moves-gate: drop\n"
+    )
+    merge = [
+        "instance",
+        "merge",
+        "--from-bundle",
+        str(bundle),
+        "--org",
+        f"{org}={ORG}",
+        "--map",
+        str(mapping),
+        "--work",
+        str(work / "history-merge"),
+    ]
+    planned = central.loom(*merge)
+    digest = re.search(r"^plan (\S+)$", planned, re.M)
+    if digest is None:
+        raise GateFailed(f"the history import named no plan: {planned[-800:]}")
+    print(central.loom(*merge, "--apply", "--expect-plan", digest.group(1))[-1500:])
+
+
+def _verify_merged_history(central: Deployment) -> None:
+    history = _call(
+        central.url,
+        mint(CENTRAL_SECRET),
+        "memory.history",
+        {"org": ORG, "namespace": "team-west", "agent": "agent-m", "memory_key": "fact-m-0"},
+    )
+    if not all(f"revision {n}" in json.dumps(history) for n in (1, 2)):
+        raise GateFailed(f"the namespace merge lost a memory revision: {history}")
+    print("✓ the existing org serves the imported namespace's earlier revision")
 
 
 def _released_absorbed(d: Deployment, secret: str) -> None:
@@ -1331,9 +1480,9 @@ def _released_absorbed(d: Deployment, secret: str) -> None:
     try:
         r = httpx.post(
             f"{d.url}/v1/memory.list",
-            json={"org": "globex", "namespace": "team", "agent": "agent-g", "limit": 1},
+            json={"org": ORG, "namespace": "team", "agent": "agent-g", "limit": 1},
             timeout=60,
-            headers={"Authorization": f"Bearer {mint(secret, org='globex')}"},
+            headers={"Authorization": f"Bearer {mint(secret, org=ORG)}"},
         )
     finally:
         d.stop()
@@ -1362,7 +1511,10 @@ def _partly_absorbed(d: Deployment, secret: str, kept: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--base", help="the build that seeds (default: the newest release tag)")
+    p.add_argument(
+        "--base",
+        help="seed release, or current with --stage consolidate (default: newest release)",
+    )
     p.add_argument(
         "--bulk", type=int, default=0, help="agent events to add, and memories up to 3000"
     )
@@ -1390,6 +1542,9 @@ def main(argv: list[str] | None = None) -> int:
         help=f"files of each indexed repository (default {CODE['files']})",
     )
     args = p.parse_args(argv)
+    stages = set(args.stage or ["all"])
+    if args.base == "current" and stages != {"consolidate"}:
+        p.error("--base current needs --stage consolidate alone")
     VOLUME.update(users=args.users, memories=args.memories, documents=args.documents)
     CODE["files"] = args.code_files
     if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
@@ -1397,7 +1552,6 @@ def main(argv: list[str] | None = None) -> int:
             "deployment-moves gate " + ("cannot run" if args.require else "skipped") + ": no Docker"
         )
         return 1 if args.require else 0
-    stages = set(args.stage or ["all"])
     base = args.base or latest_release()
     stores = Stores(args.keep)
     work = Path(args.work) if args.work else Path(tempfile.mkdtemp(prefix="loom-moves-"))

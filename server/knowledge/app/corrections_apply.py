@@ -7,8 +7,8 @@ they read. Under the correction's claim each item is published through its recor
 own path as the reviewer's own write, under the target row's identity, with the
 correction and the item as its trace, and its outcome is stored before the next item
 begins: a memory item through `memory.set`; a definition item through `memory.set` and
-then the promotion that names the written hash; a procedure item through
-`procedure.revise`.
+then the promotion that names the hash a read of the written row serves; a procedure
+item through `procedure.revise`.
 
 Nothing is published twice. Before any judgment the head of every item that has no
 `applied` outcome is read: one that carries the item's trace and the hash of its value
@@ -20,9 +20,10 @@ edited source stores the plan `stale`, which is final.
 
 After the items, under the same claim, each report the plan resolves gets its line. A
 report every listing item of which is applied is resolved by the report record's own
-update, as the reviewer, on the revision its item published; the record decides whether
-that revision is the one readers are served, and a resolve it refuses leaves the report
-open with the record's code. Nothing here writes a report. The plan is `applied` once
+update, as the reviewer, on the revision its item published, or on a later copy of that
+row with the plan's text and trace (`_report_line`); the record decides whether that
+revision is the one readers are served, and a resolve it refuses leaves the report open
+with the record's code. Nothing here writes a report. The plan is `applied` once
 every item is applied and every line is resolved or dismissed; a repeat of the accept
 settles the lines still open. Rules live in `server.knowledge.domain.correction_plan`
 (docs/architecture/corrections.md).
@@ -75,9 +76,11 @@ from server.observability import audit
 log = logging.getLogger(__name__)
 
 # One accept holds the correction's claim for the resume read, the recheck, every item's
-# write and outcome and the reports' lines: ten items, each one memory write and one row
-# version, with one promotion for a definition; then ten reports, each one read of what
-# its item published and one report write, and one row version for their lines.
+# write and outcome and the reports' lines: ten items, each one memory write, one point
+# read of the written row and one row version, and for a definition one preflight (a read
+# of the shared definitions and a sensitivity grade) and one promotion; then ten reports,
+# each one read of what its item published and one report write, and one row version for
+# their lines.
 CLAIM_TTL_S = 120.0  # not a setting: one accept's bound, not a capacity
 CLAIM_WAIT_S = 5.0  # not a setting: how long a second reviewer waits their turn
 
@@ -193,7 +196,7 @@ async def _found_again(
     from server.memory.app.procedure import served_revision
     from server.memory.app.procedure_evolve import pending_revision
 
-    if head is None or not plans.own_write(row["correction_id"], item, head):
+    if head is None or not await plans.own_row(row, item, head):
         return None, False
     if item["action"] == plan_rules.PROCEDURE:
         value: dict[str, Any] = dict(head.value)  # type: ignore[arg-type]
@@ -321,8 +324,8 @@ def _refusals(item: dict[str, Any]) -> Iterator[None]:
 
 
 async def _promote(row: dict[str, Any], item: dict[str, Any], written: Any) -> dict[str, Any]:
-    """Promote the definition row `written` for `item`, naming the hash of the written
-    content, as the review of a definition draft promotes one, and answer the item's
+    """Promote the definition row `written` for `item`, naming the hash `written`
+    carries, as the review of a definition draft promotes one, and answer the item's
     outcome: `applied` once the promotion answered, `refused` with its code when it
     refused. The row stays either way, carrying the trace: the next accept promotes it."""
     from server.memory.app import promote
@@ -399,21 +402,45 @@ async def _publish(
     """Publish one item through its record's own path and answer its outcome: a
     procedure item as a revision; a definition item as the memory write and then its
     promotion, once the refusals a promotion makes before it writes have passed again;
-    any other item as the memory write."""
+    any other item as the memory write. The outcome of a memory write holds the hash a
+    read of the written row serves (`_as_served`)."""
     from server.memory.app import definition_review
 
     try:
         if item["action"] == plan_rules.PROCEDURE:
             return await _revise(row, item)
         if not plan_rules.is_definition(item["target"]):
-            return _applied(item, await _write(row, item, head))
+            return _applied(item, await _as_served(row, item, await _write(row, item, head)))
         with _refusals(item):
             await definition_review.preflight(
                 row["org"], row["namespace"], item["target"]["memory_key"], item["value"]
             )
-        return await _promote(row, item, await _write(row, item, head))
+        written = await _write(row, item, head)
+        return await _promote(row, item, await _as_served(row, item, written))
     except _Refused as refused:
         return refused.outcome
+
+
+async def _as_served(row: dict[str, Any], item: dict[str, Any], written: Any) -> Any:
+    """The memory row `written`, the answer of an item's `memory.set`, with the content
+    hash a read of it serves. A ClickHouse read serves an object as its JSON column
+    renders it, so a value with a null member, an empty object, a whole float or a
+    dotted key is served under another hash than the write answered. The outcome holds
+    the served hash, as the resume read records it, and a definition's promotion names
+    it: the promotion compares the hash it approves with the hash of the value its own
+    read serves. The version stays the one the write answered: a write that finds a
+    conflicting peer stores its own row a second time, flagged, before it answers
+    (`set_commit._set_dual_write`), so the head's version may be a copy's, which the
+    report phase reads for itself (`_report_line`). The head is read once here, by the
+    row's own read (`plans.own_head`), which serves nothing. A key that holds no row by
+    that read, and a head that is not this plan's own write, leave `written`, so the
+    promotion refuses the text another writer left at the key."""
+    head = await plans.own_head(row, item)
+    if head is None:
+        return written
+    return SimpleNamespace(
+        memory_id=written.memory_id, version=written.version, content_sha256=head.content_sha256
+    )
 
 
 async def _write(row: dict[str, Any], item: dict[str, Any], head: MemoryGetOutput | None) -> Any:
@@ -521,9 +548,15 @@ async def _report_line(
     dismissed is settled as it is. Otherwise the item that fixes it must be applied and
     still be what readers are served: a procedure serves the item's graph with no
     revision under test, from a row a procedure write goes over (`plans.in_loom_shape`),
-    and is named at the row version read here, since each evaluation rewrites the row; a
-    row added for a report with no target is still the head its outcome names. Then the
-    report record resolves it."""
+    and is named at the row version read here, since each evaluation rewrites the row. A
+    memory row is named at the version of the head at its key while that head is the
+    plan's own write (`plans.own_head`): the version the write answered, or the version
+    of a later copy of the row with the plan's text and trace, such as the flagged copy
+    a write that finds a conflicting peer stores of its own row and of each peer
+    (`conflicts.mark_peers_conflicted`). Over any other head a report about a target is
+    named at the published version, which the report record refuses with its own
+    reason, and a report with no target stays open. Then the report record resolves
+    it."""
     from server.memory.app.procedure_evolve import pending_revision
 
     if report is None:
@@ -558,15 +591,15 @@ async def _report_line(
         if why or head is None:
             return _open(ident, why)
         revision = int(head.version or 0)
-    if report["target_kind"]:
-        return await _resolve(row, report, revision)
-    head = await plans.exact_row(row, item["target"])
-    if head is None or (head.memory_id, int(head.version or 0)) != (
-        published["memory_id"],
-        revision,
-    ):
-        return _open(ident, "not_served_revision")
-    return await _resolve(row, report, revision, item["target"])
+    else:
+        # Read here, not carried from the write: a later item of the plan may have
+        # stored the row again since.
+        own = await plans.own_head(row, item)
+        if own is not None:
+            revision = own.version
+        elif not report["target_kind"]:
+            return _open(ident, "not_served_revision")
+    return await _resolve(row, report, revision, None if report["target_kind"] else item["target"])
 
 
 async def _settle_reports(

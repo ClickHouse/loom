@@ -73,6 +73,8 @@ SITES = {
     "server/core/governance_fields.py::record_key": "mention",
     "server/core/governance_fields.py::rows_by_key": "mention",
     "server/core/pg_code_repos.py::head_values": "mention",
+    # Reads the table's column names in `system.columns`, and none of its rows.
+    "server/core/pg_code_repos.py::clickhouse_columns": "mention",
     "server/core/pg_code_repos.py::registry_rows": "pg",
     "server/core/pg_code_repos.py::active_counts": "pg",
     "server/core/pg_code_repos.py::row": "pg",

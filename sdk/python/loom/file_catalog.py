@@ -9,7 +9,17 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from loom import file_class_handlers, file_class_operands, file_encoders, file_path_builders
+from loom import (
+    file_class_handlers,
+    file_class_operands,
+    file_composition,
+    file_dispatch,
+    file_encoders,
+    file_factory_defaults,
+    file_field_writes,
+    file_path_builders,
+    file_query_values,
+)
 from loom.file_annotations import names_annotation
 from loom.file_behaviors import _available
 from loom.file_callback_recovery import needs_recovery
@@ -41,6 +51,7 @@ from loom.file_selection import (
     _complete,
     _is_package_reference,
     _locations,
+    _missing_action,
     _ordered_anchors,
     class_request,
     definition_reference,
@@ -543,11 +554,16 @@ class FileCatalog:
         original = query
         query = join_locations(query)
         if (
-            response_header(query, self)
+            file_dispatch.needs_order(query)
+            or file_query_values.query_request(original, self) is not None
+            or response_header(query, self)
             or needs_recovery(query, self)
+            or file_composition.requested(self, query)
+            or file_field_writes.requested(self, query)
             or reports_tie(query, self._owners)
             or names_boundary(query)
             or needs_condition(self, query)
+            or file_factory_defaults.paths(self, query) is not None
         ):
             return ()
         anchors = _ordered_anchors(query)
@@ -597,6 +613,10 @@ class FileCatalog:
         answer = _locations(original, match(self._modules, query)) or _locations(
             original, connected(query, (), self._owners, self._links)
         )
+        if len(answer) == 1 and any(
+            m.path == answer[0] and _missing_action(query, m.stem, m.names) for m in self._modules
+        ):
+            return ()
         # A lowercase request can match the filename of the contract itself.
         if self._missing_class(query, answer) or (
             implementation and any(self._contract_at(path, name) for path in answer)

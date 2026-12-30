@@ -50,6 +50,10 @@ NOT_CARRIED: Mapping[str, str] = {
     # holds the values in clear: a copied record would join none written here, and a person
     # erasure here would not match its person keys.
     "entity_records": "keyed under the source's entity hash key: each comes back when rewritten",
+    # Keyed by the numeric org ids of the source's content directory, which stays behind
+    # (`consolidate_pg.LEFT_BEHIND`): the same id can be another org's here.
+    "content_term_stats": "the term statistics of the source's content shards, under its org ids",
+    "content_org_lists": "the org lists of the source's content shards, under its org ids",
     # `entity_pairs` is copied: keyed by org and address, it holds admins' decisions, and
     # no erasure step reads a decided pair's person keys, which stay under the source's key.
 }
@@ -356,6 +360,11 @@ class Absorb:
     # (`absorb_all`): the bot copy and, with ClickHouse alone, the revocation copy leave
     # out the same source bots.
     held: list[str] = field(default_factory=list)
+    source_org: str = ""  # a single org landing under another name in orgs
+
+    @property
+    def there(self) -> list[str]:
+        return [self.source_org] if self.source_org else self.orgs
 
     def key(self, table: str) -> str:
         """A table's name in the absorb's records."""
@@ -457,7 +466,7 @@ def _absorb_all(a: Absorb, src: Any, dst: Any) -> AbsorbReport:
             # bot copy: a name another org's bot took here since an earlier read would
             # otherwise be copied over, under the newest row the name keeps.
             a.held = held_bots(dst, a.target.database, a.orgs)
-            a.filters[BOTS] = bot_filter(a.source.database, a.orgs, a.held)
+            a.filters[BOTS] = bot_filter(a.source.database, a.there, a.held)
         if a.commit is not None:
             a.commit()
 
@@ -517,7 +526,8 @@ class _Unit:
 
     @property
     def by_partition(self) -> bool:
-        return self.source_table.partition_key == self.table.partition_key
+        # An org can enter the partition key directly or through a stored bucket.
+        return not self.a.source_org and self.source_table.partition_key == self.table.partition_key
 
     @property
     def extra(self) -> Filter:
@@ -538,12 +548,45 @@ class _Unit:
     @property
     def reset(self) -> dict[str, str]:
         """The columns set to a constant on each row copied here (`RESET`)."""
-        return {c: v for (t, c), v in RESET.items() if t == self.table.name}
+        constants = {c: v for (t, c), v in RESET.items() if t == self.table.name}
+        if self.a.source_org:
+            constants["org"] = "{new_org:String}"
+            if self.table.name in {"chunk_ivf", "memory_chunk_ivf", "memory_ivf"}:
+                constants["part_key"] = (
+                    "toUInt32(if(band = 0, cityHash64({new_org:String}, namespace) % 64, "
+                    "band + (cid % 8)))"
+                )
+        return constants
+
+    @property
+    def address_keys(self) -> dict[str, str]:
+        """The forward and reverse indexes both use the org in their address keys."""
+        if not self.a.source_org:
+            return {}
+        if self.table.name in {"address_aliases", "address_alias_owners"}:
+            return {"alias_key": "alias_address"}
+        if self.table.name == "item_links":
+            return {"from_key": "from_address", "to_key": "to_address"}
+        if self.table.name == "item_link_ends":
+            return {"end_key": "end_address", "other_key": "other_address"}
+        return {}
+
+    @property
+    def scoped_columns(self) -> set[str]:
+        """Fields whose contents refer to the original org."""
+        if self.a.source_org:
+            if self.table.name == "audit_log":
+                return {"row_hash"}
+            if self.table.name == "memory_extraction_queue":
+                return {"payload"}
+            if self.table.name in {"shared", "shared_versions"}:
+                return {"promoted_from"}
+        return set(self.address_keys)
 
     @property
     def rewritten(self) -> set[str]:
         """The columns that differ here from the source's, which the tallies leave out."""
-        return self.resealed | self.relocated | set(self.reset)
+        return self.resealed | self.relocated | set(self.reset) | self.scoped_columns
 
     @property
     def org_set(self) -> str:
@@ -556,7 +599,7 @@ class _Unit:
         parts = move_ch.partitions(self.src, self.a.source.database, self.table.name)
         held = set(
             _org_partitions(
-                self.src, self.a.source.database, self.table.name, self.a.orgs, self.extra
+                self.src, self.a.source.database, self.table.name, self.a.there, self.extra
             )
         )
         if self.by_partition:
@@ -686,7 +729,7 @@ class _Unit:
             self.src,
             self.a.source.database,
             self.table,
-            self.a.orgs,
+            self.a.there,
             None if pid in (None, move_ch.WHOLE) else pid,
             skip=self.rewritten,
             extra=self.extra,
@@ -738,7 +781,7 @@ class _Unit:
         parts = move_ch.partitions(self.src, self.a.source.database, self.table.name)
         if pid is None:
             ours = _org_partitions(
-                self.src, self.a.source.database, self.table.name, self.a.orgs, self.extra
+                self.src, self.a.source.database, self.table.name, self.a.there, self.extra
             )
             return move_ch.part_sets({p: v for p, v in parts.items() if p in ours}).parts
         held = parts.get(pid)
@@ -835,11 +878,15 @@ class _Unit:
         into this deployment's bucket first; every row naming an object names its place
         here."""
         cols = [c.name for c in self.table.stored]
-        where, params = _where(self.a.orgs, pid, self.extra)
+        where, params = _where(self.a.there, pid, self.extra)
+        location = absorb_objects.CH_TARGET
+        if self.a.source_org:
+            params["new_org"] = self.a.orgs[0]
+            location = absorb_objects.CH_RENAMED
         source = f"{move_ch.quoted(self.a.source.database)}.{move_ch.quoted(self.table.name)}"
         reset = self.reset
         exprs = [
-            f"{absorb_objects.CH_TARGET} AS {move_ch.quoted(c)}"
+            f"{location} AS {move_ch.quoted(c)}"
             if c in self.relocated
             else f"{reset[c]} AS {move_ch.quoted(c)}"
             if c in reset
@@ -862,9 +909,14 @@ class _Unit:
                 ).result_rows:
                     self.a.relocation.copy(str(uri))
             params = {**params, "root": self.a.relocation.root}
+        # Qualify the source column so the SELECT alias cannot replace it in WHERE.
+        if self.a.source_org:
+            where = "t." + where
         select = f"SELECT {', '.join(exprs)} FROM {source} AS t WHERE {where}"
         db = self.a.source.database
         parts = move_ch.ordered_parts(self.src, db, self.table, pid)
+        if self.scoped_columns:
+            return self._stage_scoped(staging, cols, select, params, parts)
         if not self.resealed:
             return move_ch.copy_rows(
                 self.src, self.dst, self._q(staging), cols, select, params, parts
@@ -889,6 +941,41 @@ class _Unit:
             written += len(rows)
         return written
 
+    def _stage_scoped(
+        self,
+        staging: str,
+        cols: list[str],
+        select: str,
+        params: dict[str, Any],
+        parts: list[str] | None,
+    ) -> int:
+        """A renamed audit log or address index can span many parts. Rewrite a
+        block at a time, keeping the source read order."""
+        written = 0
+        keys = self.address_keys
+        for sql, args, settings in move_ch.part_reads(select, params, parts):
+            with self.src.query_row_block_stream(
+                sql,
+                parameters=args,
+                settings=dict(settings),
+                query_tz="UTC",
+            ) as blocks:
+                for block in blocks:
+                    rows = []
+                    for values in block:
+                        row = dict(zip(cols, values, strict=True))
+                        _rename_fields(self.table.name, row, self.a.source_org, keys)
+                        rows.append(list(row.values()))
+                    if rows:
+                        self.dst.insert(
+                            f"{self.a.target.database}.{staging}",
+                            rows,
+                            column_names=cols,
+                            settings=dict(move_ch.INSERT_SETTINGS),
+                        )
+                    written += len(rows)
+        return written
+
     def _rewrite(self, column: str, value: Any) -> str:
         if not value or (self.table.name, column) in CLEARED:
             return ""
@@ -903,6 +990,33 @@ class _Unit:
                 "one"
             )
         return got
+
+
+def _rename_fields(table: str, row: dict[str, Any], source: str, keys: dict[str, str]) -> None:
+    """The SELECT already mapped org. Verify the original event before hashing
+    the destination scope. A queued request replays its stored org verbatim."""
+    from server.knowledge.domain.addresses import key
+    from server.observability import audit
+
+    if table == "audit_log":
+        if not audit.row_matches_hash({**row, "org": source}):
+            raise move_ch.MoveRefused("audit_log: the source audit hash does not match")
+        row["row_hash"] = audit.stored_row_hash(row)
+    elif table == "memory_extraction_queue" and row["payload"]:
+        data = json.loads(row["payload"])
+        if not isinstance(data, dict) or data.get("org") != source:
+            raise move_ch.MoveRefused("memory_extraction_queue: the request names another org")
+        data["org"] = row["org"]
+        row["payload"] = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    elif table in {"shared", "shared_versions"}:
+        # Promotion identities keep slashes in the fields after the org.
+        prefix = f"{source}/{row['namespace']}/"
+        if any(not entry.startswith(prefix) for entry in row["promoted_from"]):
+            raise move_ch.MoveRefused(f"{table}: a promotion names another scope")
+        row["promoted_from"] = [row["org"] + entry[len(source) :] for entry in row["promoted_from"]]
+    for column, address in keys.items():
+        if row[column]:
+            row[column] = key(row["org"], row[address])
 
 
 def _unsealed(recorded_parts: str) -> bool:

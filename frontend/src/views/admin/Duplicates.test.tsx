@@ -5,6 +5,7 @@ import * as api from "../../api";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { useStore } from "../../lib/state";
+import { readPlace } from "../../lib/place";
 import { errorLine } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
@@ -47,6 +48,9 @@ vi.mock("../../api", async (importOriginal) => {
       memory_id: memoryId,
       namespace: "team",
       memory_key: memoryId === "c1" ? "home_city" : "user_city",
+      agent: memoryId === "c1" ? "claude-code" : "cursor",
+      session_id: "previous",
+      user_id: "one",
       value: memoryId === "c1" ? "Lives in Berlin" : "The user lives in Berlin, Germany",
       version: 1,
       pinned: false,
@@ -105,6 +109,7 @@ const signInAsWriter = () =>
 beforeEach(() => useStore.setState({ identity: { ...scope, agent: "loom-ui" } }));
 afterEach(() => {
   cleanup();
+  useStore.getState().inspect(null);
   vi.clearAllMocks();
   useStore.setState({ whoami: null, myNamespaces: null });
 });
@@ -122,6 +127,55 @@ describe("DuplicatesPanel", () => {
       { memory_id: "old", memory_key: "middle", agent: "bot", created_at: "2026-01-02" },
     ],
   };
+  it("names every repeated key in the list by ID before a reviewer chooses a copy", async () => {
+    const copies = datedGroup.duplicates.map((d, i) => ({
+      ...d,
+      memory_id: "key-" + i,
+      memory_key: i ? "turn  time" : "turn time",
+      agent: "ops",
+    }));
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters: [{ ...datedGroup, duplicates: copies }] });
+    render(<DuplicatesPanel />);
+    for (const copy of copies) {
+      const label = "turn time (ID " + copy.memory_id + ")";
+      expect(await screen.findByRole("button", { name: label })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Keep both: " + label })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Actions for " + label })).toBeEnabled();
+    }
+    expect(api.getMemoryById).not.toHaveBeenCalled();
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
+  it("names every keep and delete in the preview when a duplicate repeats a key or has none", async () => {
+    const same = {
+      ...datedGroup,
+      canonical_id: "id-1",
+      canonical_agent: "",
+      duplicates: [
+        { ...datedGroup.duplicates[0], memory_id: "id-2", memory_key: "original", agent: "" },
+        { ...datedGroup.duplicates[1], memory_id: "id-3", memory_key: "", agent: "" },
+      ],
+    };
+    const other = { ...datedGroup, canonical_id: "id-4" };
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters: [same, other] });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const items = () =>
+      within(dialog.getByRole("list", { name: "Copies of original (ID id-1)" })).getAllByRole("listitem");
+    expect(items()[0]).toHaveTextContent(/Keep original .*ID id-1.*Unnamed writer/);
+    expect(items()[1]).toHaveTextContent(/Delete original .*ID id-2.*Unnamed writer/);
+    expect(items()[2]).toHaveTextContent(/Delete ID id-3 .*Unnamed writer/);
+    expect(dialog.getByRole("checkbox", { name: "Include group for original (ID id-4)" })).toBeChecked();
+    await userEvent.click(dialog.getByRole("radio", { name: "Keep newest in each group" }));
+    expect(items()[0]).toHaveTextContent(/Keep original .*ID id-2/);
+    expect(items()[1]).toHaveTextContent(/Delete original .*ID id-1/);
+    await userEvent.click(dialog.getByRole("checkbox", { name: "Include group for original (ID id-1)" }));
+    expect(items()[0]).toHaveTextContent(/Skip original .*ID id-2/);
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
   it("focuses the first new copy when showing the final groups removes the button", async () => {
     const clusters = Array.from({ length: 7 }, (_, i) => ({
       ...datedGroup,
@@ -133,6 +187,42 @@ describe("DuplicatesPanel", () => {
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: /Show more groups/ }));
     expect(screen.getByRole("button", { name: "copy-5" })).toHaveFocus();
+  });
+
+  it("names the loaded groups at the limit and lists the exact keep and delete rows", async () => {
+    const clusters = Array.from({ length: api.DUPLICATE_LIST_LIMIT }, (_, i) => ({
+      ...datedGroup,
+      canonical_id: `c${i}`,
+      canonical_key: `original-${i}`,
+      bulk_revision: i < 2 ? "unchanged" : "",
+      duplicates: datedGroup.duplicates.map((d) => ({ ...d, memory_id: `${i}-${d.memory_id}` })),
+    }));
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters });
+    render(<DuplicatesPanel />);
+    const button = await screen.findByRole("button", { name: `Review the ${clusters.length} largest groups` });
+    expect(screen.getByText(/The Duplicates tab counts copies of memories across all groups/)).toHaveTextContent(
+      `${clusters.length * 2} copies in ${clusters.length} loaded groups. The Duplicates tab counts copies of memories across all groups. Originals, documents and suggested merges are separate.`,
+    );
+    expect(screen.queryByRole("button", { name: "Review all duplicate memories" })).toBeNull();
+    await userEvent.click(button);
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(/2 groups selected/)).toHaveTextContent(
+      "2 groups selected. Keep 2 memories and delete 4 copies.",
+    );
+    const first = within(dialog.getByRole("list", { name: "Copies of original-0" }));
+    const rows = first.getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent(/^Keep original-0/);
+    expect(rows[1]).toHaveTextContent(/^Delete latest/);
+    expect(rows[2]).toHaveTextContent(/^Delete middle/);
+    await userEvent.click(dialog.getByRole("checkbox", { name: "Include group for original-0" }));
+    expect(dialog.getByText(/1 group selected/)).toHaveTextContent(
+      "1 group selected. Keep 1 memory and delete 2 copies.",
+    );
+    expect(first.queryByText(/^Delete/)).toBeNull();
+    expect(dialog.getByRole("button", { name: "Delete 2 copies" })).toBeEnabled();
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
   });
 
   it("deletes only the checked groups in a multi-group preview", async () => {
@@ -241,13 +331,17 @@ describe("DuplicatesPanel", () => {
     });
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    expect(screen.getByRole("radio", { name: "Keep the original in each group" })).toBeChecked();
+    expect(screen.getByText(/Check which copy to keep/)).toBeVisible();
     expect(screen.getByText("Keep original")).toBeVisible();
     await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
     expect(screen.getByText("Several memories share the latest write time.")).toBeVisible();
+    expect(screen.getByText(/no clear newest memory/)).toHaveTextContent("Keep the original in each group");
+    expect(screen.queryByText("Select at least one group.")).toBeNull();
     expect(screen.getByText("original", { selector: "strong" })).toBeVisible();
     expect(screen.getByRole("button", { name: "No copies selected" })).toBeDisabled();
     expect(screen.queryByRole("checkbox", { name: "Include group for original" })).toBeNull();
-    await userEvent.click(screen.getByRole("radio", { name: "Keep the canonical memory" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Keep the original in each group" }));
     expect(screen.getByText("Keep original")).toBeVisible();
     expect(screen.getByRole("button", { name: "Delete 2 copies" })).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -255,7 +349,13 @@ describe("DuplicatesPanel", () => {
   });
 
   it("names groups skipped for a missing date and applies only the dated selection", async () => {
-    const undated = { ...datedGroup, canonical_id: "u", canonical_key: "undated", canonical_created_at: "" };
+    const undated = {
+      ...datedGroup,
+      canonical_id: "u",
+      canonical_key: "undated",
+      canonical_created_at: "",
+      duplicates: datedGroup.duplicates.map((d) => ({ ...d, memory_id: `u-${d.memory_id}` })),
+    };
     const clusters = [undated, datedGroup];
     vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters }).mockResolvedValueOnce({ clusters });
     render(<DuplicatesPanel />);
@@ -263,11 +363,27 @@ describe("DuplicatesPanel", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
     expect(screen.getByText("undated", { selector: "strong" })).toBeVisible();
     expect(screen.getByText("At least one memory has no usable write time.")).toBeVisible();
-    expect(screen.getByText("Keep latest")).toBeVisible();
+    expect(screen.getByText("Keep latest (ID new)")).toBeVisible();
     expect(screen.queryByRole("checkbox", { name: "Include group for undated" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
     await waitFor(() => expect(api.resolveMemoryDuplicate).toHaveBeenCalledTimes(2));
     expect(vi.mocked(api.resolveMemoryDuplicate).mock.calls.map(([, group]) => group.canonical_id)).toEqual(["c", "c"]);
+  });
+
+  it("opens either duplicate document by its own address without retiring a copy", async () => {
+    const openDocument = useStore.getState().openDocument;
+    const open = vi.fn();
+    useStore.setState({ openDocument: open });
+    try {
+      render(<DuplicatesPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "Open document Runbook (a.md)" }));
+      expect(screen.getByText(/Loom ignores differences in spacing/)).toHaveTextContent("check the formatting");
+      await userEvent.click(screen.getByRole("button", { name: "Open document b.md" }));
+      expect(open.mock.calls).toEqual([["a.md"], ["b.md"]]);
+      expect(api.retireDocumentDuplicate).not.toHaveBeenCalled();
+    } finally {
+      useStore.setState({ openDocument });
+    }
   });
 
   it("does not report an empty memory list while refreshing after a document decision", async () => {
@@ -329,12 +445,15 @@ describe("DuplicatesPanel", () => {
       ],
     });
     render(<DuplicatesPanel />);
-    expect(await screen.findAllByText("original")).toHaveLength(2);
+    expect(await screen.findByText("original (ID c)")).toBeVisible();
+    expect(screen.getByText("original (ID other)")).toBeVisible();
+    expect(screen.getByText(/11 copies in 2 loaded groups/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Review all duplicate memories" })).toBeNull();
   });
 
   it("settles a memory pair with the canonical named again", async () => {
     render(<DuplicatesPanel />);
+    expect(await screen.findByText(/1 copy in 1 loaded group\./)).toBeVisible();
     await userEvent.click(await screen.findByRole("button", { name: "Keep both: user_city" }));
     await waitFor(() =>
       expect(api.resolveMemoryDuplicate).toHaveBeenCalledWith(
@@ -361,8 +480,12 @@ describe("DuplicatesPanel", () => {
     const texts = document.getElementById(compare.getAttribute("aria-controls") ?? "") as HTMLElement;
     expect(await within(texts).findByText("Lives in Berlin")).toBeVisible();
     expect(await within(texts).findByText("The user lives in Berlin, Germany")).toBeVisible();
-    expect(within(texts).getByText("Canonical")).toBeInTheDocument();
+    expect(within(texts).getByText("Original")).toBeInTheDocument();
     expect(within(texts).getByText("Duplicate")).toBeInTheDocument();
+    expect(within(texts).getByText("Writer claude-code")).toBeVisible();
+    expect(within(texts).getByText("ID c1")).toBeVisible();
+    expect(within(texts).getByText("Writer cursor")).toBeVisible();
+    expect(within(texts).getByText("ID d1")).toBeVisible();
     expect(vi.mocked(api.getMemoryById).mock.calls.map(([org, id, opts]) => [org, id, opts?.omit_high_value])).toEqual([
       ["acme", "c1", true],
       ["acme", "d1", true],
@@ -373,11 +496,83 @@ describe("DuplicatesPanel", () => {
       within(row)
         .getAllByRole("button")
         .map((b) => b.getAttribute("aria-label") ?? b.textContent),
-    ).toEqual(["user_city", "Keep both: user_city", "Actions for user_city"]);
+    ).toEqual([
+      "user_city",
+      "Keep both: user_city",
+      "Actions for user_city",
+      "Open memory home_city",
+      "Open memory user_city",
+    ]);
+    await userEvent.click(within(texts).getByRole("button", { name: "Open memory user_city" }));
+    await waitFor(() =>
+      expect(useStore.getState().inspectedScope).toEqual({
+        memoryId: "d1",
+        namespace: "team",
+        exact: true,
+        listedOriginal: { memoryId: "c1", memoryKey: "home_city", agent: "claude-code" },
+      }),
+    );
+    const inspectedScope = useStore.getState().inspectedScope;
+    expect(readPlace({ loomPlace: { inspectedScope } })?.inspectedScope).toEqual(inspectedScope);
+    expect(useStore.getState().inspectedAgent).toBe("cursor");
+    expect(useStore.getState().inspectedOwner).toEqual({ user_id: "one", session_id: "previous" });
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
 
     await userEvent.click(compare);
     expect(compare).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("Lives in Berlin")).toBeNull();
+  });
+
+  const restored = (original: boolean, agent: string) => ({
+    found: true,
+    namespace: "team",
+    memory_id: original ? "c1" : "d1",
+    memory_key: original ? "home_city" : "user_city",
+    agent,
+    user_id: "one",
+    session_id: "previous",
+    value: "A different writer's text",
+    version: 1,
+    pinned: false,
+    created_at: null,
+  });
+
+  it.each(["claude-code", ""])(
+    "withholds both texts after a restore changes the listed writers, original writer %j",
+    async (agent) => {
+      vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+        clusters: [
+          {
+            canonical_id: "c1",
+            canonical_key: "home_city",
+            canonical_agent: agent,
+            dup_count: 1,
+            duplicates: [{ memory_id: "d1", memory_key: "user_city", agent: "cursor" }],
+          },
+        ],
+      });
+      vi.mocked(api.getMemoryById)
+        .mockResolvedValueOnce(restored(true, "other"))
+        .mockResolvedValueOnce(restored(false, ""));
+      render(<DuplicatesPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "user_city" }));
+      await waitFor(() => expect(screen.getAllByText(UNREADABLE)).toHaveLength(2));
+      expect(screen.queryByText("A different writer's text")).toBeNull();
+    },
+  );
+
+  it.each([true, false])("checks the listed writer again on Open after a restore, original %s", async (original) => {
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "user_city" }));
+    await screen.findByText("Lives in Berlin");
+    await screen.findByText("The user lives in Berlin, Germany");
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(restored(original, "other"));
+    await userEvent.click(
+      screen.getByRole("button", { name: original ? "Open memory home_city" : "Open memory user_city" }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/writer.*changed/i), "error"));
+    expect(useStore.getState().inspectedMemoryKey).toBeNull();
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
   });
 
   // Fails if a sensitive row's text is shown, if an id that reads nothing is said to be
@@ -390,6 +585,7 @@ describe("DuplicatesPanel", () => {
         memory_id: "c1",
         namespace: "team",
         memory_key: "home_city",
+        agent: "claude-code",
         value: null,
         version: 1,
         pinned: false,
@@ -465,26 +661,54 @@ describe("DuplicatesPanel", () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
-    const restorable = "It can be restored for 14 days from Memories → Recently deleted.";
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete original…" }));
+    const restorable = "Restore the deleted memory within 14 days from Memories → Recently deleted.";
     expect(confirmAction).toHaveBeenCalledWith({
-      title: "Delete home_city?",
-      message: restorable,
+      title: "Delete the original?",
+      message: "Delete home_city (claude-code, ID c1). Keep user_city (cursor, ID d1). " + restorable,
       confirmLabel: "Delete",
       danger: true,
     });
     expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Actions for user_city" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep home_city, delete this one" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete this copy…" }));
     expect(confirmAction).toHaveBeenLastCalledWith({
-      title: "Delete user_city?",
-      message: restorable,
+      title: "Delete this copy?",
+      message: "Delete user_city (cursor, ID d1). Keep home_city (claude-code, ID c1). " + restorable,
       confirmLabel: "Delete",
       danger: true,
     });
     await waitFor(() =>
       expect(api.resolveMemoryDuplicate).toHaveBeenCalledWith(scope, expect.anything(), "d1", "keep_canonical"),
     );
+  });
+
+  it("names both IDs before deleting a duplicate with the same key and writer", async () => {
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [
+        {
+          canonical_id: "first-id",
+          canonical_key: "city",
+          canonical_agent: "desk",
+          dup_count: 1,
+          duplicates: [{ memory_id: "second-id", memory_key: "city", agent: "desk" }],
+        },
+      ],
+    });
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "city (ID second-id)" }));
+    expect(screen.getAllByText("Writer desk")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Open memory city · first-id" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Open memory city · second-id" })).toBeVisible();
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for city (ID second-id)" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete this copy…" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("Delete city (desk, ID second-id). Keep city (desk, ID first-id)."),
+      }),
+    );
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
   });
 
   // Fails if the page says a memory was deleted that the server kept.
@@ -495,7 +719,7 @@ describe("DuplicatesPanel", () => {
     });
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete original…" }));
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith("home_city changed or was deleted meanwhile; this did not delete it", "error"),
     );
@@ -507,10 +731,10 @@ describe("DuplicatesPanel", () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete original…" }));
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: "Delete home_city?",
+        title: "Delete the original?",
         message: expect.stringContaining("6 memories rest on this and will be flagged."),
       }),
     );
@@ -563,6 +787,45 @@ describe("DuplicatesPanel", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked 1 search row.", "ok"));
   });
 
+  it.each(["", "🌿".repeat(257)])(
+    "shows a live original by ID when its key cannot confirm a decision",
+    async (canonical_key) => {
+      vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+        clusters: [{ ...datedGroup, canonical_id: "record-7", canonical_agent: "", canonical_key, bulk_revision: "" }],
+      });
+      render(<DuplicatesPanel />);
+      const key = await screen.findByRole("button", { name: "latest" });
+      expect(screen.getByText(/Compare only/)).toHaveTextContent(/1 to 256 characters/);
+      expect(screen.queryByText(/deleted memory/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Keep both: latest/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Actions for latest" })).toBeNull();
+      await userEvent.click(key);
+      const label = canonical_key || "record-7";
+      expect(screen.getByRole("button", { name: "Open memory " + label })).toBeVisible();
+      expect(api.getMemoryById).toHaveBeenCalledWith(
+        scope.org,
+        "record-7",
+        expect.objectContaining({ omit_high_value: true }),
+      );
+    },
+  );
+  it("keeps the actions for 256 characters and labels a copy with no key by ID", async () => {
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [
+        {
+          ...datedGroup,
+          canonical_key: "🌿".repeat(256),
+          duplicates: [{ memory_id: "blank-3", memory_key: "", agent: "" }],
+          dup_count: 1,
+        },
+      ],
+    });
+    render(<DuplicatesPanel />);
+    expect(await screen.findByRole("button", { name: "ID blank-3" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Keep both: ID blank-3" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Actions for ID blank-3" })).toBeEnabled();
+  });
+
   it.each(["gone", ""])("offers a comparison only for an available canonical (%s)", async (canonical_id) => {
     vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
       clusters: [
@@ -608,9 +871,9 @@ describe("DuplicatesPanel", () => {
     expect(screen.getByText(/Open a copy/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Keep both: old_city" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Actions for home_1" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete original…" }));
     expect(confirmAction).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining("The other duplicate of it loses its canonical") }),
+      expect.objectContaining({ message: expect.stringContaining("The other copy loses its link to the original") }),
     );
   });
 
@@ -635,6 +898,40 @@ describe("DuplicatesPanel", () => {
     vi.mocked(api.listMemoryAgents).mockRejectedValueOnce(new Error("boom"));
     render(<DuplicatesPanel />);
     expect(await screen.findByText("Couldn't load the agents")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByLabelText("Agent")).toBeEnabled());
+    expect(api.listMemoryAgents).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Couldn't load the agents")).toBeNull();
+  });
+
+  it("distinguishes an overdue agent list from an empty one and keeps the user on retry", async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(api, "boundedSignal").mockReturnValueOnce(deadline.signal);
+    try {
+      vi.mocked(api.listMemoryAgents)
+        .mockImplementationOnce(
+          (_scope, opts) =>
+            new Promise((_resolve, reject) => {
+              opts?.signal?.addEventListener("abort", () => reject(new Error("Read timed out")));
+            }),
+        )
+        .mockResolvedValueOnce(["-"]);
+      render(<DuplicatesPanel view="merges" />);
+      expect(await screen.findByText("Loading agents…")).toBeVisible();
+      expect(screen.queryByText("No named agents found")).toBeNull();
+      expect(screen.getByLabelText("Agent")).toBeDisabled();
+      await userEvent.type(screen.getByLabelText("User"), "u-42");
+      act(() => deadline.abort());
+      await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      expect(await screen.findByText("No named agents found")).toBeVisible();
+      expect(screen.getByText(/A merge needs memories from a named agent/)).toBeVisible();
+      expect(screen.getByLabelText("User")).toHaveValue("u-42");
+      expect(screen.getByRole("button", { name: "Preview merges" })).toBeDisabled();
+      expect(api.listMemoryAgents).toHaveBeenCalledTimes(2);
+      expect(api.consolidateMemories).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("holds a decided pair's buttons until the list is read again", async () => {
@@ -743,12 +1040,19 @@ async function previewed(preview: api.ConsolidationPreview, user = "") {
   await pickAgent();
   if (user) await userEvent.type(screen.getByLabelText("User"), user);
   await userEvent.click(button);
-  await waitFor(() => expect(api.consolidateMemories).toHaveBeenCalledWith(scope, "claude-code", user.trim()));
+  await waitFor(() =>
+    expect(api.consolidateMemories).toHaveBeenCalledWith(
+      scope,
+      "claude-code",
+      user.trim(),
+      expect.objectContaining({ signal: expect.anything() }),
+    ),
+  );
 }
 
 /** The note under the agent and the user, for a preview of no user's memories or of `user`'s. */
 const note = (whose: string) =>
-  `Previewing reads the newest 200 memories of the agent that belong to ${whose}. Memories written in the last hour are left out. Each cluster found costs one model call. Nothing is written.`;
+  `The preview checks up to 200 of this agent’s newest memories that belong to ${whose}. It skips memories from the last hour, open conflicts and memories kept with Allow both. Each group uses one model call. Nothing is saved.`;
 
 /** Why a preview is unavailable while the server runs no LLM job. */
 const NO_PREVIEW = "A preview needs the server's LLM, and LOOM_LLM_PROVIDER=none runs no server-side LLM job.";
@@ -788,6 +1092,71 @@ describe("Near-duplicates to merge", () => {
     await previewed(previewOf(1));
     expect(await screen.findByText("Lives in city 1.")).toBeInTheDocument();
     expect(screen.queryByText(NO_PREVIEW)).toBeNull();
+  });
+
+  it.each([
+    ["another agent", "", "other", "-"],
+    ["another user", "one", "claude-code", "two"],
+    ["new user", "", "claude-code", "one"],
+    ["no user", "one", "claude-code", ""],
+    ["unknown user", "", "claude-code", undefined],
+  ] as const)(
+    "leaves a merge source closed after a restore changes the selected writer (%s)",
+    async (_, selected, agent, userId) => {
+      await previewed(previewOf(1), selected);
+      const source = await screen.findByRole("button", { name: "Open memory city/1/b" });
+      vi.mocked(api.getMemoryById).mockResolvedValueOnce({
+        found: true,
+        namespace: "team",
+        memory_id: "id-1-b",
+        memory_key: "city/1/b",
+        agent,
+        session_id: "s",
+        user_id: userId,
+        value: "Another city",
+        version: 1,
+        pinned: false,
+        created_at: null,
+      });
+      await userEvent.click(source);
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/writer.*changed/i), "error"));
+      expect(useStore.getState().inspectedMemoryKey).toBeNull();
+      expect(api.consolidateApply).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [" one ", "one"],
+    ["", "-"],
+    [" ", ""],
+  ])("opens the exact source of a shortened preview before selecting any merge (%s)", async (user, userId) => {
+    await previewed(previewOf(1), user);
+    const source = await screen.findByRole("button", { name: "Open memory city/1/b" });
+    expect(api.getMemoryById).not.toHaveBeenCalled();
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce({
+      found: true,
+      memory_id: "id-1-b",
+      namespace: "team",
+      memory_key: "city/1/b",
+      agent: "claude-code",
+      session_id: "source",
+      user_id: userId,
+      value: "moved to city 1 in winter",
+      version: 1,
+      pinned: false,
+      created_at: null,
+    });
+    await userEvent.click(source);
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("city/1/b"));
+    expect(api.getMemoryById).toHaveBeenCalledWith(
+      "acme",
+      "id-1-b",
+      expect.objectContaining({ omit_high_value: true }),
+    );
+    expect(useStore.getState().inspectedScope).toEqual({ memoryId: "id-1-b", namespace: "team", exact: true });
+    expect(useStore.getState().inspectedOwner).toEqual({ user_id: userId || "-", session_id: "source" });
+    expect(await box("city/1")).not.toBeChecked();
+    expect(api.consolidateApply).not.toHaveBeenCalled();
   });
 
   it("a preview shows each member's text and the merged text", async () => {
@@ -839,7 +1208,13 @@ describe("Near-duplicates to merge", () => {
     const reads = vi.mocked(api.listMemoryDuplicates).mock.calls.length;
     await userEvent.click(await mergeButton(1));
     await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
-    expect(api.consolidateApply).toHaveBeenCalledWith(scope, "claude-code", [cluster(2)], "");
+    expect(api.consolidateApply).toHaveBeenCalledWith(
+      scope,
+      "claude-code",
+      [cluster(2)],
+      "",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
     expect(await screen.findByText("Merged into city/2; 2 memories deleted.")).toBeInTheDocument();
     // A merged cluster has no checkbox; the other keeps its own, still not ticked.
     expect(screen.queryByRole("checkbox", { name: "Merge into city/2" })).toBeNull();
@@ -847,6 +1222,69 @@ describe("Near-duplicates to merge", () => {
     expect(toast).toHaveBeenCalledWith("Merged 1 of 1 cluster; 0 skipped, 0 failed.", "ok");
     // The tab's other lists are read again.
     await waitFor(() => expect(vi.mocked(api.listMemoryDuplicates).mock.calls.length).toBeGreaterThan(reads));
+  });
+
+  it("keeps the remaining memory available when only the summary and one retirement committed", async () => {
+    vi.mocked(api.consolidateApply).mockImplementation(async (_s, _a, clusters) => ({
+      clusters: clusters.map((c) => ({
+        ...answerOf(c, "applied", "members_left_live"),
+        retired_keys: ["city/1/a"],
+      })),
+    }));
+    await previewed(previewOf(1));
+    await userEvent.click(await box("city/1"));
+    await userEvent.click(await mergeButton(1));
+    expect(await screen.findByText(/Summary saved at city\/1\. 1 memory deleted\./)).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith("1 summary needs review. Some sources stayed in place.", "info");
+    expect(screen.queryByRole("button", { name: "Open memory city/1/a" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open memory city/1/b" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Merge into city/1" })).toBeNull();
+    expect(api.consolidateApply).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["route", ""])("keeps exact links when one session of key %j was retired", async (key) => {
+    const c = cluster(1);
+    c.members = c.members?.map((m) => ({ ...m, memory_key: key }));
+    c.merged_keys = [key, key];
+    vi.mocked(api.consolidateApply).mockResolvedValue({
+      clusters: [{ ...answerOf(c, "applied", "members_left_live"), retired_keys: [key] }],
+    });
+    await previewed(previewOf(1, { consolidated: [c] }), "one");
+    await userEvent.click(await box("city/1"));
+    await userEvent.click(await mergeButton(1));
+    expect(await screen.findByText(/Summary saved at city\/1\. 1 memory deleted\./)).toBeInTheDocument();
+    expect(screen.getByText(/Some copies share a key/)).toBeVisible();
+    const gone = screen.getByRole("button", { name: /^Open memory .*id-1-a$/ });
+    const link = screen.getByRole("button", { name: /^Open memory .*id-1-b$/ });
+    const current = {
+      found: true,
+      memory_id: "id-1-b",
+      namespace: "team",
+      memory_key: key,
+      agent: "claude-code",
+      session_id: "second",
+      user_id: "one",
+      value: "moved to city 1 in autumn",
+      version: 2,
+      pinned: false,
+      created_at: null,
+    };
+    vi.mocked(api.getMemoryById)
+      .mockResolvedValueOnce({ ...current, found: false, memory_id: "id-1-a" })
+      .mockResolvedValueOnce(current);
+    await userEvent.click(gone);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This copy is no longer available. Check the other sources in this group.",
+        "info",
+      ),
+    );
+    await userEvent.click(link);
+    await waitFor(() =>
+      expect(useStore.getState().inspectedScope).toEqual({ memoryId: "id-1-b", namespace: "team", exact: true }),
+    );
+    expect(useStore.getState().inspectedOwner).toEqual({ user_id: "one", session_id: "second" });
+    expect(api.consolidateApply).toHaveBeenCalledTimes(1);
   });
 
   it("shows a changed cluster as skipped and offers a new preview", async () => {
@@ -857,14 +1295,14 @@ describe("Near-duplicates to merge", () => {
     await userEvent.click(await box("city/1"));
     await userEvent.click(await mergeButton(1));
     expect(
-      await screen.findByText("A memory of this cluster changed since the preview. Not merged."),
+      await screen.findByText("This group changed or needs review. Check the sources and preview again."),
     ).toBeInTheDocument();
     expect(toast).toHaveBeenCalledWith("Merged 0 of 1 cluster; 1 skipped, 0 failed.", "info");
     await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
     await waitFor(() => expect(api.consolidateMemories).toHaveBeenCalledTimes(2));
     // The new preview starts with nothing ticked and no result.
     expect(await box("city/1")).not.toBeChecked();
-    expect(screen.queryByText("A memory of this cluster changed since the preview. Not merged.")).toBeNull();
+    expect(screen.queryByText("This group changed or needs review. Check the sources and preview again.")).toBeNull();
   });
 
   it("sends the clusters a call did not reach again until none is left", async () => {
@@ -897,9 +1335,13 @@ describe("Near-duplicates to merge", () => {
     expect(toast).toHaveBeenCalledWith("Merged 1 of 2 clusters; 1 skipped, 0 failed.", "info");
   });
 
-  it("no near-duplicates says so", async () => {
-    await previewed(previewOf(0));
-    expect(await screen.findByText("Read 40 of claude-code's memories: no near-duplicates.")).toBeInTheDocument();
+  it.each([
+    [0, "No eligible memories from claude-code in this preview. Check the selected agent and user."],
+    [1, "Only one eligible memory from claude-code. A merge needs at least two."],
+    [40, "No near-duplicates found among 40 eligible memories from claude-code."],
+  ] as const)("explains an empty preview after examining %i memories", async (examined, message) => {
+    await previewed(previewOf(0, { examined }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Merge selected/ })).toBeNull();
   });
 
@@ -934,6 +1376,34 @@ describe("Near-duplicates to merge", () => {
     await act(async () => answer(false));
     expect(await mergeButton(1)).toBeEnabled();
     expect(api.consolidateApply).not.toHaveBeenCalled();
+  });
+
+  it("does not act on a confirmation after the merge panel closes", async () => {
+    let answer: (ok: boolean) => void = () => {};
+    vi.mocked(confirmAction).mockImplementationOnce(() => new Promise<boolean>((r) => (answer = r)));
+    await previewed(previewOf(1));
+    await userEvent.click(await box("city/1"));
+    await userEvent.click(await mergeButton(1));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalled());
+    cleanup();
+    await act(async () => answer(true));
+    expect(api.consolidateApply).not.toHaveBeenCalled();
+  });
+
+  it("stops the remaining batches when the merge panel closes", async () => {
+    let answer: (r: { clusters: api.ConsolidationApplyResult[] }) => void = () => {};
+    vi.mocked(api.consolidateApply).mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    await previewed(previewOf(2));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    await userEvent.click(await mergeButton(2));
+    await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
+    const signal = vi.mocked(api.consolidateApply).mock.calls[0][4]?.signal;
+    expect(signal?.aborted).toBe(false);
+    cleanup();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => answer({ clusters: [answerOf(cluster(1)), notReached(cluster(2))] }));
+    expect(api.consolidateApply).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("a merge whose preview is gone sends nothing more", async () => {
@@ -1098,7 +1568,13 @@ describe("Near-duplicates to merge", () => {
     await userEvent.click(await box("city/1"));
     await userEvent.click(await mergeButton(1));
     await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
-    expect(api.consolidateApply).toHaveBeenCalledWith(scope, "claude-code", [cluster(1)], "u-42");
+    expect(api.consolidateApply).toHaveBeenCalledWith(
+      scope,
+      "claude-code",
+      [cluster(1)],
+      "u-42",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
     expect(api.consolidateMemories).toHaveBeenCalledTimes(1);
   });
 
@@ -1109,7 +1585,13 @@ describe("Near-duplicates to merge", () => {
     await userEvent.click(await box("city/1"));
     await userEvent.click(await mergeButton(1));
     await waitFor(() => expect(api.consolidateApply).toHaveBeenCalledTimes(1));
-    expect(api.consolidateApply).toHaveBeenCalledWith(scope, "claude-code", [cluster(1)], "u-42");
+    expect(api.consolidateApply).toHaveBeenCalledWith(
+      scope,
+      "claude-code",
+      [cluster(1)],
+      "u-42",
+      expect.objectContaining({ signal: expect.anything() }),
+    );
   });
 
   // Fails when a preview made for one user stays on screen, mergeable, under another's name.
@@ -1120,6 +1602,7 @@ describe("Near-duplicates to merge", () => {
     await waitFor(() => expect(screen.queryByText("Lives in city 1.")).toBeNull());
     expect(screen.queryByRole("button", { name: /Merge selected/ })).toBeNull();
     expect(screen.getByLabelText("User")).toHaveValue("u-420");
+    expect(vi.mocked(api.consolidateMemories).mock.calls[0][3]?.signal?.aborted).toBe(true);
     expect(api.consolidateApply).not.toHaveBeenCalled();
   });
 
@@ -1156,7 +1639,11 @@ describe("Near-duplicates to merge", () => {
     [answerOf(cluster(1)), "Merged into city/1; 2 memories deleted."],
     [
       { ...answerOf(cluster(1), "applied", "members_left_live"), retired_keys: ["city/1/a"] },
-      "Merged into city/1; 1 memory deleted. One that changed meanwhile was kept.",
+      "Summary saved at city/1. 1 memory deleted. Check the remaining sources against the summary before trying again.",
+    ],
+    [
+      { ...answerOf(cluster(1), "applied", "members_left_live"), retired_keys: [] },
+      "Summary saved at city/1. No memories deleted. Check the remaining sources against the summary before trying again.",
     ],
     [answerOf(cluster(1), "already_applied"), "Already merged."],
     [answerOf(cluster(1), "skipped", "unsafe_merge"), "Not merged: the merged text lost a detail."],

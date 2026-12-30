@@ -1,6 +1,7 @@
 """The capacity class share: the state probe, while a class is declared, and the ops store
-read the deployment's size through the one shared statement, and the gauge observes the
-share of the class `capacity_class` names, nothing with none."""
+read the deployment's size through the one shared statement, the ops store counting an org
+that owes the registry a delivery from the head, and the gauge observes the share of the
+class `capacity_class` names, nothing with none."""
 
 from __future__ import annotations
 
@@ -8,11 +9,12 @@ from typing import Any
 
 import pytest
 
-from server.core import capacity_class
+from server.core import capacity_class, pg
 from server.core.vectors.index.classes import SIZED_TABLES, sized_tables
 from server.insights.store import ops as ops_store
 from server.observability import metrics_gauges, otel_probes
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
 class _Cache:
@@ -99,6 +101,34 @@ async def test_the_ops_store_reads_the_same_statement(own_code_table: list[str])
 
     got = await ops_store.capacity_class_reading(ch=_CH())  # type: ignore[arg-type]
     assert got == capacity_class.Observed(vectors=5, documents=0, namespaces=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(
+    ("head", "namespaces"), [([{"active": True}], 2), ([], 1)], ids=["active", "empty"]
+)
+async def test_capacity_counts_a_lagging_org_from_the_head(
+    monkeypatch: pytest.MonkeyPatch, head: list[dict[str, Any]], namespaces: int
+) -> None:
+    async def fetch(sql: str, bound: list[str]) -> list[dict[str, Any]]:
+        if "loom.mirror_deliveries" in sql:
+            assert bound == ["loom.namespaces"]
+            return [{"org": "lagging"}]
+        assert "FROM loom.namespaces" in sql and bound == ["lagging"]
+        return head
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ch = LocalCH(
+        ddl("namespaces"),
+        "INSERT INTO loom.namespaces (org, namespace, active) VALUES "
+        "('lagging', 'one', true), ('lagging', 'two', true), "
+        "('current', 'one', true), ('current', 'two', false)",
+    )
+    # The head's active namespaces of the org, one or none, replace both stale rows.
+    got = await ops_store.capacity_class_reading(ch=ch)  # type: ignore[arg-type]
+    assert got.namespaces == namespaces
 
 
 def test_the_gauge_observes_the_share_of_the_admitted_class(

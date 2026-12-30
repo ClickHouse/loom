@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from server.knowledge.domain.removals import TERMS_CAUSES
 from server.memory.domain import lineage
 from server.memory.domain.lineage import DECIDABLE_STATUSES, EdgeView, HeadView, Verdict, decide
 
@@ -50,6 +51,7 @@ def edge(**over: object) -> EdgeView:
 
 GONE = {"doc_live": False, "doc_cause": "deleted"}
 GONE_PRIVATE = {"doc_live": False, "doc_cause": "retention"}
+TERMS = TERMS_CAUSES[0]
 
 
 def verdict(h: HeadView | None, edges: list[EdgeView], frozen: str = "") -> Verdict:
@@ -61,6 +63,13 @@ def test_decidable_statuses_are_the_served_ones() -> None:
 
     assert DECIDABLE_STATUSES == ("active", "conflicted", "proposed")
     assert tuple(temporal_sql.SERVED_STATUSES) != DECIDABLE_STATUSES
+
+
+def test_the_window_cause_is_a_providers_terms() -> None:
+    """Fails when the cause the extractor's retire step stamps on the edges of a row resting
+    on a rolling copy is no terms cause: the cascade would keep a row a person stood behind
+    for it, and leave what was derived from it."""
+    assert lineage.WINDOW_CAUSE in TERMS_CAUSES
 
 
 @pytest.mark.parametrize(
@@ -151,6 +160,43 @@ def test_decidable_statuses_are_the_served_ones() -> None:
             "",
             Verdict("drop"),
         ),
+        # R4w: a row resting on a rolling copy keeps its edges, retired, so the rolling leg
+        # still stamps them when the copy's range comes due; R2p then deletes it.
+        (
+            "R4w",
+            head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
+            [edge(**GONE)],
+            "",
+            Verdict("retire", "deleted", memory_write=False),
+        ),
+        (
+            "R4w beside a live document",
+            head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
+            [edge(), edge(**GONE)],
+            "",
+            Verdict("retire", "deleted", memory_write=False),
+        ),
+        (
+            "R4w with every document live",
+            head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
+            [edge()],
+            "",
+            Verdict("retire", "", memory_write=False),
+        ),
+        (
+            "R4w stamped",
+            head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
+            [edge(state="retired", cause=TERMS, **GONE)],
+            "",
+            Verdict("delete", TERMS),
+        ),
+        (
+            "R4 windowed with no live edge",
+            head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
+            [edge(state="kept", kept_by="pinned", **GONE)],
+            "",
+            Verdict("drop"),
+        ),
         # R5: a retire stopped between its tombstone and its edge write.
         (
             "R5",
@@ -217,6 +263,36 @@ def test_decidable_statuses_are_the_served_ones() -> None:
             ],
             "restored",
             Verdict("keep", "retention", "restored"),
+        ),
+        # A provider's terms keep no row: neither R7 nor R8 applies, so R9 purges it.
+        (
+            "R9 under the terms over a pin",
+            head(),
+            [edge(cause=TERMS)],
+            "pinned",
+            Verdict("delete", TERMS),
+        ),
+        (
+            "R9 under the terms over a confirmed row whose document is gone",
+            head(),
+            [edge(state="kept", cause=TERMS, kept_by="pinned", doc_live=False, doc_cause=TERMS)],
+            "pinned",
+            Verdict("delete", TERMS),
+        ),
+        (
+            "R9 under the terms over a restore",
+            head(),
+            [edge(state="retired", cause="deleted", **GONE), edge(cause=TERMS)],
+            "restored",
+            Verdict("delete", TERMS),
+        ),
+        # The terms decide whatever other privacy cause an edge before them names.
+        (
+            "R9 under the terms behind another privacy cause",
+            head(),
+            [edge(doc_live=False, doc_cause="optout"), edge(cause=TERMS)],
+            "pinned",
+            Verdict("delete", TERMS),
         ),
         ("R13", head(), [edge()], "", Verdict("none")),
         ("R13 unjudged", head(), [edge(judged_version=0)], "", Verdict("none")),
@@ -399,8 +475,83 @@ def test_the_privacy_cause_reads_own_edges_first() -> None:
     assert lineage.privacy_cause(own, earlier) == "retention"
     assert lineage.privacy_cause([edge(**GONE)], earlier) == "erasure"
     assert lineage.privacy_cause([edge(**GONE)], []) == ""
+    # A provider's terms come first, wherever they stand: they keep no row.
+    assert lineage.privacy_cause([*own, edge(cause=TERMS)], earlier) == TERMS
+    assert lineage.privacy_cause(own, [edge(cause=TERMS, memory_id=EARLIER)]) == TERMS
 
 
 def test_a_verdict_names_the_first_gone_document_when_no_privacy() -> None:
     edges = [edge(**GONE), replace(edge(**GONE), doc_cause="moved")]
     assert verdict(head(), edges) == Verdict("retire", "deleted")
+
+
+ORPHANED = {"state": "retired", "cause": lineage.ORPHANED_CAUSE}
+
+
+@pytest.mark.parametrize(
+    ("name", "h", "frozen"),
+    [
+        ("served frozen", head(), "a person confirmed it"),
+        ("rejected", head(served=False, rejected=True), ""),
+        ("tombstoned", head(served=False, tombstoned=True), ""),
+        ("no head", None, ""),
+    ],
+)
+@pytest.mark.parametrize("earlier", [False, True])
+def test_an_orphaned_mark_deletes_the_whole_key_ahead_of_r0(
+    name: str, h: HeadView | None, frozen: str, earlier: bool
+) -> None:
+    """Fails when an edge carrying the orphaned purge's mark, the key's own or an earlier
+    incarnation's, does not decide `delete` with cause `orphaned` whatever the head: a
+    frozen head kept, a rejection's own rule taken first, or a gone head dropped."""
+    marked = edge(**ORPHANED, memory_id=EARLIER if earlier else M)
+    edges = [edge(), marked] if h is not None else [marked]
+    assert verdict(h, edges, frozen) == Verdict("delete", lineage.ORPHANED_CAUSE), name
+
+
+def test_a_deleted_orphaned_edge_marks_nothing() -> None:
+    """Fails when an edge the purge already wrote `deleted` still decides the key: a purged
+    key whose edges read deleted is left to the other rules."""
+    gone = edge(state="deleted", cause=lineage.ORPHANED_CAUSE)
+    assert not lineage.orphan_marked([gone])
+    assert lineage.orphan_marked([gone, edge(**ORPHANED)])
+
+
+@pytest.mark.parametrize(
+    ("name", "h", "edges", "want"),
+    [
+        (
+            "a provider's terms took a document",
+            head(),
+            [edge(**ORPHANED), edge(doc_live=False, doc_cause="rolling_expired")],
+            "rolling_expired",
+        ),
+        (
+            "an erasure stamped an own kept edge",
+            head(),
+            [edge(**ORPHANED), edge(state="kept", kept_by="attested", cause="erasure")],
+            "erasure",
+        ),
+        (
+            "an erasure stamped an earlier edge",
+            head(served=False, tombstoned=True),
+            [edge(**ORPHANED), edge(state="kept", cause="erasure", memory_id=EARLIER)],
+            "erasure",
+        ),
+        (
+            "the mark took the kept edge of a removed document",
+            None,
+            [edge(**ORPHANED, doc_live=False, doc_cause="source_removed")],
+            "source_removed",
+        ),
+        ("no privacy cause", head(), [edge(**ORPHANED), edge(**GONE)], lineage.ORPHANED_CAUSE),
+    ],
+)
+def test_an_orphaned_key_is_deleted_under_the_privacy_cause_behind_it(
+    name: str, h: HeadView | None, edges: list[EdgeView], want: str
+) -> None:
+    """Fails when the orphaned purge's mark hides a privacy cause the key carries: deleted
+    under `orphaned`, a provider's terms would leave the rows derived from it and an
+    erasure would leave its edges' rows; or when a key no privacy removal reached is not
+    deleted under `orphaned`."""
+    assert verdict(h, edges, "a person confirmed it") == Verdict("delete", want), name

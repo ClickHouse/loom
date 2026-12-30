@@ -121,6 +121,9 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(
         "loom.org_admins",
         "loom.org_directory",
         "loom.org_retention",
+        # The org's public grants switch, whose turn off a restore must not lose past the
+        # hour (`MOVES`).
+        "loom.org_public_grants",
         "loom.service_accounts",
         "loom.sso_links",
         "loom.signing_keys",
@@ -209,6 +212,9 @@ MOVES: Final[tuple[Move, ...]] = (
     # Governed (`governance_fields.GOVERNED_FIELDS`), and a content table since before native
     # backups began.
     Move("loom.namespace_label_settings", "content", "governance", 1),
+    # Governed, and created after native backups began: the build before it backed the
+    # table up with content.
+    Move("loom.org_public_grants", "content", "governance", 2),
 )
 # The backup layout `loom backup run` writes: the newest move's. Layout 0 is a path with no
 # tag, as every build before the first move wrote.
@@ -399,8 +405,10 @@ def structure_copies(tables: Iterable[str], run: str) -> dict[str, str]:
 
 def structure_statement(copies: Mapping[str, str], dest: str, *, restore_id: str) -> str:
     """A `RESTORE` of the definitions alone of the backup's tables, each into the new table
-    `copies` names for it, sent async and polled by id: a table takes its TTL at the backup
-    from its copy, or is exchanged for the copy where its layout differs there."""
+    `copies` names for it, sent async and polled by id: a table takes from its copy the TTL,
+    the setting for empty parts and the order of the settings after it that it had at the
+    backup, is exchanged for the copy where its layout differs there, or, for the repository
+    registry, loses the column the copy lacks."""
     tables = ", ".join(f"TABLE {t} AS {copy}" for t, copy in copies.items())
     return f"RESTORE {tables} FROM {dest} SETTINGS id = '{restore_id}', structure_only = 1 ASYNC"
 
@@ -410,8 +418,9 @@ def restore_statement(tables: list[str], dest: str, *, restore_id: str) -> str:
     polled by id. `allow_different_table_def` stays 0: ClickHouse refuses a table whose
     definition differs from the backup's, such as a vector index of another width. What a
     running deployment changes apart from the migrations, the TTLs the retention settings
-    set and a layout kept without the block-number columns, is taken from the backup before
-    it (`structure_statement`)."""
+    set, a layout kept without the block-number columns, whether a table keeps its empty
+    parts and the order of the settings after that one, and a repository registry without
+    its fetch token, is taken from the backup before it (`structure_statement`)."""
     return f"RESTORE {_table_list(tables)} FROM {dest} SETTINGS id = '{restore_id}' ASYNC"
 
 

@@ -148,6 +148,15 @@ Three more legs run only when `--leg` names them (`EXTRA_LEGS`, in
 - `governance` (`--plan-rates`): the erasures, exports, evidence pack and audit chain at
   the class's size. It erases the largest collection, so it runs last.
 
+`--leg per-item` runs the documents load test's per-item arm
+(`bench/documents_scale_per_item.py`) beside the mix, through `run_arm`, and stores its row
+as the arm returns it (`ARM_LEGS`). It is not a leg of the class: `--leg all` leaves it out
+and an admission never needs it, while a run that names it counts its row as any other.
+Its people sign in through the identity provider the run serves on `--idp-host` and
+`--idp-port`, which the deployment's `oidc_issuer` names, with the same sign-in settings as
+the load test's. It needs the ClickHouse authority, so on a Postgres-authority deployment
+`--leg per-item` refuses the setup (exit 2) before any leg runs.
+
 `--leg all` runs every leg that runs at the class, these included; a run without them
 admits no class. The failover leg proves the memory authority of the deployment it runs
 against, so a class is admitted by two admission runs, one against a deployment of each
@@ -156,13 +165,13 @@ admission needs a passing failover row of each authority (`proved_authorities`).
 first's row counts only when its report holds what the second holds itself to: the
 class, a corpus that admits, the reference shape, the build the second's server serves,
 every leg of the class passed (`class_legs_pass`), every target met, a passing run
-verdict, and in its `admission` block a passed restore drill of its own deployment by
-that build, not the drill the second read (`other_refusals`). On a ClickHouse authority
-deployment the drill restores and times the memory authority's own store; on a Postgres
-one it reconciles the restored ClickHouse against a copy of the Postgres it does not
-restore, so each deployment's recovery is timed under its own authority. The first run,
-with no other report, exits 3. The admission block's `needs` names each authority not
-proved, then why the other report proved none this run lacks.
+verdict, and in its `admission` block a passed restore drill by that build other than
+the one the second read (`other_refusals`). It must be another drill because what a
+drill restores and times depends on the authority: on a ClickHouse authority deployment
+it restores and times the memory authority's own store, and on a Postgres one it
+reconciles the restored ClickHouse against a copy of the Postgres it does not restore.
+The first run, with no other report, exits 3. The admission block's `needs` names each
+authority not proved, then why the other report proved none this run lacks.
 
 Settings. Each leg's measured values form a plan (`plan`). A live setting is written
 through `POST /v1/admin/settings.set` with the value in force as `expected`, so a change
@@ -218,9 +227,9 @@ flags, the tokens file, the server URL, the shape file, the earlier reports, an
 admission run's shape and restore drill but for its build, the ops the extra legs need),
 and exits 0 when each holds, else 3. With `--admission` it also prints a "cannot admit"
 line for a leg of the class it would not run, no restart hook, a missing
-`--other-authority-report` or one the run would refuse (its build compared with the
-drill's); these leave the exit status alone, since the first of a class's two runs has
-no other report.
+`--other-authority-report`, one the run would refuse (its build compared with the
+drill's) or one that proves the memory authority the shape file names; these leave the
+exit status alone, since the first of a class's two runs has no other report.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
@@ -256,14 +265,16 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType, TracebackType
-from typing import Any, Final, Literal, NamedTuple, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 
 import httpx
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from bench import documents_scale as ds
+from bench import documents_scale_arms as arms
 from bench import documents_scale_corpus as cf
 from bench import documents_scale_load as dsl
+from bench import documents_scale_per_item as dpi
 from bench import vector_loaded_bytes as vlb
 from bench._gate import Verdict, worst
 from bench.documents_scale_remedy import probe_recalls
@@ -320,6 +331,9 @@ from server.knowledge.store import vector_copy
 from server.memory.app.retrieval.fact_sql import fact_limit
 from server.memory.domain.vector_index import MEMORY_INDEX, fact_candidates
 from server.memory.store import vector_index as memory_graph
+
+if TYPE_CHECKING:
+    from tests.integration._fake_idp import FakeIdP
 
 CAPACITY_CLASSES: Final[tuple[CapacityClass, ...]] = get_args(CapacityClass)
 
@@ -1186,12 +1200,35 @@ class ClassRun:
     result: dict[str, Any] = field(default_factory=dict)
     shape_file: Path | None = None  # the failover leg's deployment shape
     plan_rates: Path | None = None  # the earlier report that seeds the governance leg
+    # What the per-item leg reads as an arm's run (`documents_scale_arms.ArmRun`): the
+    # served identity provider, what the arm keeps, the network, and the run's flags.
+    idp: FakeIdP | str | None = None
+    held: dict[str, Any] = field(default_factory=dict)
+    transport: httpx.AsyncBaseTransport | None = None
+    args: argparse.Namespace = field(default_factory=argparse.Namespace)
     _queries: list[cf.Query] = field(default_factory=list)
     _pool: Any = None
 
     @property
     def size(self) -> ClassSize:
         return CLASS_SIZES[self.cls]
+
+    @property
+    def org(self) -> str:
+        return ds.ORG
+
+    def entry_rate(self, entry: str) -> float:
+        """The mix's arrivals a second of `entry` at its design rate."""
+        rate = next(s.rate for s in mix_plan(self, 1.0).parts if s.name == dsl.SUSTAINED)
+        return dsl.MIX_BY_NAME[entry].share * rate
+
+    async def mix_window[T](
+        self, name: str, seconds: float, extra: Callable[[], Awaitable[T]]
+    ) -> tuple[arms.MixWindow, T]:
+        """`extra` beside the load mix for `seconds` on the caller's loop
+        (`run_beside_mix`)."""
+        report, _mix, got = await run_beside_mix(self, seconds, extra)
+        return arms.MixWindow(name, report), got
 
     def keep(self, path: str, value: Any) -> None:
         dsl.place(self.result, path, value)
@@ -1531,6 +1568,27 @@ def mix_plan(
     return dsl.Plan(parts, dsl.MIX, dsl.PEAK_RATE, backfill_docs_per_s, left, dsl.MAX_IN_FLIGHT)
 
 
+async def run_beside_mix[T](
+    run: ClassRun,
+    seconds: float,
+    extra: Callable[[], Awaitable[T]],
+    *,
+    backfill_docs_per_s: float = MIX_BACKFILL_DOCS_PER_S,
+) -> tuple[dict[str, Any], Row, T]:
+    """`extra` beside the load mix for `seconds`, its back-fill at `backfill_docs_per_s`
+    (0 for a leg whose own writes are the back-fill): the mix's report, its row
+    (`mix_row`), whose latencies the report's `mix` takes (`ClassRun.beside_mix`), and
+    what `extra` returned. The spend is read once the mix ends, so a mix the cap stopped
+    stops the leg."""
+    assert run.load is not None, "the run attaches the load mix for every leg of MIXED"
+    plan = mix_plan(run, seconds, backfill_docs_per_s)
+    report, got = await dsl.run_mix(run.load, plan, run.mirrored, extra)
+    mix = mix_row(report)
+    run.beside_mix(mix)
+    run.charge()
+    return report, mix, got
+
+
 def under_mix[T](
     run: ClassRun,
     seconds: float,
@@ -1538,17 +1596,11 @@ def under_mix[T](
     *,
     backfill_docs_per_s: float = MIX_BACKFILL_DOCS_PER_S,
 ) -> tuple[Row, T]:
-    """`extra` beside the load mix for `seconds`, its back-fill at `backfill_docs_per_s`
-    (0 for a leg whose own writes are the back-fill): the mix's row (`mix_row`), whose
-    latencies the report's `mix` takes (`ClassRun.beside_mix`), and what `extra`
-    returned. The spend is read once the mix ends, so a mix the cap stopped stops the
-    leg."""
-    assert run.load is not None, "the run attaches the load mix for every leg of MIXED"
-    plan = mix_plan(run, seconds, backfill_docs_per_s)
-    report, got = asyncio.run(dsl.run_mix(run.load, plan, run.mirrored, extra))
-    mix = mix_row(report)
-    run.beside_mix(mix)
-    run.charge()
+    """`extra` beside the load mix on a loop of its own (`run_beside_mix`): the mix's row
+    and what `extra` returned."""
+    _report, mix, got = asyncio.run(
+        run_beside_mix(run, seconds, extra, backfill_docs_per_s=backfill_docs_per_s)
+    )
     return mix, got
 
 
@@ -5103,10 +5155,26 @@ def governance(run: ClassRun, put: Put) -> None:
     leg(run, put)
 
 
+def per_item(run: ClassRun, put: Put) -> None:
+    """The documents load test's per-item arm as a leg, on a loop of its own: its row is
+    stored as `run_arm` returns it. The spend cap, reached in one of its mix windows, stops
+    it: the row it built until then is saved first, which `run_legs` withholds."""
+    try:
+        put("leg", asyncio.run(arms.run_arm(dpi.ARM, run, run.args)))
+    except SpendCapReached:
+        if (so_far := dpi.row_so_far(run)) is not None:
+            run.result.setdefault("legs", {}).setdefault(dpi.NAME, {})["leg"] = so_far
+        raise
+
+
 # Run only when named, after every other leg: the governance leg erases the largest
 # collection.
 EXTRA_LEGS: Final = ("failover", "labelled", "governance")
 ALL_LEGS: Final = (*LEGS, *EXTRA_LEGS)
+# The documents load test's arms a run measures as legs when named: no leg of the class, so
+# `--leg all` leaves them out and an admission never needs them. They run before the
+# governance leg.
+ARM_LEGS: Final = (dpi.NAME,)
 
 
 # The `--leg` value that names every leg of the class, `EXTRA_LEGS` included: what a run
@@ -5117,16 +5185,19 @@ EVERY_LEG: Final = "all"
 def ordered_legs(asked: Sequence[str] | None, cls: CapacityClass) -> list[str]:
     """The legs to run at the class (`class_legs`): those asked (every one but
     `EXTRA_LEGS` when none is, every one for `EVERY_LEG`), in the order of `class_legs`,
-    so the governance leg runs last. SetupRefused for an asked leg that does not run at
-    the class."""
+    so the governance leg runs last, with each of `ARM_LEGS` asked before it. SetupRefused
+    for an asked leg that does not run at the class."""
     at_class = class_legs(cls)
-    if off := [leg for leg in dict.fromkeys(asked or ()) if leg not in (*at_class, EVERY_LEG)]:
+    known = (*at_class, *ARM_LEGS, EVERY_LEG)
+    if off := [leg for leg in dict.fromkeys(asked or ()) if leg not in known]:
         raise SetupRefused(f"not run at class {cls}: {', '.join(off)}")
     if EVERY_LEG in (asked or ()):
-        wanted = set(at_class)
+        wanted = {*at_class, *(leg for leg in ARM_LEGS if leg in (asked or ()))}
     else:
         wanted = set(asked or (leg for leg in at_class if leg not in EXTRA_LEGS))
-    return [leg for leg in at_class if leg in wanted]
+    last = [leg for leg in at_class if leg == "governance"]
+    order = [*(leg for leg in at_class if leg not in last), *ARM_LEGS, *last]
+    return [leg for leg in order if leg in wanted]
 
 
 # Each leg's measurement, in the order `LEGS` runs them.
@@ -5149,6 +5220,7 @@ RUNNERS: Final[dict[str, Callable[[ClassRun, Put], None]]] = {
     "failover": failover,
     "labelled": labelled,
     "governance": governance,
+    "per-item": per_item,
 }
 # The legs that run beside the load mix, which needs the load test's store and tokens.
 MIXED: Final = frozenset(
@@ -5163,6 +5235,7 @@ MIXED: Final = frozenset(
         "cold",
         "backfill",
         *EXTRA_LEGS,
+        *ARM_LEGS,
     }
 )
 
@@ -5207,7 +5280,8 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
 
 # The memory authorities a class is admitted on: the failover leg proves the one its
 # deployment runs, so a class needs a passing failover row of each.
-AUTHORITIES: Final = ("clickhouse", "postgres")
+Authority = Literal["clickhouse", "postgres"]
+AUTHORITIES: Final[tuple[Authority, ...]] = get_args(Authority)
 
 
 class Authorities(NamedTuple):
@@ -5221,9 +5295,9 @@ class Authorities(NamedTuple):
     @property
     def needs(self) -> list[str]:
         """Each authority of `AUTHORITIES` not proved, then the note on the other
-        authority's report while one is."""
-        unproved = [a for a in AUTHORITIES if a not in self.proved]
-        return [*unproved, self.note] if unproved and self.note else unproved
+        authority's report, if any."""
+        unproved: list[str] = [a for a in AUTHORITIES if a not in self.proved]
+        return [*unproved, self.note] if self.note else unproved
 
 
 def failover_authority(legs: Mapping[str, Mapping[str, Any]]) -> str:
@@ -5247,10 +5321,10 @@ def other_refusals(
     corpus that is evidence (`admits`), the reference shape (`REFERENCE_SHAPE`) and the
     build, every leg of the class run and passed (`class_legs_pass`), every target met, a
     passing run verdict and a passing failover row, and a passed restore drill by that
-    build of its own deployment, not the one this run read: on a ClickHouse authority
-    deployment the drill restores and times the memory authority's own store, and on a
-    Postgres one it reconciles the restored ClickHouse against a copy of the Postgres it
-    does not restore, so one deployment's drill does not time the other's recovery.
+    build other than the one this run read: on a ClickHouse authority deployment the
+    drill restores and times the memory authority's own store, and on a Postgres one it
+    reconciles the restored ClickHouse against a copy of the Postgres it does not restore,
+    so this run's drill does not time the other deployment's recovery.
     `version` None leaves the builds unchecked: a dry run reads no server."""
     block = other.get("admission") or {}
     theirs = block.get("restore_drill") or {}
@@ -5567,8 +5641,8 @@ def admission(
 ) -> dict[str, Any]:
     """The report's admission block: per published target its measured value and whether
     it meets it, the verdict of each leg that runs at the class, the memory authorities a
-    passing failover row proved and those still needed, each naming why the other
-    authority's report did not prove it (`authorities`, `proved_authorities`), the run's
+    passing failover row proved and those still needed, then why the other authority's
+    report proved none of them (`authorities`, `proved_authorities`), the run's
     `verdict` and the restore drill. Admissible only when every one of those
     legs passed, the extra legs included, every target was measured and met, a failover
     row passed on each of `AUTHORITIES`, the run passed, which a setting a sweep left
@@ -5742,7 +5816,7 @@ def dry_run(args: argparse.Namespace) -> int:
     `--admission` dry run also prints a "cannot admit" line for each thing that keeps the
     run from admitting its class whatever it measures (`cannot_admit`), which leaves the
     exit status alone: the first of a class's two runs is such a run."""
-    from bench.documents_scale_governance import offline_checks
+    from bench.documents_scale_governance import offline_checks, shape_authority
 
     refusals: list[str] = []
     cls = args.capacity_class
@@ -5751,7 +5825,14 @@ def dry_run(args: argparse.Namespace) -> int:
     except SetupRefused as e:
         refusals.append(str(e))
         asked = args.leg or ()
-        legs = [leg for leg in class_legs(cls) if leg in asked or EVERY_LEG in asked]
+        every = EVERY_LEG in asked
+        legs = [
+            leg
+            for leg in (*class_legs(cls), *ARM_LEGS)
+            if leg in asked or (every and leg not in ARM_LEGS)
+        ]
+    if dpi.NAME in legs and (why := dpi.authority_refusal()):
+        refusals.append(why)
     corpus = corpus_for(args)
     refusal = admits(corpus, args.dim) if corpus else f"{args.corpus} is not a listed corpus"
     print(f"class {cls}: {', '.join(legs) or 'no leg'}")
@@ -5790,6 +5871,7 @@ def dry_run(args: argparse.Namespace) -> int:
                 f"{drill.loom_version}, which the server must serve"
             )
     other_refused: list[str] = []
+    same = ""
     try:
         other = read_report(args.other_authority_report)
     except SetupRefused as e:
@@ -5799,7 +5881,9 @@ def dry_run(args: argparse.Namespace) -> int:
             other_refused = other_refusals(other, cls, version, ours)
             found = ", ".join(other_refused)
             if not other_refused:
-                found = f"with a passing {failover_authority(other['legs'])} failover row"
+                theirs = failover_authority(other["legs"])
+                found = f"with a passing {theirs} failover row"
+                same = theirs if theirs == shape_authority(args.shape_file) else ""
                 if version is None:
                     served = (other.get("server") or {}).get("version")
                     found += f" against build {served}, which the server must serve"
@@ -5811,7 +5895,8 @@ def dry_run(args: argparse.Namespace) -> int:
             refusals.append(f"{check.leg}: {check.refusal}")
     if args.admission:
         hook = bool(args.restart_command and replicas)
-        for why in cannot_admit(legs, cls, hook, args.other_authority_report, other_refused):
+        other_path = args.other_authority_report
+        for why in cannot_admit(legs, cls, hook, other_path, other_refused, same):
             print(f"cannot admit: {why}")
     for why in refusals:
         print(f"not ready: {why}", file=sys.stderr)
@@ -5825,11 +5910,14 @@ def cannot_admit(
     hook: bool,
     other: Path | None,
     refused: Sequence[str],
+    same: str,
 ) -> list[str]:
     """What keeps an admission run of `legs` from admitting class `cls` whatever it
     measures: a leg of the class it does not run (`--leg all` runs each), no restart hook
-    (`hook` False), which withholds the cold leg's rows, no other authority's report, or
-    one the run refuses (`refused`, `other_refusals`)."""
+    (`hook` False), which withholds the cold leg's rows, no other authority's report, one
+    the run refuses (`refused`, `other_refusals`), or one whose failover row proves the
+    memory authority the shape file names for this run's own deployment (`same`, '' when
+    they differ)."""
     out = []
     if missing := [leg for leg in class_legs(cls) if leg not in legs]:
         out.append(f"without --leg {EVERY_LEG}, {', '.join(missing)} do not run")
@@ -5842,12 +5930,19 @@ def cannot_admit(
         )
     elif refused:
         out.append(f"--other-authority-report {other} is a run {', '.join(refused)}")
+    elif same:
+        out.append(
+            f"--other-authority-report {other} proves {same}, the memory authority the "
+            "shape file names"
+        )
     return out
 
 
 def run_class(args: argparse.Namespace) -> int:
     """The class run from its parsed arguments: the exit status."""
     legs = ordered_legs(args.leg, args.capacity_class)
+    if dpi.NAME in legs and (why := dpi.authority_refusal()):
+        raise SetupRefused(why)
     if args.drill_report and not args.admission:
         raise SetupRefused("--drill-report goes with --admission")
     if args.admission and args.shape != REFERENCE_SHAPE:
@@ -5906,6 +6001,7 @@ def run_class(args: argparse.Namespace) -> int:
         result=header(args, corpus, refusal, server),
         shape_file=args.shape_file,
         plan_rates=args.plan_rates,
+        args=args,
     )
     reads_loaded_store(run)
     run.read_settings()
@@ -5913,7 +6009,9 @@ def run_class(args: argparse.Namespace) -> int:
     if MIXED & set(legs):
         attach_mix(run, tokens, run.shape)
     try:
-        verdicts = [run_legs(run, legs, admitted=not refusal)]
+        # Served while the legs run: the identity provider the per-item leg signs in through.
+        with arms.serving_idp(args, wanted=dpi.NAME in legs) as run.idp:
+            verdicts = [run_legs(run, legs, admitted=not refusal)]
         legs_run = run.result.get("legs", {})
         authorities = proved_authorities(
             legs_run,
@@ -6009,11 +6107,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--leg",
         action="append",
-        choices=(*ALL_LEGS, EVERY_LEG),
+        choices=(*ALL_LEGS, *ARM_LEGS, EVERY_LEG),
         help=f"a leg to run, in the listed order, or {EVERY_LEG} for every leg that runs at "
         "the class, as a run that admits its class needs; default: every leg that runs at "
-        f"the class but {', '.join(EXTRA_LEGS)}",
+        f"the class but {', '.join(EXTRA_LEGS)}; {', '.join(ARM_LEGS)} runs only when named",
     )
+    arms.add_idp_args(p)
+    dpi.add_args(p)
     p.add_argument(
         "--shape-file",
         type=Path,

@@ -62,7 +62,7 @@ from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_controls import Controls
-from server.knowledge.domain.source_fields import BYTES_KEY
+from server.knowledge.domain.source_fields import BYTES_KEY, DERIVED_AT_KEY
 from server.knowledge.domain.sources import MIRRORED_ACCESS, mirror_uri_suffix
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
@@ -178,6 +178,7 @@ def lane(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPat
                 "source_revision": metadata.get("source_revision", ""),
                 "source_partition": metadata.get("source_partition", ""),
                 "bytes_sha256": metadata.get("source_bytes_sha256", ""),
+                "derived_at": metadata.get("derived_at", ""),
                 "content_sha256": shown["content_sha256"],
                 "searchable": shown["searchable"],
                 "access": shown["access"],
@@ -895,7 +896,13 @@ def test_the_copies_at_a_batchs_addresses_are_one_keyed_statement() -> None:
 
     uris = ["source-doc:s:b", "source-doc:s:a", "source-doc:s:a"]
     assert asyncio.run(source_store.documents_at("acme", "docs", uris, ch=_Client())) == {}
-    assert seen["params"] == {"org": "acme", "ns": "docs", "n": 2, "bytes_key": BYTES_KEY}
+    assert seen["params"] == {
+        "org": "acme",
+        "ns": "docs",
+        "n": 2,
+        "bytes_key": BYTES_KEY,
+        "derived_key": DERIVED_AT_KEY,
+    }
     assert seen["sql"].endswith("LIMIT 1 BY source_uri LIMIT {n:UInt32}")
     assert "source-doc:" not in seen["sql"]
     assert "source_uri IN (SELECT source_uri FROM listed)" in seen["sql"]
@@ -951,6 +958,49 @@ def test_an_entry_its_policy_refuses_ends_the_batch_as_its_put_answers(
     assert (failed.error_code, failed.reason) == ("VALIDATION_FAILED", "secret_refused")
     assert CLOUD not in answer.model_dump_json()
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
+
+
+@pytest.mark.parametrize("screen", ["refused", "failed"])
+def test_a_card_unread_after_the_screen_ended_the_batch_keeps_the_screens_answer(
+    world: ops._World,
+    lane: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    reads: list[list[str]],
+    screen: str,
+) -> None:
+    """Fails when a step after the screen answers the entry the screen already answered:
+    with the first entry refused by the source's policy, or the screen failed, no entry is
+    left to decide, and a card read that fails would replace that entry's code with its
+    own."""
+    src = world.assign()
+    claim = ops._claim().claim
+    cards: list[str] = []
+
+    async def card_unread(*_: Any) -> Any:
+        cards.append(src.source_id)
+        raise BackendUnavailableError("the card did not answer")
+
+    async def refusing(s: Any) -> Controls:
+        return Controls(s.source_id, secret_policy="refuse")
+
+    async def screen_down(*_: Any, **__: Any) -> Any:
+        raise ProviderUnavailableError("the screen did not answer")
+
+    monkeypatch.setattr(turns, "rederive_before", card_unread)
+    if screen == "refused":
+        monkeypatch.setattr(turns.source_controls, "controls_of", refusing)
+        answered = ("VALIDATION_FAILED", "secret_refused")
+    else:
+        monkeypatch.setattr(screening, "screen_until_refused", screen_down)
+        answered = ("PROVIDER_UNAVAILABLE", "")
+    turns._turn_controls.clear()
+    try:
+        answer = _batch(claim, _entry("page-1", f"key {CLOUD}"), _entry("page-2"))
+    finally:
+        turns._turn_controls.clear()
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    assert (answer.results[0].error_code, answer.results[0].reason) == answered
+    assert cards == [] and lane.copies(src.source_id) == []
 
 
 def _erased_among(monkeypatch: pytest.MonkeyPatch, found: Any) -> list[list[str]]:

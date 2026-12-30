@@ -98,7 +98,7 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
         return {ns: (2, 5) for ns in namespaces}
 
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
-    monkeypatch.setattr(registry, "resolve_subject", lambda s: s or "kim")
+    monkeypatch.setattr(registry, "resolve_subject", lambda _org, s=None: s or "kim")
     monkeypatch.setattr(ctx, "current_auth", lambda: auth)
     monkeypatch.setattr(authz, "live_claims", _claims)
     monkeypatch.setattr(authz.CachedGate, "admits", admits)

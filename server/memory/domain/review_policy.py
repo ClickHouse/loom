@@ -15,8 +15,9 @@ from typing import Any, NamedTuple, TypeGuard
 
 from server.core.errors import AuthInsufficientError, OverloadedError
 from server.core.naming import is_shadow
-from server.memory.domain import trust
+from server.core.principals import HUMAN_PREFIX
 from server.memory.domain.proposal_review import (
+    is_automatic,
     other_name,
     permitted,
     row_field,
@@ -131,7 +132,7 @@ def rule_on(raw: Any) -> bool:
 def is_person(actor: str) -> bool:
     """Whether a writer (`server.memory.app.provenance.writer_actor`) is a person. A
     service account, a pipeline, a command and a write with no identity are not."""
-    return actor.startswith(trust.HUMAN_PREFIX)
+    return actor.startswith(HUMAN_PREFIX)
 
 
 def is_served(row: Any) -> bool:
@@ -291,7 +292,7 @@ def enforce_policy(
         scope = rule_scope(row)
         if scope not in rules:
             raise OverloadedError(RULE_UNREAD, retry_after_s=1)
-        if is_person(writer) and rules[scope] != WRITER_PROPOSALS:
+        if not is_automatic() and is_person(writer) and rules[scope] != WRITER_PROPOSALS:
             continue
         if not rule_on(rules[scope]):
             continue
@@ -299,7 +300,7 @@ def enforce_policy(
         target = heads.get(other_name(row_identity(row))) if compared(row, rules) else None
         if any(is_served(h) and served_sha256(h) == served_sha256(row) for h in (head, target)):
             continue
-        if permitted(head, row):
+        if not is_automatic() and permitted(head, row):
             continue
         message = MEMBER_REQUIRED if rules[scope] == WRITER_PROPOSALS else REVIEW_REQUIRED
         raise AuthInsufficientError(message, reason="review_required")
@@ -408,6 +409,12 @@ ROUTES: tuple[Route, ...] = (
         "the shared scope with 403 review_required",
     ),
     Route(
+        COMMIT_CHECK,
+        ("run.grade",),
+        "records the grade. A team promotion rule may publish a matching copy only "
+        "when neither review rule holds it at commit.",
+    ),
+    Route(
         OP_REFUSAL,
         ("learnings.review", "memory.promote"),
         "adds a row to the shared tier, or promotes a candidate: refused before the first "
@@ -459,7 +466,6 @@ ROUTES: tuple[Route, ...] = (
             "memory.unpin",
             "memory.verify",
             "observe.crystallize",
-            "run.grade",
             "run.retract_credit",
             "stewardship.review",
         ),
@@ -575,7 +581,10 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.list",
             "org.list_ontology",
             "org.model_calls",
+            "org.owner.get",
             "org.plan_ontology",
+            "org.platform_grants",
+            "org.public_grants",
             "org.retention",
             "org.sso.get",
             "usage.month",
@@ -720,6 +729,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.schema_checks.set",
             "knowledge.source.add",
             "knowledge.source.check",
+            "knowledge.source.consolidate",
             "knowledge.source.exclude",
             "knowledge.source.held",
             "knowledge.source.import_archive",
@@ -795,12 +805,14 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.domain.verify",
             "org.issuers.delete",
             "org.issuers.set",
+            "org.owner.set",
             "org.register_ontology",
             "org.scim.issue",
             "org.scim.revoke",
             "org.set_identity_source",
             "org.set_inherited_ontology",
             "org.set_model_calls",
+            "org.set_public_grants",
             "org.set_retention",
             "org.sso.delete",
             "org.sso.set",

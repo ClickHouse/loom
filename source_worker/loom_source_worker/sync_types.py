@@ -478,10 +478,12 @@ class ReportsOptions(Protocol):
 
 @runtime_checkable
 class ReportsContract(Protocol):
-    """A reader that declares the table contract it reads under and what the turn's
-    contract checks found: every last commit of the turn reports `contract_summary()`,
-    the commit's `table_contract`, so a refused grant reaches the source's row. A
-    check's text names a column, a type or a grant, never a value."""
+    """A reader that declares the table contract it reads under, what it does with the
+    table's access columns and what the turn's contract checks found: every commit of the
+    turn reports `contract_summary()`, the commit's `table_contract`, so a refused grant
+    reaches the source's row and ignored access columns withhold a source no person
+    acknowledged, from a commit the turn sends before its first upload. A check's text
+    names a column, a type or a grant, never a value."""
 
     def contract_summary(self) -> dict[str, Any]: ...
 
@@ -540,6 +542,15 @@ class ReadsThreads(Protocol):
     reader of other documents."""
 
     thread_type: str
+
+
+@runtime_checkable
+class ReadsMailboxMembers(Protocol):
+    """A reader that reads each mapped mailbox's delegates or members with its evidence:
+    by address, the addresses its last `mailbox_evidence` found, or None for a listing
+    that was not complete."""
+
+    def mailbox_members(self) -> dict[str, tuple[str, ...] | None]: ...
 
 
 @runtime_checkable

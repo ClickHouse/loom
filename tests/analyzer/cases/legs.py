@@ -130,6 +130,23 @@ async def _ask_bridge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await bridge_rows_by_key(asked, "Ambroise Dufresnel")
 
 
+async def _ask_trust_read(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.ask's premise check: the pinned or verified rows of the window's keys, of
+    one agent or across agents, with and without a user and a session bound."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.ask.reader import _trusted_in_pool
+
+    asked = MemorySearchInput(
+        org=ORG,
+        namespace=NS,
+        agent=AGENT if c["agent"] else "*",
+        query="Since the release shipped, what is left?",
+        user_id="alice" if c["user_id"] else None,
+        session_id="s1" if c["session_id"] else None,
+    )
+    await _trusted_in_pool(asked, [SimpleNamespace(memory_key="release_status")])
+
+
 async def _search_trace(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.retrieval import vector_search_trace
 
@@ -324,6 +341,21 @@ async def _replaced_facts(ch: RecordingCH, c: dict[str, Any]) -> None:
     names = names_key_sql(q, params, alias="")
     params |= {"qv": params.pop("q"), "page": [RowKey(NS, AGENT, "-", "-", "engine")]}
     await ch.query_all(replaced_facts_sql(" AND ".join(where), names), params)
+
+
+async def _superseded_naming(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The replaced facts that use a name of the query, under the fact leg's conditions."""
+    from server.memory.app.search.sql import superseded_naming_sql
+    from server.memory.domain.replaced_names import names as names_of
+    from server.memory.domain.search_sql import _build_where, names_key_sql
+    from server.memory.store.names_replaced import naming_sql
+
+    q = _q(include_superseded=True, user_id="alice" if c["user_id"] else None)
+    where, params = _build_where(q)
+    names = names_key_sql(q, params, alias="")
+    uses = naming_sql(names_of(c["query"]), params)
+    params["qv"] = params.pop("q")
+    await ch.query_all(superseded_naming_sql(" AND ".join(where), names, uses), params)
 
 
 async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -866,9 +898,9 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     # The keyed read of the chunks' parent classes that memory.ask and memory.get run after
-    # their chunk reads, and under memory.ask's hold the read of the turns a chunk with no
-    # live parent copies.
-    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}
+    # their chunk reads, and under memory.ask's hold the read of the turns a chunk whose
+    # row stores no class copies, under the agent and user of that row.
+    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1", "agent": AGENT, "user_id": "-"}
     await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
     with probation.holding_out(True):
         await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
@@ -997,12 +1029,18 @@ async def _queue_for_embedding(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
-    from server.memory.app import link_ends
+    from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
+    from server.memory.app import evidence_transfer, link_ends
     from server.memory.store import operator_edges, reads, shared
 
     # memory.keys' one read of the namespace, and the write fence's reads before an insert:
     # the versions above, then the column hashes of a copy and the row it copies
     await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
+    # A chunk page, from the beginning and past one user's copy of a shared position.
+    for cursor in ("", evidence_transfer._encode_cursor("s", 0, "u1", "a" * 64)):
+        await evidence_transfer.handle_memory_export_evidence(
+            MemoryExportEvidenceInput(org=ORG, namespace=NS, cursor=cursor)
+        )
     # memory.export_evidence's reads of the rows its links and chunks name, by key and by a
     # chunk's writer and parent key
     await M.hidden_keys(ORG, NS, ["k1", "k2"], ch=ch)
@@ -1112,8 +1150,26 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     # memory.proposal_decide: every pending head of its keys, then the picked rows whole
     await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, ch=ch)
+    await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, unambiguous_only=True, ch=ch)
     head = {"memory_id": "00000000-0000-0000-0000-000000000001", "version": 1}
     await whole_rows(ORG, NS, [head], ch=ch)
+
+
+async def _any_decision_record(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The probe of whether a mirror holds a decision record (`any_decision_record`): one
+    row on the sort key's (org, namespace, schema_name) prefix."""
+    from server.memory.store import records
+
+    await records.any_decision_record(ORG, NS, ch=ch)
+
+
+async def _judged_record_labels(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The id and label columns of the record each decision key is judged by
+    (`judged_record_labels`): one row a key on the sort key's (org, namespace, schema_name,
+    memory_key) prefix, under no label condition."""
+    from server.memory.store import records
+
+    await records.judged_record_labels(ORG, NS, ["k1", "k2"], ch=ch)
 
 
 async def _memory_webhooks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1780,6 +1836,12 @@ def cases() -> list[Case]:
             {"user_id": (False, True), "tags": (False, True)},
         ),
         Case(
+            "ask_trust_read",
+            "server.memory.app.ask.reader",
+            _ask_trust_read,
+            {"agent": (False, True), "user_id": (False, True), "session_id": (False, True)},
+        ),
+        Case(
             "search_trace",
             f"{MS}.search",
             _search_trace,
@@ -1841,6 +1903,12 @@ def cases() -> list[Case]:
             HS,
             _replaced_facts,
             {"category": (False, True), "user_id": (False, True)},
+        ),
+        Case(
+            "superseded_naming",
+            HS,
+            _superseded_naming,
+            {"query": ("redis", "redis or REDIS_URL"), "user_id": (False, True)},
         ),
         # The arms that read loom.memory_embeddings outside the fact leg
         Case(
@@ -1977,6 +2045,8 @@ def cases() -> list[Case]:
             rows=_CITED_ROWS,
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
+        Case("memory_repo.any_decision_record", MR, _any_decision_record, {}),
+        Case("memory_repo.judged_record_labels", MR, _judged_record_labels, {}),
         Case(
             "deep_evidence",
             DE,

@@ -6,8 +6,9 @@ auth seam: an accept killed between an item's write and its outcome, between a
 definition's write and its promotion and after it, two reviewers at once, a cancel
 racing an accept, a claim that expires between two items, the erasure of the filer and
 of the accepter, and the largest plan. The reports a plan resolves follow: each resolved
-on the revision its item published, held open with a reason, or settled by a dismissal,
-with a resolve that fails once and an accept killed before it stored the lines."""
+on the revision its item published or on a later copy of that row, held open with a
+reason, or settled by a dismissal, with a resolve that fails once and an accept killed
+before it stored the lines."""
 
 from __future__ import annotations
 
@@ -63,6 +64,7 @@ from server.memory.app import write as memory_write  # noqa: E402
 from server.memory.app.evidence_reads import handle_memory_provenance  # noqa: E402
 from server.memory.app.handlers import handle_memory_get  # noqa: E402
 from server.memory.app.procedure import handle_procedure_add  # noqa: E402
+from server.memory.domain.delete_marks import set_aside_trace  # noqa: E402
 from server.memory.domain.procedure_graph import ProcedureGraph, graph_digest  # noqa: E402
 from server.memory.store import entities as entity_store  # noqa: E402
 from server.operations.base import Role  # noqa: E402
@@ -695,10 +697,15 @@ async def test_accept_is_not_served_over_mcp(team: _Team) -> None:
 
 
 async def _plan_in_process(
-    monkeypatch: pytest.MonkeyPatch, org: str, *, add: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    org: str,
+    *,
+    add: bool = False,
+    added: Any = "Refunds are issued within thirty days.",
 ) -> tuple[str, str, Any]:
     """A plan alice submitted, in process: its id, its hash and the fact it is about.
-    The plan revises the fact, and with `add` then adds a row, each resting on a report."""
+    The plan revises the fact, and with `add` then adds a row that holds `added`, each
+    resting on a report."""
     _as(monkeypatch, org, "alice", Role.WRITER)
     memory, report = await _fact_and_report(org)
     cid = (await _open(org, [f"memory:{memory.memory_id}"])).correction.correction_id
@@ -708,7 +715,7 @@ async def _plan_in_process(
             "item": "refund",
             "action": "add",
             "target": {"memory_key": "pricing/refund", "agent": "cli"},
-            "value": "Refunds are issued within thirty days.",
+            "value": added,
             "supports": [f"report:{report}"],
         }
         body = KnowledgeCorrectionsCloseInput(
@@ -780,6 +787,136 @@ async def test_an_accept_killed_between_an_items_write_and_its_outcome_resumes_w
             outcome.version,
             outcome.content_sha256,
         )
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_an_accept_killed_after_adding_an_object_the_column_renders_otherwise_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ClickHouse read serves an object as its JSON column renders it: without a null
+    member or an empty object, and a whole float as an integer. Fails when the retry of
+    an accept whose outcome write failed after it added such a value goes `stale` over
+    the row it wrote, or writes the row a second time."""
+    org = unique_org("corrko")
+    added = {"days": 30.0, "note": None, "terms": {}}
+    cid, sha, _ = await _plan_in_process(monkeypatch, org, add=True, added=added)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    store = corrections_app.write_version
+    failed = []
+
+    async def dies_once(row: dict[str, Any], *args: Any, **kw: Any) -> None:
+        # The process stops after the added row's write and before its outcome is sent.
+        last = json.loads(row["outcomes"])[-1]["item"]
+        if last == "refund" and not failed:
+            failed.append(last)
+            raise ConnectionError("the process was killed")
+        await store(row, *args, **kw)
+
+    monkeypatch.setattr(corrections_app, "write_version", dies_once)
+    with pytest.raises(ConnectionError):
+        await _apply(org, cid, sha)
+    assert failed == ["refund"]
+    retried = await _apply(org, cid, sha)
+    assert retried.correction.plan_state == "applied"
+    assert [(o.item, o.state) for o in retried.outcomes] == [
+        ("price", "applied"),
+        ("refund", "applied"),
+    ]
+    (written,) = await _history(org, "pricing/refund")
+    outcome = next(o for o in retried.outcomes if o.item == "refund")
+    assert (written["version"], written["source_trace"], written["content_sha256"]) == (
+        outcome.version,
+        f"correction:{cid}:refund",
+        served_content_sha256(added),
+    )
+    # The outcome holds the hash a read of the row serves, as the head it was found by.
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "pricing/refund"}
+    served = await handle_memory_get(MemoryGetInput(**key))
+    assert (served.version, served.content_sha256) == (outcome.version, outcome.content_sha256)
+
+
+async def test_the_plan_read_serves_no_change_for_published_objects_the_column_renders_otherwise(
+    team: _Team,
+) -> None:
+    """Fails when the plan read after an accept serves `target_changed` for the row a
+    `revise` or an `add` published, where its value holds a null member, an empty
+    object, a whole float or a dotted key: a ClickHouse read serves such a row under
+    another hash than the item's value has. Fails too when an applied outcome holds
+    another hash than a read of its row serves."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    fact = await _fact(team, ann)
+    document = await _handbook(team, ann)
+    cited = [_cite(document)]
+    plan = [
+        _revise(fact, value={"usd": 12.0, "note": None}, citations=cited),
+        _add("pricing/refund", value={"days": 30.0, "note": None, "terms": {}}, citations=cited),
+        _add("pricing/tiers", "tiers", value={"tier.one": "$10 a month"}, citations=cited),
+    ]
+    cid, sha = await _awaiting(team, ann, plan, [f"memory:{fact['memory_id']}"])
+    accepted = await _accept(team, bob, cid, sha)
+    assert accepted.status_code == 200, accepted.text
+    answer = accepted.json()
+    assert [(o["item"], o["state"]) for o in answer["outcomes"]] == [
+        ("price", "applied"),
+        ("refund", "applied"),
+        ("tiers", "applied"),
+    ]
+    outcomes = {o["item"]: o for o in answer["outcomes"]}
+    seen = await _read(team, bob, cid)
+    assert [(item["item"], item["target_changed"]) for item in seen["plan"]] == [
+        ("price", False),
+        ("refund", False),
+        ("tiers", False),
+    ]
+    for key, name in (
+        ("pricing/plan", "price"),
+        ("pricing/refund", "refund"),
+        ("pricing/tiers", "tiers"),
+    ):
+        row = await _row(team.org, team.ns, key)
+        assert row["source_trace"] == f"correction:{cid}:{name}"
+        served = await team.call(bob, "memory.get", agent="cli", memory_key=key)
+        assert outcomes[name]["content_sha256"] == served["content_sha256"]
+
+
+async def test_a_published_decision_that_was_set_aside_reads_as_the_plans_own_write(
+    team: _Team,
+) -> None:
+    """`memory.set_aside` stores a decision's next version with its text, and its trace
+    behind the op's prefix. Fails when the plan read after it serves `target_changed`
+    for the decision a `revise` or an `add` of the plan published: the row holds the
+    plan's own write."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    held = {"agent": "cli", "memory_key": "pricing/plan"}
+    await team.call(ann, "memory.set", **held, memory_type="decision", value="We charge $10.")
+    decision = await team.call(ann, "memory.get", **held)
+    cited = [_cite(await _handbook(team, ann))]
+    added = {"memory_key": "pricing/refund", "agent": "cli", "memory_type": "decision"}
+    plan = [
+        _revise(decision, value="We charge $12 a month.", citations=cited),
+        _add("pricing/refund", target=added, value="We refund within 30 days.", citations=cited),
+    ]
+    cid, sha = await _awaiting(team, ann, plan, [f"memory:{decision['memory_id']}"])
+    accepted = await _accept(team, bob, cid, sha)
+    assert accepted.status_code == 200, accepted.text
+    assert [(o["item"], o["state"]) for o in accepted.json()["outcomes"]] == [
+        ("price", "applied"),
+        ("refund", "applied"),
+    ]
+    published = (("pricing/plan", "price"), ("pricing/refund", "refund"))
+    for key, _ in published:
+        aside = await team.call(
+            ann, "memory.set_aside", agent="cli", memory_key=key, reason="priority"
+        )
+        assert [r["changed"] for r in aside["rows"]] == [True], aside
+    seen = await _read(team, bob, cid)
+    assert [(item["item"], item["target_changed"]) for item in seen["plan"]] == [
+        ("price", False),
+        ("refund", False),
+    ]
+    for key, name in published:
+        row = await _row(team.org, team.ns, key)
+        assert row["source_trace"] == set_aside_trace(f"correction:{cid}:{name}")
 
 
 @pytest.mark.usefixtures("rolled_out")
@@ -1491,14 +1628,14 @@ async def test_a_report_on_the_procedure_may_be_named_in_resolves(team: _Team) -
 
 
 async def _kinds_in_process(
-    monkeypatch: pytest.MonkeyPatch, org: str, *, definition: bool = False
+    monkeypatch: pytest.MonkeyPatch, org: str, *, definition: bool = False, value: Any = ARR
 ) -> tuple[str, str]:
-    """A plan alice submitted, in process, of one definition item or one procedure
-    item resting on a report: its id and its hash."""
+    """A plan alice submitted, in process, of one definition item that holds `value` or
+    one procedure item, resting on a report: its id and its hash."""
     _as(monkeypatch, org, "alice", Role.WRITER)
     memory, report = await _fact_and_report(org)
     cid = (await _open(org, [f"memory:{memory.memory_id}"])).correction.correction_id
-    item = _definition(supports=[f"report:{report}"])
+    item = _definition(supports=[f"report:{report}"], value=value)
     if not definition:
         await handle_procedure_add(
             ProcedureAddInput(
@@ -1585,6 +1722,44 @@ async def test_a_definition_item_is_served_only_after_its_promotion_with_the_wri
         outcome.promotion_event,
     )
     assert accepted.correction.plan_state == "applied"
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_a_definition_the_column_renders_otherwise_is_promoted_by_one_accept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A definition may hold `aliases: null`, and a ClickHouse read serves its row
+    without the null member, under another hash than `memory.set` answered. Fails when
+    the accept's promotion names a hash no read of the written row serves: the promotion
+    then refuses the item, with its row written."""
+    org = unique_org("corrdn")
+    value = {"term": "ARR", "aliases": None, "body": "Revenue a year."}
+    cid, sha = await _kinds_in_process(monkeypatch, org, definition=True, value=value)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    made = _counted_promotions(monkeypatch)
+    accepted = await _apply(org, cid, sha)
+    (outcome,) = accepted.outcomes
+    assert (accepted.correction.plan_state, outcome.state, outcome.code, outcome.promoted) == (
+        "applied",
+        "applied",
+        "",
+        True,
+    )
+    key = {"org": org, "namespace": NS, "agent": "-", "memory_key": "definition/arr"}
+    served = await handle_memory_get(MemoryGetInput(**key))
+    assert made == [served.content_sha256]
+    assert (served.version, served.content_sha256) == (outcome.version, outcome.content_sha256)
+    (written,) = await _history(org, "definition/arr")
+    assert (written["version"], written["source_trace"], written["content_sha256"]) == (
+        outcome.version,
+        f"correction:{cid}:term",
+        served_content_sha256(value),
+    )
+    (shared,) = await _shared(org, NS, "definition/arr")
+    assert (json.loads(shared["value"]), shared["promotion_event"]) == (
+        served.value,
+        outcome.promotion_event,
+    )
 
 
 @pytest.mark.usefixtures("rolled_out")
@@ -1954,6 +2129,69 @@ async def test_a_report_without_a_target_is_resolved_on_the_added_row(team: _Tea
     ) == ("resolved", "memory", "pricing/refund", "cli", outcome["version_text"])
     added = await team.call(ann, "memory.get", agent="cli", memory_key="pricing/refund")
     assert added["version_text"] == outcome["version_text"]
+
+
+# Two keys that each name a word of their own value: a pair `memory.set` judges a
+# `conflict`, both rows served and flagged.
+TWIN = "Tier {n} costs {cost} dollars for each seat every month."
+
+
+@pytest.mark.parametrize("order", ["revise, add", "add, revise"])
+async def test_a_report_is_resolved_on_the_flagged_copy_a_conflicting_write_stores(
+    team: _Team, order: str
+) -> None:
+    """A plan revises a reported fact and adds its near twin for a report with no target.
+    The later write of the two is answered `conflict` and stores its own row and the
+    earlier item's row again, flagged `conflicted`, each at a later version than its
+    write answered. Fails when a row holds no later copy than the version its outcome
+    names (the case then proves nothing), a report stays open, a report is resolved on
+    the version its item's write answered or on a version that is no copy of the plan's
+    row, the report record holds another revision than the line, or the plan does not
+    end `applied`."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    fact = await _fact(team, ann, key="pricing/wide-0", value=TWIN.format(n=0, cost=15))
+    document = await _handbook(team, ann)
+    on_fact = await _report_on(team, ann, key="pricing/wide-0")
+    missing = await _missing(team, ann)
+    cited = [_cite(document)]
+    items = {
+        "revise": _revise(
+            fact, "tier-0", value=TWIN.format(n=0, cost=20), citations=cited, resolves=[on_fact]
+        ),
+        "add": _add(
+            "pricing/wide-1",
+            "tier-1",
+            value=TWIN.format(n=1, cost=21),
+            citations=cited,
+            resolves=[missing],
+        ),
+    }
+    plan = [items[name] for name in order.split(", ")]
+    cid, sha = await _awaiting(team, ann, plan, [f"report:{on_fact}", f"report:{missing}"])
+    accepted = await _accept(team, bob, cid, sha)
+    assert accepted.status_code == 200, accepted.text
+    answer = accepted.json()
+    assert [o["state"] for o in answer["outcomes"]] == ["applied", "applied"], answer
+    lines = {line["report_id"]: line for line in answer["reports"]}
+    fixed = {"tier-0": ("pricing/wide-0", on_fact), "tier-1": ("pricing/wide-1", missing)}
+    for outcome in answer["outcomes"]:
+        key, report = fixed[outcome["item"]]
+        stored = await _versions_of(team.org, team.ns, key, cid)
+        versions = [str(v["version"]) for v in stored]
+        # The version the write answered, then each copy a conflict mark stored of the row.
+        assert versions[0] == outcome["version_text"] and len(versions) > 1, (outcome, versions)
+        assert {v["content_sha256"] for v in stored} == {outcome["content_sha256"]}, stored
+        head = await team.call(ann, "memory.get", agent="cli", memory_key=key)
+        assert head["status"] == "conflicted", head
+        line = lines[report]
+        assert (line["state"], line["reason"]) == ("resolved", ""), (order, line)
+        assert line["resolution_revision"] in versions[1:], (order, line, versions)
+        filed = await _report(team, bob, report)
+        assert (filed["state"], filed["resolution_revision"]) == (
+            "resolved",
+            line["resolution_revision"],
+        )
+    assert answer["correction"]["plan_state"] == "applied"
 
 
 async def test_a_resolve_the_report_record_refuses_keeps_its_reason(team: _Team) -> None:

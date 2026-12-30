@@ -35,7 +35,7 @@ from server.core import ch, read_envelope, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import LimitExceededError, NotFoundError, ValidationError
 from server.core.logging_config import request_id_var
-from server.core.read_envelope import ABSENCE_SENTENCE, ReplyBudget
+from server.core.read_envelope import ABSENCE_SENTENCE, LegCoverage, ReplyBudget, SourceCoverage
 from server.identity.app import namespace_classification, policy_gate
 from server.identity.app.policy_gate import PolicyForbiddenError
 from server.identity.domain import read_scope
@@ -44,6 +44,7 @@ from server.knowledge.app import composite_run
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
 from server.live.api.models import (
+    CompositePart,
     LiveCallIn,
     LiveCallResult,
     LiveCallStats,
@@ -775,9 +776,9 @@ async def test_the_entry_fits_its_share_the_last_result_left_out_first(
     measured: list[LiveCallResult] = []
     measure = composite_run._measure
 
-    def counted(entry: LiveCallResult, budget: ReplyBudget, **kw: Any) -> int:
+    def counted(entry: LiveCallResult, budget: ReplyBudget) -> int:
         measured.append(entry)
-        return measure(entry, budget, **kw)
+        return measure(entry, budget)
 
     world.answers["knowledge.get"] = long_backports
     monkeypatch.setattr(composite_run, "_measure", counted)
@@ -799,6 +800,75 @@ async def test_the_entry_fits_its_share_the_last_result_left_out_first(
         "knowledge.query",
         "search.query",
     ]
+
+
+def _timed_entry(ms: int, times: dict[str, Any]) -> LiveCallResult:
+    """A composite entry of two search parts that ran `ms` milliseconds, each with one hit
+    and `times` beside it in its result."""
+
+    def legs(name: str) -> read_envelope.Coverage:
+        leg = LegCoverage(leg=f"part:{name}", state="searched", hits=1, ms=ms)
+        return read_envelope.present_coverage([leg], empty=False, view="summary")
+
+    parts = [
+        CompositePart(
+            id=name,
+            kind="search",
+            status="ok",
+            coverage=legs(name),
+            elapsed_ms=ms,
+            result={"memory": {"results": [{"id": name, "text": "x" * 300}], **times}},
+        )
+        for name in ("lines", "fixes")
+    ]
+    return LiveCallResult(
+        id="weekly",
+        op="team/composite/weekly",
+        status="ok",
+        parts=parts,
+        coverage=legs("weekly"),
+        stats=LiveCallStats(elapsed_ms=ms, upstream_calls=2),
+    )
+
+
+def test_an_entry_takes_the_same_cuts_whatever_time_its_parts_took() -> None:
+    """An entry two characters under its share in a run of 7 ms is over it in a run of
+    70,000 ms, by the digits its times grew. `fit_entry` measures the entry with every
+    time at its widest, so both runs leave out the same result. Fails when the fit reads
+    the times as the run reports them: the short run then keeps the result the long run
+    leaves out, and a call refused beside the entry names a least that turns on the run."""
+
+    def entry(ms: int) -> LiveCallResult:
+        return _timed_entry(ms, {"fallback_elapsed_ms": ms})
+
+    as_run = units.text_block_chars(entry(7).model_dump(mode="json"), ReplyBudget())
+    budget = ReplyBudget(chars=as_run + 2)
+    short, long = (composite_run.fit_entry(entry(ms), budget) for ms in (7, 70_000))
+    assert long.cut is not None and (long.cut.reason, long.cut.dropped) == ("reply_budget", 1)
+    assert short.cut == long.cut
+    left_out = [[p.result is None for p in e.parts or ()] for e in (short, long)]
+    assert left_out == [[False, True]] * 2
+
+
+def test_an_entry_weighs_each_result_with_its_times_at_their_widest() -> None:
+    """Before it measures the entry again, `fit_entry` takes off what each result it
+    leaves out should save, and a search's result names many times (`stage_ms`). Were
+    the last result weighed as the run wrote it, a short run would count less than the
+    entry is over and leave out the next result too, where a long run would not. Both
+    runs leave out the last result alone. Fails when a result is weighed as written."""
+
+    def entry(ms: float) -> LiveCallResult:
+        stages = {f"stage_{i:02d}": ms for i in range(40)}
+        return _timed_entry(int(ms), {"retrieval_work": {"stage_ms": stages}})
+
+    fast = entry(0.3)
+    assert fast.parts is not None
+    last = units.text_block_chars(query.widest_times(fast.parts[-1].result), ReplyBudget())
+    # Over by the last result less 200 characters: leaving that result out is enough.
+    budget = ReplyBudget(chars=composite_run._measure(fast, ReplyBudget()) - last + 200)
+    short, long = (composite_run.fit_entry(entry(ms), budget) for ms in (0.3, 70_000.5))
+    left_out = [[p.result is None for p in e.parts or ()] for e in (short, long)]
+    assert left_out == [[False, True]] * 2
 
 
 async def test_an_entry_over_its_share_with_every_result_left_out_is_refused(
@@ -1184,6 +1254,47 @@ def _search_timed_out(model: Any) -> Out:
     return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
 
 
+def _search_audience_then_timed_out(model: Any) -> Out:
+    """A search whose memory leg the audience cut, ahead of a leg that timed out on its own,
+    so the part's one reason reads `audience` while its coverage names the timeout."""
+    legs = [
+        LegCoverage(leg="memory", state="partial", reason="audience"),
+        LegCoverage(leg="knowledge", state="unavailable", reason="timeout"),
+    ]
+    coverage = read_envelope.present_coverage(legs, empty=False, view="summary")
+    return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
+
+
+def _search_for_audience(*sources: SourceCoverage) -> Callable[[Any], Out]:
+    """A search whose memory leg the audience cut and whose knowledge leg it searched
+    whole, drawing on `sources`, so the part's one reason reads `audience` either way."""
+
+    def answer(model: Any) -> Out:
+        legs = [
+            LegCoverage(leg="memory", state="partial", reason="audience"),
+            LegCoverage(leg="knowledge", state="searched"),
+        ]
+        coverage = read_envelope.present_coverage(
+            legs, sources=sources, empty=False, view="summary"
+        )
+        return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
+
+    return answer
+
+
+def _search_withheld_for_audience(model: Any) -> Out:
+    """A search that searched every leg and withheld one copy for the audience, so the
+    part reads `partial` with no reason while the audience alone kept it from complete."""
+    legs = [
+        LegCoverage(leg="memory", state="searched"),
+        LegCoverage(leg="knowledge", state="searched"),
+    ]
+    coverage = read_envelope.present_coverage(
+        legs, withheld={"audience": 1}, empty=False, view="summary"
+    )
+    return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
+
+
 PARTLY = "Partly searched: live source eng/composite/blocker_fixes."
 
 
@@ -1220,6 +1331,38 @@ PARTLY = "Partly searched: live source eng/composite/blocker_fixes."
             PARTLY,
             id="search_partial",
         ),
+        pytest.param(
+            lambda ps: ps,
+            {"search.query": _search_audience_then_timed_out},
+            ("partial", None),
+            PARTLY,
+            id="search_partial_for_audience_and_timeout",
+        ),
+        pytest.param(
+            lambda ps: ps,
+            {"search.query": _search_for_audience()},
+            ("partial", "audience"),
+            "",
+            id="search_partial_for_audience_alone",
+        ),
+        pytest.param(
+            lambda ps: ps,
+            {"search.query": _search_withheld_for_audience},
+            ("partial", "audience"),
+            "",
+            id="search_withheld_for_audience_alone",
+        ),
+        pytest.param(
+            lambda ps: ps,
+            {
+                "search.query": _search_for_audience(
+                    SourceCoverage(name="wiki", kind="web", state="behind")
+                )
+            },
+            ("partial", None),
+            PARTLY,
+            id="search_partial_for_audience_and_a_source_behind",
+        ),
     ],
 )
 async def test_under_an_audience_a_composite_reply_leg_reads_audience_when_the_cut_alone_kept_it(
@@ -1234,11 +1377,13 @@ async def test_under_an_audience_a_composite_reply_leg_reads_audience_when_the_c
     """Under an audience that narrows the read, the audience cut a composite's live part.
     Fails when the call's leg in the reply's coverage reads `audience` beside a part that
     failed on its own (a part skipped for a column that a part that answered does not
-    have, or a search part read partly for its own timeout), which keeps that failure out
+    have, or a search part read partly for its own timeout or a source that is not
+    current, a leg the audience cut ahead of it included), which keeps that failure out
     of the summary; when it does not read `audience` where the cut alone kept the call
-    from `ok`, a part that reads from the cut part included; when the cut is not counted
-    under `withheld["audience"]`, so `asker_note` says nothing beside a failed part; or
-    when the summary names the cut or its count."""
+    from `ok`, a part that reads from the cut part or a search part the audience alone
+    read partly or withheld a copy from included; when the cut is not counted under
+    `withheld["audience"]`, so `asker_note` says nothing beside a failed part; or when the
+    summary names the cut or its count."""
     decl = composite_decl(live=True)
     decl["parts"][-1]["request"]["op"] = "ops/docs/recent"
     decl["parts"] = parts(decl["parts"])

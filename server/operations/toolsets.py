@@ -120,6 +120,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person deletes a memory that reads for nobody from the command its worklist
         # entry prints: whose memory goes is a person's decision.
         "memory.delete_unreadable",
+        # An admin of a collection deletes its decisions no one can read, after a dry run
+        # that counts them: deleting decisions is a person's decision.
+        "decision.purge_orphaned",
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",
@@ -136,6 +139,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person presents their own connected account to an observed source from their
         # own sign-in session: a session on their token must not present it.
         "knowledge.source.presenter_set",
+        # An org admin consolidates registrations of one upstream from its dry run, which
+        # names who loses reach: a person decides it, never a session on their token.
+        "knowledge.source.consolidate",
         # An org admin designates the source whose directory every source declaring org
         # group evidence trusts: a person decides it, never a session on their token.
         "org.set_identity_source",
@@ -245,6 +251,12 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # that names a proved alias admits the person. Their proof is person.alias_confirm.
         "person.alias_add",
         "person.alias_remove",
+        # The operators it lets into its namespaces: a platform grant is its admins' call,
+        # and grants.revoke ends one.
+        "org.platform_grants",
+        # Its owner address, where an owner claim for the org is mailed.
+        "org.owner.get",
+        "org.owner.set",
         # Its default retention: a lower value deletes the older rows of every namespace
         # that follows it. The read, org.retention, stays callable.
         "org.set_retention",
@@ -256,6 +268,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # extraction work past the deployment's bound. The read, org.model_calls, stays
         # callable.
         "org.set_model_calls",
+        # Its public-grant switch: on serves every collection and repository granted to
+        # public to anyone a reply goes to. The read, org.public_grants, stays callable.
+        "org.set_public_grants",
         # Its outbound screen terms: what every answer for a shared audience may not
         # carry, and a list an agent must not read. content.screen stays callable.
         "content.screen_terms.set",
@@ -685,7 +700,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
 # output, as HTTP returns it; a search leaves out its per-hit score breakdown, and a
 # worklist answer that lists rows carries every other kind as its counts and drops listed
 # rows to fit the tool result bound, where one that lists no rows leaves out each kind's
-# null counts and, over the bound, carries kinds as their counts until it fits.
+# null counts and, over the bound or the reply budget of its call, carries kinds as their
+# counts until it fits.
 ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.

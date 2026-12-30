@@ -12,8 +12,8 @@ closes that hole per commit, bounded:
                      what this commit changed —
                      (a) live declined sites naming a symbol added or removed,
                      (b) live edges into a symbol tombstoned this commit,
-                     (c) imports of Python, TypeScript/JavaScript or Java files whose
-                         re-exports or method modifiers can change without a symbol change,
+                     (c) imports whose re-exports, module declarations or method
+                         modifiers can change without a symbol change,
                      (d) live repo-wide (0.6) edges into a name that now has
                          several definitions — they must fall back to a miss.
                      The commit's own paths qualify too:
@@ -55,6 +55,7 @@ from uuid import uuid4
 
 from server.code.app.index.dependent_pages import PAGE_PATHS, PYTHON_EXTS, Page, Scan, first_pages
 from server.code.app.index.newer_content import newer_paths
+from server.code.domain.extract import rust_calls
 from server.code.domain.extract.edges_treesitter import (
     REPO_WIDE_CONFIDENCE,
     candidates_for_call,
@@ -146,6 +147,7 @@ class CommitDelta:
     def binding_paths(self) -> list[str]:
         paths = {p for p in self.touched_paths if p.endswith(_BINDING_EXTS)}
         paths.update(owner for p in self.touched_paths if (owner := java_binding_path(p)))
+        paths.update(owner for p in self.touched_paths for owner in rust_calls.binding_paths(p))
         return sorted(paths)
 
 
@@ -606,7 +608,7 @@ async def reextract_paths(
         reads = RoundReads(repo, org, ns) if size > 0 else repo
         sources = await _batch_sources(batch, git_dir, commit_sha, show_file, out)
         if size > 0:
-            await reads.prefetch(sources, denylist)
+            await reads.prefetch(sources, denylist, edges_only=True)
         try:
             await asyncio.gather(
                 *(
@@ -802,9 +804,10 @@ async def run_for_commit(
         edge_rows = []
         miss_tombstones = []
         for m, t in zip(resolvable, targets, strict=True):
-            # Leave Java sites for the bounded re-extraction below. Only the parser
-            # can check the imported class and choose the overload.
-            if dependents_enabled and str(m["path"]).endswith(".java"):
+            # The parser needs the imported class or module to verify these calls.
+            if dependents_enabled and (
+                str(m["path"]).endswith(".java") or rust_calls.caller_path(str(m["path"]))
+            ):
                 continue
             edge_rows.append(
                 build_row(

@@ -10,9 +10,11 @@ SERVER = Path(__file__).resolve().parents[2] / "server"
 
 # The modules that name the table: its repository and the handlers that call it, the
 # erasure steps and census row that cover it, the label census's reason it carries no
-# label, and the instance export, which counts the assignments it leaves behind.
+# label, the instance export, which counts the assignments it leaves behind, and a move's
+# inventory, which copies its rows unread.
 _NAMES_THE_TABLE = {
     "cli/instance_export.py",
+    "cli/cell_move_inventory.py",
     "memory/store/stewardship.py",
     "memory/app/stewardship.py",
     "erasure/store/census.py",

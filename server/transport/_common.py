@@ -23,8 +23,11 @@ from server.core.errors import (
 from server.core.leases import LeaseBusy
 from server.core.log_every import LogEvery
 from server.core.logging_config import log_value
+from server.core.naming import SENTINEL
+from server.core.principals import subject_in
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
+from server.memory.domain.decision_schema import names_item_key
 
 if TYPE_CHECKING:
     from collections.abc import Container
@@ -41,13 +44,13 @@ log = logging.getLogger(__name__)
 ANONYMOUS_ACTOR = "anonymous"
 
 
-def op_audit_actor(auth: AuthInfo | None) -> str:
-    """The actor of an op's own audit row: the token's subject; with no token, the one
-    user of a single-user server only this machine reaches (`you`,
-    `server.auth.single_user.single_user_subject`), as the audit rows of its decisions
-    and copies name it; else `ANONYMOUS_ACTOR`."""
+def op_audit_actor(auth: AuthInfo | None, org: str) -> str:
+    """The actor of an op's own audit row in `org`: who the token is there (`subject_in`),
+    its own subject on a row of no org (`-`); with no token, the one user of a single-user
+    server only this machine reaches (`you`, `server.auth.single_user.single_user_subject`),
+    as the audit rows of its decisions and copies name it; else `ANONYMOUS_ACTOR`."""
     if auth is not None:
-        return auth.subject
+        return auth.subject if org == SENTINEL else subject_in(auth, org)
     return single_user_subject() or ANONYMOUS_ACTOR
 
 
@@ -134,7 +137,7 @@ def _tenant(named: dict[str, str], admitted: tuple[str, str] | None) -> tuple[st
     absent after that is "-": the one place that decides a row is under no org."""
     from server.auth.authz import may_act_in_org
     from server.auth.context import caller_org
-    from server.core.naming import SENTINEL, present
+    from server.core.naming import present
 
     auth = current_auth()
     if admitted is not None:
@@ -159,7 +162,6 @@ def _filed(named: dict[str, str], admitted: tuple[str, str] | None) -> dict[str,
     identity a narrowed token acts as: the user (and session) its read scope pins, and
     always its `read_user_id` pin. Whatever stays absent is "-"."""
     from server.core import request_work
-    from server.core.naming import SENTINEL
 
     out = dict.fromkeys(IDENTITY_FIELDS, SENTINEL)
     out["org"], out["namespace"] = _tenant(named, admitted)
@@ -191,7 +193,7 @@ def _held_namespace(op_name: str) -> str | None:
     not replaced, a row under no org names no namespace, and neither does a noted name
     that is blank or padded, which no gate admits as it is written."""
     from server.core import request_work
-    from server.core.naming import SENTINEL, present
+    from server.core.naming import present
     from server.operations.registry import OPERATIONS_BY_NAME
 
     admitted = request_work.admitted_scope()
@@ -261,7 +263,6 @@ def _with_filed_namespace(out: dict[str, str]) -> dict[str, str]:
     """`out` in the namespace the call's rows are filed in (`request_work.file_in`); in none
     when that is another org's than the row's."""
     from server.core import request_work
-    from server.core.naming import SENTINEL
 
     filed = request_work.filed_in()
     if filed is None:
@@ -290,7 +291,6 @@ def _with_unmapped_person(out: dict[str, str]) -> dict[str, str]:
     (`unmapped:<id>`), when the call names no user and the row is under an org: the row
     a user erasure of that person finds, beside its read receipts."""
     from server.auth import unmapped_person
-    from server.core.naming import SENTINEL
 
     person = unmapped_person.person()
     if person and out["user_id"] == SENTINEL and out["org"] != SENTINEL:
@@ -302,7 +302,7 @@ def with_declared_session(out: dict[str, str]) -> dict[str, str]:
     """`out` filed under the conversation the client declared (`X-Loom-Conversation-Id`, or
     `conversation_id` in an MCP call's `_meta.loom`), when the call names no session and
     the row is under an org. A label: it scopes no read and earns no credit."""
-    from server.core.naming import SENTINEL, named
+    from server.core.naming import named
     from server.observability import invocation
 
     conversation = invocation.declared("conversation_id")
@@ -468,6 +468,65 @@ def ledger_keeps_result_names(op_name: str) -> bool:
     return not _unplaced(op_name)
 
 
+def ledger_withholds_arguments(
+    args: Any,
+    result: Any = None,
+    *,
+    keep_result_names: bool = True,
+    error: BaseException | None = None,
+) -> bool:
+    """Whether the ledger row of a call keeps no argument of it, as the row of a call that
+    touched a labelled row keeps none (`ledger.emit_agent_event`'s `withhold_args`): its
+    arguments `args`, the fields of its answer `result` the row copies or the message of its
+    `error` hold a per-item decision's key (`decision_schema.names_item_key`), whole or
+    within a text, such as a decision's address (`decision:<collection>/decision%3A...`)
+    or a citation (`memory:<collection>/<key>`). Such a key carries a digest of the list
+    origin of the item its decision was mined from, and the row's readers are every reader
+    of the namespace it is filed in, admitted to that item or not. So the row keeps no
+    `memory_key`, argument entry, digest of its arguments, answer field or error message,
+    any of which could hold the key, and says so (`ARGS_WITHHELD`), so a history policy
+    leaf that compares arguments counts it as a call it may ask about.
+
+    The arguments are read at any depth, an object's keys among them: the digest covers
+    them all. The answer is read only in the texts its row's answer entries hold
+    (`event_args.result_identifier_texts`, with `keep_result_names` as the row takes it,
+    `ledger_keeps_result_names`): the strings of its top-level identifier fields such as
+    `memory_key` and `source_uri`, a list's among them, and a numeric map's keys. A key
+    elsewhere, such as among the keys a `memory.ask` answer cites (`memory_keys`), leaves
+    the row a count at most, and withholding the arguments for it would make every history
+    policy leaf that compares them count the call as one it may ask about. A key's form
+    alone decides, so the call of a served decision, of a refused one and of a kept
+    decision a widening moved into its collection with its key are filed alike. An answer
+    or an error the check cannot read withholds the arguments: a check that cannot decide
+    fails closed."""
+    from server.observability.event_args import result_identifier_texts
+
+    try:
+        texts = result_identifier_texts(result, names=keep_result_names)
+        message = "" if error is None else str(error)
+    except Exception as e:  # noqa: BLE001 — what the check cannot read withholds the row
+        # The type alone: the exception's text can hold the key.
+        log.warning("ledger: item key check could not read the call (%s)", type(e).__name__)
+        return True
+    return _holds_item_key([args, texts, message])
+
+
+def _holds_item_key(value: Any) -> bool:
+    """Whether `value` holds a per-item decision's key (`names_item_key`) at any depth of
+    its objects, in a key or a value, and its lists, read without recursion."""
+    pending = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            pending.extend(node)
+            pending.extend(node.values())
+        elif isinstance(node, list | tuple):
+            pending.extend(node)
+        elif isinstance(node, str) and names_item_key(node):
+            return True
+    return False
+
+
 def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dict[str, Any]:
     """The arguments the ledger row of a call of the op named `op_name` is built from
     beside its identity (`ledger_identity`): its `memory_key` column, its run and its
@@ -503,7 +562,6 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     row: a stored answer replayed that records no namespace, a refusal, a call its
     handler admitted on no namespace."""
     from server.core import request_work
-    from server.core.naming import SENTINEL
     from server.observability.event_args import IDENTITY_KEYS, UNPLACED_ROW_KEYS
 
     declared = _declared(op_name)

@@ -2,6 +2,19 @@
 sources, from the retirement queue, and those of an assigned source nobody has verified
 within the copy age bound, which the pass finds and queues itself.
 
+The entry a switch of an assigned source to per-item reads queued for the copies it left
+in the namespace first runs the split of the namespace's kept decisions again
+(`source_narrowing`), and retires the copies only once the split leaves no decision a
+rerun may split: one left keeps the source's edges, so the next pass finds it again. Past
+SPLIT_WAIT_SECONDS the copies retire with such a decision left. The switch marks the split
+owed in the source's sync state (`source_narrowing.SPLIT_OWED`), and so does a pass whose
+run leaves any decision for an entry with no mark, so whichever build retires the copies,
+the copy age scan runs the split again once the entry is gone, until it leaves none, one
+left for a person included: each pass, or once a SPLIT_HELD_SECONDS while its last run
+left only decisions held for a person, which each pass counts from that run's note
+meanwhile (`SPLIT_HELD`). What the runs leave is counted on the pass
+(`narrowed_for_a_person`, `narrowed_unasked`).
+
 An imported copy is a cache of an upstream the namespace reads through one connection.
 `knowledge_source_worker_copy_max_age_seconds` after that connection was last verified
 (`unverified_seconds`) the pass queues the source's copies for retirement with the
@@ -17,6 +30,12 @@ Each pass first retires the evidence of an org identity source that was removed
 (`org_identity.retire_orphaned`): a removal only writes the inactive row, and the org's
 memberships, people and directory aliases serve until a pass retires them, within
 `ORPHAN_SECONDS` of each pass.
+
+Then, once every live process keeps acknowledgements, it stamps the grace deadline on
+each source read collection-wide that is due an acknowledgement or a declaration with
+none yet (`collection_wide_ack.stamp_due`), within `STAMP_SECONDS`, from where the last
+pass's stamps stopped, and counts the sources due soon and those withheld, within a share
+of its own, on every pass.
 """
 
 from __future__ import annotations
@@ -30,21 +49,25 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 
+from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
 from server.core import ch_params, governance_journal, leases, pg
-from server.core.ch import query_tag, sequential_reads
+from server.core.ch import get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import (
+    collection_wide_ack,
     document_removals,
     document_state,
     legal_holds,
     mirrors,
     org_identity,
     private_sync,
+    source_narrowing,
     source_sync,
     writes,
 )
@@ -60,6 +83,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
     stated_bound_s,
 )
+from server.knowledge.domain.exposure import COLLECTION_WIDE_ACK_MIGRATION
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import (
     RETIREMENT_QUEUE,
@@ -88,7 +112,9 @@ from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
+from server.knowledge.store.sources import PAGE_START as _STAMP_START
 from server.llm import customer
+from server.memory.app.decision_narrowing import FINAL_REASONS, Narrowed
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit, metrics
@@ -104,8 +130,23 @@ ASSIGNED_PAGE = 500  # not a setting: knowledge.bulk_delete's own bound, one com
 REQUEST_SECONDS = 20.0  # not a setting: what a remove spends retiring before it answers
 CLEAR_MARGIN_SECONDS = 60.0  # not a setting: one statement's bound past a sync turn's
 SCAN_SECONDS = 15.0  # not a setting: the copy age scan's share of the pass, a quarter
+# not a setting: how long the entry of a narrowing waits for its source's kept decisions
+# to be split before it retires the copies with some left that a rerun may split; past
+# it, the split stays owed (`source_narrowing.SPLIT_OWED`) rather than holding every
+# document of the source
+SPLIT_WAIT_SECONDS = 86_400.0
+# not a setting: how long the copy age scan counts the decisions an owed split held for a
+# person from its note (`SPLIT_HELD`) before it runs that split again, which bounds how
+# long one a person freed stays readable to the whole namespace
+SPLIT_HELD_SECONDS = 3_600.0
+# The key of a narrowed source's sync state under which the copy age scan notes the run of
+# its owed split that left only decisions held for a person (`Narrowed.final`): the switch
+# it ran under, when it ran and how many it left (`_split_owed`).
+SPLIT_HELD = "decisions_split_held"
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
+# not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
+STAMP_SECONDS = 5.0
 _SCAN_START = ("", "", "")
 
 
@@ -128,39 +169,64 @@ class Expired:
     stale_lists: int = 0
     # Org identity sources with no complete identity turn within their bound.
     org_identity_stale: int = 0
+    # Sources read collection-wide due an acknowledgement or a declaration within the
+    # alert window of their deadline, and those past it, which serve nothing.
+    ack_due_soon: int = 0
+    ack_withheld: int = 0
+    # What the pass's runs of a narrowed source's split left (`decision_narrowing.Narrowed`),
+    # or the last run's note says it left (`SPLIT_HELD`): decisions left for a person, which
+    # stay readable to every reader of the collection, and other sources' documents left
+    # unasked to be mined again.
+    narrowed_for_a_person: int = 0
+    narrowed_unasked: int = 0
+
+    def add_split(self, out: Narrowed) -> None:
+        """Count what one run of a narrowed source's split left."""
+        self.narrowed_for_a_person += sum(why in FINAL_REASONS for why in out.left.values())
+        self.narrowed_unasked += out.unasked
 
 
-def _after() -> tuple[tuple[str, str], tuple[str, str, str]]:
-    """The queue's position and the copy age scan's, as `_cursor` wrote them. A cursor
-    that names no scan position, or one that does not parse, starts the scan over."""
+_Place = tuple[str, str, str]
+
+
+def _after() -> tuple[tuple[str, str], _Place, _Place]:
+    """The queue's position, the copy age scan's and the grace deadline stamps', as
+    `_cursor` wrote them. A cursor that names the scan's position alone, as a build that
+    keeps no stamp position writes it, starts the stamps over; one that names neither, or
+    does not parse, starts both over."""
     raw = pass_context.resume_cursor()
     if not raw:
-        return ("", ""), _SCAN_START
+        return ("", ""), _SCAN_START, _STAMP_START
     value = json.loads(raw)
     if not isinstance(value, list) or len(value) != 2 or not all(isinstance(v, str) for v in value):
         raise ValueError("SYNC_FAILED")
     org_cursor, mark, rest = value[1].partition("[")
-    scan_at = _SCAN_START
+    scan_at, stamp_at = _SCAN_START, _STAMP_START
     try:
         named = json.loads(mark + rest) if mark else None
     except ValueError:
         named = None
-    if isinstance(named, list) and len(named) == 3 and all(isinstance(v, str) for v in named):
+    if isinstance(named, list) and len(named) in (3, 6) and all(isinstance(v, str) for v in named):
         scan_at = (named[0], named[1], named[2])
-    return (value[0], org_cursor), scan_at
+        if len(named) == 6:
+            stamp_at = (named[3], named[4], named[5])
+    return (value[0], org_cursor), scan_at, stamp_at
 
 
-def _cursor(queue_at: tuple[str, str], scan_at: tuple[str, str, str]) -> str:
-    """The resume cursor: [state key, org hash], the queue's position, with the scan's
-    position appended to the hash as a JSON list. A build without the scan reads the two
-    strings as the queue's position: it compares the second with org hashes, among which
-    a longer string sorts where its hash does, so its page is the same; it writes the
-    cursor back without the scan's position."""
-    scan = "" if scan_at == _SCAN_START else json.dumps(list(scan_at), separators=(",", ":"))
-    whole = json.dumps([queue_at[0], queue_at[1] + scan])
+def _cursor(queue_at: tuple[str, str], scan_at: _Place, stamp_at: _Place) -> str:
+    """The resume cursor: [state key, org hash], the queue's position, with the scan's and
+    the stamps' positions appended to the hash as one JSON list of six strings. A build
+    that keeps fewer positions reads the two strings as the queue's position: it compares
+    the second with org hashes, among which a longer string sorts where its hash does,
+    so its page is the same; it starts over each position it cannot read there and writes
+    the cursor back without the ones it does not keep."""
+    places = [*scan_at, *stamp_at]
+    tail = json.dumps(places, separators=(",", ":")) if any(places) else ""
+    whole = json.dumps([queue_at[0], queue_at[1] + tail])
     if len(whole) > pass_context.MAX_CURSOR:
         # Names are bounded where they are created. A cursor cut at the store's bound
-        # would not parse, so the scan starts over and the queue keeps its place.
+        # would not parse, so the scan and the stamps start over and the queue keeps its
+        # place.
         return json.dumps(list(queue_at))
     return whole
 
@@ -177,23 +243,24 @@ async def run_once() -> None:
     finally:
         # Outside the private scope, whose pass row holds a code and these counts only:
         # they count assigned sources, whose registrations every reader of their namespace
-        # lists, never their copies. Declared on every pass, a failed one's and zeros
+        # lists, never their copies, and the decisions and documents a narrowing's split
+        # left, never naming one. Declared on every pass, a failed one's and zeros
         # included, so a count of 0 says a pass ran and saw none.
-        pass_context.public_counts(
-            expired_silent=found.silent,
-            expired_waiting=found.waiting,
-            silent_over_day=found.silent_over_day,
-        )
+        counts = {
+            "expired_silent": found.silent,
+            "expired_waiting": found.waiting,
+            "silent_over_day": found.silent_over_day,
+            "narrowed_for_a_person": found.narrowed_for_a_person,
+            "narrowed_unasked": found.narrowed_unasked,
+        }
+        pass_context.public_counts(**counts)
         metrics.record_access_stale_sources(found.stale_lists)
         metrics.record_org_identity_stale(found.org_identity_stale)
-        if found.silent or found.waiting or found.silent_over_day:
-            log.info(
-                "%s: expired_silent=%d expired_waiting=%d silent_over_day=%d",
-                WORKER,
-                found.silent,
-                found.waiting,
-                found.silent_over_day,
-            )
+        metrics.record_collection_wide_ack_due(
+            due_soon=found.ack_due_soon, withheld=found.ack_withheld
+        )
+        if any(counts.values()):
+            log.info("%s: %s", WORKER, " ".join(f"{k}={n}" for k, n in counts.items()))
 
 
 async def _retire_orphaned(started: float, found: Expired) -> bool:
@@ -223,6 +290,35 @@ async def _retire_orphaned(started: float, found: Expired) -> bool:
     return finished
 
 
+async def _stamp_due(found: Expired, after: _Place) -> tuple[bool, _Place]:
+    """Stamp the grace deadline on the sources due with none, within `STAMP_SECONDS`, from
+    `after`, once every live process keeps acknowledgements, and count the sources due
+    soon and those withheld into `found` within the count's own share
+    (`collection_wide_ack.COUNT_SECONDS`), however far the stamps went. Answers whether
+    the stamps ran to the end, False when the budget cut them, so the pass is not idle,
+    and where the next pass's stamps read on. Before the mark, and while the fleet cannot
+    be read, it stamps and counts nothing: every due source then serves. A failed read is
+    noted and the rest of the pass runs."""
+    try:
+        with query_tag(collection_wide_ack.STAMP_TAG):
+            if not await machines.fleet_at(get_client(), COLLECTION_WIDE_ACK_MIGRATION):
+                return True, after
+            start = time.monotonic()
+            done = await collection_wide_ack.stamp_due(
+                PassBudget(start, start + STAMP_SECONDS),
+                after=after,
+                worker=WORKER,
+                actor=SYNC_WORKER_ACTOR,
+            )
+    except Exception:  # noqa: BLE001 — a failed read stamps nothing; the scan and queue run
+        _failure()
+        return True, after
+    for _ in range(done.failed):
+        _failure()
+    found.ack_due_soon, found.ack_withheld = done.due_soon, done.withheld
+    return not done.cut, done.after
+
+
 async def _run_once(found: Expired) -> None:
     started = time.monotonic()
     run = source_sync.Pass(
@@ -230,13 +326,16 @@ async def _run_once(found: Expired) -> None:
         int(settings.knowledge_source_retire_documents_per_pass),
     )
     finished = await _retire_orphaned(started, found)
-    queue_at, scan_at = _after()
+    queue_at, scan_at, stamp_at = _after()
+    stamped, stamp_at = await _stamp_due(found, stamp_at)
+    finished = stamped and finished
     scan_at = await _expire_unverified(scan_at, PassBudget(started, started + SCAN_SECONDS), found)
-    # Left before the queue is read, so a queue that cannot be read keeps the scan's place.
-    pass_context.set_cursor(_cursor(queue_at, scan_at))
+    # Left before the queue is read, so a queue that cannot be read keeps the scan's and the
+    # stamps' places.
+    pass_context.set_cursor(_cursor(queue_at, scan_at, stamp_at))
     page = await queue.page(queue_at)
     if not page:
-        pass_context.set_cursor(_cursor(("", ""), scan_at))
+        pass_context.set_cursor(_cursor(("", ""), scan_at, stamp_at))
         # A scan with sources left, or one that queued an entry, is not put off.
         if finished and scan_at == _SCAN_START and not (found.silent or found.waiting):
             pass_context.mark_idle()
@@ -245,7 +344,7 @@ async def _run_once(found: Expired) -> None:
         if run.spent():
             break
         # Registration metadata only: no mirror name goes into worker status.
-        pass_context.set_cursor(_cursor((row["state_key"], row["org_cursor"]), scan_at))
+        pass_context.set_cursor(_cursor((row["state_key"], row["org_cursor"]), scan_at, stamp_at))
         try:
             item = queue.from_row(row)
             async with leases.cluster_lease(
@@ -256,14 +355,14 @@ async def _run_once(found: Expired) -> None:
                     pipeline_actor(SYNC_WORKER_ACTOR),
                 ):
                     set_worker_identity(WORKER, org=item.org, namespace=item.home)
-                    await _retire(item, run)
+                    await _retire(item, run, found)
         except leases.LeaseBusy:
             continue
         except Exception:  # noqa: BLE001 — one queued source must not stop the others
             _failure()
     else:
         if len(page) < queue.PAGE_SIZE:
-            pass_context.set_cursor(_cursor(("", ""), scan_at))
+            pass_context.set_cursor(_cursor(("", ""), scan_at, stamp_at))
 
 
 async def _expire_unverified(
@@ -275,11 +374,14 @@ async def _expire_unverified(
 
     One statement lists the page; each namespace in it costs one read of its sources'
     states, and each source past the bound one read of its copies and one of its turn
-    lease before its namespace's sources lease is taken. A namespace with a mirrored
-    source costs one read of its mirror and one count of the stale lists there
-    (`_stale_lists`). A page, state, copy or lease read that fails ends the scan where it
-    stands and queues nothing more: a state that cannot be read is never taken for one
-    that is missing."""
+    lease before its namespace's sources lease is taken. Each source whose narrowing still
+    owes its split costs one read of its registration and of its retirement entries, and,
+    once those are gone, a run of that split, which starts no decision past the scan's
+    time, unless a run of it in the last SPLIT_HELD_SECONDS left only decisions held for a
+    person, which costs nothing (`_split_owed`). A namespace with a mirrored source costs
+    one read of its mirror and one count of the stale lists there (`_stale_lists`). A
+    page, state, copy or lease read that fails ends the scan where it stands and queues
+    nothing more: a state that cannot be read is never taken for one that is missing."""
     at = after
     try:
         page = await store.assigned_sources_page(after)
@@ -290,7 +392,9 @@ async def _expire_unverified(
                 org, namespace, {row.name: row.source_id for row in rows}
             )
             for row in rows:
-                await _judge(row, states.get(row.name) or {}, found)
+                detail = json_object((states.get(row.name) or {}).get("detail", ""))
+                await _judge(row, detail, found)
+                await _split_owed(row, detail, budget, found)
             found.stale_lists += await _stale_lists(org, namespace, rows)
             at = (rows[-1].org_cursor, namespace, rows[-1].name)
             if budget.exhausted():
@@ -323,11 +427,12 @@ async def _stale_lists(org: str, namespace: str, rows: list[store.AssignedRow]) 
     return sum(1 for n in stale.values() if n)
 
 
-async def _judge(row: store.AssignedRow, stored: dict[str, str], found: Expired) -> None:
-    """Count one source of the scan's page, and queue the retirement of its copies when
-    nobody verified it within the bound, it holds a copy and no turn of it is running. A
-    source inside the bound, one with no copy and one whose turn runs are left."""
-    state = schedule.turn_state(json_object(stored.get("detail", "")))
+async def _judge(row: store.AssignedRow, detail: dict[str, Any], found: Expired) -> None:
+    """Count one source of the scan's page, whose sync state detail is `detail`, and queue
+    the retirement of its copies when nobody verified it within the bound, it holds a copy
+    and no turn of it is running. A source inside the bound, one with no copy and one
+    whose turn runs are left."""
+    state = schedule.turn_state(detail)
     now, bound = utc_now(), _max_age()
     if schedule.unverified_seconds(state, created_at=row.created_at, now=now) <= bound:
         if schedule.silent(
@@ -405,7 +510,7 @@ def _blocks_retirement(item: queue.Retirement, current: KnowledgeSource | None) 
     )
 
 
-async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
+async def _retire(item: queue.Retirement, run: source_sync.Pass, found: Expired) -> None:
     async with source_ops.sources_lease(item.org, item.namespace):
         with sequential_reads():
             await source_ops._require_no_erasure(item.org, item.namespace)
@@ -419,6 +524,9 @@ async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
     # The registration the entry names, for its profile digest: the stored row of the
     # source's id, a removed one included.
     registered = current if current is not None and current.source_id == item.source_id else None
+    narrowed = _narrowed_by(item, current) if change is None else None
+    if narrowed is not None and not await _decisions_split(narrowed, item, run, found):
+        return
     async with _retirement(item):
         if change is not None:
             # Decided by the removal, whichever entry takes its change.
@@ -450,6 +558,132 @@ async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
             if bound:
                 return
         await _finish(item)
+
+
+def _narrowed_by(item: queue.Retirement, current: KnowledgeSource | None) -> KnowledgeSource | None:
+    """The source whose narrowing queued `item`: the entry of a switch to per-item reads
+    that left the copies in the namespace, while `current`, the latest registration of the
+    name, is that source, active and read per item. None for any other entry."""
+    if item.reason != queue.ACCESS_CHANGED or not item.assigned or current is None:
+        return None
+    if current.source_id != item.source_id or not current.active:
+        return None
+    return current if current.access == MIRRORED_ACCESS else None
+
+
+async def _decisions_split(
+    src: KnowledgeSource, item: queue.Retirement, run: source_sync.Pass, found: Expired
+) -> bool:
+    """Whether the copies the narrowing of `src` left may retire: the kept decisions it
+    splits are all split, the split run again (`source_narrowing.split_decisions`) within
+    the pass's time, which finds only what an earlier run left and leaves the decisions it
+    had no time to start for the next pass; or each decision it left was left for a reason
+    no rerun changes (`Narrowed.final`: a writer's own edit the split would lose, a copy's
+    key the mirror holds otherwise, versions no active record holds), which stays in the
+    namespace with its versions; or the entry waited SPLIT_WAIT_SECONDS. Short of those,
+    the entry waits, so a decision left while the namespace's mutations were behind, or
+    every one while not every live server reads a scoped decision key (`waiting`), is
+    split before the copies go; it waits for a split another run holds whatever its age.
+    What the run leaves is counted into `found` (`Expired.add_split`), and a run that
+    raises is noted on the pass. A run that leaves any decision, or raises, marks the
+    split owed when the switch did not (`source_narrowing.owe_split`), before the copies
+    may retire, so the copy age scan runs it again however the copies retire: by this
+    entry, or at once by a build whose retirement runs no split."""
+    rerun = True  # a run that raised waits as one that left a decision a rerun may split
+    try:
+        out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
+    except Exception:  # noqa: BLE001 — the entry waits for the next pass's split
+        _failure()
+    else:
+        found.add_split(out)
+        if out.running:
+            return False
+        if out.settled:
+            return True
+        rerun = out.rerun_may_split
+    await source_narrowing.owe_split(src, item.queued_at)
+    return not rerun or _split_waited(item)
+
+
+async def _split_owed(
+    row: store.AssignedRow, detail: dict[str, Any], budget: PassBudget, found: Expired
+) -> None:
+    """Run again, within the scan's time, the split of the kept decisions a narrowing of
+    `row`'s source still owes (`source_narrowing.SPLIT_OWED` in its sync state detail
+    `detail`) once no retirement entry of the source waits, since a waiting entry runs the
+    split itself (`_decisions_split`); count what it leaves into `found`; and clear the
+    mark once the split leaves no decision, or once the source is read by the whole
+    namespace again, whose widening moves the mirror's decisions back. A decision left for
+    a person keeps the mark, so each scan counts it while it stays readable to the whole
+    namespace. A run that leaves only such decisions is noted beside the mark
+    (`SPLIT_HELD`), and until SPLIT_HELD_SECONDS after it each scan counts them from the
+    note instead of running the split again, which would read each one's review state,
+    gate and history again for nothing until a person acts: one a person frees is split
+    by the first run after that. One source's failure is noted and the scan goes on."""
+    queued_at = str(detail.get(source_narrowing.SPLIT_OWED) or "")
+    if not queued_at:
+        return
+    try:
+        if row.access == MIRRORED_ACCESS and (held := _held(detail, queued_at)) is not None:
+            found.narrowed_for_a_person += held
+            return
+        if budget.exhausted():
+            return
+        with sequential_reads():
+            src = await store.get_source(row.org, row.namespace, row.name)
+            if src is None or src.source_id != row.source_id:
+                return
+            mirrored = src.access == MIRRORED_ACCESS
+            if mirrored and await source_ops._retirement_pending(src):
+                return
+        if mirrored:
+            with (
+                customer.for_org(row.org, namespace=row.namespace),
+                pipeline_actor(SYNC_WORKER_ACTOR),
+            ):
+                set_worker_identity(WORKER, org=row.org, namespace=row.namespace)
+                out = await source_narrowing.split_decisions(src, queued_at, budget.exhausted)
+            found.add_split(out)
+            if out.final:
+                note = {"switch": queued_at, "ran_at": utc_now().isoformat(), "held": len(out.left)}
+                await _while_owed(src, queued_at, {SPLIT_HELD: note})
+            if not out.settled:
+                return
+        await _while_owed(src, queued_at, {}, dropped=(source_narrowing.SPLIT_OWED, SPLIT_HELD))
+    except Exception:  # noqa: BLE001 — one source's owed split must not stop the scan
+        _failure()
+
+
+def _held(detail: Mapping[str, Any], queued_at: str) -> int | None:
+    """How many decisions held for a person the split owed since `queued_at` left, by the
+    note of its last run in the sync state detail `detail` (`SPLIT_HELD`), while that run
+    is younger than SPLIT_HELD_SECONDS; None when the split is due again."""
+    note = detail.get(SPLIT_HELD)
+    if not isinstance(note, dict) or note.get("switch") != queued_at:
+        return None
+    return int(note["held"]) if _age_s(note["ran_at"]) < SPLIT_HELD_SECONDS else None
+
+
+async def _while_owed(
+    src: KnowledgeSource, queued_at: str, changes: dict[str, Any], *, dropped: Sequence[str] = ()
+) -> None:
+    """Merge `changes` into `src`'s sync state, without the keys `dropped`, under its
+    namespace's sources lease, while that state still marks owed the split of the switch
+    queued at `queued_at` (`source_narrowing.SPLIT_OWED`)."""
+    async with source_ops.sources_lease(src.org, src.namespace):
+        state = await source_ops._read_state(src)
+        if json_object(state.get("detail", "")).get(source_narrowing.SPLIT_OWED) == queued_at:
+            await source_ops._update_state(src, state, changes, dropped=dropped)
+
+
+def _split_waited(item: queue.Retirement) -> bool:
+    """Whether the narrowing's entry is older than SPLIT_WAIT_SECONDS."""
+    return _age_s(item.queued_at) > SPLIT_WAIT_SECONDS
+
+
+def _age_s(stamp: str) -> float:
+    """The seconds since `stamp`, an ISO time."""
+    return (utc_now() - as_aware_utc(datetime.fromisoformat(stamp))).total_seconds()
 
 
 def _retirement(item: queue.Retirement) -> AbstractAsyncContextManager[list[str]]:

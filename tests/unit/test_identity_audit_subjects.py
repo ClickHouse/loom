@@ -37,6 +37,7 @@ from server.identity.api.models_org_issuers import (
     OrgIssuersOutput,
     OrgIssuersSetInput,
 )
+from server.identity.api.models_org_owner import OrgOwnerSet
 from server.identity.api.models_org_retention import OrgRetentionOutput
 from server.identity.api.models_org_scim import (
     OrgScimIssueOutput,
@@ -94,6 +95,7 @@ NO_OUTCOME = {
     "org.scim.issue",
     "org.set_inherited_ontology",
     "org.set_model_calls",
+    "org.set_public_grants",
     "org.update",
 }
 
@@ -268,6 +270,7 @@ _NOTHING = _REMOVED | {"removed": False, "operations": 0, "cards_retired": 0, "c
 _ALIAS = {"org": "acme", "person": PERSON, "address": ADDRESS}
 _ORG_ADMIN = {"org": "acme", "subject": ACCOUNT}
 _DAYS = {"org": "acme", "retention_days": 30}
+_OWNER = {"org": "acme", "owner_email": ADDRESS}
 # A key URL with a credential in its userinfo and in its query, and what the row names of it.
 KEYED_JWKS = f"https://reader:{SECRET}@keys.acme.example/jwks.json?subscription-key={SECRET}"
 _KEYED_ROW = {"jwks_url": _cut("https://keys.acme.example/jwks.json")}
@@ -585,6 +588,20 @@ CASES = [
         _designation(),
         _designation_row(True, None, changed=False),
         id="a clear where no source was designated",
+    ),
+    pytest.param(
+        "org.owner.set",
+        _OWNER,
+        OrgOwnerSet(org="acme", owner_email=ADDRESS, changed=True),
+        {"org": "acme", "changed": True},
+        id="an org's owner address changed",
+    ),
+    pytest.param(
+        "org.owner.set",
+        _OWNER,
+        OrgOwnerSet(org="acme", owner_email=ADDRESS, changed=False),
+        {"org": "acme", "changed": False},
+        id="an org's owner address set to the one it held",
     ),
 ]
 

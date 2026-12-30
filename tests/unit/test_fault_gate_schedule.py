@@ -106,7 +106,7 @@ def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile
 
 @pytest.mark.parametrize(
     ("profile", "minutes"),
-    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 91)],
+    [("postgres", 173), ("clickhouse", 157), ("lite", 58), ("content", 97)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
@@ -176,8 +176,9 @@ def test_the_content_timeline_runs_each_registered_case_between_preload_and_quie
 def test_clickhouse_only_loses_the_replica_no_server_reaches() -> None:
     """Every ClickHouse-only server reaches replica 1, as a self-hosted replicated cluster
     must, and F8a kills replica 2: no write is acknowledged by the replica it loses, no
-    server moves, and each heal waits until both replicas caught up. Under the Postgres
-    authority B reaches replica 2 and moves to replica 1 while it is down."""
+    server moves, and each heal waits until both replicas hold what their logs held when the
+    wait began. Under the Postgres authority B reaches replica 2 and moves to replica 1 while
+    it is down."""
     assert set(ClickHouseDeployment.REPLICA_OF.values()) == {1}
     f8 = _phase("clickhouse", "F8").steps
     (kill,) = [s for s in f8 if s.opens == "F8a"]

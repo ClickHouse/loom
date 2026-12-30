@@ -48,6 +48,7 @@ from server.cli._client import (
     server_shown,
 )
 from server.core.paths import REPO_ROOT
+from server.memory.domain import corpus_synthesis
 
 DEFAULT_FILE = "AGENTS.md"
 DEFAULT_QUESTION = "What is the identity tuple on every row?"
@@ -225,7 +226,8 @@ def synthesize(
     *, base_url: str, token: str, org: str, namespace: str, question: str, source_uri: str
 ) -> tuple[dict[str, Any], str]:
     body = {"org": org, "namespace": namespace, "source_uris": [source_uri], "task": question}
-    status, out = _post_json(base_url, "knowledge.synthesize", body, token, timeout=180.0)
+    timeout = float(corpus_synthesis.CLIENT_TIMEOUT_S)
+    status, out = _post_json(base_url, "knowledge.synthesize", body, token, timeout=timeout)
     if status != 200:
         return {}, explain_http("knowledge.synthesize", status, out, base_url)
     return out, ""
@@ -238,14 +240,15 @@ def _one_line(text: str, width: int) -> str:
 
 def format_evidence(hits: list[dict[str, Any]], cited: set[str], *, width: int = 72) -> str:
     """The evidence table: one row per hit — rank, score, file#chunk (section),
-    excerpt; a `*` marks chunks the synthesized answer cited."""
+    excerpt; a `*` marks chunks the synthesized answer cited, `cited` naming each as
+    its stored address, `#` and its index."""
     lines = [f"  {'#':>2} {'score':>6}  {'source':<28} excerpt"]
     for i, h in enumerate(hits, 1):
         uri = str(h.get("source_uri") or "")
         idx = h.get("chunk_idx", "")
         name = Path(uri.removeprefix("file://")).name or uri
         tag = f"{name}#{idx}"
-        mark = "*" if f"{uri}#{idx}" in cited or tag in cited else " "
+        mark = "*" if f"{uri}#{idx}" in cited else " "
         section = str(h.get("section") or "")
         source = _one_line(f"{tag} ({section})" if section else tag, 28)
         score = h.get("score") if h.get("score") else h.get("similarity", 0.0)
@@ -412,7 +415,9 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         f"   [{synth.get('chunks_read', '?')} chunks read, {synth.get('windows', '?')} window(s)"
         f"{', ' + model if model else ''}]"
     )
-    cited = {str(c) for c in (synth.get("citations") or [])}
+    # A range names several chunks in one citation, so the marks follow `cited_chunks`,
+    # which names each cited chunk by its stored address.
+    cited = {f"{c.get('source_uri')}#{c.get('chunk_idx')}" for c in synth.get("cited_chunks") or []}
     print("\nEvidence (* = cited by the answer):")
     print(format_evidence(hits, cited) if hits else "  (no hits)")
     return 0

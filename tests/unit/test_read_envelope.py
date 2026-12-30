@@ -1,6 +1,6 @@
-"""The shared coverage block of a read reply: when an answer is complete, the fixed
-summary sentence, the summary view's size bound, the two dumped shapes, and the digest
-of who asks."""
+"""The shared coverage block of a read reply: when an answer is complete, and when the
+audience alone kept it from complete, the fixed summary sentence, the summary view's size
+bound, the two dumped shapes, and the digest of who asks."""
 
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ from server.core.read_envelope import (
     coverage_trim,
     coverage_withhold,
     finish_coverage,
+    incomplete_for_audience_alone,
     present_coverage,
     principal_set_digest,
     recheck_words,
@@ -298,6 +299,29 @@ def _search_legs_worst_case() -> Coverage:
     searched = ("profile", "tracker", "catalog", "live", "live:status-page")
     legs += [_timed(_leg(name)) for name in searched]
     return _block(legs, sources=_sources_three_not_current())
+
+
+def test_the_summary_view_takes_the_same_cuts_whatever_time_its_legs_took(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound reads each leg's time at its widest, so a block of legs that ran for
+    7 ms and one of legs that ran for 70,000 ms take the same cuts: with the bound at the
+    block as it reads it both keep their legs' hits and times, and one character under,
+    neither does. Fails when the bound reads the time a leg took: the longer run alone
+    then answers bare legs."""
+    from server.core import read_envelope
+
+    def block(ms: int) -> Coverage:
+        legs = [LegCoverage(leg=name, state="searched", hits=3, ms=ms) for name in ("a", "b")]
+        return present_coverage(legs, empty=False, view="summary")
+
+    bound = read_envelope._size(block(7))
+    assert bound == read_envelope._size(block(70_000))
+    monkeypatch.setattr(read_envelope, "SUMMARY_VIEW_MAX_CHARS", bound)
+    assert [[leg.ms for leg in block(ms).legs] for ms in (7, 70_000)] == [[7, 7], [70_000] * 2]
+    assert len(json.dumps(block(999_999).model_dump(mode="json"))) == bound
+    monkeypatch.setattr(read_envelope, "SUMMARY_VIEW_MAX_CHARS", bound - 1)
+    assert [[leg.ms for leg in block(ms).legs] for ms in (7, 70_000)] == [[None] * 2] * 2
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -775,6 +799,47 @@ def test_a_source_note_carries_a_name_and_a_link_and_nothing_else() -> None:
     assert cov.model_dump(mode="json")["source_withheld"] == [
         {"name": "Handbook", "namespace": "team"}
     ]
+
+
+# A block the audience alone keeps from complete: a leg read partly for it, one skipped
+# for it, and the counts withheld for it.
+AUDIENCE_ALONE = _block(
+    [_leg("memory", "partial", "audience"), _leg("live", "skipped", "audience"), _leg("tracker")],
+    withheld={"audience": 2, "label": 1},
+)
+# Each cause beside the audience that keeps a finished block from complete, as the fields
+# it sets on that block.
+OTHER_CAUSES: dict[str, dict[str, Any]] = {
+    "a leg not searched for its own reason": {
+        "legs": [*AUDIENCE_ALONE.legs, _leg("knowledge", "unavailable", "timeout")]
+    },
+    "a source not current": {"sources": [_source("wiki", "behind")]},
+    "a source to connect": {"connect_to_read": [_connect("Wiki")]},
+    "a source an admin withheld": {"source_withheld": [_withheld("Handbook")]},
+    "a copy withheld for its own reason": {"withheld": {"audience": 2, "stale_copy": 1}},
+    "sources the view counted": {"sources_more": 1},
+    "source notes the view counted": {"source_notes_more": 1},
+    "a past-time gap": {"gaps": [Gap(kind="memory", reason="cut")]},
+}
+
+
+def test_a_block_the_audience_alone_keeps_from_complete_reads_as_the_audiences() -> None:
+    """Fails when a block that legs read partly or skipped for the audience and the counts
+    withheld for it alone keep from complete does not read as the audience's, or when a
+    complete block, or one no audience mark keeps from complete, does."""
+    assert incomplete_for_audience_alone(_finish(AUDIENCE_ALONE)) is True
+    assert incomplete_for_audience_alone(_finish(_block([_leg("memory")]))) is False
+    assert incomplete_for_audience_alone(_finish(_block(), past_complete=False)) is False
+
+
+@pytest.mark.parametrize("cause", list(OTHER_CAUSES.values()), ids=list(OTHER_CAUSES))
+def test_another_cause_beside_the_audience_keeps_a_block_from_reading_as_the_audiences(
+    cause: dict[str, Any],
+) -> None:
+    """Fails when a block that another cause also keeps from complete reads as the
+    audience's alone, which leaves that cause out of a narrowed read's summary."""
+    finished = _finish(AUDIENCE_ALONE).model_copy(update=cause)
+    assert incomplete_for_audience_alone(finished) is False
 
 
 @pytest.mark.parametrize(

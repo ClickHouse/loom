@@ -10,7 +10,7 @@ one naming a namespace that does not exist), the read-scope rule and the policy 
 direct call of its op passes, and leaves the restricted-access audit row that call leaves.
 A live part in a namespace the caller reads and the request's audience does not answers
 `skipped: audience` instead, as its call sent alone does, and the call reports whether the
-audience alone kept it from `ok` (`audience_alone`). A part that fails answers its own
+audience alone kept it from `ok` (`_audience_alone`). A part that fails answers its own
 status and reason, and the others still return. The parts of one `live.query` request run
 at most `PARTS_AT_ONCE` at a time, across its calls.
 
@@ -48,6 +48,7 @@ from server.core.read_envelope import (
     ReplyBudget,
     budget_share,
     current_budget,
+    incomplete_for_audience_alone,
     present_coverage,
 )
 from server.identity.app import policy_gate
@@ -94,11 +95,6 @@ _EXTRA_FIELD_TEXT: Final = (
 NO_ESTIMATE_TEXT: Final = (
     "A composite call runs its parts and has no estimate; call it again without estimate_only."
 )
-# not a setting: the widest time an entry names, in ms, past any request's deadline
-# (`live_query_deadline_max_s` is at most 600 s)
-WIDEST_MS: Final = 999_999
-# The keys an entry names a time at: a part's and the call's `elapsed_ms`, a leg's `ms`.
-_TIME_KEYS: Final = frozenset({"elapsed_ms", "ms"})
 REPLY_TOO_SMALL_TEXT: Final = (
     "Sent alone, this composite call needs a reply_chars of {min_reply_chars} to answer its "
     "entry with every part's result left out, more than the reply budget allows ({bound_by}). "
@@ -150,7 +146,7 @@ class CompositeCall:
     parts: list[PartRun] | None = None
     elapsed_ms: int = 0
     upstream_calls: int = 0
-    # Whether the request's audience alone kept the call from `ok` (`audience_alone`).
+    # Whether the request's audience alone kept the call from `ok` (`_audience_alone`).
     audience_alone: bool = False
 
 
@@ -267,7 +263,7 @@ async def run_call(
         parts=runs,
         elapsed_ms=request_work.ms_since(began),
         upstream_calls=sum(_upstream_calls(w) for w in wires),
-        audience_alone=audience_alone(decl, done),
+        audience_alone=_audience_alone(decl, done),
     )
 
 
@@ -326,16 +322,17 @@ def _entry(cid: str, op: str, run: CompositeCall) -> LiveCallResult:
 
 def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
     """`entry` within `budget`, measured as `live.query` measures its reply
-    (`units.text_block_chars`). While it measures more, the result of the last part that
-    still holds one is left out: null, the part marked `truncated`, its status, coverage
-    and receipt kept. The entry then names the cut, `dropped` the parts left out, with no
-    `next`: the parts' results are read by calling again with a larger budget. Each result
-    is measured once, alone, and the entry again only when the results left out should
-    cover what it is over. An entry still over `budget` with every result left out is
-    refused `reply_budget_too_small`, as a call whose first row does not fit is, with the
-    `reply_chars` that serves it sent alone (`query.alone_chars`): the entry is measured
-    with every time it names at its widest, since the call sent again takes its own. The
-    refusal keeps the entry's `stats`: its parts ran. No budget, or an entry that fits, is
+    (`units.text_block_chars`) with every time it names at its widest
+    (`query.widest_times`), so the entry takes the same cuts, and a refusal names the same
+    least, whatever time its parts took. While it measures more, the result of the last
+    part that still holds one is left out: null, the part marked `truncated`, its status,
+    coverage and receipt kept. The entry then names the cut, `dropped` the parts left out,
+    with no `next`: the parts' results are read by calling again with a larger budget.
+    Each result is measured once, alone, and the entry again only when the results left
+    out should cover what it is over. An entry still over `budget` with every result left
+    out is refused `reply_budget_too_small`, as a call whose first row does not fit is,
+    with the `reply_chars` that serves it sent alone (`query.alone_chars`). The refusal
+    keeps the entry's `stats`: its parts ran. No budget, or an entry that fits, is
     returned as it is. `live.query` places the entry in its reply as it comes and never
     cuts it."""
     if budget.chars is None or not entry.parts:
@@ -347,13 +344,13 @@ def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
     held = [i for i in reversed(range(len(entry.parts))) if entry.parts[i].result is not None]
     fitted = entry
     for n, i in enumerate(held, 1):
-        over -= units.text_block_chars(entry.parts[i].result, budget)
+        over -= units.text_block_chars(query.widest_times(entry.parts[i].result), budget)
         if over <= 0 or n == len(held):
             fitted = _left_out(entry, held[:n], budget)
             over = _measure(fitted, budget) - budget.chars
             if over <= 0:
                 return fitted
-    least = query.alone_chars() + _measure(fitted, budget, widest_times=True)
+    least = query.alone_chars() + _measure(fitted, budget)
     bound_by = budget.bound_by or "call"
     rewrite = {
         "min_reply_chars": least,
@@ -381,21 +378,8 @@ def _left_out(entry: LiveCallResult, at: list[int], budget: ReplyBudget) -> Live
     return entry.model_copy(update={"parts": parts, "truncated": True, "cut": cut})
 
 
-def _measure(entry: LiveCallResult, budget: ReplyBudget, *, widest_times: bool = False) -> int:
-    dumped = entry.model_dump(mode="json")
-    return units.text_block_chars(_widest_times(dumped) if widest_times else dumped, budget)
-
-
-def _widest_times(dumped: Any) -> Any:
-    """`dumped`, an entry's JSON, with every time it names at its widest (`WIDEST_MS`)."""
-    if isinstance(dumped, dict):
-        return {
-            k: WIDEST_MS if k in _TIME_KEYS and isinstance(v, int) else _widest_times(v)
-            for k, v in dumped.items()
-        }
-    if isinstance(dumped, list):
-        return [_widest_times(v) for v in dumped]
-    return dumped
+def _measure(entry: LiveCallResult, budget: ReplyBudget) -> int:
+    return units.text_block_chars(query.widest_times(entry.model_dump(mode="json")), budget)
 
 
 # ---- one part
@@ -633,20 +617,20 @@ def _coverage(runs: list[PartRun]) -> Coverage:
     )
 
 
-def audience_alone(decl: dom.Declaration, done: Mapping[str, PartRun]) -> bool:
+def _audience_alone(decl: dom.Declaration, done: Mapping[str, PartRun]) -> bool:
     """Whether the request's audience alone kept the call from `ok`: a live part was
-    skipped for it, and each other part answered whole, was read partly for it, was
-    narrowed away (`NARROWING_REASONS`), or was skipped `input_unavailable` only because a
-    part it reads from was held back for the audience. A part read partly for another
-    reason, or skipped for a column that a part that answered does not have, failed on its
-    own."""
+    skipped for it, and each other part answered whole, was held back for it
+    (`_held_for_audience`), was narrowed away (`NARROWING_REASONS`), or was skipped
+    `input_unavailable` only because a part it reads from was held back for the audience.
+    A part read partly for another reason, or skipped for a column that a part that
+    answered does not have, failed on its own."""
     wires = [done[p.id].wire for p in decl.parts]
     if ("skipped", "audience") not in {(w.status, w.reason) for w in wires}:
         return False
     held: set[str] = set()
     # `parse` refused every forward reference, so a part's sources are decided before it.
     for part, w in zip(decl.parts, wires, strict=True):
-        if (w.reason == "audience" and w.status in ("skipped", "partial")) or (
+        if _held_for_audience(w) or (
             w.reason == "input_unavailable"
             and all(_held_input(b, done, held) for b in part.bindings if b.part)
         ):
@@ -654,6 +638,14 @@ def audience_alone(decl: dom.Declaration, done: Mapping[str, PartRun]) -> bool:
         elif w.status != "ok" and not (w.status == "skipped" and w.reason in NARROWING_REASONS):
             return False
     return True
+
+
+def _held_for_audience(w: CompositePart) -> bool:
+    """Whether part `w` was skipped or read partly for the audience alone. Its coverage
+    decides (`incomplete_for_audience_alone`), not its reason: a search part's reason is
+    only its first leg not searched's (`dom.completeness`), none when it searched every
+    leg."""
+    return w.status in ("skipped", "partial") and incomplete_for_audience_alone(w.coverage)
 
 
 def _held_input(b: dom.Binding, done: Mapping[str, PartRun], held: set[str]) -> bool:

@@ -49,6 +49,7 @@ from server.core.errors import (
 )
 from server.core.read_envelope import RESUME_ARGS, LegCoverage
 from server.identity.domain.read_scope import keeps_audience
+from server.knowledge.app import coverage_tally
 from server.live.api.models import LiveCallIn
 from server.live.app.query import parse_address, parse_source
 from server.llm import endpoint_posture
@@ -294,17 +295,21 @@ class Tools:
         ends: float = math.inf,
         live: bool | None = None,
         include_per_item: per_item_scope.Sent = None,
+        audience_cut: coverage_tally.AnswerCut | None = None,
     ) -> None:
         """`destination`: the audience the answer's token is bound to, spelled as the
         token carries it, when it narrows what the asker reads; `reach.SELF` for an answer
         to its asker alone. A result it may not read is withheld (`dispatch`). `ends`: the
         loop time the answer is cut at. `live`: the request's `live` option, which every
-        `search.query` call carries when it is set."""
+        `search.query` call carries when it is set. `audience_cut`: the namespaces the
+        audience cut from the answer's set, which each call's reads count apart from its
+        result (`coverage_tally.carrying`); None for none."""
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
         # The answer's set, the home namespace first: what its token reads.
         self.members = members or (namespace,)
         self.destination = destination
         self.narrowed = destination.kind != "self"
+        self.audience_cut = audience_cut
         # The answer's `include_per_item`, None when its request sent none: every call of an
         # op that takes the field carries it (`forced`), and so does each read the host
         # makes for itself (`read_op`).
@@ -473,11 +478,9 @@ class Tools:
             schema = nested_unmarked(schema)
             if op.name == LIVE_OP:
                 schema["$defs"] = _offered_calls(schema["$defs"], sql=self.live_sql)
-                described = (
-                    context.LIVE_SQL_DESCRIPTION if self.live_sql else context.LIVE_DESCRIPTION
+                described = context.live_description(
+                    sql=self.live_sql, composites=self.live_composites
                 )
-                if self.live_composites:
-                    described += f" {context.COMPOSITE_DESCRIPTION}"
             elif self.document_counts_only and op.name == "knowledge.query":
                 _offer_document_count(schema)
                 described = context.DOCUMENT_COUNT
@@ -776,17 +779,23 @@ class Tools:
             arguments = {**arguments, _LIVE_DEADLINE: _live_deadline_ms(left_ms)}
 
         # The tool's cost and its waits on model providers are the answer's too.
-        async def requested() -> tuple[LabelledReply, CostWatch, endpoint_posture.Quotes, set[str]]:
+        async def requested() -> tuple[
+            LabelledReply, CostWatch, endpoint_posture.Quotes, set[str], set[tuple[str, str]]
+        ]:
             with (
                 watch_costs() as watch,
                 request_work.watch_provider_waits(),
                 endpoint_posture.watch_quotes() as quoted,
                 audience_label.watch_refined_labelled() as refined,
+                audience_label.watch_admitted_items() as admitted,
+                # The call's reads count the audience's cut into the answer's, never into
+                # the result the model reads.
+                coverage_tally.carrying(self.audience_cut),
             ):
                 answered = await self._request(p.tool, arguments)
-            return answered, watch, quoted, refined
+            return answered, watch, quoted, refined, admitted
 
-        (reply, ifc), watch, quoted, refined = await _isolated(requested())
+        (reply, ifc), watch, quoted, refined, admitted = await _isolated(requested())
         if watch.unknown:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
@@ -815,7 +824,7 @@ class Tools:
                 self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
             p.ended = True
             return _refused(record, "recoverable", refusal)
-        withheld = await self._withheld(p.tool, reply, ifc, refined)
+        withheld = await self._withheld(p.tool, reply, ifc, refined, admitted)
         if withheld:
             # Nothing of it reaches the model: no content, quote, page or call to read on.
             result: dict[str, Any] = withheld_result(withheld)
@@ -863,11 +872,13 @@ class Tools:
         reply: dict[str, Any],
         ifc: dict[str, Any] | None,
         refined: AbstractSet[str],
+        admitted: AbstractSet[tuple[str, str]],
     ) -> int:
         """How many items of `tool`'s structured `reply`, labelled `ifc`, the answer's
         destination may not read (`sink.withheld_items`), `refined` naming the namespaces
-        whose `labelled` label its read refined for the destination; 0 for an answer to its
-        asker alone, which checks nothing."""
+        whose `labelled` label its read refined for the destination and `admitted` the
+        items it served from a per-item copy it admitted for it; 0 for an answer to its asker
+        alone, which checks nothing."""
         if not self.narrowed:
             return 0
         op = self.operations[tool]
@@ -879,6 +890,7 @@ class Tools:
             self.destination,
             content_op=op.returns_content,
             refined=refined,
+            admitted=admitted,
         )
         return found.withheld
 

@@ -2117,3 +2117,12 @@ async def test_request_roles_in_a_report_also_apply_to_the_preview(
     assert result.preview is preview
     expected = ("pkg/frames.py", "pkg/utils.py") if wants_files else ()
     assert result.shortlist == expected
+
+
+async def test_a_named_preview_must_support_both_reported_actions() -> None:
+    query = "I submit a refund with update_balance. Who checks the signature and updates the available balance?"
+    preview = _python_preview(
+        ("src/payments.py", "src.payments::update_balance", "def update_balance(order, refund):")
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.preview is preview and not result.shortlist

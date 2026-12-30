@@ -644,3 +644,42 @@ def test_an_export_whose_read_fails_prints_the_notes_of_the_reads_before_it(
     refusal, _, notes = printed.err.partition("\n")
     assert refusal.startswith("could not export ns: ") and "HTTP 500 INTERNAL" in refusal
     assert notes == run_notes_of(answered)
+
+
+async def test_export_stops_before_adding_a_page_reset_by_an_older_build() -> None:
+    from server.memory.app import evidence_transfer
+
+    token = evidence_transfer._encode_cursor("s", 0, "one", "a" * 64)
+
+    class Alternating:
+        calls = 0
+
+        async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+            self.calls += 1
+            assert self.calls <= 2
+            if self.calls == 1:
+                return {
+                    "chunks": [{"session_id": "s", "chunk_index": 0, "content": "first"}],
+                    "has_more": True,
+                    "next_cursor": token,
+                }
+            assert body["cursor"] == token
+            return {
+                "chunks": [{"session_id": "s", "chunk_index": 0, "content": "first"}],
+                "has_more": True,
+                "next_cursor": evidence_transfer._encode_cursor("s", 0),
+                "degraded": ["memory.export_evidence: cursor_reset (ValueError)"],
+            }
+
+    client = Alternating()
+    with pytest.raises(RuntimeError, match="incomplete.*restart"):
+        await cli_okf._fetch_evidence(client, "o", "ns", include_high=False, page=1)  # type: ignore[arg-type]
+    assert client.calls == 2
+
+
+def test_new_server_refuses_an_older_chunk_cursor_instead_of_repeating_page_one() -> None:
+    from server.core.errors import CursorInvalidError
+    from server.memory.app import evidence_transfer
+
+    with pytest.raises(CursorInvalidError, match="restart"):
+        evidence_transfer._decode_cursor(evidence_transfer._encode_cursor("s", 0))

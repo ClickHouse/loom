@@ -157,7 +157,9 @@ async def device_authorization(request: Request) -> JSONResponse:
     )
 
 
-async def _code_form(user_code: str, error: str = "", status_code: int = 200) -> Response:
+async def _code_form(
+    user_code: str, error: str = "", status_code: int = 200, headers: dict[str, str] | None = None
+) -> Response:
     sign_in = (
         '<button type="submit">Continue with single sign-on</button>'
         if await oauth.sso_offered()
@@ -179,6 +181,7 @@ async def _code_form(user_code: str, error: str = "", status_code: int = 200) ->
 {sign_in}
 </form>""",
         status_code,
+        headers,
     )
 
 
@@ -227,6 +230,11 @@ async def device_sign_in(request: Request) -> Response:
         return await _code_form(typed, "Too many failed sign-ins. Try again later.", 429)
     if identity is None:
         return await _code_form(typed, "Invalid email or password.", 401)
+    try:
+        await oauth.admit_password_session(identity, address=address)
+    except oauth.OAuthError as e:  # 429 past a limit or busy, 503 the limits unread
+        said = e.description or "Sign-in is unavailable right now. Try again in a minute."
+        return await _code_form(typed, said, e.status_code, e.headers)
     return await signed_in(user_code, identity, "")
 
 

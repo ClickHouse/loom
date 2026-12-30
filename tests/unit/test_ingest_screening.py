@@ -323,7 +323,7 @@ async def test_a_cancel_during_the_held_insert_takes_its_rows_back(
         parsed = SimpleNamespace(
             screened=None, rendered=hidden_text.Rendered("", (), {}), chunks=[]
         )
-        await ingest_run._insert_held(job, parsed, 1, datetime(2026, 1, 1))
+        await ingest_run._insert_held(job, parsed, 1, datetime(2026, 1, 1), None)
     assert taken == [rows]
 
 

@@ -97,6 +97,7 @@ async def test_a_drive_dry_run_and_a_check_project_the_folder_s_audio(
         )
         assert (t["fits"], t["backfill_hours"], t["backfill_days"]) == (True, hours, None)
         assert t["backfill_days_at_quota"] == 2 and t["cost_usd_per_window"] is None
+        assert t["untranscribed"] == []
         assert await sources_store.latest_source(org, ns, "standups") is None
         assert drive.streams == 0 and transcriber == []
 
@@ -145,7 +146,9 @@ async def test_a_recording_dry_run_of_twenty_people_projects_each_one_s_month(
 ) -> None:
     """Each of the 20 people the scope reads had one hour-long meeting with no transcript
     this month: the probe lists the first, the projection the other 19, and the 20 hours
-    are a whole window's, which a quota of an hour a day covers over 20 days."""
+    are a whole window's, which a quota of an hour a day covers over 20 days. The
+    transcriber takes audio alone: each meeting's audio file counts, and video is named as
+    taken by no route."""
     import httpx
 
     from server.clients import recording
@@ -162,6 +165,8 @@ async def test_a_recording_dry_run_of_twenty_people_projects_each_one_s_month(
     for n, email in enumerate(PEOPLE):
         store.add_user(f"u-{n}", email)
         meeting = store.meeting(f"m-{n}", started, transcript=False)
+        audio = {"id": f"a-m-{n}", "file_type": "M4A", "status": "completed"}
+        meeting["recording_files"].append(audio)
         store.add_meeting(email, meeting | {"duration": 60})
     store_client = httpx.AsyncClient(transport=httpx.MockTransport(store.answer))
     monkeypatch.setattr(recording, "get_client", lambda: store_client)
@@ -184,6 +189,7 @@ async def test_a_recording_dry_run_of_twenty_people_projects_each_one_s_month(
     assert (t["route"], t["files_counted"], t["cut"], t["estimated"]) == ("local", 20, False, False)
     assert (t["audio_hours_per_window"], t["window_days"], t["fits"]) == (20.0, 30, True)
     assert (t["backfill_hours"], t["backfill_days"], t["backfill_days_at_quota"]) == (20.0, 30, 20)
+    assert t["untranscribed"] == [{"kind": "video", "reason": "no_route"}]
     assert sorted({user for user, *_ in store.listings()}) == sorted(PEOPLE)
     assert await sources_store.latest_source(org, ns, "team-calls") is None
 
