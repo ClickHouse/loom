@@ -142,6 +142,7 @@ class Plan:
     mirrors: dict[str, str] = field(default_factory=dict)
     defer_wider_access: bool = False
     deferred: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    erasures: set[tuple[str, str]] = field(default_factory=set, repr=False)
 
     def subject_map(self) -> dict[tuple[str, str], str | None]:
         """(source org, subject) → target subject, None for a dropped one."""
@@ -162,6 +163,7 @@ class Plan:
                 "namespaces": [asdict(n) for n in self.namespaces],
                 "subjects": [asdict(s) for s in self.subjects],
                 **({"mirrors": self.mirrors} if self.mirrors else {}),
+                **({"erasures": sorted(self.erasures)} if self.erasures else {}),
                 **(
                     {
                         "deferred": [

@@ -549,9 +549,10 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
     if not preview_only:
         # Extra spaces cannot change which parts of a request restrict the search.
         query = re.sub(" +", " ", query)
-    # The source command joins two location questions before checking the catalog.
-    if query.count("?") == 1 and re.search(r"\. where .+ and where ", query, re.I):
-        query = re.sub(r" and (?=where )", "? ", query, count=1, flags=re.I)
+        # The source command can join two locations for a catalog lookup.
+        # Preview evidence needs both question marks in the original request.
+        if query.count("?") == 1 and re.search(r"\. where .+ and where ", query, re.I):
+            query = re.sub(r" and (?=where )", "? ", query, count=1, flags=re.I)
     if (
         query.count("?") != 2
         or not query.endswith("?")

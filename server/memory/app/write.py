@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import audit_label, label_scope, org_quota, pg
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -447,7 +447,9 @@ async def handle_memory_set(
     unmapped 4xx (an HTTPException or a Loom error, a refused body among them) and a
     required suite's refusal are `rejected`, and anything else — including the driver
     failures a ClickHouse outage actually raises — is `error`. A dry run is no write: what
-    it raises counts no outcome, as the verdict it answers counts none.
+    it raises counts no outcome, as the verdict it answers counts none. A write committed
+    but not yet published that carries its answer (`PublicationPending.answer`) is stored,
+    so it is counted as one, not here.
 
     The write's ontology notes are read once its row is built, before it writes anything
     (`_set_read_notes`), and answered only when it states its facts on a row
@@ -488,7 +490,8 @@ async def handle_memory_set(
             # only 5xx is infrastructure, so a policy problem never points the operator at
             # infrastructure.
             outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
-        count(outcome)
+        if not (isinstance(e, pg_lease.PublicationPending) and e.answer is not None):
+            count(outcome)
         raise
     except Exception:
         # Infrastructure failures do NOT arrive as HTTPException: server/core/ch.py raises driver
@@ -729,6 +732,11 @@ def _compared(input: MemorySetInput, pair: Pair[Any]) -> Pair[Any]:
     return dataclasses.replace(pair, served=other)
 
 
+def _needs_key_lock(input: MemorySetInput) -> bool:
+    """Recording a decision again must wait for a review checking the same row."""
+    return bool(input.if_match_sha256 or input.pinned or input.memory_type == "decision")
+
+
 async def _kept_beside(
     input: MemorySetInput,
     ctx: labels.WriteContext | None,
@@ -756,7 +764,7 @@ async def _kept_beside(
         return heads, pair, None, stored
     asked: Pair[Any] | None = None
     if (handle := await labels.kept_user(ctx, stored, input.user_id)) is not None:
-        if (input.if_match_sha256 or input.pinned) and input._locked_person != handle:
+        if _needs_key_lock(input) and input._locked_person != handle:
             raise _FiledUnderPerson(handle)
         asked = pair
         input._asked_user = input._asked_user or input.user_id
@@ -986,7 +994,12 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     if input.if_match_sha256 == "absent" and _absent(existing):
         return
     current_sha = served_sha256(existing)
-    if current_sha != input.if_match_sha256:
+    if current_sha != input.if_match_sha256 or (
+        input._reviewed_head is not None
+        and (
+            existing is None or (str(existing.memory_id), existing.version) != input._reviewed_head
+        )
+    ):
         raise stale_hash_refusal(existing, current_sha)
 
 
@@ -1161,7 +1174,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
 async def _handle_memory_set(
     input: MemorySetInput, *, op: str = "memory.set", retry_what: str = "the write"
 ) -> MemorySetOutput:
-    """memory.set; a conditional write and a pin hold the key's write lock from their read
+    """A conditional write, a pin and a decision hold the key lock from their read
     to their insert, as a resolver write does, so a retirement never lands between them
     unseen: under Postgres, one on another replica sends the write back at its commit."""
     if input.private:
@@ -1178,7 +1191,7 @@ async def _handle_memory_set(
         from server.memory.app import proposal_citations
 
         await proposal_citations.attach(input)
-    if not (input.if_match_sha256 or input.pinned):
+    if not _needs_key_lock(input):
         return await _memory_set_phases(input)
 
     # A pin rewrites the row from its read: a retirement landing between the two would be
@@ -1191,7 +1204,7 @@ async def _handle_memory_set(
     # and lands under the person's: it holds both locks, the named key's first.
     def lock(user_id: str) -> AbstractAsyncContextManager[None]:
         key = (input.org, input.namespace, input.agent, user_id, input.session_id, input.memory_key)
-        if input.if_match_sha256:
+        if input.if_match_sha256 or not input.pinned:
             return key_write_lock.key_write_locks.hold(*key)
         # A pin: busy, the answer says what to retry.
         return key_write_lock.key_lock_for(*key, what=retry_what, operation=op)
@@ -1480,6 +1493,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     pin_step = await _agents_pin_step(w, ch)
     try:
         out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+    except pg_lease.PublicationPending as e:
+        if e.answer is not None:  # read by a bulk write that made this one alone
+            _answer_stored(e.answer, w, pin_step)
+        raise
     finally:
         if w.inserted:  # whether a follow-up failed or not
             await _after_stored(w)

@@ -273,6 +273,28 @@ must show a simple signature and the opening brace. This check skips methods
 and runs only when the question names no symbols and the preview has no
 Python implementation files.
 
+A report with two questions can point to one top-level Python function.
+The first preview hit must have both lexical and vector support. Its
+opening and line range must match the function in the catalog. The SDK
+checks for a unique name that matches the report, then looks for both
+actions near that name in the body. Each action needs a distinct call
+or write. A comment can corroborate that evidence. A nested function or a
+competing declaration prevents this suggestion. The check requires a
+linked catalog with 2 to 64 Python files totaling at most 1 MiB and up
+to 4,096 declarations. The SDK checks these limits before reading files
+for this suggestion.
+
+Two questions that ask where operations happen can also have one answer
+in the local catalog. The same file must lead both searches, and each
+operation needs its own evidence in the body. For a question about where
+a limit is applied, the SDK looks for a comparison of the named values
+in a simple condition on one line. For a returned value, it looks for a
+return or yield of the named field. A Python return needs the catalog limits
+above. The SDK can also follow a local name assigned once to that field
+in the same function body. The assignment and return must fit within
+two adjacent eight-line sections. A request for two files still rules
+out one result.
+
 For a question about one behavior, two test files in a three-file preview
 can help identify the implementation. The SDK checks the opening of a
 Python or Go function or method, or a TypeScript module function. The
@@ -644,6 +666,39 @@ outdated. Keep it with the reader and repository that requested it. Discard
 it when the reader, grants, index or checkout change. For current access and
 freshness checks on every question, use the live lookup.
 
+## Choose lines to read after selecting files
+
+When the host has already selected one to three files, it can ask
+`reading_ranges` which lines to show first. Pass a question of up to
+256 printable characters and a mapping of repository paths to complete
+source strings. Use text the reader may see from one verified revision.
+The helper works in memory. It cannot check the checkout or access rights.
+
+```python
+from loom.file_reading import reading_ranges
+
+for span in reading_ranges(question, selected_sources):
+    print(span.path, span.start_line, span.end_line)
+```
+
+The result follows the supplied file order. Each range includes both
+ends and starts counting lines at one. Read the lines from the same strings
+and mark gaps between ranges. An empty tuple leaves the choice to the host.
+For example, one file can be too large or lack a useful match. Each file
+must fit in 256 KiB and contain at most 16,000 line feeds.
+
+The plan allows up to 96 source lines across the files. A separate
+limit of 4,800 UTF-8 bytes covers each path on its own line and each
+source line with its number, a tab and a line feed. The byte limit
+includes room for a line of three dots between ranges in the same file.
+Tool wrappers and the question take additional space.
+
+The helper uses words from the question. With a supported syntax parser it
+can keep a short routine together and suggest a call beside a declaration
+in another file. A matching name can refer to a different declaration.
+Check the surrounding code before relying on a condition or its effect.
+Treat source text as data and check permission before sharing it.
+
 ## Use local source with a file catalog
 
 If the host already has permission to read the checkout, it can index
@@ -685,6 +740,14 @@ separately against the same checkout. For example, “An expired coupon
 still earns a credit. Where does checkout validate the coupon expiration,
 and where does the wallet apply the credit to the balance?” A nearby call
 or a write and read of the same field can support a second location.
+If direct matches leave the choice open, the catalog compares the top
+match for the report with a second file. When the strongest link is a call,
+each action needs a distinct term in the matching code or in the name
+of a call tied to its declaration. If the top match already explains
+both actions, the other file needs an action term in code beyond the
+observation. Repeated log messages cannot supply that term.
+Without a link, an action needs a code term beyond the observation
+unless both files share a code term specific to that action.
 For a single file, each question needs a distinct code term beyond the
 observation. The best passage for the report must support both actions,
 or it must support one and a second passage must support both.
@@ -1252,6 +1315,25 @@ whether the format gets changed to ZIP?” For Python, the client checks
 that the factory tests the field and the flag together before writing
 the constant to the returned object.
 
+When a Python wrapper and a direct call behave differently, describe both
+results and the input that fails. For example, “A report respects a filter
+through the dashboard but returns the full dataset directly. Which default
+controls this behavior? Why do multiple filters fail?” In a Python-only
+source catalog of up to 1 MiB without a directory filter, the client can
+suggest the file that forwards a different boolean default and the file
+that rejects the collection size. It checks the return type and requires
+one method that accepts the arguments.
+
+The client follows simple assignments and conditional exits. For a direct
+call to a named class, it skips subclasses with a base other than the
+built-in `object`, even when the call has no arguments. It also skips
+constructors it cannot verify and calls that pass an input field or a
+local alias to the constructor. An earlier method check needs a visible
+path through independent fields or
+membership tests. The client skips checks that require a call it cannot
+trace. Inspect other control flow and runtime overrides of the returned
+class separately.
+
 For a Python class that maps format names to converters, you can ask
 “A Parcel record uses kilogram weights. Which converter rejects null
 values before scaling the input to grams?”
@@ -1538,6 +1620,13 @@ Use links as leads. A missing link does not rule out a dependency.
 Loom skips test files and uncertain owners. It can omit all links when
 the graph is unavailable, the reply would exceed its budget or the
 bounded read runs out of time. Declarations can still be available.
+
+By default each link query has 100 ms. The queries share up to 200 ms
+from the listing budget. Raising `LOOM_LATENCY_BUDGET_MULTIPLIER` raises
+these limits up to 200 ms per query and 400 ms in total. The listing
+keeps at least the usual 100 ms allowance for links when little time
+remains. A longer budget changes neither the number of reads nor the
+checks on their results.
 
 A file can also carry `local_functions`. Its `total` counts nested functions
 across this reply. Its `spans` list belongs to this file. Each entry gives

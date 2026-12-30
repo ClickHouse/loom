@@ -5611,6 +5611,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        client_timeout_s=300,
         contract=2,
     ),
     "memory.chain": OpSpec(
@@ -9435,7 +9436,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "supersedes": "",
         "audience": "audience",
     },
-    "decision.review": {"dry_run": "dry_run", "audience": "audience"},
+    "decision.review": {
+        "dry_run": "dry_run",
+        "if_version": "",
+        "if_record_version": "",
+        "audience": "audience",
+    },
     "delegation.consent_link": {
         "audiences": "audiences",
         "client_state": "",
@@ -10433,6 +10439,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_collection_move": "collection.move",
     "loom_collection_settings_set": "collection.settings_set",
     "loom_conflicts_list": "conflicts.list",
+    "loom_conflicts_propose_revision": "conflicts.propose_revision",
     "loom_conflicts_resolve": "conflicts.resolve",
     "loom_connection_disconnect": "connection.disconnect",
     "loom_connection_list": "connection.list",
@@ -18123,6 +18130,7 @@ class ConflictCandidateMemory(TypedDict, total=False):
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
+    source_class: NotRequired[str]
 
 
 class ConflictRevisionSuggestion(TypedDict, total=False):
@@ -20270,6 +20278,9 @@ class CuratorFinding(TypedDict, total=False):
 
     memory_id: Required[str]
     memory_key: Required[str]
+    agent: NotRequired[Optional[str]]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
     code: Required[str]
     title: Required[str]
     count: NotRequired[int]
@@ -20833,6 +20844,8 @@ class DecisionReviewInput(TypedDict, total=False):
     memory_id: Required[str]
     action: Required[Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]]
     if_match_sha256: NotRequired[str]
+    if_version: NotRequired[Union[int, str, None]]
+    if_record_version: NotRequired[Optional[str]]
     fields: NotRequired[Optional["CorrectFields"]]
     reason: NotRequired[str]
     note: NotRequired[str]
@@ -20859,6 +20872,8 @@ class DecisionReviewBody(TypedDict, total=False):
     memory_id: Required[str]
     action: Required[Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]]
     if_match_sha256: NotRequired[str]
+    if_version: NotRequired[Union[int, str, None]]
+    if_record_version: NotRequired[Optional[str]]
     fields: NotRequired[Optional["CorrectFields"]]
     reason: NotRequired[str]
     note: NotRequired[str]
@@ -39841,6 +39856,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     status: NotRequired[Optional[str]]
     review_text: NotRequired[Optional["DecisionReviewText"]]
+    review_record_version: NotRequired[Optional[str]]
     memory_id: NotRequired[str]
     namespace: NotRequired[str]
     access: NotRequired[str]

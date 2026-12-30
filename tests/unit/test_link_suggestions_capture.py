@@ -104,9 +104,6 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> dict[str, Any]:
     async def no_neighbours(state: Any, facts: list[Any]) -> list[list[Any]]:
         return [[] for _ in facts]
 
-    async def no_undecided(state: Any, near: Any) -> frozenset[str]:
-        return frozenset()
-
     async def kept(ch: Any, scope: Any, entries: list[Any]) -> tuple[list[Any], list[Any]]:
         return entries, []
 
@@ -125,7 +122,6 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> dict[str, Any]:
     )
     monkeypatch.setattr(pipeline, "_verify_clients", lambda state: [seen["verify"]])
     monkeypatch.setattr(pipeline, "_stored_neighbours", no_neighbours)
-    monkeypatch.setattr(pipeline, "_undecided_ids", no_undecided)
     monkeypatch.setattr(pipeline, "_newest_wins", never)
     monkeypatch.setattr(pipeline, "drop_deleted_values", kept)
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
@@ -205,14 +201,18 @@ def test_adopted_only_capture_enqueues(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = _wire(monkeypatch, on=True)
 
     async def adopt(state: Any, pairs: list[Any]) -> list[Any]:
-        for fact, memory_id in pairs:
-            state.adopted_links.append(("dec:export-from-ledger", memory_id, fact))
+        for fact, target in pairs:
+            state.adopted_links.append(("dec:export-from-ledger", target.memory_id, fact))
         return []
 
     monkeypatch.setattr(pipeline, "_adopt", adopt)
     state = _capture()
     state.messages = [{"role": "user", "content": "Yes, go with the ledger."}]
-    state.adopting = [({"key": "dec:export-from-ledger", "value": "Use the ledger."}, "m-dec")]
+    key = "dec:export-from-ledger"
+    target = pipeline_state.AdoptionTarget(
+        "m-dec", state.namespace, (state.agent, "-", "-", key), 1
+    )
+    state.adopting = [({"key": key, "value": "Use the ledger."}, target)]
     asyncio.run(pipeline._REGISTRY["loom.bulk_write"](state, {}))
     assert state.written == []
     [job] = seen["jobs"]
