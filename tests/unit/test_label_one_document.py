@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import label_scope, naming, pg
+from server.core import label_scope, naming, per_item_scope, pg
 from server.core.errors import (
     AuthInsufficientError,
     DocumentLockedError,
@@ -31,6 +31,7 @@ from server.core.errors import (
     LegalHoldError,
     ValidationError,
 )
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.knowledge.api.models_knowledge import (
     KnowledgeDedupResolveInput,
     KnowledgeDedupResolveOutput,
@@ -170,11 +171,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 def _scope(monkeypatch: pytest.MonkeyPatch, *, served: bool, unheld: str = "") -> None:
-    """The request reads the target, and the shadow's label set, which its loader read,
-    when `served`; a target row carrying the removal entry `unheld` is one it does not
-    read."""
+    """The request reads the target, and the shadow's label set LABELLED when `served`; a
+    target row carrying the removal entry `unheld` is one it does not read. Its loader read
+    the shadow's sets, LABELLED and the one past it that hidden heads carry, as a loader
+    reads every set of a shadow, so no head's set is read by its id."""
     shadows = {SHADOW: (LABELLED,)} if served else {}
-    loaded = {SHADOW: frozenset({LABELLED})}
+    loaded = {SHADOW: frozenset({LABELLED, LABELLED + 1})}
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         lapsed = {NS: (unheld,)} if unheld else {}
@@ -264,31 +266,68 @@ async def test_a_hidden_document_under_the_target_holds_its_chunks(
     assert (world.acted, world.live) == ([NS], {})
 
 
+OTHER, KEPT, PER_ITEM = LABELLED + 1, LABELLED + 2, LABELLED + 3  # the shadow's other sets
+
+
+def _scope_of(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """The request reads the target and LABELLED, and, by `kind`: no other set; a person's
+    kept set it holds (`kept`); a set that carries items (`per_item`). Its loader read
+    every set of the shadow."""
+    shadows = {SHADOW: (LABELLED,) if kind == "other label" else (LABELLED, KEPT, PER_ITEM)}
+    marks = {"kept": {"kept": {SHADOW: frozenset({KEPT})}}}
+    marks["per-item"] = {"per_item": {SHADOW: frozenset({PER_ITEM})}}
+    marks["per-item served"] = marks["per-item"]
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows=shadows,
+            loaded={SHADOW: frozenset({LABELLED, OTHER, KEPT, PER_ITEM})},
+            **marks.get(kind, {}),
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+_LANDS = {"other label": OTHER, "kept": KEPT, "per-item": PER_ITEM, "per-item served": PER_ITEM}
+
+
+@pytest.mark.parametrize("kind", list(_LANDS))
 @pytest.mark.parametrize("expected_revision", [None, 2], ids=["unguarded", "guarded"])
-async def test_a_head_stored_since_the_pair_read_that_the_caller_does_not_read_is_left(
-    world: World, monkeypatch: pytest.MonkeyPatch, expected_revision: int | None
+async def test_a_head_stored_since_the_pair_read_that_the_caller_is_not_served_is_left(
+    world: World, monkeypatch: pytest.MonkeyPatch, kind: str, expected_revision: int | None
 ) -> None:
     """Under the ClickHouse authority a writer that takes no claim (an older build's) can
     store a head between the delete's read of the address under both names and its read
-    of the head it deletes. Fails when the delete judges, deletes or names a head stored
-    there under a label set the caller does not read, or removes the other name's
-    document: it answers as for a hidden document under that name, guarded or not."""
+    of the head it deletes. Fails when the delete judges, deletes or names such a head the
+    request is not served as the address's pair serves it (`write_labels.served_by`): one
+    of a label set it does not read, a person's kept version under the per-item mode
+    `none`, or a row of a set that carries items under that mode. The delete then runs as
+    for a deleted head: it answers as none and removes the other name's document. A row
+    the request's per-item mode `admitted` serves is deleted."""
     world.put(_doc(NS, 1))
     world.put(_doc(SHADOW, 2))
-    _scope(monkeypatch, served=True)
-    hidden = _doc(SHADOW, 3, protected_by=PERSON).model_copy(update={"label_set_id": LABELLED + 1})
+    _scope_of(monkeypatch, kind)
+    landed = _doc(SHADOW, 3).model_copy(update={"label_set_id": _LANDS[kind]})
     count = knowledge_repo.count_active_for_doc
 
     async def lands_first(org: str, namespace: str, uri: str) -> int:
         if namespace == SHADOW and world.live[SHADOW].version == 2:
-            world.put(hidden)
+            world.put(landed)
         return await count(org, namespace, uri)
 
     monkeypatch.setattr(knowledge_repo, "count_active_for_doc", lands_first)
-    out = await _delete(expected_revision=expected_revision)
+    mode = Rows.ADMITTED if kind == "per-item served" else Rows.NONE
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, mode)):
+        out = await _delete(expected_revision=expected_revision)
+    if kind == "per-item served":
+        assert (out.outcome, out.revision) == (
+            ("conflict", 3) if expected_revision else ("deleted", 0)
+        )
+        return
     none = writes._delete_answer(None, deleted=False, chunks=0)
     assert out.model_dump_json() == none.model_dump_json()
-    assert (world.acted, world.live) == ([], {NS: _doc(NS, 1), SHADOW: hidden})
+    assert (world.acted, world.live) == ([NS], {SHADOW: landed})
 
 
 async def _failing_count(org: str, namespace: str, uri: str) -> int:
@@ -684,8 +723,10 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     await writes.handle_knowledge_upsert(body(URI, None))  # another label's document
     other = {"label_set_id": LABELLED, "auto_anchors_off": 1}
     store.documents[URI] = store.documents[URI].model_copy(update=other)
-    # The caller reads the target and no label set of its shadow.
-    unserved = label_scope.LabelScope(targets=(NS,), shadows={})
+    # The caller reads the target and no label set of its shadow, whose sets its loader read.
+    unserved = label_scope.LabelScope(
+        targets=(NS,), shadows={}, loaded={SHADOW: frozenset({LABELLED})}
+    )
     over_hidden = await writes.handle_knowledge_upsert(body(URI, expected_revision), scope=unserved)
     first = await writes.handle_knowledge_upsert(
         body("docs://other.md", expected_revision), scope=unserved
@@ -720,7 +761,9 @@ async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(
     monkeypatch.setattr(writes, "_remove_unserved", moved)
     result = await writes.handle_knowledge_upsert(
         KnowledgeUpsertInput(org=ORG, namespace=SHADOW, source_uri=URI, content="new text"),
-        scope=label_scope.LabelScope(targets=(NS,), shadows={}),
+        scope=label_scope.LabelScope(
+            targets=(NS,), shadows={}, loaded={SHADOW: frozenset({LABELLED})}
+        ),
     )
     assert result.outcome == "published"
     assert store.documents[URI].revision == newer.revision + 1
@@ -982,6 +1025,41 @@ async def _answered(**fields: Any) -> tuple[Any, ...]:
         status = getattr(e, "status_code", None) or getattr(e, "http_status", None)
         return (type(e).__name__, status, getattr(e, "detail", None), str(e))
     return ("answer", out.model_dump())
+
+
+async def test_the_audit_row_of_a_shadow_documents_shown_passages_names_its_target(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `knowledge.hidden_visible` audit row of a person's choice of hidden
+    passages on a served shadow document is filed under the shadow, whose audit list no
+    one reads as the document's, in place of the target the call named."""
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    _person_or_agent(monkeypatch, PERSON)
+    plan = writes.hidden_visible.VisibleEdit(
+        fields={
+            "hidden_visible": [],
+            "hidden_visible_by": PERSON,
+            "hidden_visible_at": SET_AT,
+            "hidden_reviewed": ["s1"],
+        },
+        flags=None,
+        visible=(),
+    )
+    emitted: list[tuple[str, dict[str, Any]]] = []
+
+    async def shown_plan(*_: Any) -> Any:
+        return plan
+
+    async def emit(event: str, **kw: Any) -> None:
+        emitted.append((event, kw))
+
+    monkeypatch.setattr(writes, "_shown_plan", shown_plan)
+    monkeypatch.setattr(writes.audit, "emit", emit)
+    await _edit(hidden_visible="all_current")
+    assert edits.stored == [(SHADOW, SHADOW)]
+    shown = [kw for event, kw in emitted if event == "knowledge.hidden_visible"]
+    assert [(kw["namespace"], kw["subject"]["source_uri"]) for kw in shown] == [(NS, URI)]
 
 
 @pytest.mark.parametrize("actor", [AGENT, PERSON], ids=["agent", "person"])

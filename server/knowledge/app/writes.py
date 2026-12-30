@@ -905,7 +905,7 @@ async def _prior_counts(
     if not isinstance(p, PreparedText) or p.text is None:
         return "", 0
     duplicate_of_uri = await _duplicate_of(input) if duplicate_hints else ""
-    if p.prior is not None and _seen(p.prior, scope) is None:
+    if p.prior is not None and await _seen(p.prior, scope) is None:
         return duplicate_of_uri, 0
     superseded = await knowledge_repo.count_active_for_doc(
         input.org, input.namespace, input.source_uri
@@ -1182,15 +1182,16 @@ def _plan(
     )
 
 
-def _seen(head: DocumentRow | None, scope: LabelScope | None) -> DocumentRow | None:
+async def _seen(head: DocumentRow | None, scope: LabelScope | None) -> DocumentRow | None:
     """`head`, a document at a write's address under the name the write lands in, as the
-    write decides over it: None for one, live or deleted, that `scope`, the request's label
-    scope of the target, does not admit (another label's document in a shared derived
-    shadow), so the write settles, is judged, inherits and answers as over no document;
-    `head` itself without a scope."""
-    if head is None or scope is None or label_scope.admits(head, scope):
+    write decides over it: None for one, live or deleted, that the request is not served
+    under `scope`, its label scope of the target, as the address's pair serves it
+    (`write_labels.served_by`): another label's document in a shared derived shadow, or a
+    person's kept version the request is not served. The write then settles, is judged,
+    inherits and answers as over no document. `head` itself without a scope."""
+    if head is None or scope is None:
         return head
-    return None
+    return (await write_labels.served_by(head.org, {0: [head]}, scope))[0]
 
 
 def _class_of(stamp: dict[str, str], body: KnowledgeAddInput | _KnowledgeBulkEntry) -> str:
@@ -1276,7 +1277,7 @@ async def _settled_after_head_moved(
     # not served: a write's prior row; the write serves no text
     with own_write_reads():
         head = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
-    live = write_outcome.live_of(_seen(head, scope))
+    live = write_outcome.live_of(await _seen(head, scope))
     return write_outcome.Settled("conflict", live, live.current())
 
 
@@ -1601,7 +1602,7 @@ async def prepare_text(
         read = await documents_repo.get_one(
             body.org, body.namespace, body.source_uri, include_superseded=True
         )
-    prior = _seen(read, scope)
+    prior = await _seen(read, scope)
     review_route = review_route or route
     dropped = screened is not None and screened.drop_original
     fresh = _fresh_original(body, None if dropped else stored_original)
@@ -1935,7 +1936,7 @@ async def commit_text(
     # `head` is the address's row, which the version goes above; `seen` the one the
     # write decides over (`_seen`).
     head = heads.rows[uri]
-    seen = _seen(head, p.scope)
+    seen = await _seen(head, p.scope)
     await _holds_kept(body, head, seen)  # a hold placed since
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
@@ -2197,7 +2198,9 @@ async def _rebuild(
     # not served: a write's prior row; the write serves no text
     org, ns, uri = body.org, body.namespace, body.source_uri
     with own_write_reads():
-        head = _seen(await documents_repo.get_one(org, ns, uri, include_superseded=True), scope)
+        head = await _seen(
+            await documents_repo.get_one(org, ns, uri, include_superseded=True), scope
+        )
     fresh = _fresh_original(body)
     verdict = await _verdict(review_route, body, stamp, head, None, links, fresh)
     settled = settle_text(body, head, stamp, fresh, kind=kind)
@@ -3008,7 +3011,8 @@ async def handle_knowledge_delete(
     a hidden document there holds them. A failure removing a document the caller is not
     served is logged and leaves it (`_remove_hidden`), so no answer tells it from none. A
     head the caller is not served that a writer taking no claim stored since the address
-    was read answers as none too: the delete leaves it and the other name's document. The
+    was read is left, and the delete runs as for a deleted one: it answers as none and
+    removes the other name's document. The
     namespace's legal holds cover the address under both names. They are checked before the
     claim on the address and the namespace's own head, read through the request's label
     scope, so a head the caller is not served reads as none and no refusal says more of it
@@ -3042,11 +3046,10 @@ async def handle_knowledge_delete(
                     org, input.namespace, [uri], verb="delete", prior_names=names, scope=scope
                 )
             await _judge_removed(org, removed, review_route)
+            # A head the caller is not served that took the served one's place is left, and
+            # the delete runs as for a deleted head.
             out = await _delete(input, review_route, served.namespace, scope=scope)
-            if out is None:
-                # A head the caller is not served took the served one's place: nothing of
-                # the address is deleted, under either name.
-                return _nothing_served()
+            out = out or _nothing_served()
             if out.outcome != "conflict":
                 # The delete has landed: a failure over a document the caller is not served
                 # stays out of the answer, one over a served document fails the call.
@@ -3185,9 +3188,9 @@ async def _delete(
 ) -> KnowledgeDeleteOutput | None:
     """The delete of `input`'s address as the document is stored under `namespace`, the
     input's own or its derived shadow, judged by the rules of that namespace's target.
-    None, with nothing judged or deleted, when the live head read here is one `scope`, the
-    request's label scope of the target, does not admit (`_seen`): a writer that takes no
-    claim stored it since the address was read under both names."""
+    None, with nothing judged or deleted, when the live head read here is one the request
+    is not served under `scope`, its label scope of the target (`_seen`): a writer that
+    takes no claim stored it since the address was read under both names."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri
@@ -3198,7 +3201,7 @@ async def _delete(
     # needs its tombstone, or it lingers in the Documents list.
     doc = await documents_repo.get_one(org, namespace, uri, include_superseded=True, own_write=True)
     live = write_outcome.live_of(doc)
-    if live.exists and _seen(doc, scope) is None:
+    if live.exists and await _seen(doc, scope) is None:
         return None
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
         return _delete_conflict(current)
@@ -3297,7 +3300,7 @@ async def _delete_found(
         if left is None:  # written again meanwhile: nothing of it is deleted
             # A head the caller's labels hide answers as none.
             again = await documents_repo.get_one(org, namespace, uri, own_write=True)
-            return _delete_answer(_seen(again, scope), deleted=False, chunks=0)
+            return _delete_answer(await _seen(again, scope), deleted=False, chunks=0)
         active = left
     # Unserved once the document is gone; deleted without waiting.
     await datasets_repo.forget_published(org, namespace, {uri: doc.version})
@@ -3657,7 +3660,7 @@ async def _edit_under_claim(
     org, ns, uri = input.org, input.namespace, input.source_uri
     scope = await label_scope.scope(org, [ns])
     heads = await source_claims.heads_under_claim(org, existing.namespace, {uri: existing})
-    live = _seen(heads.rows[uri], scope)
+    live = await _seen(heads.rows[uri], scope)
     if live is None or live.superseded_at is not None:
         raise _not_found(input)
     _refuse_ingested_reindex(input, live)
