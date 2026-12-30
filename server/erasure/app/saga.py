@@ -681,15 +681,15 @@ async def _run_to_its_answer(
     if left is None and run.input.scope_type == "speaker":
         left = speaker_saga.SPEAKER_RUN_S + handoff
     if left is not None and left <= handoff:
-        if resumes_abandoned:
+        if run.resumes_abandoned:
             return _not_resumed(run, residue)
         return await _handed_off(run)  # not started
     stop = asyncio.timeout(None if left is None else left - handoff)
     waiting_for_import = True
     try:
         async with stop:
-            if not await import_guard.drained(input.org):
-                if resumes_abandoned:
+            if not await import_guard.drained(run.input.org):
+                if run.resumes_abandoned:
                     return _not_resumed(run, residue)
                 return _in_progress(run)
             waiting_for_import = False
@@ -697,7 +697,7 @@ async def _run_to_its_answer(
     except TimeoutError:
         if not stop.expired():
             raise  # the saga's own, not the hand-off
-        if waiting_for_import and resumes_abandoned:
+        if waiting_for_import and run.resumes_abandoned:
             return _not_resumed(run, residue)
         return await _handed_off(run)
     if error is None:
