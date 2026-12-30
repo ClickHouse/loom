@@ -828,6 +828,37 @@ describe("CuratorPanel", () => {
     },
   );
 
+  it.each([{ user_id: "alice" }, { session_id: "other" }, { agent: "helper" }, { code: "harm_reported" }])(
+    "keeps focus with the writer and reason after refresh (%j)",
+    async (other) => {
+      const title = "Needs a second look";
+      const bob = finding("tone", "graded_fails", "Relied on by runs graded fail", {
+        memory_id: "bob-old",
+        user_id: "bob",
+        session_id: "s-9",
+        count: 2,
+      });
+      const neighbor = { ...bob, ...other, memory_id: "different" };
+      const replacement = { ...bob, memory_id: "bob-new" };
+      const report = (...items: CuratorFinding[]) => ({ ...FULL, flagged: { items, unavailable: "" } });
+      vi.mocked(getMemoryById).mockImplementation(async (_org, id) => held(id, "tone", { user_id: "another" }));
+      await show(report(neighbor, bob));
+      const link = () => must(within(card(title)).getAllByRole("button", { name: "tone" })[1], "second finding");
+      const refresh = async (next: CuratorStatus) => {
+        const button = await screen.findByRole("button", { name: "Refresh findings" });
+        vi.mocked(curatorStatus).mockResolvedValueOnce(next);
+        await userEvent.click(button);
+      };
+      await userEvent.click(link());
+      await refresh(report(neighbor, replacement));
+      await waitFor(() => expect(link()).toHaveFocus());
+      await userEvent.keyboard("{Enter}");
+      await waitFor(() => expect(vi.mocked(getMemoryById).mock.calls.at(-1)?.[1]).toBe("bob-new"));
+      await refresh(report(neighbor));
+      await waitFor(() => expect(card(title)).toHaveFocus());
+    },
+  );
+
   it.each(["success", "failure", "moved focus"])("refreshes the selected finding in place (%s)", async (outcome) => {
     const title = "Needs a second look";
     vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", { session_id: "new" }));

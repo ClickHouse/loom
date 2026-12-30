@@ -97,6 +97,9 @@ const FIRST_SHOWN = 10;
 const rowId = (f: CuratorFinding) => `${f.memory_id}/${f.code}`;
 /** How a folded list tells its findings apart and finds the key each row opens with. */
 const ROWS = { key: rowId, rows: openButtonRows };
+// A restore can replace the ID. Another writer or another finding at the
+// same key must not inherit keyboard focus from the refreshed row.
+const focusKey = (f: CuratorFinding) => JSON.stringify([f.memory_key, f.agent, f.user_id, f.session_id, f.code]);
 
 /** The finding whose key did not open its fact, and why. */
 interface Unopened {
@@ -979,7 +982,7 @@ function FindingRows({
                       type="button"
                       data-row-open=""
                       data-key={rowId(f)}
-                      data-memory-key={f.memory_key}
+                      data-finding={focusKey(f)}
                       aria-describedby={`${writerId}-${index}`}
                       size="sm"
                       weight="mono"
@@ -1345,7 +1348,7 @@ export function CuratorPanel() {
     const target = document.getElementById(sectionId(focus.title));
     const rows = openButtonRows(target);
     const key = focus.key;
-    const row = key === undefined ? rows[0] : rows.find(([, button]) => button.dataset.memoryKey === key);
+    const row = key === undefined ? rows[0] : rows.find(([, button]) => button.dataset.finding === key);
     const next = row?.[1] ?? target ?? document.getElementById("curator-report");
     next?.focus({ preventScroll: true });
     next?.scrollIntoView?.({ block: key === undefined ? "start" : "nearest" });
@@ -1437,7 +1440,7 @@ export function CuratorPanel() {
             say(UNOPENED);
           } else if (row.agent !== agent || !sameMemoryOwner(row, { user_id, session_id })) {
             say("The agent, user or session no longer matches this finding.", (fresh, title) => {
-              if (title) focusSection.current = { title, key: finding.memory_key };
+              if (title) focusSection.current = { title, key: focusKey(finding) };
               setStatus(fresh);
               setAsked(null);
               setUnopened(null);
