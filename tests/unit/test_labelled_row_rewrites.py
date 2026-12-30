@@ -2279,6 +2279,33 @@ async def test_a_moves_tags_or_entities_override_takes_the_label_of_what_its_run
     assert _changed(source, dest[SHADOW]) == MOVE_CHANGES | relabelled
 
 
+@pytest.mark.parametrize("dry_run", [False, True], ids=["move", "dry-run"])
+async def test_a_persons_tags_override_kept_for_them_is_refused_as_a_value_is(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded, dry_run: bool
+) -> None:
+    """Fails when a person's move that overrides a labelled row's tags, over an item whose
+    list does not admit every reader of the target, keeps the row for that person and
+    retires the shared row for it, or its dry run previews that: a tags override is
+    labelled as a value is, so it is refused 422 as a value kept for its mover is, with
+    nothing stored or counted, and the row stays live at its key."""
+    _signed_in(monkeypatch, MOVER)
+    _run_read(monkeypatch)
+
+    async def handle(org: str, subject: str, **_: Any) -> str:
+        return subject.lower()
+
+    monkeypatch.setattr(aliases, "canonical_subject", handle)
+    await _set("Deploys freeze on Friday.", key=OLD, label=_with_items(LABELLED, ITEM))
+    (source,) = _live(store, OLD).values()
+    before = list(store.versions)
+    recorded.labels.clear()
+    with pytest.raises(ValidationError) as refused:
+        await mv.handle_memory_move(_move(tags=["freeze"], dry_run=dry_run))
+    assert refused.value.message == labels.RENAMED_READERS_TEXT
+    assert (store.versions, recorded.labels, recorded.counted) == (before, [], [])
+    assert _live(store, OLD) == {SHADOW: source}
+
+
 async def test_a_moves_dry_run_is_refused_as_its_move_would_be(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
 ) -> None:
