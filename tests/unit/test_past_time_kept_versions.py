@@ -328,8 +328,8 @@ async def test_todays_row_under_postgres_is_picked_as_on_clickhouse(
     label condition applied before the first head in `WILDCARD_KEY_ORDER`: for the live
     heads (`served_key_heads`) or for the history (`history_key_heads`). Today's row is
     the shared head under the Postgres authority too. Fails when the authority's heads
-    are picked under the live heads' condition: the pick is the requested version, which
-    the history's condition then refuses, and the key has no row today."""
+    are picked under the live heads' condition: the requested version is then today's
+    row."""
     requested = _row(SHADOW, V2, "C", label=OTHER)
     asked = label_scope.RequestedRow(MEMORY_ID, OTHER, "c" * 64, NS)
     reader = replace(READER, requested={SHADOW: (asked,)})

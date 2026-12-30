@@ -153,8 +153,7 @@ async def test_todays_row_is_picked_under_the_historys_label_condition(
     not read, which an open publication request names, is let in by the live heads'
     condition and comes first there; here it is left out, and the namespace's head is
     today's row. Fails when the heads are picked under the live heads' condition: the
-    requested version is picked, the history's condition then refuses it, and the key
-    has no row today."""
+    requested version is then today's row."""
     org = unique_org("today-pg")
     asked_id = str(uuid.uuid4())
     await _write(

@@ -327,7 +327,7 @@ class PastTimeItem(BaseModel):
     # When the next version of the key took effect: when it was committed, or the time a
     # judged retirement names; None when there is none. For a read of one exact version
     # of a key under the namespace and its derived shadow, when the version the two
-    # decide first moved off it, None while it stands; for a version that never stood
+    # decide first moved off it, None if it never did; for a version that never stood
     # there, when a version above it first stood.
     superseded_at: datetime | None = None
     # False when the time the version's status took effect is not recorded.

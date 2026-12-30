@@ -133,8 +133,8 @@ def _expired(at: datetime | None, now: datetime) -> bool:
 
 
 def _live(row: Any, now: datetime) -> bool:
-    """Whether today's read serves `row`, the key's head of the versions the history
-    holds (`past_time.rows_today`): one there, not past its expiry."""
+    """Whether today's read serves `row`, the key's head under the history's label
+    condition (`past_time.rows_today`): one there, not past its expiry."""
     return row is not None and not _expired(row.expires_at, now)
 
 
@@ -240,8 +240,8 @@ def _served_shared(found: SharedServed) -> RunRelianceServed:
 
 def _since(answer: KeyAnswer, today: Any, bounds: Any, now: datetime) -> str:
     """The served version against today: `deleted` when today's read serves no head of
-    the key (`today`, the first head in the order a read with no time field takes, of
-    the versions the history holds, deleted heads left out first, or None), `current`
+    the key (`today`, the first head in the order a read with no time field takes, under
+    the history's label condition, deleted heads left out first, or None), `current`
     when the version a read with no time field serves has its content and status
     (`KeyBounds.newest_sha256`: of two names, the newest version of the line that
     stands), `changed` otherwise. A key deleted and written again since is judged by

@@ -91,7 +91,7 @@ from server.erasure.domain.ledger_sql import (
     UNFINISHED_SINCE,
     unfinished_reaching_params,
 )
-from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
@@ -884,12 +884,7 @@ async def rows_today(
     if pg.enabled():
         label = await label_scope.scope(org, [namespace])
         found = await pg_memory.history_key_heads(org, ids, label=label, scope=scope)
-        rows = [_hydrate(raw) for raw in found.values()]
-        return {
-            (r.agent, r.user_id, r.session_id, r.memory_key): r
-            for r in rows
-            if row_in_read_scope(scope, r.user_id, r.session_id) and label_scope.admits(r, label)
-        }
+        return {key: _hydrate(raw) for key, raw in found.items()}
     ch = ch or _default_client()
     params = _base(org, ids)
     sql = await scope_filled(_TODAY_SQL, scope, params, org=org, namespace=namespace)

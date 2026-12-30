@@ -1394,10 +1394,10 @@ was served nothing.
   version has `withheld: "high"` on `served` and on `now`: `memory.get` with `version`
   reads it, checks the role and writes the sensitive-read audit row. The text of a key
   its writer deleted since is returned, marked `since: "deleted"`: a revision is
-  `deleted` since, and its item's `now` holds no version, when the key holds no head of
-  the versions the history holds once deleted heads are left out, taken in the order a
-  read with no time field takes, so the holder of a kept version they deleted holds the
-  shared version now. A memory revision's `superseded_at` is the one `memory.get` with
+  `deleted` since, and its item's `now` holds no version, when the key holds no head
+  under the history's label condition once deleted heads are left out, taken in the
+  order a read with no time field takes, so the holder of a kept version they deleted
+  holds the shared version now. A memory revision's `superseded_at` is the one `memory.get` with
   `version` gives for it
   ([past-time reads](../features/memory/past-time-reads.md#verdicts)): of a key under
   two names, the first time after the version that another one takes its place, none

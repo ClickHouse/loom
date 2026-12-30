@@ -28385,9 +28385,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       key of its version gives, where N-1 gives the next version the key holds under
       either name, one the reader does not read included. N reads today's row of a key,
       for a revision's `deleted`, an item's `now` and the replaced-names worklist, as the
-      first head, in the order a read with no time field takes, of the versions the
-      history holds under the namespace and the shadows the request reads, deleted heads
-      left out first, under the Postgres memory authority too, where N-1 judges a
+      first head in the namespace and the shadows the request reads, in the order a read
+      with no time field takes, under the history's label condition, deleted heads left
+      out first, under the Postgres memory authority too, where N-1 judges a
       revision and an item by the head the head check reads, a delete included, and
       under the Postgres memory authority reads the namespace's head alone. N probes a
       served version with the erasure-only refusal scope where a delete under the

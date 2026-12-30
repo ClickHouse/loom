@@ -3573,7 +3573,7 @@ async def heads_by_keys(
 
 
 # The first head of each exact key, bound as $2 to $5, in `WILDCARD_KEY_ORDER`, of those
-# the condition in place of `{where}` keeps.
+# the condition `where` keeps (`str.format`).
 _FIRST_KEY_HEADS = (
     "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
     "FROM loom.memory_current c "
@@ -3605,7 +3605,7 @@ async def served_key_heads(
         label, label_scope.binder(args), table="loom.memory"
     )
     where += _live_sql(include_tombstoned, include_expired=include_expired)
-    pick = _FIRST_KEY_HEADS.replace("{where}", where + pg_scope_and(scope, args))
+    pick = _FIRST_KEY_HEADS.format(where=where + pg_scope_and(scope, args))
     rows = await pg.fetch(_counted_pick(pick), *args)
     return {key_in_namespace(r): _counted(r) for r in rows}
 
@@ -3624,7 +3624,7 @@ async def history_key_heads(
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
     where = "c.org = $1 AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
     where += _live_sql(False, include_expired=True)
-    pick = _FIRST_KEY_HEADS.replace("{where}", where + pg_scope_and(scope, args))
+    pick = _FIRST_KEY_HEADS.format(where=where + pg_scope_and(scope, args))
     rows = await pg.fetch(_counted_pick(pick), *args)
     return {key_in_namespace(r): _counted(r) for r in rows}
 
