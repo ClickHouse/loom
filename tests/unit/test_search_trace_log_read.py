@@ -631,12 +631,15 @@ def _counted(monkeypatch: pytest.MonkeyPatch, name: str, answer) -> None:
 
 
 async def test_the_keys_judged_leave_no_statement_on_the_request(monkeypatch):
-    """Fails when the reads that judge a page's keys count on the request: which of them
-    run, and what they read, follow the kinds of key listed and the rows hidden from the
-    reader, so a page that lists a chunk's id, or a row, hidden from it would show more
-    statements, rows and bytes in `Server-Timing` than one that lists no key. Only the
-    page's own read counts."""
-    from server.core import request_work
+    """Fails when the reads that judge a page's keys, or the page's own read, count on the
+    request: which of them run, and what they read, follow the kinds of key listed and the
+    rows hidden from the reader, and the page's bytes include those of hidden keys, so a
+    page that lists a chunk's id, or a row, hidden from it would show more statements,
+    rows and bytes in `Server-Timing` than one that lists no key. Fails too when a page
+    that lists no key skips the label scope, which a cold cache reads on the request: only
+    it counts, the same for both."""
+    from server.core import label_scope, request_work
+    from server.core.label_scope import LabelScope
     from server.memory.store import HiddenKeys
 
     _counted(monkeypatch, "read_chunks", [])
@@ -665,6 +668,17 @@ async def test_the_keys_judged_leave_no_statement_on_the_request(monkeypatch):
 
         monkeypatch.setattr(fake, "query_all", query_all)
         monkeypatch.setattr(ms, "get_client", lambda fake=fake: fake)
+        loaded: list[Any] = []
+
+        async def load(org, targets, loaded=loaded):
+            if targets not in loaded:  # the request's first load reads its cold cache
+                request_work.note_ch_summary(
+                    {"read_rows": 10, "read_bytes": 100, "elapsed_ns": 1000}
+                )
+            loaded.append(targets)
+            return LabelScope(targets=targets)
+
+        monkeypatch.setattr(label_scope, "_loader", load)
         bag = request_work.begin()
         try:
             out = await ms.handle_memory_search_trace_log(
@@ -674,7 +688,7 @@ async def test_the_keys_judged_leave_no_statement_on_the_request(monkeypatch):
             request_work._current.set(None)
         assert [r.returned_keys for r in out.rows] == [[]]
         counts.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
-    assert counts[0] == counts[1] == (1, 1, 10)
+    assert counts[0] == counts[1] == (1, 10, 100)
 
 
 def _run_row(

@@ -225,7 +225,6 @@ def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_i
     behind = True
     with pytest.raises(ProjectionBehindError):
         asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k")}))
-    assert asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit(""), TraceHit("")})) == set()
     assert len([t for t in trail if t[0] == "read"]) == 1
 
 
@@ -352,3 +351,171 @@ def test_the_cut_reads_the_last_keys_hits_past_its_page(monkeypatch: pytest.Monk
     assert served.hits == trace[:3]
     # The second page ends past `b`; no third page is read.
     assert reads == [TraceHit(""), trace[1]]
+
+
+def _admitted(monkeypatch: pytest.MonkeyPatch, *, behind: bool = False) -> list[list[str]]:
+    """The Postgres barrier (`pg_validation.admit`) counts one statement, as the client
+    counts each statement's summary, and answers that the reads need not go sequentially,
+    or refuses as ClickHouse being behind; each call's namespaces are kept."""
+    from server.core import request_work
+
+    calls: list[list[str]] = []
+
+    async def admit(org: str, namespaces: Any, *_: Any, **__: Any) -> bool:
+        calls.append(list(namespaces))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 10, "elapsed_ns": 1000})
+        if behind:
+            raise ProjectionBehindError("ClickHouse is behind")
+        return False
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    return calls
+
+
+def _cold_scope(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The label scope's first load in the request reads a cold cache: one statement on
+    the request; later loads of the same targets read none. Each load's targets are
+    kept."""
+    from server.core import request_work
+
+    loads: list[Any] = []
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        if targets not in loads:
+            request_work.note_ch_summary({"read_rows": 10, "read_bytes": 100, "elapsed_ns": 1000})
+        loads.append(targets)
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    return loads
+
+
+def _on_request(work: Any) -> tuple[tuple[int, int, int], Any]:
+    """The statements, rows and bytes `work` counts on its request, and its answer."""
+    from server.core import request_work
+
+    bag = request_work.begin()
+    try:
+        answer = asyncio.run(work)
+    finally:
+        request_work._current.set(None)
+    return (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes), answer
+
+
+def test_a_judgment_of_no_key_reads_the_scope_on_the_request_and_waits_for_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `trace_hits_read` given no hit skips the label scope or the wait for
+    Postgres: a request whose list of keys is empty would then cost less on a cold cache, and pass
+    while ClickHouse lags, where one whose keys are all hidden costs the scope and is
+    refused, which tells of the hidden keys. The scope counts on the request; the wait is
+    private work."""
+    loads = _cold_scope(monkeypatch)
+    admitted = _admitted(monkeypatch)
+    counts, served = _on_request(key_holders.trace_hits_read(ORG, NS, {TraceHit("")}))
+    assert served == set()
+    assert counts == (1, 10, 100)
+    assert loads == [(NS,)] and admitted == [[NS, shadow_of(NS)]]
+    _admitted(monkeypatch, behind=True)
+    with pytest.raises(ProjectionBehindError):
+        asyncio.run(key_holders.trace_hits_read(ORG, NS, set()))
+
+
+def test_a_judgment_with_per_item_keys_waits_for_postgres_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the per-item decision check (`live_only`, `keys_held`) takes its own
+    barrier beside the judgment's: under the Postgres authority each judgment would send
+    two barrier statements and could wait twice. The check reads inside the judgment's wait
+    for the namespace and its shadow."""
+    admitted = _admitted(monkeypatch)
+    held: list[list[str]] = []
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        read = {k: [{"memory_key": k}] for k in keys}
+        return memory_repo.HiddenKeys(set(), set(keys), read, {(NS, k): True for k in keys})
+
+    async def rows_at_keys(org: str, namespace: str, keys: Any, **_: Any) -> list[dict[str, Any]]:
+        held.append(list(keys))
+        return [_row("item-held")]
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    monkeypatch.setattr(memory_repo, "rows_at_keys", rows_at_keys)
+    asked = {TraceHit("k"), TraceHit("item-held"), TraceHit("item-gone")}
+    served = asyncio.run(
+        key_holders.trace_hits_read(ORG, NS, asked, live_only=["item-held", "item-gone", "other"])
+    )
+    assert served == {TraceHit("k"), TraceHit("item-held")}
+    assert held == [["item-gone", "item-held"]]
+    assert admitted == [[NS, shadow_of(NS)]]
+
+
+def test_the_judgments_reads_name_the_op_and_keep_their_logs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the judgment's reads, private work, send an empty `log_comment` or drop
+    the records they log: an operator could then neither group their statements under the
+    op in `system.query_log` nor read a barrier's warning. A record logged inside reaches
+    the handlers once the work ends; the request id stays off the comment."""
+    import logging
+
+    from server.core import ch
+
+    comments: list[str] = []
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        comments.append(ch.query_settings()["log_comment"])
+        logging.getLogger("server.memory.store.reads").warning("judged inside")
+        assert not [r for r in caplog.records if r.getMessage() == "judged inside"]
+        read = {k: [{"memory_key": k}] for k in keys}
+        return memory_repo.HiddenKeys(set(), set(keys), read, {(NS, k): True for k in keys})
+
+    async def judged() -> set[TraceHit]:
+        with ch.query_tag("run.get req-123"):
+            return await key_holders.trace_hits_read(ORG, NS, {TraceHit("k")})
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(judged()) == {TraceHit("k")}
+    assert comments == ["run.get"]
+    assert [r.getMessage() for r in caplog.records].count("judged inside") == 1
+
+
+def test_every_trace_page_is_read_and_judged_as_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the first trace page's read counts on the request, as the bytes it reads
+    include those of keys hidden from it, or when a run whose trace lists no hit skips the
+    scope or the wait for Postgres, which one whose hits are all hidden takes. Only the
+    scope counts on the request, the same for both."""
+    from server.core import ch, diagnostics, request_work
+
+    pages: list[tuple[bool, str]] = []
+
+    def trace(listed: list[TraceHit]) -> None:
+        async def run_trace_keys(*_: Any, **__: Any) -> list[TraceHit]:
+            pages.append((diagnostics.codes_only(), ch.query_settings()["log_comment"]))
+            request_work.note_ch_summary({"read_rows": 5, "read_bytes": 50, "elapsed_ns": 1000})
+            return listed
+
+        monkeypatch.setattr(memory_repo, "run_trace_keys", run_trace_keys)
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        return memory_repo.HiddenKeys(set(keys), set(keys), {}, {(NS, k): False for k in keys})
+
+    async def served(run_id: str) -> Any:
+        with ch.query_tag("run.get req-123"):
+            return await key_holders.run_keys_served(ORG, NS, run_id, 5)
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    counts = []
+    for listed in ([], [TraceHit("secret")]):
+        _cold_scope(monkeypatch)
+        admitted = _admitted(monkeypatch)
+        trace(listed)
+        spent, answer = _on_request(served("r1"))
+        assert answer == key_holders.RunKeys([], set(), [])
+        assert admitted == [[NS, shadow_of(NS)]]
+        counts.append(spent)
+    assert counts[0] == counts[1] == (1, 10, 100)
+    assert pages == [(True, "run.get")] * 2

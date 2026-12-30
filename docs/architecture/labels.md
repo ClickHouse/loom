@@ -790,6 +790,20 @@ Of a successor id held under two keys, the live row is read before a deleted one
 `memory.get`, `memory.bulk_get` and `memory.statuses` name a superseded row's successor by
 id under the same rule (`served_superseded.shown_successors`, `dedup.read_ids_in_scope`),
 on every read, narrowed or not.
+`memory.dedup_resolve` settles a pair that list names, a pair stored in the shadow
+included. It finds both ids under the target and its shadow in one statement under the
+condition less the requested versions, reads in full only the heads that condition
+admits (`reads.served_heads_by_ids`), and writes each row under the name it is stored in,
+judging the head it lands over by the condition again. A row the caller may not read, or
+one rewritten since under a label set it does not read, answers as a missing one: nothing
+of it is cleared or tombstoned, and the call's statements, answer and audit labels are
+those of a pair without it. The exception is an id held under two keys of one name (a
+namespace restored into itself under another agent): it is read and written at that
+name's newest head of it, so a newer head the caller may not read answers as missing,
+though the other key's head is one it reads. With the label sets unread the scope serves
+no shadow row, so a pair stored there answers as missing. A kind's row tombstoned by id
+there, by this op or a blacklist sweep, retires its key's records under the target, as a
+delete does.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
@@ -2441,16 +2455,20 @@ a later reader cannot read included. The label scope is read as the request's ow
 or without a hit to judge, and the rule's reads then run as private work: their statements
 count in no part of `Server-Timing` or of the request's ledger row, so a read costs the same
 whatever kinds of hidden hits a row lists. They still carry the op in their `log_comment`
-(`ch.op_named`), and their log records are kept. The page is ordered and cut before any hit
-is judged, by its columns other than the keys, their scores, their rows and their count,
-then by a hash of the keys, scores and rows, which orders only rows equal in every other
-column.
+(`ch.op_named`), and their log records are kept. The wait for Postgres runs with or without
+a hit too, so a refusal while ClickHouse lags does not tell a list of hidden hits from an
+empty one. The trace log's page read is private work as well, since the bytes it reads
+include those of hidden hits. The page is ordered and cut before any hit is judged, by its
+columns other than the keys, their scores, their rows and their count, then by a hash of the
+keys, scores and rows, which orders only rows equal in every other column.
 
 `run.get` judges the run's trace hits and the recalled keys its row stores, which name no
 row, in one read, and leaves the keys not served out of `recalled_keys`, its `recalled`
-count and the row's metadata. `run.list` leaves `recalled_keys` out of each row's metadata and judges none: a
-`memory_key IN` list cannot use `loom.memory`'s primary key, so judging a page's stored
-keys would read up to every row the namespace holds, on each page. `run.complete` leaves
+count and the row's metadata; a row whose stored keys are all hidden answers with no
+`recalled_keys` in its metadata, as one that stored none does. `run.list` leaves
+`recalled_keys` out of each row's metadata and judges none: a `memory_key IN` list cannot
+use `loom.memory`'s primary key, so judging a page's stored keys would read up to every row
+the namespace holds, on each page. `run.complete` leaves
 them out of its `recalled` count, which it counts under a narrowed request too, as it names
 no key. A client's close counts before it writes anything, so a count that fails writes
 nothing and its retry starts clean; a close the server makes (an idle run's sweep, a
@@ -2462,10 +2480,11 @@ key with the row the trace names for it, in key order, 10,000 a page
 (`key_holders.run_keys_served`), judge each page and read the next until the hits run out
 or the keys of the served hits fill the cut and the page ends past the last of them, so a key
 left out takes no place in the cut, and the last key's hits from other rows on the next page
-are judged too. The label scope is read first, whether or not the log lists a hit. A page
-past the first is read only because hidden hits left the cut short or the last key's hits
-ran past the page, so it and its judgment are private work. The log is sorted by namespace
-and time, with no index
+are judged too. The label scope is read first, on the request, and each page is judged even
+when it lists none, so the wait for Postgres runs for every run. Each page and its judgment
+are private work: a page past the first is read only because hidden hits left the cut short
+or the last key's hits ran past the page, and the first reads the bytes of hidden hits. The
+log is sorted by namespace and time, with no index
 on the run: `run.get` and `run.complete` read it from a minute before the run's start, which
 skips the rows logged earlier, so a search labelled with the run's id more than a minute
 before its `run.begin` is not counted; `memory.outcome_run` holds no run row, so each page it reads
@@ -4689,11 +4708,12 @@ lessons, the memory heads a hit's code links and the out-of-date marks are read 
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
 (`label_scope.without_requested`). The worklist's stale verifications and duplicates,
 and `memory.dedup_list`, report on the namespace's rows too, and list no requested
-version. The triples are read once per request (`namespace_labels.requested_rows`), and
-each open request is checked again against the holder's grants, lists and sources before
-it admits anyone (`publish_requests.still_holds`), so a holder who loses one of them stops
-reading the row while the request stays open. A caller named in no request issues no
-statement for them: the org's open requests by holder are one value of the grant cache
+version, and `memory.dedup_resolve` settles none. The triples are read once per request
+(`namespace_labels.requested_rows`), and each open request is checked again against the
+holder's grants, lists and sources before it admits anyone
+(`publish_requests.still_holds`), so a holder who loses one of them stops reading the row
+while the request stays open. A caller named in no request issues no statement for them:
+the org's open requests by holder are one value of the grant cache
 (`grant_cache.PUBLICATION_REQUESTS`), which opening or closing a request drops in its
 process and moves the watermark of for every other, with no grant map dropped and no policy
 moved. `memory.get_by_id` and the disclosure
@@ -4776,9 +4796,11 @@ lists it, once declined, as `publication_declined` to its person, whichever targ
 declined request off that list: the read keeps the newest request of each row and target
 (`publication_requests.declined_for`), so a request to another target leaves it listed. The
 cap of `publication_requested` is the cap of the read of every request naming the caller.
-`publication_declined` reads at most 200 such requests of its person, those closed last
+`publication_declined` reads at most 200 declined requests of its person, those closed last
 across every namespace (`publish_requests.DECLINED_READ_MAX`), and is `capped` when it reads
-that many.
+that many. The 200 include the requests the worklist then leaves out, whose rows' heads it
+reads after them: a request closed before those 200 is not read, even when the worklist
+lists none of them, and `publication_declined` is `capped`.
 
 ## When items leave
 

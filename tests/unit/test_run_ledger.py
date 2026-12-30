@@ -493,10 +493,17 @@ def test_run_list_rows_carry_no_recalled_keys_and_read_none(env, monkeypatch, fi
     page's keys reads the namespace's rows at every key it stores, on each page. run.get
     serves a run's recalled keys, judged."""
     from server.core import request_work
+    from server.memory import store as memory_repo
 
     fake, _, h = env
     _labels_hide(monkeypatch, {"stashed-secret"}, ["ci:flaky", "secret"])
-    _counted_judgment(monkeypatch, {"stashed-secret", "secret"})
+    made = _counted_judgment(monkeypatch, {"stashed-secret", "secret"})
+
+    async def run_trace_keys(*_: Any, **__: Any) -> list[str]:
+        made.append("run_trace_keys")
+        return ["ci:flaky", "secret"]
+
+    monkeypatch.setattr(memory_repo, "run_trace_keys", run_trace_keys)
     stored = {"recalled_keys": ["ci:stashed", "stashed-secret", MIRRORED], "tool": "ci"}
     fake.all.append([_run_row(run_id="r2"), _run_row(metadata=json.dumps(stored))])
     fake.one.append({"n": 2})
@@ -506,7 +513,27 @@ def test_run_list_rows_carry_no_recalled_keys_and_read_none(env, monkeypatch, fi
     finally:
         request_work._current.set(None)
     assert [r.metadata for r in listed.runs] == [{"k": 1}, {"tool": "ci"}]
+    assert made == []
     assert (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("traced", [None, ["ci:flaky"]], ids=["log-off", "log-on"])
+def test_a_run_storing_only_hidden_recalled_keys_answers_as_one_storing_none(
+    env, monkeypatch, traced
+) -> None:
+    """Fails when run.get answers `recalled_keys: []` in the metadata of a run whose stored
+    recalled keys are all hidden from the caller, where a run that stored none carries no
+    such key: the empty list tells the caller the run was served keys hidden from it."""
+    fake, _, h = env
+    _labels_hide(monkeypatch, {"stashed-secret", "other-secret"}, traced)
+    answers = []
+    for metadata in ({"recalled_keys": ["stashed-secret", "other-secret"], "k": 1}, {"k": 1}):
+        fake.one.append(_run_row(metadata=json.dumps(metadata)))
+        out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+        assert out.run is not None
+        answers.append((out.run.model_dump(), out.recalled, out.recalled_keys))
+    assert answers[0] == answers[1]
+    assert answers[0][0]["metadata"] == {"k": 1}
 
 
 @pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
@@ -605,28 +632,32 @@ def test_a_server_close_counts_no_recalled_key(env, monkeypatch) -> None:
     assert [r["status"] for r in closed] == ["completed", "completed"]
 
 
-def _counted_judgment(monkeypatch: pytest.MonkeyPatch, hidden: set[str]) -> None:
+def _counted_judgment(monkeypatch: pytest.MonkeyPatch, hidden: set[str]) -> list[str]:
     """Each store read that judges recalled keys counts one statement on the request, as
     the client counts each statement's summary: the label judgment hides `hidden`, and the
-    namespace holds a live row at no per-item decision's key the caller reads. The trace
-    log's page read counts one too."""
+    namespace holds a live row at no per-item decision's key the caller reads. The name of
+    each read made is kept."""
     from server.core import request_work
     from server.memory import store as memory_repo
 
-    def note() -> None:
+    made: list[str] = []
+
+    def note(name: str) -> None:
+        made.append(name)
         request_work.note_ch_summary({"read_rows": 10, "read_bytes": 100, "elapsed_ns": 1000})
 
     async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> Any:
-        note()
+        note("hidden_keys")
         read = {k: [{"memory_key": k}] for k in keys if k not in hidden}
         return memory_repo.HiddenKeys(hidden & set(keys), set(keys), read, _every_row(keys, hidden))
 
     async def rows_at_keys(org: str, namespace: str, keys: Any, **_: Any) -> list[Any]:
-        note()
+        note("rows_at_keys")
         return []
 
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     monkeypatch.setattr(memory_repo, "rows_at_keys", rows_at_keys)
+    return made
 
 
 def _statements(h: Any, fake: _FakeCH, op: str) -> tuple[int, int, int]:

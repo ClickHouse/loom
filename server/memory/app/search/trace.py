@@ -6,8 +6,9 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
-from server.core import pg, request_work, tenant_slots
-from server.core.ch import get_client, sequential_reads
+from server.core import label_scope, pg, request_work, tenant_slots
+from server.core.ch import get_client, op_named, sequential_reads
+from server.core.diagnostics import private_work
 from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
@@ -193,12 +194,11 @@ async def _served_keys(org: str, namespace: str, rows: list[Any]) -> list[Any]:
     """`rows` with only the keys the request is served now, each judged by the row its hit
     came from where the row names it (`key_holders.trace_hits_read`), each with its score,
     and their counts less the keys left out: one judgment of every hit the page lists,
-    none for a page that lists none. A read that fails raises: no row is served from
-    one."""
+    which for a page that lists none waits for Postgres alone, so a refusal while
+    ClickHouse lags does not tell a page of hidden keys from an empty one. A read that
+    fails raises: no row is served from one."""
     listed = [trace_hits(r.get("returned_keys") or (), r.get("returned_rows") or ()) for r in rows]
     asked = {h for hits in listed for h in hits}
-    if not asked:
-        return rows
     read = await key_holders.trace_hits_read(org, namespace, asked)
     out = []
     for r, hits in zip(rows, listed, strict=True):
@@ -244,7 +244,10 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     lapsed is served a key, or a score, its labels hide, and a key no row holds now is not
     listed. The page is ordered and cut before the keys are judged, by the columns other
     than the keys, their scores, their rows and their count, then by a hash of the keys,
-    scores and rows, which orders only rows equal in every other column."""
+    scores and rows, which orders only rows equal in every other column. The label scope
+    is read on the request; the page read and the keys' judgment run as private work
+    (`private_work`, with `ch.op_named` and the log records kept), since the bytes the
+    read takes include those of keys hidden from the reader."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -282,22 +285,24 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     # the keys, scores and rows: the table holds no row id, and only rows equal in every
     # other column fall to the hash, whose order names no key. A `cut.next` that replays
     # the call serves the rows in the order the first page did.
-    rows = await get_client().query_all(
-        f"""
-        SELECT ts, agent, query, returned_keys, returned_scores, returned_rows, top_k,
-               result_count, abstain, retrieval_risk, embedding_model,
-               latency_ms, run_id, operation, source_class
-        FROM loom.search_trace_log
-        WHERE {" AND ".join(where)}
-        ORDER BY ts DESC, agent, actor, query, top_k, abstain, retrieval_risk,
-                 embedding_model, latency_ms, loop_lag_ms, mapKeys(stage_ms),
-                 mapValues(stage_ms), shape_sha256, run_id, operation, source_class,
-                 cityHash64(returned_keys, returned_scores, returned_rows)
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
-    rows = await _served_keys(input.org, input.namespace, rows)
+    await label_scope.scope(input.org, [input.namespace])
+    with private_work(logs_after=True), op_named():
+        rows = await get_client().query_all(
+            f"""
+            SELECT ts, agent, query, returned_keys, returned_scores, returned_rows, top_k,
+                   result_count, abstain, retrieval_risk, embedding_model,
+                   latency_ms, run_id, operation, source_class
+            FROM loom.search_trace_log
+            WHERE {" AND ".join(where)}
+            ORDER BY ts DESC, agent, actor, query, top_k, abstain, retrieval_risk,
+                     embedding_model, latency_ms, loop_lag_ms, mapKeys(stage_ms),
+                     mapValues(stage_ms), shape_sha256, run_id, operation, source_class,
+                     cityHash64(returned_keys, returned_scores, returned_rows)
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
+        )
+        rows = await _served_keys(input.org, input.namespace, rows)
     return SearchTraceLogOutput(
         rows=[
             _SearchTraceLogRow(
