@@ -6,9 +6,9 @@ shadow. Those figures reach the caller in the `ch` and `pg` parts of `Server-Tim
 the request's ledger row. So a request whose label scope can leave such a row out holds
 its store figures back (`request_work.withhold_store_parts`), decided by the scope and
 never by what the read found. A read under the plain filter or a shadow's own name holds
-them back in an org that may hold a labelled row: once the parts merge, the granule that
-holds the target's last rows holds the shadow's first rows, which a read at any key there
-reads too. A read of a key's or an id's heads whatever its caller reads
+them back in an org that may hold a labelled row: a table sorts by namespace name, so once
+the parts merge, a granule at the edge of a namespace's rows can hold rows of a derived
+shadow sorted beside it, which a read at any key there reads too. A read of a key's or an id's heads whatever its caller reads
 (a write's head read, its own-writer read, the pair read under both names, a Postgres
 record write's head) holds them back in an org that may hold a labelled row, and an id's
 org-wide holder lookup and the reach checks of the holders it finds run apart from the
@@ -31,9 +31,8 @@ builds for a holder that fills the request's memos (a gate check, an item load a
 charge to the item-row bound, an item's collection, a collection's limits) or notes on it
 a served shadow, a failed count, a platform grant, a handler check, an audience cut, a
 degraded read or a mirror mark; a holder's reach check that fills them (a creator's
-grant); a check such a scope could not verify that its caller hears, or that marks the
-request where the caller does not reach the holder; and a head such a failure left out in
-a namespace the caller reaches that leaves the request unmarked.
+grant); and a check such a scope could not verify that its caller hears, that marks the
+request or that raises the flag of `namespaces_for_ids`, whatever the holder.
 """
 
 from __future__ import annotations
@@ -218,8 +217,9 @@ async def test_a_read_at_keys_under_the_plain_filter_holds_them_where_labels_may
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """The plain filter names no shadow, but once the parts merge the granule that holds
-    the target's last rows holds the shadow's first rows: the org decides."""
+    """The plain filter names no shadow, but once the parts merge a granule at the edge of
+    the namespace's rows can hold rows of a derived shadow sorted beside it: the org
+    decides."""
     scope_of(PLAIN)
     asked = org_labels(possible)
     assert await _withheld(READS[name]) is possible
@@ -280,9 +280,17 @@ async def test_the_scope_decides_never_the_row_found(
     assert await _withheld(READS["get_by_key"], ch)
 
 
-@pytest.mark.parametrize("scope", [READS_A_SET, PLAIN], ids=["reads a set", "plain"])
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(READS_A_SET, True), (PLAIN, True), (PLAIN, False)],
+    ids=["reads a set", "plain, org may hold labels", "plain, org holds none"],
+)
 async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
-    scope: LabelScope, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+    scope: LabelScope,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def none(*_: Any, **__: Any) -> Any:
         return None
@@ -296,8 +304,9 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
     monkeypatch.setattr(pg_memory, "heads_for_identity", nothing)
     monkeypatch.setattr(pg_memory, "live_versions_by_ids", nothing)
     scope_of(scope)
+    org_labels(possible)
     for name in ("get_by_key", "get_by_id", "get_many_by_keys", "versions_by_ids"):
-        assert await _withheld(READS[name]) is (scope is READS_A_SET), name
+        assert await _withheld(READS[name]) is (scope is READS_A_SET or possible), name
 
 
 # The reads of a key's or an id's heads whatever the caller reads: a write's head read and
@@ -885,7 +894,7 @@ def _items(*names: str) -> tuple[ItemRef, ...]:
 # the other namespace's each hold one naming GATE that carries two items, the other's
 # naming PLATFORM too, and beside it the other shadow holds one naming CUT. The caller's
 # item check admits the other namespace's items alone, each by a platform grant on their
-# collection: NS's scope reads the plain filter, and in an org with no label state its
+# collection: NS's scope reads the plain filter, and where the org check answers no its
 # answer keeps its figures.
 _LABEL_SETS: dict[str, list[tuple[int, tuple[str, ...], int]]] = {
     SHADOW: [(11, (GATE,), 111)],
@@ -1269,48 +1278,116 @@ async def test_a_clamped_read_by_id_beside_a_copy_in_a_shadow_reads_what_it_read
     assert got["beside a copy in a shadow"] == alone
 
 
-# Each case of a head an unverified gate check leaves out: MID's heads, the namespace whose
-# check could not verify, the heads of the read it answers as, and whether it is marked.
+# Each case of a head a label scope the holder lookup builds leaves out beside a gate check
+# it could not verify: MID's heads, and the namespace whose check could not verify.
 _UNVERIFIED_HOLDERS = {
-    "reached": ([(SHADOW, 11)], GATE, [], True),
-    "not reached": ([(shadow_of(OTHER), 21)], GATE, [], False),
-    "not reached beside a reached one": (
-        [(SHADOW, 99), (shadow_of(OTHER), 21)],
-        PLATFORM,
-        [(SHADOW, 99)],
-        False,
-    ),
+    # NS, which the caller reaches, through a set naming GATE.
+    "reached": ([(SHADOW, 11)], GATE),
+    # The other namespace, which the caller does not reach.
+    "not reached": ([(shadow_of(OTHER), 21)], GATE),
+    # Both, under one scope of both targets.
+    "reached beside one not reached": ([(SHADOW, 11), (shadow_of(OTHER), 21)], GATE),
+    # The other namespace beside a head in NS's shadow under a set NS's scope does not read.
+    "not reached beside a set not read": ([(SHADOW, 99), (shadow_of(OTHER), 21)], PLATFORM),
+    # NS, through a set naming a namespace the caller verifiably does not read, while the
+    # check of GATE, which another set of NS's shadow names, could not verify.
+    "reached under a refused set": ([(SHADOW, 12)], GATE),
+    # NS, through a set naming GATE alone and carrying no items, which a verified check of
+    # GATE serves (`test_a_head_a_verified_gate_check_serves_is_found`).
+    "reached under a set served once verified": ([(SHADOW, 13)], GATE),
 }
 
 
-@pytest.mark.parametrize("case", sorted(_UNVERIFIED_HOLDERS))
-async def test_a_head_an_unverified_check_left_out_marks_only_a_reached_holder(
-    case: str, labelled: list[tuple[str, Any, bool]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """MID's heads are in shadows, under sets that name a namespace whose gate check could
-    not verify, so the holder's scope the lookup builds leaves them out and memory.get_by_id
-    answers a miss. Where the holder is NS, which the caller reaches, through a set naming
-    GATE, the miss may be the server's, and the request is marked answered unverified, as a
-    scope the request built would mark it. Where it is the other namespace, which the
-    caller does not reach, nothing is marked, alone or beside a head in NS's shadow under a
-    set NS's scope does not read (99), which the lookup judges by one scope of both: the
-    miss reads as the read without that head."""
-    heads, unverified, alone, marked = _UNVERIFIED_HOLDERS[case]
+def _unverified(monkeypatch: pytest.MonkeyPatch, namespace: str) -> None:
+    """In the `labelled` world, NS's shadow holds two more sets, 12, naming a namespace the
+    caller has no grant on, and 13, naming GATE alone and carrying no items, and the gate
+    check of `namespace` could not verify."""
     labelled_reach = authz.row_reach
 
-    async def reach(org: str, namespace: str, *args: Any, **kw: Any) -> bool | None:
-        found = await labelled_reach(org, namespace, *args, **kw)
-        return None if namespace == unverified else found
+    async def reach(org: str, name: str, *args: Any, **kw: Any) -> bool | None:
+        found = await labelled_reach(org, name, *args, **kw)
+        return None if name == namespace else found
 
+    more = [(12, ("legal",), 0), (13, (GATE,), 0)]
+    monkeypatch.setitem(_LABEL_SETS, SHADOW, [*_LABEL_SETS[SHADOW], *more])
     monkeypatch.setattr(authz, "row_reach", reach)
+
+
+@pytest.mark.parametrize("case", sorted(_UNVERIFIED_HOLDERS))
+async def test_a_head_left_out_beside_an_unverified_check_marks_nothing(
+    case: str, labelled: list[tuple[str, Any, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MID's heads are in shadows, and the scope of their targets the holder lookup builds
+    leaves each out, beside a gate check that could not verify, so memory.get_by_id answers
+    a miss. The lookup marks nothing of what its scopes could not verify, whatever the
+    holder: a mark would follow a head the caller is never served, one under a set naming
+    a namespace it does not read, or one of a namespace it does not reach. So the miss,
+    its figures, whether it is answered unverified and its degraded reads are those of an
+    id no namespace holds. The residual: a miss whose head a check of a namespace the
+    caller reaches left out is no answer of the server's either."""
+    heads, namespace = _UNVERIFIED_HOLDERS[case]
+    _unverified(monkeypatch, namespace)
     got = await _labelled_get_by_id(monkeypatch, heads)
-    without = await _labelled_get_by_id(monkeypatch, alone)
-    assert got["answer"] == without["answer"] == (False, "", None)
-    assert without["unverified"] is False
-    if marked:
-        assert got["unverified"] is True
-    else:
-        assert got == without
+    without = await _labelled_get_by_id(monkeypatch, [])
+    assert without["answer"] == (False, "", None)
+    assert (without["unverified"], without["degraded"]) == (False, [])
+    assert got == without
+
+
+async def test_a_head_a_verified_gate_check_serves_is_found(
+    labelled: list[tuple[str, Any, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MID's head under set 13 of NS's shadow, with every check verified: memory.get_by_id
+    finds it in NS, unmarked. So the plain miss of the case where the check of GATE could
+    not verify is a miss of a head the caller would be served."""
+    _unverified(monkeypatch, "")
+    got = await _labelled_get_by_id(monkeypatch, [(SHADOW, 13)])
+    assert got["answer"] == (True, NS, (ORG, NS))
+    assert got["unverified"] is False
+
+
+async def _labelled_ids(monkeypatch: pytest.MonkeyPatch, heads: list[tuple[str, int]]) -> Any:
+    """`id_namespace.namespaces_for_ids` of MID, whose heads are `heads`, in a request under
+    the `labelled` world on cold caches: its answer and flag, its store figures, whether it
+    answered unverified, and its degraded reads."""
+    grant_cache.clear()
+    clear_all()
+    per_item_scope.bind(_SERVES_ITEMS)
+    ch = _RowCH(heads)
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    auth = AuthInfo(
+        subject="user:ada",
+        org=ORG,
+        namespaces=(NS, GATE, PLATFORM, CUT),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+    context.set_current_auth(auth)
+    try:
+        with _request() as work, degradations.scoped():
+            answer = await id_namespace.namespaces_for_ids(ORG, [MID])
+            degraded = degradations.current()
+    finally:
+        context.set_current_auth(None)
+    figures = (work.ch_statements, work.ch_read_rows, work.ch_read_bytes)
+    return answer, figures, work.answered_unverified, degraded
+
+
+@pytest.mark.parametrize("case", sorted(_UNVERIFIED_HOLDERS))
+async def test_ids_whose_heads_a_lookup_left_out_beside_an_unverified_check_raise_no_flag(
+    case: str, labelled: list[tuple[str, Any, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same heads resolved by `namespaces_for_ids`, which answers no id held only in a
+    shadow and whose flag a caller turns into a degraded entry (`speaker_added`): the flag
+    is down, nothing is marked, and the figures are those of an id no namespace holds."""
+    heads, namespace = _UNVERIFIED_HOLDERS[case]
+    _unverified(monkeypatch, namespace)
+    got = await _labelled_ids(monkeypatch, heads)
+    without = await _labelled_ids(monkeypatch, [])
+    assert without[0] == ({}, False)
+    assert without[2:] == (False, [])
+    assert got == without
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -1382,9 +1459,9 @@ async def test_dedup_resolves_pair_read_tells_no_hidden_head(
     its scope reads, and judges each head after: a head of a set the caller does not read
     that holds an id grows what that statement reads. Under a scope that reads a set the
     answer holds the store figures back. Under the plain filter it holds them back in an
-    org that may hold a labelled row, whose merged parts put the shadow's first rows in the
-    namespace's last granule, and keeps them in an org that holds none, where no shadow row
-    is."""
+    org that may hold a labelled row, where a merged granule at the edge of the namespace's
+    rows can hold a shadow's rows, and keeps them in an org that holds none, where no shadow
+    row is."""
     scope_of(scope)
     org_labels(possible)
     worlds = {"alone": [(NS, 0)]}

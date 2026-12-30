@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import replace
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import get_client, statement_timeout
 from server.core.errors import EmbedTimeoutError
 from server.core.llm_free import reads_llm_free
@@ -24,7 +24,6 @@ from server.memory.app.search.filters import read_filters
 from server.memory.domain.query_spelling import apply_spellings, pick_spellings, spelling_candidates
 from server.memory.domain.search_types import SearchQuery
 from server.memory.store.query_spellings import namespace_spelling_rows, spelling_rows
-from server.memory.store.reads import hold_figures_under
 from server.observability import degradations
 from server.settings import settings
 
@@ -83,7 +82,7 @@ async def _lookup_for(
     if not tokens:
         return None
     label = await label_scope.scope(input.org, [input.namespace])
-    await hold_figures_under(input.org, label)
+    await request_work.withhold_store_parts_under(input.org, label)
     if input.read_scope == "namespace" and not request_narrowed() and not label.narrows:
         key: _Key = (repr((input.org, input.namespace)), None, tuple(tokens))
         return key, functools.partial(_read_rollup, input.org, input.namespace, tokens)

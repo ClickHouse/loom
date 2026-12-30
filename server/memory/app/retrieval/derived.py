@@ -11,7 +11,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, tenant_slots
+from server.core import label_scope, request_work, tenant_slots
 from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain import provenance
@@ -21,7 +21,6 @@ from server.memory.domain.search_parsing import _iso_date, expand_predicate_clas
 from server.memory.domain.search_sql import user_session_bounds
 from server.memory.domain.search_types import SearchHit, row_identity, row_label, row_namespace
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
-from server.memory.store.reads import hold_figures_under
 from server.memory.store.sql import probationary_sql
 from server.observability import degradations
 
@@ -293,9 +292,9 @@ async def _live_operands(
     under. Each reads loom.memory at the matched operands' keys alone, which is a range of
     its sort key, never the namespace. The aggregate's scan of loom.derived_facts reads the
     facts of a memory the condition leaves out too, so a scope that can leave one out holds
-    the request's store figures back (`reads.hold_figures_under`)."""
+    the request's store figures back (`request_work.withhold_store_parts_under`)."""
     label = await label_scope.scope(org, [namespace])
-    await hold_figures_under(org, label)
+    await request_work.withhold_store_parts_under(org, label)
     names = label_scope.namespaces_sql(label, params)
     served = f" AND {rule.sql(params)}" if rule is not None else ""
     held = f" AND NOT {probationary_sql()}" if probation else ""
@@ -356,7 +355,7 @@ async def _resolve_operand_event_date(
         "model": embedding_model,
     }
     label = await label_scope.scope(org, [namespace])
-    await hold_figures_under(org, label)
+    await request_work.withhold_store_parts_under(org, label)
     names = label_scope.namespaces_sql(label, params)
     bounds_sql = " AND ".join(_row_bounds(user_id, session_id, session_ids, params))
     # Under a run, the date seed comes from the run's own facts; under the search's hard
@@ -475,7 +474,7 @@ async def fetch_current_state_observation(
         "ents": ents,
     }
     label = await label_scope.scope(org, [namespace])
-    await hold_figures_under(org, label)
+    await request_work.withhold_store_parts_under(org, label)
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params),

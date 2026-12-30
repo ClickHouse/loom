@@ -564,7 +564,7 @@ async def test_under_postgres_a_delete_copies_a_row_back_only_over_its_own_tombs
     head = SimpleNamespace(version=head_version, tombstoned_at="then" if head_gone else None)
     over: list[list[Any]] = []
 
-    async def get_by_key(*args: Any, **kw: Any) -> Any:
+    async def get_by_key_for_write(*args: Any, **kw: Any) -> Any:
         return head
 
     async def insert_over(rows: Any, read: list[Any], **kw: Any) -> None:
@@ -574,7 +574,7 @@ async def test_under_postgres_a_delete_copies_a_row_back_only_over_its_own_tombs
         raise AssertionError("a copy committed with no head check")
 
     monkeypatch.setattr(memory_repo, "build_memory_version_row", lambda r, **kw: dict(kw))
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key_for_write)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert_over)
     monkeypatch.setattr(handlers, "insert_memory_versions", unchecked)
     monkeypatch.setattr(handlers, "get_client", lambda: None)

@@ -409,9 +409,11 @@ def limits_apart() -> Iterator[None]:
     """Inside the block, the request's scope, whose reads of collection limits start from
     the request's and go to a copy of its own (`limits_read`), and whose counts carry as
     `bound`'s do: for work whose reads rows the caller may not read decide (a write's
-    citation, the lookup of an id's holders), so no later plan of the request takes a
-    read made inside, or fails on one that failed there, and runs fewer statements for
-    it. Nothing changes outside a bound request."""
+    citation, read in `namespace_labels._apart_from_request`), so no later plan of the
+    request takes a read made inside, or fails on one that failed there, and runs fewer
+    statements for it. Nothing changes outside a bound request. The lookup of an id's
+    holders, which also keeps its counts apart, enters `bound` with `limits_apart`
+    itself."""
     if _bound.get() is None:
         yield
         return

@@ -96,7 +96,6 @@ from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
 from server.memory.domain.labels import column
 from server.memory.domain.provenance import fenced_class
-from server.memory.store.reads import hold_figures_under
 from server.memory.store.rows import MemoryRow as MemoryRow
 from server.memory.store.sql import own_kept_read, user_sql
 from server.observability import audit as _audit
@@ -508,7 +507,7 @@ async def _change_watermark(input: MemoryListInput) -> _Watermark:
             return _Watermark(0, 0)
     label = await label_scope.scope(input.org, [input.namespace])
     # Both statements read every row at the names, a hidden one too.
-    await hold_figures_under(input.org, label)
+    await request_work.withhold_store_parts_under(input.org, label)
     if not input.kept_only:
         own = await memory_repo.namespace_version(input.org, input.namespace)
     if not label_scope.reads_shadows(label, [input.namespace], table="loom.memory"):
@@ -963,13 +962,13 @@ async def _shadow_version(input: MemoryListInput, label: label_scope.LabelScope)
     So the counts are remembered under both. 0 for a list that reads no row of the shadow,
     which no such write changes. The read takes every version of the shadow, those of the
     sets the request does not read too, so the request holds its store figures back under
-    `label` first (`reads.hold_figures_under`)."""
+    `label` first (`request_work.withhold_store_parts_under`)."""
     import server.memory.store as memory_repo
 
     shadows = label_scope.reads_shadows(label, [input.namespace], table="loom.memory")
     if not shadows:
         return 0
-    await hold_figures_under(input.org, label)
+    await request_work.withhold_store_parts_under(input.org, label)
     return await memory_repo.namespace_version(input.org, shadows[0])
 
 
@@ -1416,7 +1415,7 @@ async def _list_by_score(
     # as the recency entries do, and the label columns whose per-item row it is.
     label = await label_scope.scope(input.org, [input.namespace])
     # The page and its total read the namespace by its names and judge each row after.
-    await hold_figures_under(input.org, label)
+    await request_work.withhold_store_parts_under(input.org, label)
     writer, statement, sessions, own_kept = _score_identity(input, params, label)
     terms = ["tombstoned_at IS NULL", "status != 'rejected'", *statement, *sessions]
 
@@ -1538,7 +1537,7 @@ async def _note_score_left_out(
 
     async def every_total() -> int:
         every = await label_scope.scope(input.org, [input.namespace])
-        await hold_figures_under(input.org, every)
+        await request_work.withhold_store_parts_under(input.org, every)
         bound = dict(params)
         names = label_scope.namespaces_sql(every, bound, prefix="le", table="loom.memory")
         where = where_under(every, names, bound)

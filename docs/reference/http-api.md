@@ -573,20 +573,27 @@ each gate and the handler do.
 | response  | `X-Loom-Hint` / `X-Loom-Hint-Code`                    | Advice about how the caller uses Loom, when one applies to this call. The body is unchanged; the SDKs log it once per distinct text.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | response  | `X-Trace-Id`                                          | The OpenTelemetry trace id of the call, when tracing is on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
-Loom omits the database details from `Server-Timing` if the request finds a live mirror
-for [per-item decisions](../architecture/decision-lineage.md#per-item-decisions) outside a
-private check, clears a row's namespace on a miss (as `memory.get_by_id` does), calls
-`audit.list` with filters that allow `memory.sensitive_read`, calls `memory.delete_version`
-on a key that moved on after the caller's read or whose recovery reads the key's head, reads
-memory by key, id or working-memory block under a label scope that can leave out a version
-at the key, lists, counts or searches a namespace under a label scope that can leave out a
-row, or, in an org that may hold a labelled row, does any of these, a write's read of a
-key's head or versions included
-([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
+Loom omits the database details from `Server-Timing` if the request:
+
+- finds a live mirror for [per-item decisions](../architecture/decision-lineage.md#per-item-decisions)
+  outside a private check;
+- clears a row's namespace on a miss, as `memory.get_by_id` does;
+- calls `audit.list` with filters that allow `memory.sensitive_read`;
+- calls `memory.delete_version` on a key that moved on after the caller's read, whose
+  recovery reads the key's head or that holds no head the caller is served;
+- deletes one version of a key of a searchable type (`memory.delete_version`, and the
+  deletes `memory.apply` and `memory.set_from_messages` make at the version they read),
+  whose put-back of the chunks that version shares reads rows the caller may not be served;
+- reads memory by key, id or working-memory block under a label scope that can leave out a
+  version at the key;
+- lists, counts or searches a namespace under a label scope that can leave out a row;
+- or, in an org that may hold a labelled row, reads memory by key, id or block, or lists,
+  counts or searches a namespace, at all, a write's read of a key's head or versions included
+  ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
 narrowed or marked request. The row of a held request, one that Loom omits them for in the
-paragraph above, leaves out the statement figures too
+list above, leaves out the statement figures too
 ([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its
 statements in `system.query_log` by request id.
 

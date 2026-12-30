@@ -70,7 +70,7 @@ from typing import Any, NamedTuple
 
 from server.auth import namespace_labels, reach
 from server.auth.fanout import AudienceCut
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.background import create_deferred_task, gather_or_cancel
 from server.core.ch import pool_has_room, query_step_tag, stops_when_cut
 from server.core.label_scope import LabelScope
@@ -82,7 +82,6 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.store import embeddings
-from server.memory.store.reads import hold_figures_under
 from server.observability import degradations
 from server.settings import settings
 
@@ -275,7 +274,7 @@ async def _reads(
     search's legs never reached too, so the rows and bytes it reads grow with a row the
     caller is not served: each namespace's scope (`loaded`, which `_labelled` takes too)
     decides first whether the request's store figures are held back
-    (`reads.hold_figures_under`)."""
+    (`request_work.withhold_store_parts_under`)."""
     input = nested.input
     statuses = served_statuses(
         include_duplicates=input.include_duplicates,
@@ -285,10 +284,10 @@ async def _reads(
     with query_step_tag("audience_count"), stops_when_cut():
         # Not `scope.leaves_out`, which answers for removals alone: once a namespace's parts
         # merge, the granule that holds its last rows holds its shadow's first rows, so this
-        # read takes rows of sets the caller does not read too, as `hold_figures_under`
-        # judges them.
+        # read takes rows of sets the caller does not read too, as
+        # `request_work.withhold_store_parts_under` judges them.
         for scope in await asyncio.shield(loaded):
-            await hold_figures_under(input.org, scope)
+            await request_work.withhold_store_parts_under(input.org, scope)
         user_rows, *found = await _gathered(
             embeddings.holds_user_rows(input.org, namespaces, statuses),
             *(_read(nested, ns) for ns in cut),

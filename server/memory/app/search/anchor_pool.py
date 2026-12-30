@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core import label_scope, tenant_slots
+from server.core import label_scope, request_work, tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
@@ -29,7 +29,6 @@ from server.memory.domain.search_types import (
     row_key_of,
     row_namespace,
 )
-from server.memory.store.reads import hold_figures_under
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -110,7 +109,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
             }
             # identity + `e.run_id = {run_id}` under a run
             label = await label_scope.scope(input.org, [ns])
-            await hold_figures_under(input.org, label)
+            await request_work.withhold_store_parts_under(input.org, label)
             where_parts = _anchor_pool_where(
                 leg_input(input, ns), params, label, entity_names_for(ctx, ns)
             )
