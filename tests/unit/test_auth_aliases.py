@@ -15,7 +15,9 @@ import pytest
 
 from server.auth import aliases as al
 from server.auth import fail_closed
+from server.core.ascii_case import ascii_lower
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.test_erasure_pg_person_fold import _like
 
 
 def _ch(rows):
@@ -266,30 +268,41 @@ async def test_the_handles_of_a_name_are_one_ordered_statement_one_past_the_boun
     assert sent.params == {"org": "acme", "low": "lee"}
 
 
+def _stated(sql: str, found: list[str], order: str) -> list[dict[str, str]]:
+    """The rows of the handles `found` as `sql` states them: each once where it says
+    DISTINCT, sorted where it says `order`, to the LIMIT it must state."""
+    limit = re.search(r"LIMIT (\d+)", sql)
+    assert limit is not None, sql
+    if "SELECT DISTINCT" in sql:
+        found = list(dict.fromkeys(found))
+    if order in sql:
+        found = sorted(found)
+    return [{"owner_email": h} for h in found[: int(limit.group(1))]]
+
+
 def _handles_of(monkeypatch: pytest.MonkeyPatch, authority: str, stored: list[str]) -> None:
     """The directory of `authority` whose active accounts store the handles `stored`, a
-    row for each. ClickHouse answers the ones that are the name in lower case, each once,
-    in the order and to the LIMIT its statement states. The Postgres head answers every
-    row whose handle is the name with its ASCII letters lowered, or is wider than its
-    folding, in the order they are stored."""
+    row for each. ClickHouse answers the ones that are the name in lower case. The
+    Postgres head answers the ones that are the name with their ASCII letters lowered
+    and, where its statement reads the handles wider than their folding, those of them
+    whose fold is LIKE the pattern it binds, or each of them when it binds none. Either
+    answers as its statement states (`_stated`)."""
     from server.core import pg
 
     def clickhouse(sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
-        limit = re.search(r"LIMIT (\d+)", sql)
-        assert limit is not None, sql
-        found = list(dict.fromkeys(h for h in stored if h.lower() == params["low"]))
-        if "ORDER BY owner_email" in sql:
-            found.sort()
-        return [{"owner_email": h} for h in found[: int(limit.group(1))]]
+        found = [h for h in stored if h.lower() == params["low"]]
+        return _stated(sql, found, "ORDER BY owner_email")
 
-    async def fetch(sql: str, org: str, low: str) -> list[dict[str, str]]:
-        assert "LIMIT" not in sql, sql
-        lowered = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-        return [
-            {"owner_email": h}
-            for h in stored
-            if h.translate(lowered) == low or len(h.encode()) > len(h)
-        ]
+    async def fetch(sql: str, org: str, low: str, *pattern: str) -> list[dict[str, str]]:
+        assert ("LIKE $3" in sql) == bool(pattern), sql
+        wide_too = "octet_length(owner_email) > length(owner_email)" in sql
+
+        def read(handle: str) -> bool:
+            fold = ascii_lower(handle)
+            wide = wide_too and len(handle.encode()) > len(handle)
+            return fold == low or (wide and all(_like(fold, p) for p in pattern))
+
+        return _stated(sql, [h for h in stored if read(h)], "ORDER BY 1")
 
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
     monkeypatch.setattr(pg, "fetch", fetch)
@@ -334,6 +347,102 @@ async def test_the_bound_counts_a_handle_the_fold_then_leaves_out(
     ch = RecordingCH().on("FROM loom.namespaces FINAL", [{"owner_email": h} for h in stored])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     assert await al.account_handles("acme", name) == (stored[:2], True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_name_beyond_ascii_is_read_in_each_stored_case_by_either_store(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when the handles of a name with a letter beyond ASCII leave out a stored case
+    of it, come in the store's order past the bound, or count against the bound a second
+    namespace of one handle or a handle of another shape: the Postgres head lowers ASCII
+    letters alone, so its statement reads such a handle by the name's pattern, and the
+    fold in Python keeps it."""
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
+    others = ["\u00c5sa", "L\u00e9e", "\u00c5sas"]  # a second namespace, two other shapes
+    _handles_of(monkeypatch, authority, ["\u00e5sa", "\u00c5sa", *others])
+    assert await al.account_handles("acme", "\u00c5SA") == (["\u00c5sa", "\u00e5sa"], False)
+    _handles_of(monkeypatch, authority, ["\u00e5sa", "\u00c5sa", "\u00c5SA", "\u00c5Sa", *others])
+    assert await al.account_handles("acme", "\u00e5sa") == (["\u00c5SA", "\u00c5Sa"], True)
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_bound_counts_another_name_of_the_names_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a head read of a name's handles that returns one more than
+    `WHOLE_TIE_ROWS` is answered as the whole because the fold in Python left one out.
+    The head lowers ASCII letters alone, so for a name with a letter beyond ASCII its
+    statement reads each handle of the name's pattern: one that is another name took a
+    place of the statement's LIMIT, so the store may hold more. A handle of another
+    shape takes none."""
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
+    name, other = "\u00e5sa", "\u00d6sa"
+    _handles_of(monkeypatch, "postgres", [name, "\u00c5sa", other])
+    assert await al.account_handles("acme", name) == (["\u00c5sa", name], True)
+    _handles_of(monkeypatch, "postgres", [name, "\u00c5sa", other + "s"])
+    assert await al.account_handles("acme", name) == (["\u00c5sa", name], False)
+
+
+# The Postgres statement of `aliases.account_handles` (`_handles_in_postgres`), whole: each
+# handle once, in byte order, one past the bound. The fold of a handle is matched on its
+# index key, then whole (`pg_registry.equals`); a name that a capital beyond ASCII may
+# lower into also reads the handles wider than their folding whose fold is LIKE its
+# pattern.
+_HANDLES_HEAD = (
+    'SELECT DISTINCT owner_email COLLATE "C" AS owner_email FROM loom.namespaces'
+    " WHERE org = $1 AND active AND {named}"
+    f" ORDER BY 1 LIMIT {al.WHOLE_TIE_ROWS + 1}"
+)
+_FOLDS_TO_NAME = (
+    '(loom.email_key(lower(owner_email COLLATE "C")) = loom.email_key($2::text)'
+    ' AND lower(owner_email COLLATE "C") = $2::text)'
+)
+_WIDE_AND_LIKE = (
+    '(octet_length(owner_email) > length(owner_email) AND lower(owner_email COLLATE "C") LIKE $3)'
+)
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_handles_of_a_name_are_one_ordered_head_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority `account_handles` asks the registry head once, by the
+    whole statement: the org's active accounts whose handle, its ASCII letters lowered, is
+    the name in lower case, each handle once, in byte order, one past the bound. A name
+    that a capital beyond ASCII may lower into (the Kelvin sign lowers to `k`) binds its
+    pattern as a third argument. Fails when ClickHouse is sent a statement, when a name
+    Postgres cannot store is asked of the head, or when a head read that fails answers: a
+    revocation reaches no handle on a guess."""
+    from server.core import pg
+
+    stored = {"lee": ["Lee", "lee"], "kim": ["Kim", "\u212aim"]}
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append((" ".join(sql.split()), args))
+        return [{"owner_email": h} for h in stored[args[1]]]
+
+    async def down(sql: str, *args: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("no head")
+
+    ch = RecordingCH()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    assert await al.account_handles("acme", "LEE") == (stored["lee"], False)
+    assert await al.account_handles("acme", "Kim") == (stored["kim"], False)
+    assert await al.account_handles("acme", "le\x00e") == ([], False)
+    either = f"({_FOLDS_TO_NAME} OR {_WIDE_AND_LIKE})"
+    assert asked == [
+        (_HANDLES_HEAD.format(named=_FOLDS_TO_NAME), ("acme", "lee")),
+        (_HANDLES_HEAD.format(named=either), ("acme", "kim", "_im")),
+    ]
+    assert ch.calls == []
+    monkeypatch.setattr(pg, "fetch", down)
+    with pytest.raises(ConnectionError):
+        await al.account_handles("acme", "lee")
 
 
 def _accounts_at(address: str, count: int) -> list[dict[str, str]]:
