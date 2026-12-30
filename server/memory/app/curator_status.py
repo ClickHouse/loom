@@ -889,6 +889,9 @@ def _findings(
             CuratorFinding(
                 memory_id=f.memory_id,
                 memory_key=str(revision["memory_key"]),
+                agent=str(revision["agent"]),
+                user_id=str(revision["user_id"]),
+                session_id=str(revision["session_id"]),
                 code=f.code,
                 title=codes.FINDING_TITLES[f.code],
                 count=f.count,

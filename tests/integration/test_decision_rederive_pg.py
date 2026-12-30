@@ -138,7 +138,7 @@ async def test_postgres_holds_no_word_of_a_stripped_version_and_states_it_once_r
     (row,) = await rx.rows(org, NS)
     assert (row.record_id, row.state, row.released) == (v2, rd.PENDING, True)
 
-    assert json.loads(await _head_agreed(org, key)) == ""
+    assert await _head_agreed(org, key) == ""
     stripped = await _record_agreed(org, key, v2)
     assert not any(stripped.get(f) for f in ("scenario", "reasoning", "outcome")), stripped
     assert [t for t in await _postgres_texts(org, key) if rx.FIVE_WORDS in t] == []
@@ -149,5 +149,5 @@ async def test_postgres_holds_no_word_of_a_stripped_version_and_states_it_once_r
     assert restated["outcome"] == rx.RESTATED
     recs = await v.records_of(org, NS, key)
     assert v.active(recs) == v2
-    assert json.loads(await _head_agreed(org, key)) == v.statement(recs[v2])
+    assert await _head_agreed(org, key) == v.statement(recs[v2])
     assert [t for t in await _postgres_texts(org, key) if rx.STATED in t] == []

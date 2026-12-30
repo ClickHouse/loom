@@ -29,7 +29,7 @@ from server.memory.api.models_crud import (
 from server.memory.app import handlers as mem
 from server.memory.app import labels, write
 from server.memory.app import update as update_mod
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 ORG, NS, SHADOW, KEY = "acme", "c", "c~derived", "k"
@@ -124,7 +124,7 @@ async def test_a_labelled_set_over_the_target_version_tombstones_it(
     assert list(live) == [SHADOW]
     assert live[SHADOW]["label_set_id"] == LABELLED.label_set_id
     (tomb,) = [r for r in store.history(str(target["memory_id"])) if r["tombstoned_at"]]
-    assert (tomb["namespace"], tomb["source_trace"]) == (NS, labels.SUPERSEDED_TRACE)
+    assert (tomb["namespace"], tomb["source_trace"]) == (NS, SUPERSEDED_TRACE)
 
 
 async def test_a_labelled_revision_keeps_what_follows_the_key(
@@ -569,8 +569,9 @@ async def test_a_delete_records_both_names_and_retires_the_key_once(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a delete over a key live under both names (a previous build's write
-    beside a labelled one) files its record under the shadow or without the other
-    version's id, or deletes the key's run ledger once for each version."""
+    beside a labelled one) files a record under the shadow, leaves the other version's id
+    out of its records or names both in one record, which would stay for a version whose
+    tombstone was refused, or deletes the key's run ledger once for each version."""
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_procedure("check the logs", "page the owner", label=LABELLED))
     shadow = _live(store)[SHADOW]
@@ -581,9 +582,11 @@ async def test_a_delete_records_both_names_and_retires_the_key_once(
         MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
     )
     assert out.tombstoned is True and _live(store) == {}
-    [change] = records
-    assert change.namespace == NS
-    assert change.body == {"ids": [plain["memory_id"], str(shadow["memory_id"])]}
+    assert [change.namespace for change in records] == [NS, NS]
+    assert [change.body for change in records] == [
+        {"ids": [plain["memory_id"]]},
+        {"ids": [str(shadow["memory_id"])]},
+    ]
     assert sorted(retired) == [
         ("procedure_runs", NS),
         ("summaries", NS),
