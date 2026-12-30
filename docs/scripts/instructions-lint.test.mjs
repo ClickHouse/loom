@@ -333,7 +333,7 @@ test("a stale path, a long CLAUDE.md, and one repeated line are the only finding
     "See src/missing.py before you edit the helper.",
   ].join("\n");
   assert.equal(claude.split("\n").length, 250);
-  const agents = `${repeated}\nThe helper lives in src/real.py and is loaded from there.\n`;
+  const agents = `${repeated}\nRead src/real.py. Write logs to output/build.log.\n`;
   const tree = [
     { path: "CLAUDE.md", type: "blob", mode: "100644" },
     { path: "AGENTS.md", type: "blob", mode: "100644" },
@@ -376,6 +376,7 @@ test("a stale path, a long CLAUDE.md, and one repeated line are the only finding
   const markdown = reportMarkdown(report);
   assert.match(markdown, /src\/missing\.py/);
   assert.match(markdown, /250 lines/);
+  assert.match(markdown, /No missing paths found/);
   assert.match(markdown, /target under 200 lines/);
   assert.match(markdown, /Always run the focused tests/);
   assert.match(markdown, /flags that lesson when the code changes/);
@@ -494,7 +495,7 @@ test("pasting one file checks length and repeated lines, not paths", () => {
   assert.equal(summaryLine(result.report.summary, true), "1 file, 0 files over 200 lines, 1 duplicated line");
   const markdown = reportMarkdown(result.report);
   assert.equal(markdown.includes("no longer exists"), false);
-  assert.equal(markdown.includes("No path in this file is missing"), false);
+  assert.equal(markdown.includes("No missing paths found"), false);
   assert.match(markdown, /Path checks need the repository tree/);
 
   const long = Array.from({ length: 201 }, () => "a line of notes").join("\n");

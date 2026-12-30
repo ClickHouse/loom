@@ -42,7 +42,7 @@ function fileBody(file, pathsUnchecked) {
   body.append(length);
   if (pathsUnchecked) return body;
   if (file.missing.length === 0) {
-    body.append(el("p", null, "No path in this file is missing."));
+    body.append(el("p", null, "No missing paths found."));
   } else {
     const list = el("ul");
     for (const finding of file.missing) {

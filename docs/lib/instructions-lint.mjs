@@ -397,7 +397,7 @@ export function reportMarkdown(report) {
         ? " The 200 line guidance is for CLAUDE.md."
         : "";
     lines.push(`${file.lines} ${file.lines === 1 ? "line" : "lines"}.${guidance}`, "");
-    if (!report.pathsUnchecked && file.missing.length === 0) lines.push("No path in this file is missing.", "");
+    if (!report.pathsUnchecked && file.missing.length === 0) lines.push("No missing paths found.", "");
     for (const finding of file.missing) {
       const block = finding.inCodeBlock ? " (in a code block)" : "";
       lines.push(`- Line ${finding.line}: \`${finding.value}\` no longer exists${block}`);
