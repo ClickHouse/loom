@@ -1837,7 +1837,10 @@ async def _delete_unserved(rows: Sequence[Any], asked: Any, *, judge: bool = Tru
             try:
                 with governance_journal.journalled_by("memory.delete"):
                     await _judge_unserved_summaries(gone[0])
-            except Exception as e:  # noqa: BLE001 — the versions that went stay gone
+            except Exception as e:
+                if left is None:
+                    raise
+                # The held error goes on: it says why a version stays.
                 log.warning(
                     "memory.delete: summaries of versions the caller is not served unjudged: %s",
                     error_summary(e),

@@ -913,15 +913,24 @@ async def test_the_judging_follows_what_stopped_the_delete_of_unserved_versions(
     assert judged == expected
 
 
-async def test_a_failed_judging_leaves_the_tombstones_error_logged(
-    store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def _logged(caplog: pytest.LogCaptureFixture, says: str) -> list[str]:
+    """The error summaries of the warnings whose text holds `says`."""
+    return [r.getMessage().rsplit(": ", 1)[1] for r in caplog.records if says in r.getMessage()]
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["the judging alone", "a record too"])
+async def test_a_failed_judging_goes_on_unless_an_earlier_error_is_held(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, refused: bool
 ) -> None:
-    """Fails when the delete of versions its caller is not served, whose second version's
-    record was refused and whose judging of the first version then failed, logs only the
-    judging's error: the refused record, which says why a version stays, goes unlogged."""
+    """Fails when the delete of versions its caller is not served handles a failed judging
+    of the versions that went in another way than as its own error. Alone, it goes on to the
+    delete's handler as the delete's failure. After the second version's record was refused,
+    it is logged on its own and the refused record goes on in its place, since that says
+    why a version stays; so neither error is lost."""
     store.goes_on = True
     store.heads = [FIRST, SECOND]
-    store.outbox_takes = 1
+    if refused:
+        store.outbox_takes = 1
     _unannounced_followers(monkeypatch)
 
     async def judge(_row: Any) -> None:
@@ -930,5 +939,6 @@ async def test_a_failed_judging_leaves_the_tombstones_error_logged(
     monkeypatch.setattr(handlers, "_judge_unserved_summaries", judge)
     with caplog.at_level(logging.WARNING, logger=handlers.log.name):
         assert await _unserved_pair() is True
-    assert "GovernanceOutboxUnavailable" in caplog.text
-    assert "RuntimeError" in caplog.text
+    went_on = ["GovernanceOutboxUnavailable status 503"] if refused else ["RuntimeError"]
+    assert _logged(caplog, "not served stay") == went_on
+    assert _logged(caplog, "unjudged") == (["RuntimeError"] if refused else [])
