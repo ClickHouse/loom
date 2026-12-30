@@ -24,12 +24,13 @@ import pytest
 from server.core.errors import (
     AuthInsufficientError,
     DerivedFromMirrorError,
+    NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
-from server.core.naming import shadow_of
+from server.core.naming import is_shadow, shadow_of, target_of
 from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
 from server.memory.app import decision_review as dr
 from server.memory.app import labels, person_identity
@@ -86,6 +87,8 @@ class _People:
 
         async def active_decision_records(org: str, ns: str, keys: list[str], **kw: Any):
             head = m.op.head
+            # A decision's records are kept under the namespace it is stored for alone.
+            assert ns == target_of(head.namespace), ns
             read = DecisionRecord(
                 head.memory_key,
                 json.dumps(people.record),
@@ -101,6 +104,9 @@ class _People:
 
         async def live_writer_record(org: str, ns: str, key: str, **kw: Any) -> Any:
             head = m.op.head
+            assert ns == head.namespace, ns  # where the reviewer's version is written
+            if is_shadow(ns):
+                return None  # no record is kept beside a row of the derived shadow
             return WriterRecord(
                 head.agent,
                 head.user_id,
@@ -111,6 +117,7 @@ class _People:
             )
 
         async def restamp_records(org, ns, schema, key, changes, **kw):
+            assert ns == target_of(m.op.head.namespace), ns  # where the record is kept
             ((rid, change),) = changes.items()
             if change.read_version != people.version:
                 return 0  # the record moved since the read: left as it stands
@@ -459,23 +466,47 @@ async def test_a_writer_accepts_the_revision_as_the_current_version(people: _Peo
     assert len(people.rewrites) == 1
 
 
-async def test_a_revision_of_a_decision_stored_in_the_shadow_is_accepted(
+async def test_a_revision_of_a_decision_stored_in_the_shadow_is_declined_and_never_accepted(
     people: _People,
 ) -> None:
     """A labelled write stores the decision's row in the namespace's derived shadow while
     its proposed revision waits under the namespace (`decision_proposals.stored_key`), the
-    key the review queue serves it by. Fails when decision.review looks the proposal up
-    under the name the row is stored in: the accept the queue offers answers that the
-    decision holds no such revision."""
+    key the review queue serves it by, beside the decision's active record, which is kept
+    there alone. Fails when decision.review looks the revision or the active record up
+    under the name the row is stored in, so a decline answers that the decision holds no
+    such revision or that it is stale; or when an accept writes anything: a reviewer's
+    version is written with no label beside its record in the namespace itself, so the
+    accept of a decision stored in the shadow refuses as one with no live record."""
     head = people.m.op.head
-    people.m.op.world.heads[MID] = head.model_copy(
-        update={"namespace": shadow_of("ns"), "label_set_id": 21}
-    )
+    shadow = shadow_of("ns")
+    people.m.op.held[MID] = shadow
+    people.m.op.world.heads[MID] = head.model_copy(update={"namespace": shadow, "label_set_id": 21})
     people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
-    out = await _decide(BEN, "accept")
-    assert people.states == ["accepted"] and out.changed
-    (write,) = people.rewrites
-    assert write["payload"]["outcome"] == PROPOSED["outcome"]
+    with pytest.raises(NotFoundError) as e:
+        await _decide(BEN, "accept")
+    assert str(e.value) == dr._NO_RECORD
+    assert people.rewrites == [] and people.states == [] and people.m.op.world.records == []
+    out = await _decide(BEN, "decline")
+    assert people.states == ["declined"] and out.changed
+
+
+async def test_a_persons_confirm_of_a_decision_stored_in_the_shadow_turns_its_leads_reviewed(
+    people: _People,
+) -> None:
+    """Fails when a person's confirm of a decision a labelled write stored in the derived
+    shadow reads its active record, or rewrites it, under the name the row is stored in:
+    the record is kept under the namespace alone, so the confirm would leave its people
+    fields unconfirmed."""
+    head = people.m.op.head
+    shadow = shadow_of("ns")
+    people.m.op.held[MID] = shadow
+    people.m.op.world.heads[MID] = head.model_copy(update={"namespace": shadow, "label_set_id": 21})
+    out = await _review(BEN)
+    (stamp,) = people.restamps
+    assert (stamp["record_id"], stamp["record"]["owner_basis"]) == ("rec-1", "reviewed")
+    (record,) = people.m.op.world.records
+    assert (record.action, record.fields) == ("confirm", ("owner",))
+    assert out.stored_people is not None and out.stored_people.owner_basis == "reviewed"
 
 
 async def test_an_accept_with_a_note_drawn_from_items_is_refused(

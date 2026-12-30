@@ -27828,21 +27828,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its row. It reads the decision's review records under the name its row is stored in,
       as `decision.review`, the trust fields and the cascade read them. It names the
       decision's pending proposed revision, which both builds store under the namespace's
-      name, since the extractor proposes over the namespace's own rows alone; N's
-      `decision.review` looks the revision up there and accepts or declines it. N-1 lists
-      no such decision, its trust fields name no pending revision of it, and its
-      `decision.review` answers 409 `no_pending_revision` for a revision that N's queue
-      offers, with nothing written, so a reviewer whose accept reaches an N-1 replica
+      name, since the extractor proposes over the namespace's own rows alone. N's
+      `decision.review` of such a decision reads its grants on the namespace, and its
+      edges, rederivations, proposals and active record under the namespace's key, where
+      both builds store them; it confirms, marks and declines it, and writes its review
+      records and status where the row is stored. A correction or an accepted revision
+      rewrites the decision beside its record, which is kept in the namespace itself, so
+      for a decision stored in the shadow N answers 404 as for a decision with no live
+      record, with nothing written. N-1 lists no such decision, and its trust fields name
+      no pending revision of it. Its `decision.review` reads the grants on the shadow's
+      name, which no grant names, so it refuses a review there that needs the writer's
+      role, and reads the edges and the active record under the shadow's key, where none
+      is stored: it answers 409 `no_pending_revision` for a revision that N's queue
+      offers, with nothing written, so a reviewer whose review reaches an N-1 replica
       sends it again. N's marked view counts and lists a mark only while the caller reads
       the rejected row it names, under the record's name and identity; N-1 counts every
       reject record of the namespace. N's queue and the worklist's owner count take a
-      decision's shared version alone, and N's `decision.review` acts on the shared
-      version; N-1's acts on the head a read by id serves the caller, which is the
-      caller's own kept version when that is newer, so the same review lands on another
-      row by the build that serves it. N files `memory.suggest_change` on a pin stored in
-      the shadow the caller reads. It judges every change on its memory's newest shared
-      head under either name, whoever may read it, and files, shows and decides it on the
-      newest one its caller reads, never on a person's kept version. N-1 answers 404 for
+      decision's shared version alone; N-1's owner count counts a reader's own kept
+      version of an owned decision too. N's `decision.review` acts on the shared version,
+      and reads, notes and writes no kept version; N-1's acts on the head a read by id
+      serves the caller, which is the caller's own kept version when that is newer, so
+      the same review lands on another row by the build that serves it. N files
+      `memory.suggest_change` on a pin stored in the shadow the caller reads. It settles
+      a change by its memory's one shared head under the names of the namespace's key,
+      whoever may read it, leaves the change open while each name holds one, and files,
+      shows and decides it on the newest shared head its caller reads, never on a
+      person's kept version. N-1 answers 404 for
       such a pin, and reads the namespace alone, so any list of the changes on an N-1
       replica (`memory.change_requests`, `namespace.worklist`, the count a new request is
       held to) writes `closed` for a change N filed on a pin stored in the shadow, taking
@@ -27854,9 +27865,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_review_queue_sql.py`, `tests/unit/test_review_queue.py`,
       `tests/unit/test_change_requests.py`,
       `tests/unit/test_decision_review_revisions.py`,
-      `tests/unit/test_decision_review_op.py`, `tests/unit/test_heads_by_ids.py`,
-      `tests/unit/test_instructions_plan.py` and `tests/unit/test_upstream_notes.py` check
-      N's side; the mixed-version gate does not check this rule.
+      `tests/unit/test_decision_review_op.py`, `tests/unit/test_decision_review_marks.py`,
+      `tests/unit/test_heads_by_ids.py`, `tests/unit/test_instructions_plan.py` and
+      `tests/unit/test_upstream_notes.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

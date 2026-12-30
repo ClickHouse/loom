@@ -14,7 +14,7 @@ import pytest
 
 from server.auth import fail_closed, reach
 from server.auth.context import set_current_auth
-from server.core import request_work
+from server.core import label_scope, naming, request_work
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -126,6 +126,8 @@ class _Op:
             return op.held.get(mid)
 
         async def edges(org: str, keys: Any) -> dict[Any, list[LineageEdge]]:
+            # Stored under the namespace's key, whichever name holds the decision's row.
+            assert not any(naming.is_shadow(k[0]) for k in keys), keys
             return {keys[0]: [op.edge, *op.restating]} if op.edge is not None else {}
 
         async def item_facts(org: str, ns: str, uris: Any) -> dict[str, ItemFacts]:
@@ -140,6 +142,7 @@ class _Op:
             return CallerIds(spellings, frozenset(op.person_keys.get(subject, ())))
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
+            assert not naming.is_shadow(ns), ns  # a grant names no derived shadow
             if op.grant_unread:
                 return None
             return trust.fold_principal(dr.deciding_actor()) in op.writers
@@ -278,9 +281,9 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
 ) -> None:
     """A decision mined from a mirrored document is held in its namespace's derived shadow
     under a label set that carries the document (a per-item row). decision.review reads it
-    by `live_head_by_id`, whose `WHOLE_NAMESPACE` is the read scope of user and session
-    only: the store keeps the row through the request's label scope, which reads a set that
-    carries items only when the item check admits them. Under `include_per_item: false`
+    by `live_head_by_id`, through the heads read by id, which no read scope of user and
+    session narrows: the store keeps the row through the request's label scope, which reads
+    a set that carries items only when the item check admits them. Under `include_per_item: false`
     the request reads no per-item set (`Rows.NONE`) and its answer has no `applied` to
     count what it leaves out, so no item is checked though the document's list admits the
     caller: the review answers 404 as for an id no namespace holds and writes nothing.
@@ -290,9 +293,8 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
     from server.auth.namespace_labels import ShadowSet, ShadowSets
     from server.core import label_scope, naming, per_item_scope
     from server.core.label_scope import ItemRef, ItemsChecked, LabelScope
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory import store as memory_repo
     from server.memory.app import id_namespace
+    from server.memory.store import reads
 
     mirror = "acl-" + "a" * 24
     doc = ItemRef(mirror, "https://docs.example.com/plan")
@@ -307,11 +309,9 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
     async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
         return [(101, doc.mirror, doc.source_uri)] if 101 in ids else []
 
-    async def by_id(memory_id: str, *, org: str, namespace: str, **kw: Any) -> MemoryRow | None:
-        # The store's statement keeps a row as `label_scope.admits` does.
-        assert kw["scope"] is WHOLE_NAMESPACE
-        held = await label_scope.scope(org, [namespace])
-        return mined if memory_id == MID and label_scope.admits(mined, held) else None
+    async def by_ids(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[MemoryRow]:
+        # Every head of the ids under the names read; the read judges each by the scope.
+        return [mined] if MID in ids and shadow in params["lk_n"] else []
 
     async def loader(org: str, targets: Any) -> LabelScope:
         return await namespace_labels._with_shadows(org, LabelScope(targets=targets))
@@ -324,7 +324,7 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
         return ItemsChecked(frozenset(items))
 
     monkeypatch.setattr(dr, "live_head_by_id", id_namespace.live_head_by_id)
-    monkeypatch.setattr(memory_repo, "get_by_id", by_id)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", by_ids)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
     monkeypatch.setattr(label_scope, "_item_check", admitting)
@@ -754,20 +754,24 @@ async def test_a_running_namespace_erasure_or_an_unread_ledger_refuses(
     assert op.world.records == [] and op.writes == []
 
 
+@pytest.mark.parametrize("stored", ["ns", naming.shadow_of("ns")], ids=["namespace", "shadow"])
 @pytest.mark.parametrize("admin", [True, False])
 async def test_a_confirmer_past_the_spellings_read_refuses_the_review_by_the_callers_role(
-    op: _Op, monkeypatch: pytest.MonkeyPatch, admin: bool
+    op: _Op, monkeypatch: pytest.MonkeyPatch, admin: bool, stored: str
 ) -> None:
     """Fails when decision.review of a decision whose earlier confirmer is past the
     spellings read answers a caller with the admin role on its namespace anything but 409
     `too_many_spellings`, or a writer without it anything but the retryable 503, or
-    stores a record or writes the attestation."""
+    stores a record or writes the attestation; or when the role is asked of the name a
+    decision is stored under in the derived shadow, which no grant names."""
 
     async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        assert ns == "ns", ns
         return admin if role >= Role.ADMIN else True
 
     monkeypatch.setattr(dr, "row_reach", row_reach)
-    op.world.heads[MID] = _attested_before_records()
+    op.held[MID] = stored
+    op.world.heads[MID] = _attested_before_records().model_copy(update={"namespace": stored})
     op.world.erasure = "past_bound"
     with pytest.raises(PreconditionFailedError if admin else OverloadedError) as e:
         await _review(BEN)
@@ -794,42 +798,100 @@ async def test_a_head_moved_under_the_lease_refuses_a_confirm_and_moves_a_withdr
     assert out.sha256_before == OTHER and op.world.records[-1].sha256_before == OTHER
 
 
+@pytest.mark.parametrize("stored", ["ns", naming.shadow_of("ns")], ids=["namespace", "shadow"])
 async def test_a_review_lands_on_the_shared_version_never_the_callers_kept_one(
-    op: _Op, monkeypatch: pytest.MonkeyPatch
+    op: _Op, monkeypatch: pytest.MonkeyPatch, stored: str
 ) -> None:
-    """A person's kept version of a decision keeps its id beside the shared version, and a
-    read by id serves the person the newer of the two. Fails when decision.review acts on
-    that head: the person would review their own version, which no other reader is served
-    and the review queue never lists, refused here as changed since the hash the queue
-    served. The review lands on the shared version, at every read of the head."""
-    from server.core import label_scope, naming
+    """A person's kept version of a decision keeps its id beside the shared version, in the
+    derived shadow, and is newer. Fails when any read of the head decision.review takes
+    (`live_head_by_id`, `_head`, a write's read) answers with it, so the person would
+    review their own version, which no other reader is served and the review queue never
+    lists, refused as changed since the hash the queue served; when a served read of the
+    head names any namespace but the one the decision is stored for, whose label scope
+    judges the shadow's rows; or when a write's read names any but the name the row is
+    stored under. The review lands on the shared version, wherever it is stored."""
     from server.memory import store as memory_repo
     from server.memory.app import id_namespace
 
-    shared = op.head
+    op.world.heads[MID] = _decision(namespace=stored)
+    op.held[MID] = stored
     kept = _decision(
         namespace=naming.shadow_of("ns"),
         user_id="ben@acme.com",
-        version=shared.version + 1,
+        version=op.head.version + 1,
         value="Decided Keep the Redis session cache.",
         input_namespaces=[label_scope.kept_entry("ben@acme.com")],
     )
-    asked: list[bool] = []
+    reads: list[tuple[str, str, bool]] = []
+
+    def answering(kind: str) -> Any:
+        async def read(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
+            assert kw.get("strong")
+            reads.append((kind, ns, bool(kw.get("shared"))))
+            return {MID: op.head if kw.get("shared") else kept}
+
+        return read
 
     async def by_id(memory_id: str, **_: Any) -> MemoryRow | None:
+        reads.append(("by_id", "", False))
         return kept if memory_id == MID else None
-
-    async def heads(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
-        asked.append(kw.get("shared", False))
-        return {MID: op.head if kw.get("shared") else kept}
 
     monkeypatch.setattr(dr, "live_head_by_id", id_namespace.live_head_by_id)
     monkeypatch.setattr(memory_repo, "get_by_id", by_id)
-    monkeypatch.setattr(memory_repo, "heads_by_ids", heads)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", answering("served"))
+    monkeypatch.setattr(dr, "heads_by_ids", answering("served"))
+    monkeypatch.setattr(dr, "heads_by_ids_for_write", answering("write"))
     out = await _review(BEN)
-    assert out.changed and asked and all(asked)
+    assert out.changed and "served" in {kind for kind, _, _ in reads}
+    assert all(shared for _, _, shared in reads), reads
+    assert {ns for kind, ns, _ in reads if kind == "served"} == {"ns"}
+    assert {ns for kind, ns, _ in reads if kind == "write"} <= {stored}
     assert [w["sha"] for w in op.writes] == [SHA]
-    assert (op.head.namespace, op.head.user_id, op.head.verified_by) == ("ns", "-", BEN)
+    assert (op.head.namespace, op.head.user_id, op.head.verified_by) == (stored, "-", BEN)
+
+
+async def test_the_shared_head_a_review_reads_is_the_one_noted_for_its_audit_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader's kept version of a decision keeps its id beside the shared version in the
+    derived shadow, newer, and the request's label scope reads both. Fails when the read
+    of the head a review acts on (`live_head_by_id` with `shared`) notes the kept version,
+    which the review never acts on or serves, for the request's audit rows that name the
+    decision, beside or instead of the shared one."""
+    from server.core.label_scope import LabelScope
+    from server.memory.app import id_namespace
+    from server.memory.store import reads
+
+    shadow = naming.shadow_of("ns")
+    shared = _decision(namespace=shadow, label_set_id=7)
+    kept = _decision(
+        namespace=shadow,
+        user_id="ben@acme.com",
+        version=shared.version + 1,
+        label_set_id=9,
+        input_namespaces=[label_scope.kept_entry("ben@acme.com")],
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets, shadows={naming.shadow_of(t): (7, 9) for t in targets or ()}
+        )
+
+    async def by_id(memory_id: str, **_: Any) -> MemoryRow:
+        return kept  # a read by id serves the reader the newer of the two
+
+    async def by_ids(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[MemoryRow]:
+        return [shared, kept]
+
+    monkeypatch.setattr("server.core.pg.enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(reads, "_row_by_id", by_id)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", by_ids)
+    with request_work.bind(request_work.RequestWork()):
+        row = await id_namespace.live_head_by_id("o", shadow, MID, shared=True)
+        noted = request_work.row_labels() or {}
+    assert row is not None and (row.user_id, row.version) == ("-", shared.version)
+    assert noted and {label["label_set_id"] for held in noted.values() for label in held} == {7}
 
 
 async def test_a_projection_behind_is_said_and_the_repeat_writes_it(op: _Op) -> None:
@@ -880,9 +942,9 @@ def test_the_audit_row_names_the_review_and_never_the_note() -> None:
 async def test_a_review_names_a_decision_carrying_a_removal_only_to_its_readers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The store's read by id notes the reviewed head: the review's audit row, which names
-    the decision by id, carries its label when it carries a removal, and none when it is
-    plain."""
+    """The store's read of the shared head notes the reviewed head: the review's audit row,
+    which names the decision by id, carries its label when it carries a removal, and none
+    when it is plain."""
     import json
 
     from server.memory.store import reads
@@ -894,12 +956,12 @@ async def test_a_review_names_a_decision_carrying_a_removal_only_to_its_readers(
     async def namespace_for_id(org: str, mid: str, role: Any, **kw: Any) -> str | None:
         return "ns"
 
-    async def row_by_id(memory_id: str, **kw: Any) -> MemoryRow | None:
+    async def rows_by_ids(org: str, ids: Any, names: str, params: Any, **_: Any) -> list[MemoryRow]:
         reach = (removal,) if removed[0] else ()
-        return _decision().model_copy(update={"reach_removed": reach})
+        return [_decision().model_copy(update={"reach_removed": reach})]
 
     monkeypatch.setattr(dr, "namespace_for_id", namespace_for_id)
-    monkeypatch.setattr(reads, "_row_by_id", row_by_id)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", rows_by_ids)
     label = {
         "namespace": "ns",
         "input_namespaces": [],

@@ -1,5 +1,5 @@
 """Heads read by id in one batch (`reads.heads_by_ids`, `own_heads_by_ids`,
-`shared_heads_by_ids`): the two statements a batch of ids costs on ClickHouse, the heads each
+`settling_heads_by_ids`): the two statements a batch of ids costs on ClickHouse, the heads each
 answers, and the write paths that read through it
 (`lifecycle.write_versions_by_ids`, `conflicts.mark_peers_conflicted`,
 `conflicts.mark_judged_write`)."""
@@ -58,7 +58,9 @@ class _Memory:
     """loom.memory's versions. Answers the locating read and the read of heads by key
     under FINAL (the later insert wins a version tie, and tombstoned heads are dropped
     only when the statement asks); a point read by id finds nothing. Records every
-    statement. A locating read not scoped to the org and its names fails."""
+    statement. A locating read not scoped to the org and its names fails; one that takes
+    a scope's sets of the shadow (`label_scope.namespaces_sql`) locates no other set's row
+    there."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
@@ -76,10 +78,18 @@ class _Memory:
                 assert _READ_NAMES in sql, "unscoped"
                 names = set(p["lk_n"])
             ids = set(p["ids"])
+            sets = "label_set_id IN {ls_l0:Array(UInt64)}" in sql
             located = {
                 tuple(r[c] for c in _COLUMNS)
                 for r in self.rows
-                if r["memory_id"] in ids and r["org"] == p["org"] and r["namespace"] in names
+                if r["memory_id"] in ids
+                and r["org"] == p["org"]
+                and r["namespace"] in names
+                and not (
+                    sets
+                    and r["namespace"] == p["ls_s0"]
+                    and r.get("label_set_id", 0) not in p["ls_l0"]
+                )
             }
             return [dict(zip(_COLUMNS, t, strict=True)) for t in sorted(located)]
         if "FROM loom.memory FINAL" in sql and "keys" in p:
@@ -235,24 +245,23 @@ async def test_an_id_stored_in_the_shadow_the_scope_reads_answers_its_head_there
 async def test_a_hidden_head_of_the_shadow_reads_as_an_absent_id(
     monkeypatch: pytest.MonkeyPatch, sets: tuple[int, ...]
 ) -> None:
-    """A head of the shadow whose set the request does not read answers as an absent id,
-    through the locating statement an absent id sends; of a shadow the request reads no set
-    of, through the very statements an absent id sends."""
+    """A head of the shadow whose set the request does not read, or of a shadow it reads no
+    set of, answers as an absent id, through the very statements an absent id sends. Fails
+    when the locating read finds the key of a head the scope's sets leave out, which then
+    costs the read of heads under FINAL that an absent id never sends."""
     _reading_shadow(monkeypatch, *sets)
     (hidden,) = _ids(1)
     ch, absent = _Memory([_row(hidden, "k", 1, namespace=SHADOW, label_set_id=8)]), _Memory([])
     assert await reads.heads_by_ids("o", "n", [hidden], ch=ch) == {}
     assert await reads.heads_by_ids("o", "n", [hidden], ch=absent) == {}
-    assert (ch.statements[0], ch.params[0]) == (absent.statements[0], absent.params[0])
-    if not sets:
-        assert (ch.statements, ch.params) == (absent.statements, absent.params)
+    assert (ch.statements, ch.params) == (absent.statements, absent.params)
 
 
 async def test_own_heads_read_no_shadow_and_shared_heads_keep_each_names_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when `own_heads_by_ids` names a derived shadow the request reads, so a report or
-    a mark reads and notes shadow rows it acts on none of; or when `shared_heads_by_ids`
+    a mark reads and notes shadow rows it acts on none of; or when `settling_heads_by_ids`
     keeps one head an id holds under the namespace's two names, leaves out one the
     request's label scope hides, or returns a person's kept version, which keeps the
     memory's id beside the shared one: a change request is settled by the newest shared
@@ -283,7 +292,7 @@ async def test_own_heads_read_no_shadow_and_shared_heads_keep_each_names_head(
     }
     assert [p["lk_n"] for p in own.params if "lk_n" in p] == [["n"]]
     shared = _Memory(rows)
-    found = await reads.shared_heads_by_ids("o", "n", [both, hidden, plain], ch=shared)
+    found = await reads.settling_heads_by_ids("o", "n", [both, hidden, plain], ch=shared)
     assert {mid: [(h.namespace, h.version) for h in hs] for mid, hs in found.items()} == {
         both: [(SHADOW, 3), ("n", 2)],
         hidden: [(SHADOW, 1)],
@@ -293,6 +302,33 @@ async def test_own_heads_read_no_shadow_and_shared_heads_keep_each_names_head(
     # A read that serves the person's heads serves them their newer kept version.
     served = await reads.heads_by_ids("o", "n", [both], ch=_Memory(rows))
     assert (served[both].namespace, served[both].version) == (SHADOW, 4)
+
+
+async def test_a_writes_read_of_the_shared_head_leaves_out_a_kept_version() -> None:
+    """A person's kept version of a memory stored in the derived shadow keeps its id beside
+    the shared version there, under the person's user_id. Fails when a write's read of the
+    shared head (`heads_by_ids_for_write` with `shared`) picks the kept version as the
+    newer, so a review's status or attestation would land on the person's own version, or
+    when it reads under any name but the one it is given."""
+    (mid,) = _ids(1)
+    rows = [
+        _row(mid, "k0", 2, namespace=SHADOW, label_set_id=7),
+        _row(
+            mid,
+            "k0",
+            3,
+            namespace=SHADOW,
+            user_id="ann@acme.com",
+            label_set_id=7,
+            input_namespaces=[label_scope.kept_entry("ann@acme.com")],
+        ),
+    ]
+    ch = _Memory(rows)
+    shared = await reads.heads_by_ids_for_write("o", SHADOW, [mid], ch=ch, shared=True)
+    assert (shared[mid].user_id, shared[mid].version) == ("-", 2)
+    assert [p["ns"] for p in ch.params if "ns" in p] == [SHADOW]
+    newest = await reads.heads_by_ids_for_write("o", SHADOW, [mid], ch=_Memory(rows))
+    assert (newest[mid].user_id, newest[mid].version) == ("ann@acme.com", 3)
 
 
 async def test_writing_versions_of_ten_rows_reads_them_in_two_statements(
@@ -694,7 +730,9 @@ async def test_a_later_verdict_lands_while_the_head_holds_the_content_judged(
     async def mirrored(*_: Any, **__: Any) -> None:
         return None
 
-    async def postgres_heads(_org: str, _ns: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+    async def postgres_heads(
+        _org: str, _ns: str, ids: list[str], **_: Any
+    ) -> dict[str, dict[str, Any]]:
         return {i: head for i in ids}
 
     monkeypatch.setattr("server.core.pg.enabled", lambda: authority == "postgres")

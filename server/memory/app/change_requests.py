@@ -250,14 +250,14 @@ async def _head(org: str, namespace: str, memory_id: str) -> MemoryRow | None:
 async def _shown_heads(org: str, namespace: str, ids: Collection[str]) -> dict[str, MemoryRow]:
     """The shared head of each of `ids` the caller reads (`_newest_readable`), read with
     sequential consistency: the version a change is filed and decided against."""
-    found = await reads.shared_heads_by_ids(org, namespace, sorted(set(ids)), strong=True)
+    found = await reads.settling_heads_by_ids(org, namespace, sorted(set(ids)), strong=True)
     return _newest_readable(found, await _readable(org, namespace))
 
 
 def _newest_readable(
     found: Mapping[str, list[MemoryRow]], readable: Callable[[Any], bool]
 ) -> dict[str, MemoryRow]:
-    """The newest of each memory's shared heads (`reads.shared_heads_by_ids`) that
+    """The newest of each memory's shared heads (`reads.settling_heads_by_ids`) that
     `readable` keeps, each noted for the request's audit rows (`audit_label.note`). A change
     request is filed, shown and decided on the version every reader is served, never on a
     person's kept version, and an older shared head under the other name of the
@@ -324,7 +324,7 @@ async def _open_changes(
 ) -> tuple[list[Group], dict[str, list[MemoryRow]]]:
     """The changes that wait, newest first, and the shared heads of each memory named under
     each name of the namespace's key, whoever may read them, newest first
-    (`reads.shared_heads_by_ids`). Every page is read: settled ones never hide an open
+    (`reads.settling_heads_by_ids`). Every page is read: settled ones never hide an open
     one."""
     waiting: list[Group] = []
     heads: dict[str, list[MemoryRow]] = {}
@@ -344,12 +344,16 @@ async def _settled(
     org: str, namespace: str, groups: Collection[Group], heads: dict[str, list[MemoryRow]]
 ) -> set[Group]:
     """The changes of `groups` that their memories settled, each judged by its memory's
-    newest shared head under either name, whoever may read it, so a change is closed for
-    every caller at once and a person's kept version settles none. `heads` holds the heads
-    read so far, and gains those of `groups`."""
+    one shared head under the names of the namespace's key, whoever may read it, so a
+    change is closed for every caller at once and a person's kept version settles none. A
+    memory with a shared head under each name (a labelled write whose retirement of the
+    other version failed) settles none of its changes: the caller who does not read the
+    newer head is served the older one, which the change may still be asked of. `heads`
+    holds the heads read so far, and gains those of `groups`."""
     ids = {g.memory_id for g in groups}
-    heads |= await reads.shared_heads_by_ids(org, namespace, sorted(ids - heads.keys()))
-    newest = {mid: found[0] for mid, found in heads.items()}
+    heads |= await reads.settling_heads_by_ids(org, namespace, sorted(ids - heads.keys()))
+    split = {mid for mid, found in heads.items() if len(found) > 1}
+    newest = {mid: found[0] for mid, found in heads.items() if mid not in split}
     based = {
         (newest[g.memory_id].memory_key, g.base_version)
         for g in groups
@@ -359,7 +363,8 @@ async def _settled(
     return {
         g
         for g in groups
-        if is_settled(
+        if g.memory_id not in split
+        and is_settled(
             g.action,
             g.value_sha256,
             newest.get(g.memory_id),

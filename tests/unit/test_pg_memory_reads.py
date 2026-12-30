@@ -487,13 +487,44 @@ async def test_shared_heads_by_ids_leave_out_a_kept_version(
         "version": 2,
     }
     fake.rows = [_record(_whole_head(mid)), _record(kept)]
-    found = await reads.shared_heads_by_ids("o", "n", [mid])
+    found = await reads.settling_heads_by_ids("o", "n", [mid])
     assert [(h.namespace, h.version) for h in found[mid]] == [("n", 1)]
     _, args = fake.only()
     assert args == ([uuid.UUID(mid)], "o", ["n", shadow])
     fake.calls.clear()
     served = await reads.heads_by_ids("o", "n", [mid])
     assert (served[mid].namespace, served[mid].version) == (shadow, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_writes_read_of_the_shared_head_leaves_out_a_kept_version(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write's read of the shared head (`heads_by_ids_for_write` with
+    `shared`) lets the pick of an id's newest head take a person's kept version, or when
+    the read without it leaves one out."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    shadow, mid = shadow_of("n"), str(uuid.uuid4())
+    await reads.heads_by_ids_for_write("o", shadow, [mid], shared=True)
+    sql, args = fake.only()
+    assert args == (
+        [uuid.UUID(mid)],
+        "o",
+        shadow,
+        label_scope.PERSON_ENTRY_PREFIX,
+        label_scope.KEPT_SUFFIX,
+        len(label_scope.KEPT_SUFFIX),
+    )
+    kept = (
+        "AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(row->'input_namespaces') "
+        "AS e(entry) WHERE starts_with(e.entry, $4) AND right(e.entry, $6) = $5)"
+        " ORDER BY memory_id, version DESC"
+    )
+    assert kept in sql and sql.index("DISTINCT ON (memory_id)") < sql.index(kept)
+    fake.calls.clear()
+    await reads.heads_by_ids_for_write("o", shadow, [mid])
+    sql, args = fake.only()
+    assert args == ([uuid.UUID(mid)], "o", shadow) and "input_namespaces" not in sql
 
 
 @pytest.mark.asyncio

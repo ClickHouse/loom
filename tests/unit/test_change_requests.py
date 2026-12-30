@@ -1023,6 +1023,41 @@ async def test_a_card_shows_the_newest_shared_head_its_caller_reads_and_notes_it
     assert stored["row_labels"] == [_REMOVAL_LABEL], stored
 
 
+async def test_a_change_stays_open_while_both_names_hold_a_shared_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The namespace and its derived shadow each hold a shared head of the memory, as a
+    labelled write leaves them when retiring the other version fails, and the newer holds
+    the text the change asks for. Fails when that newer head settles the change for every
+    caller: one that does not read it is still served the older head, of which the change
+    may still be asked. Once one shared head is left, it settles the change."""
+    older = _head()
+    newer = _head(namespace=shadow_of("n"), label_set_id=8, version=_VERSION + 1, value=_NEW)
+    heads = [older, newer]
+    _stored_heads(monkeypatch, lambda: list(heads))
+    change = _group(_MID, "f1", _AT, value_sha256=sha256_value(_NEW))
+    put: list[dict[str, Any]] = []
+    later: list[Any] = []
+
+    async def page(*_: Any, **__: Any) -> list[domain.Group]:
+        return [change]
+
+    async def keep(rows: Any) -> None:
+        put.extend(rows)
+
+    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "put", keep)
+    monkeypatch.setattr(app, "create_deferred_task", lambda coro, name: later.append(coro))
+    waiting, _ = await app._open_changes("o", "n")
+    assert (waiting, later) == ([change], [])
+    heads.remove(older)  # the retirement of the namespace's version landed
+    waiting, _ = await app._open_changes("o", "n")
+    assert waiting == []
+    for close in later:
+        await close
+    assert [(r["fingerprint"], r["state"]) for r in put] == [("f1", "closed")]
+
+
 def _stored(event: str, subject: dict[str, Any]) -> dict[str, Any]:
     """The subject an audit row of the namespace stores, through the funnel."""
     from server.observability.audit import audit_row

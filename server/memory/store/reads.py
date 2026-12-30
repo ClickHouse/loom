@@ -996,7 +996,7 @@ async def own_heads_by_ids(
     return await _served_heads(org, namespace, memory_ids, label, ch=ch, strong=strong)
 
 
-async def shared_heads_by_ids(
+async def settling_heads_by_ids(
     org: str,
     namespace: str,
     memory_ids: Sequence[str],
@@ -1005,12 +1005,13 @@ async def shared_heads_by_ids(
     strong: bool = False,
 ) -> dict[str, list[MemoryRow]]:
     """The shared head of each of `memory_ids` under each name of the namespace's key (the
-    namespace and its derived shadow, `naming.key_names`), whoever may read it, newest
-    first, by id. A labelled write stores the shared version under either name, and one
-    whose retirement of the other version failed leaves one under each. A kept version
-    (`label_scope.holds_kept`) is left out: it keeps the memory's id beside the shared
-    version in the shadow, and is its person's own. No head is left out by the request's
-    label scope; the caller judges each, and notes each it serves (`audit_label.note`)."""
+    namespace and its derived shadow, `naming.key_names`), newest first, by id, with no
+    label check: whoever may read it. What a change request is settled by. A labelled
+    write stores the shared version under either name, and one whose retirement of the
+    other version failed leaves one under each. A kept version (`label_scope.holds_kept`)
+    is left out: it keeps the memory's id beside the shared version in the shadow, and is
+    its person's own. No head is left out by the request's label scope; the caller judges
+    each, and notes each it serves (`audit_label.note`)."""
     canonical = _canonical_ids(memory_ids)
     rows = await _rows_by_ids(
         org,
@@ -1071,7 +1072,10 @@ async def _rows_by_ids(
 ) -> list[MemoryRow]:
     """The heads of every key any version of the ids of `canonical` (each spelling given ->
     its id, `_canonical_ids`) was written under in the namespaces of `label`'s key
-    (`label_scope.key_sql`, `pg_key` on Postgres), unjudged."""
+    (`label_scope.key_sql`, `pg_key` on Postgres), unjudged. On ClickHouse the find of
+    those keys also takes `label`'s whole condition, before version resolution: it keeps
+    every key with a version the condition admits, so a key whose versions it admits none
+    of costs the find alone, as an absent id does, and the head read judges what stays."""
     ids = sorted(set(canonical.values()))
     if not ids:
         return []
@@ -1080,7 +1084,7 @@ async def _rows_by_ids(
             _hydrate(row) for row in await pg_memory.scoped_heads_by_ids(org, namespace, label, ids)
         ]
     params: dict[str, Any] = {}
-    names = label_scope.key_sql(label, params)
+    names = f"{label_scope.key_sql(label, params)} AND {label_scope.namespaces_sql(label, params)}"
     return await _clickhouse_rows_by_ids(org, ids, names, params, ch=ch, strong=strong)
 
 
@@ -1091,11 +1095,15 @@ async def heads_by_ids_for_write(
     *,
     ch: _CHClient | None = None,
     strong: bool = False,
+    shared: bool = False,
 ) -> dict[str, MemoryRow]:
     """`get_by_id` over the whole namespace for many ids: each live id's head, keyed by each
     spelling of the id given. An id that is not a UUID, deleted, or no longer the head of
     its key is absent. `strong` reads with sequential consistency, as
-    `get_by_id(strong=True)` does.
+    `get_by_id(strong=True)` does. With `shared`, a person's kept version
+    (`label_scope.holds_kept`) is left out before the newest head of an id is picked: a
+    write that acts on the version every reader is served, such as a review's status or
+    attestation, never lands on one.
 
     No head is left out by the request's label scope, and no derived shadow is read: a
     write path rewrites every head it names in the namespace, each carrying its label
@@ -1111,12 +1119,16 @@ async def heads_by_ids_for_write(
     if pg.enabled():
         heads = {
             mid: _hydrate(row)
-            for mid, row in (await pg_memory.heads_by_ids(org, namespace, ids)).items()
+            for mid, row in (
+                await pg_memory.heads_by_ids(org, namespace, ids, shared=shared)
+            ).items()
         }
     else:
         names, params = "namespace = {ns:String}", {"ns": namespace}
         rows = await _clickhouse_rows_by_ids(org, ids, names, params, ch=ch, strong=strong)
-        heads = _newest_by_id(rows)
+        heads = _newest_by_id(
+            r for r in rows if not (shared and label_scope.holds_kept(r.input_namespaces))
+        )
     return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
 
 
