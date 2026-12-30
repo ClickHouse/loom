@@ -83,7 +83,7 @@ from server.memory.domain.graph_quality import (
     canonical_relation,
     fits_entity,
 )
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import UNLABELLED, LabelSet, RowLabel
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.redaction_lineage import caller_redaction_reason
 from server.memory.domain.review_state import CallerReview
@@ -922,14 +922,24 @@ class MemorySetInput(
     # (`write._set_fetch_existing`). Set by the record ops, by a caller's write of a kind's
     # type or of a row tagged a decision (memory.set, memory.pin, a labelled
     # memory.bulk_set, memory.import or memory.set_from_messages entry written alone, a
-    # section of memory.import_curated) and by an accepted user correction's write
-    # (`labels.is_kind_row`); set again by the type a classify hook gives, and after
-    # `_as_held` by the type and tags a held head gives a write whose own made no kind's
-    # row (`write._judge_kind_again`). memory.move, the server's rewrites (a correction
-    # plan's `revise`, a curator's rewrite) and an in-process copy of a stored row set
-    # none; the copies (memory.copy_to, memory.cross_promote, a copy rule's run) write no
+    # section of memory.import_curated), by an accepted user correction's write, and by
+    # memory.move when the row it writes is one, with or without a `value`, or when its
+    # source is one while the move keeps a redirect, which keeps the source's type
+    # (`labels.is_kind_row`). Set again by the type a classify hook gives, and after
+    # `_as_held` by the type a held head lends a write whose own type and tags made no
+    # kind's row (`write._judge_kind_again`). The server's rewrites (a correction plan's
+    # `revise`, a curator's rewrite) and an in-process copy of a stored row set none; the
+    # copies (memory.copy_to, memory.cross_promote, a copy rule's run) write no
     # MemorySetInput.
     _kind_row: bool = PrivateAttr(default=False)
+    # Not on the wire: the stored label of the row a rename writes again under another key
+    # (memory.move's source's), which `_label` is built over: the row is held to its width
+    # as to that of the version it is served (`write._label_over`).
+    _renamed_label: RowLabel = PrivateAttr(default=UNLABELLED)
+    # Not on the wire: for memory.move with a `value`, the user of the row it renames, which
+    # the move retires for this one: the row is stored only under that user, with the kept
+    # entries of `_renamed_label` (`labels.refuse_renamed_readers`). None otherwise.
+    _renamed_user: str | None = PrivateAttr(default=None)
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)
