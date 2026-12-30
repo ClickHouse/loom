@@ -404,7 +404,7 @@ class _Strays:
     kept: set[str] = field(default_factory=set)
 
 
-async def _heads(
+async def extractor_heads(
     org: str, namespace: str, keys: Collection[str], *, tombstoned: bool = True
 ) -> dict[str, MemoryRow]:
     """The extractor's newest row of each of `keys` in `namespace` (a tombstone too, unless
@@ -437,7 +437,7 @@ async def _judge(
     document, with why it is frozen (`decision_frozen_reason`; `unknown` when the author
     of its content was not read, which keeps it) and every own edge in any state."""
     namespace = docs.namespace
-    heads = await _heads(org, namespace, keys, tombstoned=False)
+    heads = await extractor_heads(org, namespace, keys, tombstoned=False)
     wanted = {k: extractor_key(namespace, k) for k, row in heads.items() if served(row)}
     if not wanted:
         return {}
@@ -620,7 +620,7 @@ async def _retire(
             tombstoned = (await handle_memory_delete_version(inp)).tombstoned
         except Exception:
             # The row may still be served: the cascade finds a decision by its edges.
-            head = (await _heads(org, namespace, [memory_key])).get(memory_key)
+            head = (await extractor_heads(org, namespace, [memory_key])).get(memory_key)
             if head is not None and served(head):
                 await decision_sources.write_edges(dropped, at_read=True)
             raise
@@ -824,11 +824,11 @@ async def _remove_held_strays(
     whose copy a write there keeps. A later widening finds such a copy again by its rows or
     its edges."""
     try:
-        heads = await _heads(org, from_store, memory_ids)
+        heads = await extractor_heads(org, from_store, memory_ids)
         held = {k: i for k, i in memory_ids.items() if k in heads and str(heads[k].memory_id) == i}
         found = await _strays(org, held, from_store=from_store, to_store=to_store, renamed=renamed)
         at = {k: _at(renamed, k) for k in found.keys()}
-        there = await _heads(org, to_store, at.values())
+        there = await extractor_heads(org, to_store, at.values())
         taken = {
             k
             for k, t in at.items()
@@ -909,7 +909,7 @@ async def _remove_strays(
     (on a failure, logged, every key of `memory_keys`), and those whose copy a write made
     at the target since keeps."""
     try:
-        heads = await _heads(org, from_store, memory_keys)
+        heads = await extractor_heads(org, from_store, memory_keys)
         found = await _strays(
             org,
             {k: str(h.memory_id) for k, h in heads.items()},
@@ -1314,7 +1314,7 @@ async def _move_held(
     stopped; and the keys whose copy began and whose source's deletes never ran, whose
     copy the caller removes."""
     leased = {str(h.memory_id) for h in heads.values()}
-    now = await _heads(org, from_store, heads)
+    now = await extractor_heads(org, from_store, heads)
     out = {
         k: "busy"
         for k, h in heads.items()
@@ -1336,7 +1336,7 @@ async def _move_held(
     if todo and before_copy is not None and (why := await before_copy()):
         return out | dict.fromkeys(todo, why), []
     at = {k: _at(renamed, k) for k in todo}
-    there = await _heads(org, to_store, at.values())
+    there = await extractor_heads(org, to_store, at.values())
     got = await bounded_gather(
         MOVES_AT_ONCE,
         (
@@ -1408,7 +1408,7 @@ async def _finish_gone(
     at = {k: _at(renamed, k) for k in memory_keys}
     with decision_reads(), own_write_reads():
         edged = await store.copied_keys(org, at, from_namespace=from_store, to_namespace=to_store)
-    heads = await _heads(org, to_store, [at[k] for k in edged])
+    heads = await extractor_heads(org, to_store, [at[k] for k in edged])
     landed = {k: heads[at[k]] for k in edged if at[k] in heads}
     out = dict.fromkeys(memory_keys, "gone")
     if strays := {at[k]: k for k in edged if k not in landed}:
@@ -1446,7 +1446,7 @@ async def _move_keys(
     `before_copy` run there first (`_move_held`); a copy that began and whose source's
     deletes never ran is then removed under the same leases (`_remove_held_strays`), the
     key keeping why its move stopped. Key -> '' for a move done, else why it stopped."""
-    heads = await _heads(org, from_store, memory_keys)
+    heads = await extractor_heads(org, from_store, memory_keys)
     out = await _finish_gone(
         org,
         [k for k in memory_keys if k not in heads],
@@ -1549,6 +1549,34 @@ async def remove_moved(
     return "busy" if memory_key in out.left else ""
 
 
+async def purge_left(org: str, namespace: str, memory_key: str, memory_ids: Collection[str]) -> str:
+    """The decision purge of `memory_key` in `namespace`, a key that holds no row, not even
+    a tombstone, only what other decisions left there: their history, records or edges, as
+    a removal not confirmed leaves them, or a memory retention window, which deletes a
+    key's rows and versions and none of its records or edges. A decision's edges are
+    written only after its rows (the extractor's, a move's, a split's copy's), so such
+    edges are no live decision's. Under the review leases of `memory_ids`, the memory ids
+    those rows and edges carry, so a removal that holds one runs on alone (`busy`); its
+    deletes run only while the key still holds no head (`held` names none), so a write
+    there since keeps every row (`busy`, for the caller to read the key again); and a link
+    another decision holds to such a decision is dropped. '' once confirmed, waiting up to
+    `PURGE_WAIT_S`; else `busy`."""
+    until = time.monotonic() + PURGE_WAIT_S
+    async with _leased(org, {i: i for i in memory_ids}, until=until) as missed:
+        if missed:
+            return "busy"
+        confirmed, _ = await _purge(
+            org,
+            namespace,
+            [memory_key],
+            until=until,
+            moved_to=None,
+            held={},
+            leased=sorted(memory_ids),
+        )
+    return "" if memory_key in confirmed else "busy"
+
+
 async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) -> set[str]:
     """The decision purge of each decision of `heads` (key -> its head, read under its
     review lease, which the caller holds) in `namespace`, whose versions a narrowing
@@ -1601,7 +1629,7 @@ async def widen(
             org, docs, await _judge(org, docs, keys), sent_to=collection
         )
         unjudged = [k for k in keys if k not in judged and k not in waiting]
-        present = await _heads(org, mirror, unjudged)
+        present = await extractor_heads(org, mirror, unjudged)
         removing = (
             await _remove_strays(
                 org,
@@ -1666,10 +1694,12 @@ __all__ = [
     "Moved",
     "Widened",
     "dry_run",
+    "extractor_heads",
     "mine_again",
     "move",
     "narrowing_of",
     "narrowing_preview",
+    "purge_left",
     "purge_moved",
     "remove_moved",
     "require_delivered",

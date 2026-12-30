@@ -320,7 +320,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return None
 
     monkeypatch.setattr(m, "review_lease", lease)
-    monkeypatch.setattr(m, "_heads", heads)
+    monkeypatch.setattr(m, "extractor_heads", heads)
     monkeypatch.setattr(m.store, "copied_keys", copied_keys)
     monkeypatch.setattr(m.decision_current, "held_versions", held_versions)
     monkeypatch.setattr(decision, "check_version_blacklist", check_blacklist)
@@ -763,7 +763,7 @@ def left_copy(monkeypatch: pytest.MonkeyPatch) -> _LeftCopy:
         return None
 
     monkeypatch.setattr(m, "review_lease", lease)
-    monkeypatch.setattr(m, "_heads", heads)
+    monkeypatch.setattr(m, "extractor_heads", heads)
     monkeypatch.setattr(m.decision_sources, "edges_of_decisions", edges_of)
     monkeypatch.setattr(m.decision_sources, "set_edge_state", set_edge_state)
     monkeypatch.setattr(m.purge_store, "incarnations", ids_of)
@@ -2152,3 +2152,64 @@ def test_a_record_only_the_authority_holds_leaves_the_copy_busy(
     held.owed, held.pg_heads = [], list(ids)
     if not ids:
         assert _copy_records() == 0
+
+
+@pytest.mark.parametrize(
+    ("lease_held", "outcome", "left"),
+    [
+        (False, "confirmed", ""),
+        (False, "unconfirmed", "busy"),
+        (False, "a head since", "busy"),
+        (False, "a tombstone since", "busy"),
+        (True, "confirmed", "busy"),
+    ],
+    ids=["confirmed", "not confirmed", "a head written since", "a tombstone since", "a lease held"],
+)
+async def test_what_other_decisions_left_at_a_key_with_no_row_is_purged_under_their_leases(
+    monkeypatch: pytest.MonkeyPatch, lease_held: bool, outcome: str, left: str
+) -> None:
+    """A key that holds only what other decisions left, no row: their records, history or
+    edges, as a memory retention window or a removal not confirmed leaves them. The purge
+    runs under the review lease of every memory id those carry, drops the links to them
+    (no store holds them), and deletes only while the key still holds no head, a
+    tombstone neither, as `decision_purge` judges an empty `held_at`. '' once confirmed;
+    `busy` while not, while another holds a lease (a removal running), or once a write
+    lands there since, which keeps every row. Fails when the purge runs with no fence on
+    the key's head: a decision mined there meanwhile loses its rows and edges."""
+    leases: list[str] = []
+    purges: list[tuple[Any, ...]] = []
+    deleted: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, memory_id: str, **_: Any) -> AsyncIterator[None]:
+        if lease_held and memory_id == OTHER_ID:
+            raise OverloadedError("held")
+        leases.append(memory_id)
+        yield
+
+    async def rows(idents: list[Any], **kw: Any) -> dict[Any, Any]:
+        tombstone = outcome == "a tombstone since"
+        if outcome == "a head since" or (tombstone and kw.get("include_tombstoned")):
+            return {i: SimpleNamespace(memory_id="m-new", version=1) for i in idents}
+        return {}
+
+    async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
+        purges.append((keys, kw["moved_to"], sorted(kw["leased"]), sorted(leases)))
+        # The fence `decision_purge._purge_group` runs before its deletes.
+        if kw["held_at"] is not None:
+            await decision_purge._unmoved([(org, *k) for k in keys], kw["held_at"])
+        deleted.extend(k[-1] for k in keys)
+        return list(keys) if outcome == "confirmed" else []
+
+    monkeypatch.setattr(decision_moves, "review_lease", lease)
+    monkeypatch.setattr(decision_purge, "purge_keys", purge_keys)
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows)
+    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
+    got = await decision_moves.purge_left(ORG, MIRROR, OTHER_KEY, {ID, OTHER_ID})
+    assert got == left
+    if lease_held:
+        assert purges == []
+        return
+    ids = sorted({ID, OTHER_ID})
+    assert purges[0] == ([(MIRROR, EXTRACTOR_AGENT, "-", "-", OTHER_KEY)], None, ids, ids)
+    assert deleted == ([] if outcome.endswith("since") else [OTHER_KEY] * len(purges))

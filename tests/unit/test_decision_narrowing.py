@@ -892,6 +892,27 @@ async def test_a_keeper_whose_decision_changed_under_its_lease_is_left(
     assert [s[0] for s in steps] == ["move"]
 
 
+def _mirror_heads(monkeypatch: pytest.MonkeyPatch, heads: dict[str, tuple[str, bool]]) -> None:
+    """The mirror's heads as the store's keyed read answers them (key -> memory id and
+    whether the row is a tombstone), a tombstone only when tombstones are asked for, so
+    `decision_moves.extractor_heads` reads them as it reads the store."""
+
+    async def rows(
+        idents: list[Any], *, sequential: bool = False, include_tombstoned: bool = False
+    ) -> dict[Any, Any]:
+        assert sequential
+        out = {}
+        for ident in idents:
+            assert ident[1] == MIRROR
+            if ident[-1] in heads:
+                memory_id, tombstone = heads[ident[-1]]
+                if include_tombstoned or not tombstone:
+                    out[ident] = SimpleNamespace(memory_id=memory_id, version=5)
+        return out
+
+    monkeypatch.setattr(dn.decision_moves, "memory_rows_by_identity_keys", rows)
+
+
 _ORIGIN = f"a#{SOURCE_ID}"
 _UNDER = under_origin(KEY, _ORIGIN)
 _BESIDE = disambiguated(_UNDER, item_scope(COLLECTION, MIRROR, _ORIGIN, _ORIGIN))
@@ -910,20 +931,21 @@ _BESIDE = disambiguated(_UNDER, item_scope(COLLECTION, MIRROR, _ORIGIN, _ORIGIN)
         "edged",
         "heads",
         "why",
+        "stale",
     ),
     [
-        (KEY, {}, {}, False, _UNDER, True, [], True, {}, {}, ""),
-        (f"{KEY}~s0123abcd", {}, {}, False, _UNDER, True, [], True, {}, {}, ""),
-        (_UNDER, {}, {}, False, _UNDER, True, [], False, {}, {}, ""),
-        (KEY, {_UNDER: {"m-1"}}, {_UNDER: {"r1"}}, False, _UNDER, True, [], True, {}, {}, ""),
-        (KEY, {_UNDER: {"m-0"}}, {}, False, _UNDER, True, [], True, {}, {}, ""),
-        (KEY, {}, {_UNDER: {"r0"}}, False, _UNDER, True, [], True, {}, {}, ""),
-        (KEY, {_UNDER: {"m-mined"}}, {}, False, _BESIDE, True, [], False, {}, {}, ""),
-        (KEY, {}, {_UNDER: {"c9"}}, False, _BESIDE, True, [], False, {}, {}, ""),
-        (KEY, {}, {}, True, _BESIDE, True, [], True, {}, {}, ""),
-        (KEY, {_BESIDE: {"m-1"}}, {}, False, _BESIDE, True, [], False, {}, {}, ""),
-        (KEY, {}, {_BESIDE: {"r0"}}, False, _BESIDE, True, [], False, {}, {}, ""),
-        (KEY, {KEY: {"m-1"}}, {KEY: {"r1"}}, False, KEY, True, [], False, {}, {}, ""),
+        (KEY, {}, {}, False, _UNDER, True, [], True, {}, {}, "", None),
+        (f"{KEY}~s0123abcd", {}, {}, False, _UNDER, True, [], True, {}, {}, "", None),
+        (_UNDER, {}, {}, False, _UNDER, True, [], False, {}, {}, "", None),
+        (KEY, {_UNDER: {"m-1"}}, {_UNDER: {"r1"}}, False, _UNDER, True, [], True, {}, {}, "", None),
+        (KEY, {_UNDER: {"m-0"}}, {}, False, _UNDER, True, [], True, {}, {}, "", None),
+        (KEY, {}, {_UNDER: {"r0"}}, False, _UNDER, True, [], True, {}, {}, "", None),
+        (KEY, {_UNDER: {"m-mined"}}, {}, False, _BESIDE, True, [], False, {}, {}, "", None),
+        (KEY, {}, {_UNDER: {"c9"}}, False, _BESIDE, True, [], False, {}, {}, "", None),
+        (KEY, {}, {}, True, _BESIDE, True, [], True, {}, {}, "", None),
+        (KEY, {_BESIDE: {"m-1"}}, {}, False, _BESIDE, True, [], False, {}, {}, "", None),
+        (KEY, {}, {_BESIDE: {"r0"}}, False, _BESIDE, True, [], False, {}, {}, "", None),
+        (KEY, {KEY: {"m-1"}}, {KEY: {"r1"}}, False, KEY, True, [], False, {}, {}, "", None),
         (
             f"{KEY}~s0123abcd",
             {},
@@ -936,16 +958,82 @@ _BESIDE = disambiguated(_UNDER, item_scope(COLLECTION, MIRROR, _ORIGIN, _ORIGIN)
             {},
             {},
             "",
+            None,
         ),
-        (KEY, {}, {}, False, KEY, False, [], False, {}, {}, ""),
-        (f"{KEY}~s0123abcd", {}, {}, True, f"{KEY}~s0123abcd", False, [], False, {}, {}, ""),
-        (KEY, {_BESIDE: {"m-1"}}, {}, False, _BESIDE, False, [], False, {}, {}, ""),
-        (KEY, {_UNDER: {"m-1"}}, {_UNDER: {"r1"}}, False, _UNDER, False, [], True, {}, {}, ""),
-        (KEY, {_UNDER: {"m-1"}}, {_UNDER: {"r1"}}, True, _BESIDE, True, [_UNDER], True, {}, {}, ""),
-        (KEY, {_UNDER: {"m-1", "m-mined"}}, {}, False, _BESIDE, True, [_UNDER], False, {}, {}, ""),
-        (KEY, {KEY: {"m-1"}, _UNDER: {"m-1"}}, {}, False, KEY, True, [_UNDER], False, {}, {}, ""),
-        (KEY, {_UNDER: {"m-1"}}, {_UNDER: {"r1"}}, True, KEY, False, [_UNDER], True, {}, {}, ""),
-        (KEY, {}, {}, False, _UNDER, True, [], True, {_UNDER: "m-1"}, {}, ""),
+        (KEY, {}, {}, False, KEY, False, [], False, {}, {}, "", None),
+        (f"{KEY}~s0123abcd", {}, {}, True, f"{KEY}~s0123abcd", False, [], False, {}, {}, "", None),
+        (KEY, {_BESIDE: {"m-1"}}, {}, False, _BESIDE, False, [], False, {}, {}, "", None),
+        (
+            KEY,
+            {_UNDER: {"m-1"}},
+            {_UNDER: {"r1"}},
+            False,
+            _UNDER,
+            False,
+            [],
+            True,
+            {},
+            {},
+            "",
+            None,
+        ),
+        (
+            KEY,
+            {_UNDER: {"m-1"}},
+            {_UNDER: {"r1"}},
+            True,
+            _BESIDE,
+            True,
+            [_UNDER],
+            True,
+            {},
+            {},
+            "",
+            None,
+        ),
+        (
+            KEY,
+            {_UNDER: {"m-1", "m-mined"}},
+            {},
+            False,
+            _BESIDE,
+            True,
+            [_UNDER],
+            False,
+            {},
+            {},
+            "",
+            None,
+        ),
+        (
+            KEY,
+            {KEY: {"m-1"}, _UNDER: {"m-1"}},
+            {},
+            False,
+            KEY,
+            True,
+            [_UNDER],
+            False,
+            {},
+            {},
+            "",
+            None,
+        ),
+        (
+            KEY,
+            {_UNDER: {"m-1"}},
+            {_UNDER: {"r1"}},
+            True,
+            KEY,
+            False,
+            [_UNDER],
+            True,
+            {},
+            {},
+            "",
+            None,
+        ),
+        (KEY, {}, {}, False, _UNDER, True, [], True, {_UNDER: "m-1"}, {}, "", None),
         (
             KEY,
             {_BESIDE: {"m-mined"}},
@@ -958,6 +1046,7 @@ _BESIDE = disambiguated(_UNDER, item_scope(COLLECTION, MIRROR, _ORIGIN, _ORIGIN)
             {_BESIDE: "m-1"},
             {},
             "",
+            None,
         ),
         (
             KEY,
@@ -971,11 +1060,25 @@ _BESIDE = disambiguated(_UNDER, item_scope(COLLECTION, MIRROR, _ORIGIN, _ORIGIN)
             {_BESIDE: "m-1"},
             {_BESIDE: "m-mined"},
             "refused",
+            None,
         ),
-        (KEY, {}, {}, False, _BESIDE, True, [], False, {_UNDER: "m-9"}, {}, ""),
-        (f"{KEY}~s0123abcd", {}, {}, False, _BESIDE, True, [], False, {_UNDER: "m-9"}, {}, ""),
-        (KEY, {}, {}, True, _BESIDE, True, [], True, {_BESIDE: "m-9"}, {}, "busy"),
-        (KEY, {}, {}, False, KEY, False, [], False, {KEY: "m-9"}, {}, "busy"),
+        (KEY, {}, {}, False, _BESIDE, True, [], False, {_UNDER: "m-9"}, {}, "", None),
+        (
+            f"{KEY}~s0123abcd",
+            {},
+            {},
+            False,
+            _BESIDE,
+            True,
+            [],
+            False,
+            {_UNDER: "m-9"},
+            {},
+            "",
+            None,
+        ),
+        (KEY, {}, {}, True, _BESIDE, True, [], True, {_BESIDE: "m-9"}, {}, "", {"m-9"}),
+        (KEY, {}, {}, False, KEY, False, [], False, {KEY: "m-9"}, {}, "", {"m-9"}),
         (
             KEY,
             {KEY: {"m-mined"}},
@@ -988,6 +1091,7 @@ _BESIDE = disambiguated(_UNDER, item_scope(COLLECTION, MIRROR, _ORIGIN, _ORIGIN)
             {},
             {KEY: "m-mined"},
             "refused",
+            None,
         ),
         (
             KEY,
@@ -1000,10 +1104,12 @@ _BESIDE = disambiguated(_UNDER, item_scope(COLLECTION, MIRROR, _ORIGIN, _ORIGIN)
             True,
             {_BESIDE: "m-1"},
             {},
-            "busy",
+            "",
+            {"m-mined"},
         ),
-        (KEY, {_BESIDE: {"m-mined"}}, {}, True, _BESIDE, True, [], True, {}, {}, "busy"),
-        (KEY, {KEY: {"m-mined"}}, {}, False, KEY, False, [], False, {}, {}, "busy"),
+        (KEY, {_BESIDE: {"m-mined"}}, {}, True, _BESIDE, True, [], True, {}, {}, "", {"m-mined"}),
+        (KEY, {KEY: {"m-mined"}}, {}, False, KEY, False, [], False, {}, {}, "", {"m-mined"}),
+        (KEY, {}, {_BESIDE: {"r-mined"}}, True, _BESIDE, True, [], True, {}, {}, "", set()),
     ],
     ids=[
         "free",
@@ -1038,6 +1144,7 @@ _BESIDE = disambiguated(_UNDER, item_scope(COLLECTION, MIRROR, _ORIGIN, _ORIGIN)
         "a move beside a key taken since, another decision's history and edges alone there",
         "the collection holds the key, another decision's history alone beside it",
         "another decision's history alone at its own key, before the mark",
+        "the collection holds the key, another decision's records alone beside it",
     ],
 )
 async def test_the_keeper_moves_to_the_key_its_list_origin_derives(
@@ -1053,6 +1160,7 @@ async def test_the_keeper_moves_to_the_key_its_list_origin_derives(
     edged: dict[str, str],
     heads: dict[str, str],
     why: str,
+    stale: set[str] | None,
 ) -> None:
     """The keeper's key is the decision's base key under its part's list origin, the key a
     mining of the item's copy derives: from a plain key, from one a scope disambiguated
@@ -1071,14 +1179,15 @@ async def test_the_keeper_moves_to_the_key_its_list_origin_derives(
     key. Another decision holds a key by its rows or by its live edges alone, as a twin's
     removal whose rows went leaves them: a copy there would share those edges' sort key at
     the document both cite. When the key a new move would take is another decision's, the
-    answer names why nothing moves there: `refused` while its row stands there, `busy`
-    while only its history or its edges are, which its removal still running leaves.
-    Fails when what such a move wrote at a key this one does not go on at, or at one
-    another decision holds too, is not named for removal: its rows or edges would stay in
-    the mirror under the decision's memory id once the moved decision is purged from the
-    collection; or when the key another decision holds is named with no reason not to
-    move there, or `refused` for the history a removal still running leaves, so the move
-    lands beside the other decision's edges or is retired there for good."""
+    answer says what stands in the way: `refused` while its row stands there; where only
+    its history or its edges are, with no row, the memory ids they carry, for the move to
+    purge first. Fails when what such a move wrote at a key this one does not go on at, or
+    at one another decision holds too, is not named for removal: its rows or edges would
+    stay in the mirror under the decision's memory id once the moved decision is purged
+    from the collection; or when the key another decision holds is named with nothing in
+    the way, so the move lands beside the other decision's edges; or when what another
+    decision left with no row is `refused`, which retires the decision's copies for
+    good."""
     asked: list[tuple[str, str]] = []
 
     def held(namespace: str, keys: list[str], mirror: Any, own: set[str]) -> Any:
@@ -1116,18 +1225,15 @@ async def test_the_keeper_moves_to_the_key_its_list_origin_derives(
     monkeypatch.setattr(dn.purge_store, "incarnations", incarnations)
     monkeypatch.setattr(dn.purge_store, "record_ids", record_ids)
 
-    async def head_at(_org: str, namespace: str, key: str) -> Any:
-        assert namespace == MIRROR
-        return SimpleNamespace(memory_id=heads[key]) if key in heads else None
-
+    _mirror_heads(monkeypatch, {k: (memory_id, False) for k, memory_id in heads.items()})
     monkeypatch.setattr(dn.decision_sources, "edges_of_decisions", edges_of)
     monkeypatch.setattr(dn, "active_record", active_record)
-    monkeypatch.setattr(dn, "_head_at", head_at)
     monkeypatch.setattr(dn.decision_gates, "narrowing_keys_ready", keys_ready)
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
     head = SimpleNamespace(memory_id="m-1", version=3)
     read = dn._Read(memory_key, head, [], [], frozenset(), plan)  # type: ignore[arg-type]
-    assert await dn._keeper_key(CHANGE, read, "a") == (want, left, why)
+    named = None if stale is None else frozenset(stale)
+    assert await dn._keeper_key(CHANGE, read, "a") == (want, left, why, named)
     # The collection is read for the key under the list origin only while no other
     # decision of the mirror holds it and the move may go there.
     assert asked == ([(COLLECTION, _UNDER)] if reads else [])
@@ -1147,7 +1253,7 @@ async def test_a_keeper_refused_at_a_key_taken_since_its_read_is_busy(
     asked: list[str] = []
 
     async def keeper_key(*_a: Any) -> dn._KeeperKey:
-        return dn._KeeperKey(next(keys), [], "")
+        return dn._KeeperKey(next(keys), [], "", None)
 
     async def move(_org: str, _key: str, **kw: Any) -> Any:
         asked.append(kw["to_key"])
@@ -1165,38 +1271,50 @@ async def test_a_keeper_refused_at_a_key_taken_since_its_read_is_busy(
 
 
 def _theirs_at(
-    monkeypatch: pytest.MonkeyPatch, at: str, theirs: str, mine: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch,
+    at: str,
+    theirs: str,
+    mine: dict[str, str],
+    *,
+    purged: str = "",
 ) -> list[str]:
-    """Fakes for `_move_keeper`, the steps it asks in order: another decision (`m-mined`)
-    holds `at` in the mirror by its edges alone, its history alone or its row, and the
-    decision's own rows or edges sit at the keys of `mine`."""
+    """Fakes for `_move_keeper`, the steps it asks in order. Another decision holds `at`
+    in the mirror by `theirs`: its `row` or its `tombstone` (`m-mined`); its `edges` alone
+    or its `history` alone, what its removal left unconfirmed; its records and live edges
+    with no row or version, what a memory retention window leaves (`retention`); or the
+    `kept` edges a twin's stopped move copied there, whose removal was not confirmed
+    before the twin left (`m-twin`). The decision's own rows or edges sit at the keys of
+    `mine`. A purge of what another decision left answers `purged`."""
     asked: list[str] = []
+    edge_of_theirs = {
+        "edges": ("m-mined", "live"),
+        "retention": ("m-mined", "live"),
+        "kept": ("m-twin", "kept"),
+    }
 
     async def incarnations(_org: str, namespace: str, keys: list[str]) -> dict[str, set[str]]:
         if namespace == COLLECTION:
             return {KEY: {"m-1"}}
         held = {k: {"m-1"} for k, kind in mine.items() if kind == "rows"}
-        if theirs != "edges":
+        if theirs in ("row", "tombstone", "history"):
             held.setdefault(at, set()).add("m-mined")
         return held
 
     async def record_ids(_org: str, namespace: str, keys: list[str]) -> dict[str, set[str]]:
-        return {KEY: {"r1"}} if namespace == COLLECTION else {}
+        if namespace == COLLECTION:
+            return {KEY: {"r1"}}
+        return {at: {"r-mined"}} if theirs == "retention" else {}
 
-    def edge_of(key: str, memory_id: str) -> LineageEdge:
+    def edge_of(key: str, memory_id: str, state: str = "live") -> LineageEdge:
         return dataclasses.replace(
-            _edge("drive/a", "r1"), key=extractor_key(MIRROR, key), memory_id=memory_id
+            _edge("drive/a", "r1"), key=extractor_key(MIRROR, key), memory_id=memory_id, state=state
         )
 
     async def edges_of(_org: str, keys: list[Any]) -> dict[Any, list[LineageEdge]]:
         edges = {k: [edge_of(k, "m-1")] for k, kind in mine.items() if kind == "edges"}
-        if theirs == "edges":
-            edges.setdefault(at, []).append(edge_of(at, "m-mined"))
+        if theirs in edge_of_theirs:
+            edges.setdefault(at, []).append(edge_of(at, *edge_of_theirs[theirs]))
         return {extractor_key(MIRROR, k): of_key for k, of_key in edges.items()}
-
-    async def head_at(_org: str, namespace: str, key: str) -> Any:
-        assert (namespace, key) == (MIRROR, at)
-        return SimpleNamespace(memory_id="m-mined") if theirs == "row" else None
 
     async def active_record(*_a: Any, **_k: Any) -> Any:
         return object()
@@ -1205,97 +1323,149 @@ def _theirs_at(
         asked.append(f"remove {kw['to_key']}")
         return ""
 
+    async def purge_left(_org: str, namespace: str, key: str, memory_ids: Any) -> str:
+        assert namespace == MIRROR
+        asked.append(f"purge {key} {sorted(memory_ids)}")
+        return purged
+
     async def move(_org: str, _key: str, **kw: Any) -> Any:
         asked.append(f"move {kw['to_key']}")
         return SimpleNamespace(left="")
 
+    async def mine_again(*_a: Any) -> frozenset[Any]:
+        return frozenset()
+
+    if theirs in ("row", "tombstone"):
+        _mirror_heads(monkeypatch, {at: ("m-mined", theirs == "tombstone")})
+    else:
+        _mirror_heads(monkeypatch, {})
     monkeypatch.setattr(dn.purge_store, "incarnations", incarnations)
     monkeypatch.setattr(dn.purge_store, "record_ids", record_ids)
     monkeypatch.setattr(dn.decision_sources, "edges_of_decisions", edges_of)
-    monkeypatch.setattr(dn, "_head_at", head_at)
     monkeypatch.setattr(dn, "active_record", active_record)
     monkeypatch.setattr(dn.decision_moves, "remove_moved", remove_moved)
+    monkeypatch.setattr(dn.decision_moves, "purge_left", purge_left)
     monkeypatch.setattr(dn.decision_moves, "move", move)
+    monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
     return asked
 
 
-@pytest.mark.parametrize(
-    ("ready", "at", "theirs", "left"),
-    [
-        (True, _BESIDE, "edges", "busy"),
-        (True, _BESIDE, "history", "busy"),
-        (True, _BESIDE, "row", "refused"),
-        (False, KEY, "edges", "busy"),
-        (False, KEY, "history", "busy"),
-        (False, KEY, "row", "refused"),
-    ],
-    ids=[
-        "beside a key the collection holds, another decision's edges alone",
-        "beside a key the collection holds, another decision's history alone",
-        "beside a key the collection holds, another decision's row",
-        "at its own key before the mark, another decision's edges alone",
-        "at its own key before the mark, another decision's history alone",
-        "at its own key before the mark, another decision's row",
-    ],
-)
-async def test_a_keeper_never_moves_to_a_key_another_decision_holds(
-    monkeypatch: pytest.MonkeyPatch, ready: bool, at: str, theirs: str, left: str
-) -> None:
-    """The key a new move takes is another decision's: beside the part's key, which the
-    collection holds, or the decision's own key before the narrowing keys mark. Fails when
-    the move is asked: with the other decision's row there it is refused; with only its
-    live edges, which a removal whose rows went leaves, the move copies beside them, and
-    at a document both cite the two edges share a sort key, so one hides the other under
-    FINAL and the other decision's removal deletes the hidden one. `refused` while that
-    decision's row stands there; `busy` while only its history or its edges are, which
-    its removal still running clears. Fails too when such history alone is `refused`,
-    which retires the decision's copies for good and leaves it readable to the whole
-    collection until a later split, although the removal there is about to end."""
-
+def _keys_ready(monkeypatch: pytest.MonkeyPatch, ready: bool) -> None:
     async def keys_ready() -> bool:
         return ready
 
     monkeypatch.setattr(dn.decision_gates, "narrowing_keys_ready", keys_ready)
+
+
+@pytest.mark.parametrize(
+    ("ready", "at", "theirs"),
+    [
+        (True, _BESIDE, "row"),
+        (True, _BESIDE, "tombstone"),
+        (False, KEY, "row"),
+        (False, KEY, "tombstone"),
+    ],
+    ids=[
+        "beside a key the collection holds, another decision's row",
+        "beside a key the collection holds, another decision's tombstone",
+        "at its own key before the mark, another decision's row",
+        "at its own key before the mark, another decision's tombstone",
+    ],
+)
+async def test_a_keeper_never_moves_to_a_key_another_decision_holds(
+    monkeypatch: pytest.MonkeyPatch, ready: bool, at: str, theirs: str
+) -> None:
+    """The key a new move takes is another decision's: beside the part's key, which the
+    collection holds, or the decision's own key before the narrowing keys mark. While that
+    decision's row stands there, a retired one's tombstone too, read as the move itself
+    reads the key, the decision is `refused` and nothing is moved or purged. Fails when
+    the move is asked, which the other decision's row refuses, or when the tombstone is
+    read as no row, which purges that decision's records and edges there and then moves
+    beside its tombstone."""
+    _keys_ready(monkeypatch, ready)
     asked = _theirs_at(monkeypatch, at, theirs, {})
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == left
+    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "refused"
     assert asked == []
 
 
 @pytest.mark.parametrize(
-    ("mine", "theirs", "left"),
+    ("ready", "at", "theirs", "ids", "purged"),
     [
-        ("rows", "row", "refused"),
-        ("rows", "edges", "busy"),
-        ("edges", "row", "refused"),
-        ("edges", "history", "busy"),
+        (True, _BESIDE, "edges", ["m-mined"], ""),
+        (True, _BESIDE, "history", ["m-mined"], ""),
+        (True, _BESIDE, "retention", ["m-mined"], ""),
+        (True, _BESIDE, "kept", ["m-twin"], ""),
+        (False, KEY, "retention", ["m-mined"], ""),
+        (False, KEY, "kept", ["m-twin"], ""),
+        (True, _BESIDE, "retention", ["m-mined"], "busy"),
+        (False, KEY, "kept", ["m-twin"], "busy"),
+    ],
+    ids=[
+        "beside, another decision's edges alone",
+        "beside, another decision's history alone",
+        "beside, a retention window's leftovers",
+        "beside, a departed twin's kept edges",
+        "at its own key before the mark, a retention window's leftovers",
+        "at its own key before the mark, a departed twin's kept edges",
+        "beside, a retention window's leftovers, the purge not confirmed",
+        "at its own key before the mark, a departed twin's kept edges, the purge not confirmed",
+    ],
+)
+async def test_a_keeper_purges_what_another_decision_left_at_its_key_then_moves(
+    monkeypatch: pytest.MonkeyPatch,
+    ready: bool,
+    at: str,
+    theirs: str,
+    ids: list[str],
+    purged: str,
+) -> None:
+    """The key a new move takes holds another decision's history, records or edges with
+    no row: what its removal left unconfirmed, what a memory retention window leaves (it
+    deletes the key's rows and versions but no record or edge), or the kept edges a twin's
+    stopped move copied before the twin left. No removal may ever come back to such a key,
+    so the move purges it first, under the leases of the memory ids it carries, then moves
+    there; `busy` while that purge is not confirmed, nothing moved. Fails when the
+    decision is left `busy` with nothing purged: every run then answers `busy` again, its
+    copies retire once the split waits no longer, and the decision stays in the
+    collection, readable to every reader of it, its split owed for good."""
+    _keys_ready(monkeypatch, ready)
+    asked = _theirs_at(monkeypatch, at, theirs, {}, purged=purged)
+    plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
+    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == purged
+    assert asked == [f"purge {at} {ids}"] + ([] if purged else [f"move {at}"])
+
+
+@pytest.mark.parametrize(
+    ("mine", "theirs", "steps", "left"),
+    [
+        ("rows", "row", [], "refused"),
+        ("edges", "tombstone", [], "refused"),
+        ("rows", "edges", [f"purge {_BESIDE} ['m-mined']"], "busy"),
+        ("edges", "history", [f"purge {_BESIDE} ['m-mined']"], "busy"),
     ],
     ids=[
         "its rows under the key, another decision's row beside it",
+        "its edges under the key, another decision's tombstone beside it",
         "its rows under the key, another decision's edges alone beside it",
-        "its edges under the key, another decision's row beside it",
         "its edges under the key, another decision's history alone beside it",
     ],
 )
 async def test_a_keeper_kept_from_a_key_removes_what_its_earlier_move_left_first(
-    monkeypatch: pytest.MonkeyPatch, mine: str, theirs: str, left: str
+    monkeypatch: pytest.MonkeyPatch, mine: str, theirs: str, steps: list[str], left: str
 ) -> None:
     """An earlier run's move of the decision stopped under the part's list origin key,
-    which the collection holds since, and beside it another decision holds the key. Fails
-    when the decision is left `refused` or `busy` before what the earlier move wrote under
-    the key is asked to be removed: a `refused` decision is retired, so its rows or edges
-    there would stay in the mirror under its memory id, which no later run finds again.
-    The removal is asked, no move is, and the answer names why the key beside is not the
-    decision's."""
-
-    async def keys_ready() -> bool:
-        return True
-
-    monkeypatch.setattr(dn.decision_gates, "narrowing_keys_ready", keys_ready)
-    asked = _theirs_at(monkeypatch, _BESIDE, theirs, {_UNDER: mine})
+    which the collection holds since, and beside it another decision holds the key.
+    Fails when the decision is left `refused`, or `busy` for a purge beside it not
+    confirmed, before what the earlier move wrote under the key is asked to be removed: a
+    `refused` decision is retired, so its rows or edges there would stay in the mirror
+    under its memory id, which no later run finds again. The removal is asked first, no
+    move is, and the answer names what stands in the way beside."""
+    _keys_ready(monkeypatch, True)
+    asked = _theirs_at(monkeypatch, _BESIDE, theirs, {_UNDER: mine}, purged="busy")
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
     assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == left
-    assert asked == [f"remove {_UNDER}"]
+    assert asked == [f"remove {_UNDER}", *steps]
 
 
 async def test_decisions_of_one_base_key_narrow_one_after_another(
@@ -2441,7 +2611,7 @@ def removal(mirror: _Mirror, monkeypatch: pytest.MonkeyPatch) -> _Removal:
         return list(keys)
 
     monkeypatch.setattr(m, "review_lease", lease)
-    monkeypatch.setattr(m, "_heads", heads)
+    monkeypatch.setattr(m, "extractor_heads", heads)
     monkeypatch.setattr(m.decision_sources, "set_edge_state", set_edge_state)
     monkeypatch.setattr(m.decision_purge, "purge_keys", purge_keys)
     return out
@@ -2505,8 +2675,8 @@ async def test_a_keeper_move_beside_a_key_the_mirror_mined_since_writes_its_edge
     `refused`, which leaves the decision unmoved at every later run, or purges the key."""
     under, beside = _mined_beside_edge(mirror)
     read, _ = _forked("r1", "r2")
-    to_key, left_at, why = await dn._keeper_key(CHANGE, read, "drive/a")
-    assert (to_key, left_at, why) == (beside, [under], "")
+    to_key, left_at, why, stale = await dn._keeper_key(CHANGE, read, "drive/a")
+    assert (to_key, left_at, why, stale) == (beside, [under], "", None)
     assert await dn._remove_moved(CHANGE, read, left_at) == ""
     assert (removal.deleted, removal.purged) == ([(under, "m-1")], [])
 
@@ -2526,7 +2696,7 @@ async def test_only_a_live_or_kept_edge_marks_a_key_the_decisions_own(
     ]
     read, _ = _forked("r1", "r2")
     held = {under} if state in ("live", "kept") else set()
-    assert (await dn._rows_at(CHANGE, read, [under]))[:2] == (held, set())
+    assert (await dn._rows_at(CHANGE, read, [under]))[:2] == (held, {})
 
 
 def _scoped_part() -> tuple[dn._Read, Part, str, str]:
@@ -2604,7 +2774,7 @@ async def test_a_widened_decision_narrowed_back_to_its_origin_keeps_its_key_and_
     plan = SplitPlan(tuple(_split(r, "move", "drive/a") for r in ("r1", "r2")), (part,), None)
     read = dn._Read(widened, HEAD, [], list(part.edges), frozenset(), plan)  # type: ignore[arg-type]
     assert await dn._fork(CHANGE, read, part, HELD) == ("", beside)
-    assert await dn._keeper_key(CHANGE, read, "drive/a") == (widened, [], "")
+    assert await dn._keeper_key(CHANGE, read, "drive/a") == (widened, [], "", None)
 
 
 @pytest.mark.parametrize("purged", [False, True], ids=["before its purge", "after it"])
