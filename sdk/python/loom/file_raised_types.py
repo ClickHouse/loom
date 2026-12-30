@@ -5,7 +5,8 @@ from __future__ import annotations
 import ast
 import builtins
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from itertools import chain
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_local_calls import _mutations, source_tree
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 
 _Digest = Callable[[str], bytes]
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
+_Import = tuple[str, str | None, int]
 _MAX_RAISES = 32
 _MAX_CLASSES = 4
 _COMMON = _parts("error exception")
@@ -78,7 +80,11 @@ def _constructor(cls: ast.ClassDef) -> bool:
                 and 1 <= positional <= 1 + len(args.defaults)
                 and None not in args.kw_defaults
                 and not any(
-                    isinstance(n, (ast.Raise, ast.Yield, ast.YieldFrom)) for n in ast.walk(fn)
+                    isinstance(n, (ast.Raise, ast.Yield, ast.YieldFrom))
+                    or isinstance(n, ast.Return)
+                    and n.value is not None
+                    and not (isinstance(n.value, ast.Constant) and n.value.value is None)
+                    for n in ast.walk(fn)
                 )
             )
     return False
@@ -93,7 +99,14 @@ class _Module:
         self.classes = {
             n.name: n for n in tree.body if isinstance(n, ast.ClassDef) and _constructor(n)
         }
-        self.changed = {key for _, key in _mutations(tree)}
+        # A dynamic attribute write can invalidate this module's own code.
+        # Only a named write or a registry change can identify a sibling.
+        self.changed: set[str] = set()
+        self.exported: set[str] = set()
+        for obj, key in _mutations(tree):
+            self.changed.add(key)
+            if obj is None or key != "*":
+                self.exported.add(key)
         if _namespace(tree):
             self.changed.add("*")
 
@@ -137,34 +150,53 @@ class _Module:
         return ()
 
 
-def _raises(tree: ast.Module, path: str) -> Iterator[tuple[_Function, str, str | None]]:
-    imports: dict[str, list[tuple[str, str | None, int]]] = {}
-    for item in tree.body:
+def _imports(nodes: Iterable[ast.AST], path: str | None) -> dict[str, list[_Import]]:
+    imports: dict[str, list[_Import]] = {}
+    for item in nodes:
         if (
             isinstance(item, ast.ImportFrom)
             and item.level == 1
             and item.module
             and item.module.isidentifier()
         ):
-            target = path.rpartition("/")[0] + "/" + item.module + ".py"
+            target = path.rpartition("/")[0] + "/" + item.module + ".py" if path else None
             for alias in item.names:
                 imports.setdefault(alias.asname or alias.name, []).append(
                     (alias.name, None if alias.asname else target, item.lineno)
                 )
+    return imports
+
+
+def _raises(tree: ast.Module, path: str) -> Iterator[tuple[_Function, str, str | None, bool]]:
+    """A local import or a longer body can compete, but cannot select a pair."""
+    imports = _imports(tree.body, path)
     for fn in tree.body:
         if not isinstance(fn, _Function):
             continue
-        match _body(fn):
-            case [ast.Raise(ast.Name(local) | ast.Call(ast.Name(local)) as expr, cause)] if (
-                local in imports
-            ):
-                direct = (
-                    cause is None
-                    and (isinstance(expr, ast.Name) or not expr.args and not expr.keywords)
-                    and not _bindings(fn)[local]
-                )
-                for name, source, line in imports[local]:
-                    yield fn, name, source if direct and line < fn.lineno else None
+        relevant = [n for n in ast.walk(fn) if isinstance(n, (ast.ImportFrom, ast.Raise))]
+        if not relevant:
+            continue
+        body = _body(fn)
+        local_imports = _imports(relevant, None)
+        bindings = None
+        for step in relevant:
+            match step:
+                case ast.Raise(ast.Name(local) | ast.Call(ast.Name(local)) as expr, cause):
+                    if local not in imports and local not in local_imports:
+                        continue
+                    if bindings is None:
+                        bindings = _bindings(fn)
+                    direct = (
+                        len(body) == 1
+                        and body[0] is step
+                        and cause is None
+                        and (isinstance(expr, ast.Name) or not expr.args and not expr.keywords)
+                    )
+                    for name, source, line in chain(
+                        imports.get(local, ()), local_imports.get(local, ())
+                    ):
+                        target = source if line < fn.lineno and not bindings[local] else None
+                        yield fn, name, target, direct
 
 
 def _exposed(
@@ -225,21 +257,21 @@ def sites(
     eligible = {p for p in packaged if p != _package(p) and _module_path(p, paths)}
     found = []
     modules: dict[str, _Module] = {}
-    candidates: list[tuple[str, _Function, str, str | None]] = []
+    candidates: list[tuple[str, _Function, str, str | None, bool]] = []
     try:
         for path, source in sources.items():
             if path not in packaged or "raise" not in source or "from" not in source:
                 continue
-            for fn, name, target in _raises(source_tree(path, sources, trees), path):
+            for fn, name, target, direct in _raises(source_tree(path, sources, trees), path):
                 if len(candidates) >= _MAX_RAISES or len(name) > 128:
                     return ()
-                candidates.append((path, fn, name, target))
+                candidates.append((path, fn, name, target, direct))
                 if target is not None:
                     for participant in path, target:
                         if participant in eligible and participant not in modules:
                             modules[participant] = _Module(source_tree(participant, sources, trees))
-        changes = {p: module.changed for p, module in modules.items()}
-        for path, fn, name, target in candidates:
+        changes = {p: module.exported for p, module in modules.items()}
+        for path, fn, name, target, direct in candidates:
             # An unverified raise can still compete on the imported class name.
             subject = _parts(name) - _COMMON
             definition = None
@@ -251,12 +283,15 @@ def sites(
                 and (owner := modules.get(target))
                 and caller.names[name] == 1
                 and not caller.names["__package__"]
-                and caller.owns(catalog, path, fn)
+                # An indirect raise can never select the caller. Its imported
+                # type alone can show that it belongs to a different handler.
+                and (not direct or caller.owns(catalog, path, fn))
                 and (chain := owner.ancestry(catalog, target, name))
                 and not _exposed(path, fn.name, chain, sources, trees, changes)
             ):
                 subject.intersection_update(_parts(chain[-1]))
-                definition = target
+                if direct:
+                    definition = target
             if subject:
                 found.append(Site(path, definition, frozenset(map(digest, subject))))
     except (SyntaxError, ValueError, OverflowError, RecursionError):

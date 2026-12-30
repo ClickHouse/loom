@@ -113,6 +113,38 @@ def test_an_initializer_or_async_raise_alone_cannot_select_the_pair() -> None:
     _check(_FILES | {_ACTION: _FILES[_ACTION].replace("def ", "async def ")}, _QUERY, (), links=())
 
 
+@pytest.mark.parametrize(
+    "action",
+    [
+        "from .errors import ReservedKeyError\ndef forbid(): print('locked'); raise ReservedKeyError",
+        "from .errors import ReservedKeyError\nasync def forbid(): x = 2; raise ReservedKeyError",
+        "def forbid():\n    from .errors import ReservedKeyError\n    raise ReservedKeyError",
+        "from .errors import ReservedKeyError\ndef forbid(key):\n    if key: raise ReservedKeyError",
+        "def forbid():\n    from .errors import ReservedKeyError as Denied\n    raise Denied()",
+    ],
+)
+def test_a_more_complex_function_can_block_but_not_select_a_raise(action: str) -> None:
+    _check(_FILES | {"lib/deletes.py": action + "\n"}, _QUERY, (), links=())
+    _check(_FILES | {_ACTION: action + "\n"}, _QUERY, (), links=())
+
+
+def test_a_conditional_raise_with_a_different_builtin_base_does_not_compete() -> None:
+    files = _FILES | {
+        "lib/deletes.py": (
+            "from .errors import EmptyKeyError\n"
+            "def update(obj, key): setattr(obj, key, 2)\n"
+            "def forbid(key):\n    if not key: raise EmptyKeyError('empty')\n"
+        ),
+        _TYPES: _FILES[_TYPES] + "class EmptyKeyError(RuntimeError): pass\n",
+    }
+    _check(files, _QUERY, (_ACTION, _TYPES), links=())
+    files[_TYPES] = files[_TYPES].replace("RuntimeError", "KeyError")
+    _check(files, _QUERY, (), links=())
+    files[_TYPES] = files[_TYPES].replace("EmptyKeyError(KeyError)", "EmptyKeyError(RuntimeError)")
+    files["lib/deletes.py"] += "from . import errors\nerrors.EmptyKeyError = other\n"
+    _check(files, _QUERY, (), links=())
+
+
 def test_a_method_name_collision_cannot_hide_a_competing_raise() -> None:
     files = _FILES | {
         _ACTION: _FILES[_ACTION].replace("prohibit", "update"),
@@ -389,6 +421,7 @@ def test_large_and_incomplete_snapshots_skip_parsing() -> None:
         "def __init__(self, reason): super().__init__(reason)",
         "def __init__(self, *, reason): super().__init__(reason)",
         "def __init__(self): raise ValueError()",
+        "def __init__(self): return 1",
         "__init__ = make_error",
     ],
 )
