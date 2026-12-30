@@ -27,6 +27,7 @@ from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
     DocumentLockedError,
+    ErasureUnfinished,
     LegalHoldError,
     NotFoundError,
     OverloadedError,
@@ -2178,6 +2179,74 @@ def test_a_postgres_refusal_that_committed_nothing_retries_the_job(world: World)
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "pending" and world.left_to_expire == 0
     assert world.job(job_id)["error_code"] == "dependency_hold"  # type: ignore[index]
+
+
+def _resets(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The index resets asked for a write that raced an erasure, from now on."""
+    asked: list[tuple[str, str]] = []
+
+    async def reset(org: str, ns: str) -> None:
+        asked.append((org, ns))
+
+    monkeypatch.setattr(ingest_run.chunk_writes, "reset_after_erasure", reset)
+    return asked
+
+
+def test_a_publish_an_unfinished_erasure_holds_back_deletes_its_chunks_and_retries(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the run reads ErasureUnfinished at its document insert as an insert that
+    may yet land: the job is left processing with its chunks and tables in, which the
+    erasure's step may already have passed. Raised before the row is sent, it wrote
+    nothing: the run deletes its chunk version and its tables (not retired, which would
+    keep their text), the index is asked to drop their vectors, and the job waits for the
+    erasure with its attempt given back, holding no store."""
+    resets = _resets(monkeypatch)
+    world.fail_document = ErasureUnfinished(
+        "A document write waits for an unfinished erasure that may reach it",
+        whole_namespace=True,
+    )
+    job_id = _ingest(world, _upload(world))
+    assert _run(world, job_id) == "pending" and world.left_to_expire == 0
+    job = world.job(job_id)
+    assert job is not None
+    assert (job["state"], job["error_code"], job["attempts"]) == ("pending", "retrying", 0)
+    assert job["failure_class"] == "dependency" and job["next_attempt_at"] > _now()
+    assert job["error_message"].startswith("A document write waits")
+    version = job["doc_version"]
+    assert world.deleted == [("repo://retention.sql", version)]
+    assert ("repo://retention.sql", 0, version) in world.forgotten
+    assert world.chunks == [] and world.documents == [] and resets == [("o", "ns")]
+    assert dependency_holds.held_shared() is None
+    world.fail_document = None
+    assert _run(world, job_id) == "ready"
+    assert [d["source_uri"] for d in world.documents] == ["repo://retention.sql"]
+
+
+def test_a_job_waits_for_an_unfinished_erasure_before_it_embeds(
+    world: World, settings_override: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a job of a namespace an unfinished erasure may reach is extracted and
+    embedded: the store refuses its document row after the embed is spent. The ledger is
+    read before the parse, and the job waits with nothing written and no attempt spent,
+    however many times it is held."""
+    from server.knowledge.store import erasure_hold
+
+    asked: list[tuple[str, str]] = []
+
+    async def held(org: str, namespace: str, *, what: str, **_: Any) -> None:
+        asked.append((org, namespace))
+        raise ErasureUnfinished(f"{what} waits", whole_namespace=True)
+
+    monkeypatch.setattr(erasure_hold, "hold", held)
+    settings_override(knowledge_ingest_max_attempts=2)
+    job_id = _ingest(world, _upload(world))
+    for _ in range(3):
+        assert _run(world, job_id) == "pending"
+    job = world.job(job_id)
+    assert job is not None and (job["error_code"], job["attempts"]) == ("retrying", 0)
+    assert asked == [("o", "ns")] * 3
+    assert world.embedded == [] and world.chunks == [] and world.documents == []
 
 
 def test_a_cancel_after_an_uncertain_insert_waits_for_the_job_to_settle(world: World) -> None:

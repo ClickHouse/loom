@@ -306,7 +306,7 @@ class RequestWork:
     memos: dict[str, dict[Any, Any]] = field(default_factory=dict, repr=False)
     # What the blocks that keep the request's memos apart under one name share, by that
     # name (`kept_apart`). Kept with the bag, as `memos` is.
-    apart: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
+    apart: dict[str, KeptApart] = field(default_factory=dict, repr=False)
     # The vector legs the request ran (`note_vector_leg`), at most _MAX_VECTOR_LEGS, each
     # `namespace|class|scope|method|skipped|would_skip|stage` with `-` for no reason: the
     # threshold watch counts each scope's reads, and those a filter or a version
@@ -1143,12 +1143,23 @@ _memos_apart: contextvars.ContextVar[dict[str, dict[Any, Any]] | None] = context
 )
 
 
-def kept_apart(name: str) -> dict[str, Any] | None:
-    """What every block of the request that keeps its memos apart under `name` shares
-    (`memos_apart`, `context.request_memos_apart`), by what it keeps; kept with the bag, so
-    none outlives the request. None where no bag is bound, where each block keeps its own."""
+@dataclass
+class KeptApart:
+    """What every block of a request that keeps its memos apart under one name shares: its
+    copies of the request's memos, by name (`memos_apart`), and those of the memos bound to
+    the principal it read as (`context.request_memos_apart`), None before a block took
+    them."""
+
+    memos: dict[str, dict[Any, Any]] = field(default_factory=dict)
+    principal: Any = None
+
+
+def kept_apart(name: str) -> KeptApart | None:
+    """What every block of the request that keeps its memos apart under `name` shares; kept
+    with the bag, so none outlives the request. None where no bag is bound, where each
+    block keeps its own."""
     bag = _current.get()
-    return None if bag is None else bag.apart.setdefault(name, {})
+    return None if bag is None else bag.apart.setdefault(name, KeptApart())
 
 
 @contextmanager
@@ -1161,7 +1172,7 @@ def memos_apart(shared: str | None = None) -> Iterator[None]:
     it would have run had the block not run. With `shared`, the copies are those of every
     block of the request under that name (`kept_apart`), which read and fill them as one."""
     held = None if shared is None else kept_apart(shared)
-    token = _memos_apart.set({} if held is None else held.setdefault("memos", {}))
+    token = _memos_apart.set({} if held is None else held.memos)
     try:
         yield
     finally:

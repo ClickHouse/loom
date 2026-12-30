@@ -2074,6 +2074,28 @@ class ItemMemo:
     # Other answers that depend on the principal, by name (`principal_memo`).
     facts: dict[str, dict[Any, Any]] = field(default_factory=dict)
 
+    def seeded(self) -> ItemMemo:
+        """A memo of its own that starts from a copy of what this one loaded and learned,
+        its bounds spent as far as this one's, with a lock of its own and the same
+        `ApartLoads`: a read apart from the request loads and checks nothing the request
+        judged before it, and what it learns stays in it (`context.request_memos_apart`)."""
+        return ItemMemo(
+            sets=dict(self.sets),
+            items={k: dict(v) for k, v in self.items.items()},
+            clamped={k: dict(v) for k, v in self.clamped.items()},
+            listed={k: dict(v) for k, v in self.listed.items()},
+            own_sets={k: dict(v) for k, v in self.own_sets.items()},
+            unverified={k: set(v) for k, v in self.unverified.items()},
+            platform={k: dict(v) for k, v in self.platform.items()},
+            loaded=self.loaded,
+            counted=self.counted,
+            apart=self.apart,
+            facts={
+                name: {k: dict(v) if isinstance(v, dict) else v for k, v in held.items()}
+                for name, held in self.facts.items()
+            },
+        )
+
 
 # The memo beside the principal it was built for. Binding a principal binds a new one
 # (`context.set_current_auth`), before any task of the request starts, so the tasks a read
@@ -2926,6 +2948,14 @@ class GateChecks:
         default_factory=lambda: asyncio.Semaphore(_GATE_CHECKS_AT_ONCE)
     )
 
+    def seeded(self) -> GateChecks:
+        """Checks of their own that start from those of these that answered: a scope built
+        apart from the request asks the gate nothing the request had its answer to, and a
+        check it starts stays in it (`context.request_memos_apart`)."""
+        return GateChecks(
+            {k: _GateCheck(c.task) for k, c in self.started.items() if _answered(c.task)}
+        )
+
 
 @dataclass
 class _Shared:
@@ -2967,6 +2997,11 @@ async def _gate_check(org: str, namespace: str, slots: asyncio.Semaphore) -> _Ve
         with request_work.handler_checks_unnoted(), request_work.platform_access_held() as held:
             verdict = await authz.row_reach(org, namespace)
     return _Verdict(verdict, (org, namespace) in held)
+
+
+def _answered(task: asyncio.Task[_Verdict]) -> bool:
+    """Whether `task` is done with an answer: it neither raised nor was cancelled."""
+    return task.done() and not _failed(task)
 
 
 def _failed(task: asyncio.Task[_Verdict]) -> bool:

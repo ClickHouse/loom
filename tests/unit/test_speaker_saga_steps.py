@@ -26,10 +26,17 @@ import pytest
 
 from server.core import keyed_hash
 from server.core.datetimes import as_aware_utc, naive_utc_now
-from server.core.errors import PreconditionFailedError
+from server.core.errors import ErasureUnfinished, PreconditionFailedError
 from server.core.listed_names import quoted_name
-from server.erasure.api.erasure import ErasureStatusOutput
-from server.erasure.app import handlers, hold_waits, saga_steps, speaker_entries, speaker_saga
+from server.erasure.api.erasure import ErasureRequestInput, ErasureStatusOutput
+from server.erasure.app import (
+    handlers,
+    hold_waits,
+    saga,
+    saga_steps,
+    speaker_entries,
+    speaker_saga,
+)
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import hash_prefix, person_hash
 from server.erasure.domain.receipts import HELD_OUTSIDE
@@ -37,7 +44,13 @@ from server.erasure.domain.scope_sentences import SCOPE_SENTENCES, UNATTRIBUTED_
 from server.erasure.domain.scopes import in_reach, read_speaker_scope
 from server.erasure.store import census, pg_ledger, speaker_items, steps_pg
 from server.erasure.store import mutations as erasure_mutations
-from server.knowledge.app import document_state, legal_holds, speaker_documents, suppression
+from server.knowledge.app import (
+    document_state,
+    legal_holds,
+    speaker_documents,
+    suppression,
+    writes,
+)
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.speaker_documents import Rewritten
@@ -57,6 +70,8 @@ INTERVIEW = "zoom://acme/meetings/interview"
 STANDUP = "zoom://acme/meetings/standup"
 # The hold read by address itself, kept before the world stands it in.
 _HELD_DOCUMENTS = legal_holds.held_documents
+# The rewrite through the document funnel, kept before the world stands it in.
+_REWRITE_DOCUMENT = speaker_documents.rewrite_document
 
 
 @pytest.fixture
@@ -1250,6 +1265,137 @@ async def test_holds_that_cannot_be_read_at_the_second_try_fail_the_rewrite_step
     assert SHIP in world.head(PLANNING).text
 
 
+def _held_as_planning_is_written(world: World, monkeypatch: pytest.MonkeyPatch, uri: str) -> None:
+    """A hold is placed on `uri` as the rewrite of PLANNING is stored, with the hold read
+    by address itself: a held set handed to it holds only what that set read."""
+    rewrite = speaker_documents.rewrite_document
+
+    async def placing(org: str, ns: str, d: Any, *args: Any, **kw: Any) -> Rewritten:
+        r = await rewrite(org, ns, d, *args, **kw)
+        if d.source_uri == PLANNING:
+            world.holds[(NS, uri)] = (7,)
+        return r
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", placing)
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+
+
+async def test_a_hold_placed_as_a_page_is_rewritten_is_read_by_the_next_page(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each page reads the holds after its load: a document of the second page that a
+    hold placed during the first page's writes covers is listed and left, its head as it
+    was, with a `held` item and a wait row that name the hold."""
+    kept = sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(_planning(), kept)
+    monkeypatch.setattr(speaker_saga, "PAGE", 1)
+    _held_as_planning_is_written(world, monkeypatch, STANDUP)
+    run = _run(world, selection=_selected(PLANNING, STANDUP))
+    assert await speaker_saga.step_rewrite(run) == 1
+    assert world.rewritten == [PLANNING]
+    assert world.head(STANDUP) == kept
+    assert set(world.recorded("held", NS)) == {STANDUP}
+    [wait] = world.waits
+    assert wait["docs"] == {STANDUP: (7,)}
+    assert wait["turns"] == {STANDUP: 1}
+
+
+async def test_holds_that_cannot_be_read_at_a_later_page_fail_the_rewrite_step(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second page's read of the holds fails: the step raises, and that page's
+    document is neither recorded nor written."""
+    kept = sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)])
+    world.add(_planning(), kept)
+    monkeypatch.setattr(speaker_saga, "PAGE", 1)
+    held_set = legal_holds.held_set
+    reads: list[str] = []
+
+    async def unreadable_from_the_second(org: str, ns: str) -> HeldSet:
+        reads.append(ns)
+        if len(reads) > 1:
+            raise HoldsUnreadable("ConnectionError")
+        return await held_set(org, ns)
+
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    monkeypatch.setattr(legal_holds, "held_set", unreadable_from_the_second)
+    run = _run(world, selection=_selected(PLANNING, STANDUP))
+    with pytest.raises(HoldsUnreadable):
+        await speaker_saga.step_rewrite(run)
+    assert reads == [NS, NS]
+    assert world.rewritten == [PLANNING]
+    assert world.head(STANDUP) == kept
+    assert STANDUP not in world.recorded("document", NS)
+
+
+async def test_a_deleted_page_reads_the_holds_before_its_removal_records(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page of deleted documents reads the holds before it records a removal: one a
+    hold placed during the live page's writes covers is listed and left with a wait row,
+    with no `deleted` item and no removal record, and the removal of the page's other
+    deleted document is handed the set that read."""
+    world.add(_planning())
+    world.add(
+        sw.meeting(INTERVIEW, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+        sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+        deleted=True,
+    )
+    _held_as_planning_is_written(world, monkeypatch, STANDUP)
+    remove_deleted = speaker_documents.remove_deleted
+    handed: list[HeldSet] = []
+
+    async def with_its_set(org: str, ns: str, docs: Any, **kw: Any) -> Any:
+        handed.append(kw["held"])
+        return await remove_deleted(org, ns, docs, **kw)
+
+    monkeypatch.setattr(speaker_documents, "remove_deleted", with_its_set)
+    run = _run(world, selection=_selected(INTERVIEW, PLANNING, STANDUP))
+    assert await speaker_saga.step_rewrite(run) == 1
+    assert set(world.recorded("held", NS)) == {STANDUP}
+    [wait] = world.waits
+    assert wait["docs"] == {STANDUP: (7,)}
+    assert set(world.recorded("deleted", NS)) == {INTERVIEW}
+    assert set(world.privacy) == {(NS, INTERVIEW)}
+    removals = [c for c in world.calls if c.startswith("remove_deleted:")]
+    assert [c.partition(":")[2].split(",") for c in removals] == [[INTERVIEW]]
+    assert [h.covers(None, STANDUP) for h in handed] == [(7,)]
+
+
+async def test_each_deleted_page_reads_the_holds_for_itself(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each page of deleted documents reads the holds before it records a removal: the
+    second page's document, which a hold placed as the first page's removal is recorded
+    covers, is listed and left with a wait row, with no `deleted` item and no removal
+    record."""
+    world.add(
+        sw.meeting(INTERVIEW, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+        sw.meeting(STANDUP, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]),
+        deleted=True,
+    )
+    monkeypatch.setattr(speaker_saga, "PAGE", 1)
+    remove_deleted = speaker_documents.remove_deleted
+
+    async def placing(org: str, ns: str, docs: Any, **kw: Any) -> Any:
+        res = await remove_deleted(org, ns, docs, **kw)
+        world.holds[(NS, STANDUP)] = (7,)
+        return res
+
+    # The hold read by address itself: a held set handed to it holds only what that set read.
+    monkeypatch.setattr(legal_holds, "held_documents", _HELD_DOCUMENTS)
+    monkeypatch.setattr(speaker_documents, "remove_deleted", placing)
+    run = _run(world, selection=_selected(INTERVIEW, STANDUP))
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert set(world.recorded("held", NS)) == {STANDUP}
+    [wait] = world.waits
+    assert wait["docs"] == {STANDUP: (7,)}
+    assert set(world.recorded("deleted", NS)) == {INTERVIEW}
+    assert set(world.privacy) == {(NS, INTERVIEW)}
+    removals = [c for c in world.calls if c.startswith("remove_deleted:")]
+    assert [c.partition(":")[2].split(",") for c in removals] == [[INTERVIEW]]
+
+
 async def test_a_second_try_stopped_inside_record_waits_has_recorded_no_address_held(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1284,6 +1430,67 @@ async def test_a_second_try_stopped_inside_record_waits_has_recorded_no_address_
     assert inside.is_set()
     waiting = {u for wait in world.waits for u in wait["docs"]}
     assert set(world.recorded("held", NS)) <= waiting
+
+
+async def _nothing(**_: Any) -> None:
+    return None
+
+
+# Fails when a speaker run whose rewrite the document funnel holds back for another
+# erasure of the namespace counts its attempt: five such runs abandon the speaker erasure
+# while the other one, which writes through no held path, is still finishing.
+async def test_a_rewrite_an_unfinished_erasure_holds_back_gives_its_attempt_back(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add(_planning())
+    sent: list[str] = []
+
+    async def held(body: Any, **kw: Any) -> Any:
+        sent.append(body.source_uri)
+        raise ErasureUnfinished("An unfinished erasure of the namespace holds the write")
+
+    monkeypatch.setattr(speaker_documents, "rewrite_document", _REWRITE_DOCUMENT)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", held)
+    run = _run(world, selection=_selected(PLANNING))
+    completed: set[str] = set()
+    row = {"id": "e1", "org": sw.ORG, "actor": "human:ada", "attempts": 1}
+    with pytest.raises(saga_steps.ErasureStepError) as failed:
+        await saga._do_step(
+            step_name="speaker.rewrite",
+            step_fn=lambda: speaker_saga.step_rewrite(run),
+            completed=completed,
+            row=row,  # type: ignore[arg-type]
+        )
+    assert sent == [PLANNING]
+    assert failed.value.step == "speaker.rewrite"
+    assert isinstance(failed.value.cause, ErasureUnfinished)
+    assert isinstance(failed.value.cause, saga._TRANSIENT_FAILURES)  # one warning line
+    assert completed == set()
+    assert world.rewritten == []
+    assert SHIP in world.head(PLANNING).text
+    # The failed row the run records gives back the attempt the recovery pass counted.
+    checkpoints: list[dict[str, Any]] = []
+
+    async def checkpoint(**kw: Any) -> None:
+        checkpoints.append(dict(kw, attempts=kw["row"]["attempts"]))
+
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    monkeypatch.setattr(saga.audit, "emit", _nothing)
+    saga_run = saga._Run(
+        input=ErasureRequestInput.model_construct(
+            org=sw.ORG, scope_type="speaker", scope_value="{}", requester="ci"
+        ),
+        row=row,  # type: ignore[arg-type]
+        erasure_id="e1",
+        requested_at=naive_utc_now(),
+        completed=completed,
+        scope_value="{}",
+    )
+    out = await saga._record_failed(saga_run, failed.value)
+    assert out.status == "failed"
+    [recorded] = checkpoints
+    assert (recorded["status"], recorded["attempts"]) == ("failed", 0)
+    assert recorded["failure_reason"].startswith("speaker.rewrite: ")
 
 
 async def test_a_title_naming_the_person_is_retitled_or_kept_as_chosen(world: World) -> None:
@@ -3971,7 +4178,7 @@ async def test_a_head_written_during_the_rewrite_with_nothing_to_change_gets_no_
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The second try reads no hold for a head written since with nothing to change: the
-    page's read, which is handed the namespace's held set, is the step's only one."""
+    page's read, which reads the namespace's holds itself, is the step's only one."""
     read, _written = _written_during_the_rewrite(world, monkeypatch, NS)
     world.preview(read)
     run = _from_preview(world)
@@ -3989,7 +4196,7 @@ async def test_a_head_written_during_the_rewrite_with_nothing_to_change_gets_no_
     monkeypatch.setattr(legal_holds, "held_documents", counted)
     assert await speaker_saga.step_rewrite(run) == 0
     assert world.rewritten == []
-    assert reads == [([PLANNING], True)]
+    assert reads == [([PLANNING], False)]
 
 
 # Fails when a rerun of `speaker.rewrite` after a stop between the conflict and the second

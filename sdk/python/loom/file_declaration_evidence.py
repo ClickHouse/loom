@@ -258,7 +258,7 @@ def sites(
     paths.update(keys)
     if (
         sum(m.size_bytes or 0 for m in catalog._modules if m.path in paths and m.path not in trees)
-        > 256 * 1024
+        > file_passage_terms.EXTRA_PARSE_BYTES
     ):
         return {}
     targets: dict[str, set[str]] = defaultdict(set)
