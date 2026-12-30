@@ -1811,7 +1811,7 @@ one or two at a time. It builds a deployment from the checkout in one of four pr
 - `content`: the `postgres` deployment beside three content shards, two pooled and one
   dedicated, each a ClickHouse container of one replica that keeps its data on a local
   object store behind a filesystem cache, the layout ClickHouse Cloud uses
-  (`dev/clickhouse-shard/`).
+  (`dev/clickhouse-shard/`). The workers back the shards up to an S3 store beside them.
 
 In the replicated profiles each server reaches each store through a fault proxy of its own
 (`tests/integration/_fault_proxy.py`), so a held statement names its process. Four orgs
@@ -1829,15 +1829,16 @@ every scope type with an org deletion and the kill of the server running them. E
 run during the failover, the insert outage, the duplicate delivery and the replica loss.
 ClickHouse-only runs the faults its mode has: the insert outage against the write fence and
 its KeeperMap keys, process loss, the takeover of the KeeperMap workers lease, the loss of
-replica 2 and then of both, each heal waiting until both replicas caught up, and the
-erasures with the org deletion, whose worker runs with no router ([deleting an
-org](cells.md#deleting-an-org)). Lite kills its one process during a bulk write once the
-erasures sent with it have their saga rows, then starts it again on its directory. In the
-profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,
-lowering its max-pass setting or turning it off, so the org stop wait ends within the run.
-The `content` profile runs setup, the preload, each registered content case (below), a
-quiesce and the oracle, then the leakage file, with the shards the cases left, and the
-oracle again. The gate's own faults run in the `postgres` profile, and none reaches a shard.
+replica 2 and then of both, each heal waiting until both replicas hold every entry, merges
+apart, that their replication logs had when the wait began, and the erasures with the org
+deletion, whose worker runs with no router ([deleting an org](cells.md#deleting-an-org)).
+Lite kills its one process during a bulk write once the erasures sent with it have their saga
+rows, then starts it again on its directory. In the profiles that delete an org, setup holds
+every enabled worker's pass deadline at 900 s, lowering its max-pass setting or turning it
+off, so the org stop wait ends within the run. The `content` profile runs setup, the preload,
+each registered content case (below), a quiesce and the oracle, then the leakage file, with
+the shards the cases left, and the oracle again. The gate's own faults run in the `postgres`
+profile, and none reaches a shard.
 
 The gate passes on zero violations of these checks:
 
@@ -1886,6 +1887,12 @@ Where a mode documents a weaker guarantee, its profile checks that bound instead
 census row names it. A ClickHouse-only lease is a KeeperMap key with no fencing token, so a
 statement its deposed holder sent still lands (`server/core/leases.py`). After the takeover
 the gate releases the held statements and judges the other checks, not the stale-term one.
+
+The `postgres` profile keeps the governance journal in Postgres, so the reconcile after
+its failover passes with exit 3: it cannot show which removals the failover lost ([exit
+codes](../operations/backup-and-recovery.md#replaying-the-governance-journal)). The gate
+takes that one reason and fails on any other. The oracle judges the removals itself, but
+for a deleted key that a later write set again.
 
 A run also fails on a phase past its budget or when the host's memory use, sampled every
 five seconds, peaks above 12 GB. It reports, not gates, each fault's stop time and 5xx
@@ -1966,25 +1973,29 @@ orgs ([sizing a cell's web
 tier](../operations/cell-administration.md#size-a-cells-web-tier)). It also holds the
 oracle's budget and the job timeout, each from a timed run of the rung; the gate refuses a
 rung without them. Each run names its orgs from its run id, since a cell keeps an earlier
-run's. Setup reads the cell's workers-lease term, which F1b and F6 time against, and its
-documents, and refuses a cell holding less than 90% of the row's. It waits until the
-deliveries owed stop growing at the rung's load, and the run fails when that steady phase
-offered less than 95% of the row's rate of writes, searches or gets, or left more than 1%
-of its requests unanswered; the report gives each phase's rate per op. Each quiesce is
-bounded by 600 s plus twice the time the rung's write rate takes to produce what was owed
-when the writers stopped.
+run's; the org that creates them has no registry row, so setup stops with 404
+`ORG_NOT_FOUND` on a cell whose org registry is required. Setup reads the cell's
+workers-lease term, which F1b and F6 time against, and its documents, and refuses a cell
+holding less than 90% of the row's. It waits until the deliveries owed stop growing at the
+rung's load, and the run fails when that steady phase offered less than 95% of the row's
+rate of writes, searches or gets, or left more than 1% of its requests unanswered; the
+report gives each phase's rate per op. Each quiesce is bounded by 600 s plus twice the time
+the rung's write rate takes to produce what was owed when the writers stopped.
 
 The faults are the cell's own where it has them: F1 is the provider's failover call, after
-which the gate waits until another primary answers (its address and start time), F5 and
-F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
+which the gate waits until another primary answers (its address and start time). The
+reconcile Job after it takes only exit 0, and the run stops there at present: the dry run
+exits 3 for a governance journal in that Postgres, and with one in a bucket for each
+memory delete since the restore point, which it lists for the operator to make again. F5
+and F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
 embedding base URL names. The others set the fault proxy sidecars the chart's `faultProxy`
 block adds to the web and workers pods ([fault
-proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its mode.
-The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request of one
-pod stands in for a stopped process. Org deletion, compaction and the leakage file stay with
-the local profiles. The report keeps the provider's answer to the failover call; whether
-the provider's record confirms the three conditions under which a failover keeps every
-acknowledged write ([after a Postgres
+proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its
+mode. The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request
+of one pod stands in for a stopped process. Org deletion, compaction and the leakage file
+stay with the local profiles. The report keeps the provider's answer to the failover call;
+whether the provider's record confirms the three conditions under which a failover keeps
+every acknowledged write ([after a Postgres
 failover](../operations/backup-and-recovery.md#after-a-postgres-failover)) is judged from
 it by hand.
 
