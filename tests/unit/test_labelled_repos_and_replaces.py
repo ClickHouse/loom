@@ -178,9 +178,9 @@ def _listed(rows: Sequence[Any]) -> set[tuple[str, str]]:
 async def test_the_list_leaves_out_only_what_a_document_no_label_hides_replaces() -> None:
     """Fails when the filter matches the replaced documents under the targets' names alone
     (a shadow document a served one replaces stays), or counts an edge whose declaring
-    document the scope hides under either name, or one of another namespace's shadow (the
-    list would then leave out a document because of one a label hides, or may hide, from
-    the caller)."""
+    document the scope hides under either name, or one of another namespace's shadow, or
+    one there that carries a removal (the list would then leave out a document because of
+    one a label hides, or may hide, from the caller)."""
     rows = await documents_repo.list_with_chunk_counts(
         ORG, [NS], exclude_replaced=True, ch=_local(*REPLACING)
     )
