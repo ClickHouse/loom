@@ -683,7 +683,8 @@ def test_an_instance_transfer_refuses_at_its_entry_while_a_step_is_open(
         ran.append("export")
         return {"namespaces": {}, "sections": {}, "originals": 0}
 
-    async def plan_import(*_: Any) -> Any:
+    async def plan_import(*_: Any, defer_wider_access: bool) -> Any:
+        assert not defer_wider_access
         ran.append("import")
         return SimpleNamespace(plan=SimpleNamespace(problems=[], digest="d1"), lines=[])
 
@@ -702,8 +703,8 @@ def test_an_instance_transfer_refuses_at_its_entry_while_a_step_is_open(
     bundle = tmp_path / "bundle"
     parser = argparse.ArgumentParser()
     instance.register_instance_cli(parser.add_subparsers(dest="command"))
-    options = ["--org", "acme", "--out"] if command == "export" else ["--bundle"]
-    args = parser.parse_args(["instance", command, *options, str(bundle)])
+    flags = ["--org", "acme", "--out"] if command == "export" else ["--bundle"]
+    args = parser.parse_args(["instance", command, *flags, str(bundle)])
     cmd = args.func
     with pytest.raises(_ch.ModeStepsOpen, match=pg_grants.STEP):
         cmd(args)

@@ -240,6 +240,38 @@ def test_verified_accounts_and_aliases_can_supply_contact_history(monkeypatch):
     }
 
 
+@pytest.mark.parametrize("origin", ["person_aliases FINAL", "namespaces FINAL", "discussion_turns"])
+def test_an_unverified_address_can_only_rekey_an_existing_identifier(origin, monkeypatch):
+    from server.cli import consolidate_people
+
+    before = person_hash.person_hash("source", "email", EMAIL)
+    other = "unknown@example.test"
+
+    def rows(src, org, table, columns, where="1", *, first=False):
+        if table == origin:
+            if table == "person_aliases FINAL" and "pending" in where:
+                yield (EMAIL,)
+                yield (other,)
+            if table == "namespaces FINAL" and "password_hash !=" in where:
+                yield (EMAIL,)
+                yield (other,)
+            if table == "discussion_turns" and columns.startswith("participants, notEmpty"):
+                yield (
+                    json.dumps([dict(email=e, email_verified=False) for e in (EMAIL, other)]),
+                    False,
+                )
+        if table == "person_address_history":
+            yield (before,)
+
+    monkeypatch.setattr(consolidate_people, "_rows", rows)
+    people = People()
+    people.prepare((None, "loom"), (None, "loom"), "source", "target", None)
+    assert people.addresses == {before: person_hash.person_hash("target", "email", EMAIL)}
+    assert not people.keys
+    with pytest.raises(MoveRefused):
+        people.translate("org_identity_people", {"address_sha256": "unmatched"})
+
+
 def test_a_renamed_preview_keeps_its_evidence_but_cannot_authorize_another_request():
     people = _directory()
     for kind in (
