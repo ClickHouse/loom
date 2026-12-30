@@ -90,6 +90,13 @@ _RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined
 _VALUE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*(;?)[ \t]*(#.*)?\r?$")
 _RETURN = re.compile(r"([ \t]*)(?:return|yield)[ \t]+")
 _RETURN_LINE = re.compile(r"(?m)^[ \t]+(?:return|yield)[ \t]+\w")
+# Python normalizes identifiers that contain characters outside \w.
+# Leave those and parentheses around an assigned field to the parser.
+_FIELD_NAME = r"[\w\x80-\U0010ffff]+"
+_RESULT_FIELD = re.compile(
+    r"(?m)(?:^[ \t]+(?:return|yield)[ \t]+|=[ \t\f(]*)"
+    rf"{_FIELD_NAME}[ \t\f)]*\.[ \t\f]*{_FIELD_NAME}[ \t\f)]*(?:[.;#\r\\]|$)"
+)
 _OPERAND = r"[A-Za-z_]\w{0,63}(?:\.[A-Za-z_]\w{0,63}){0,3}"
 _CONDITION = re.compile(
     r"^\s*(?:if|elif|while|(?:}\s*)?else\s+if)\b(?:\s*\()?[^(){}:;]+(?:\)\s*)?[:{]"
@@ -482,7 +489,10 @@ def _python_results(
     path: str, sources: Mapping[str, str], trees: dict[str, ast.Module]
 ) -> dict[int, tuple[int, str | None]]:
     """Verify a direct field or one unambiguous alias before checking its spelling."""
-    if not path.endswith(".py") or not _RETURN_LINE.search(sources[path]):
+    if not path.endswith(".py"):
+        return {}
+    source = sources[path]
+    if "." not in source or not _RETURN_LINE.search(source) or not _RESULT_FIELD.search(source):
         return {}
     try:
         module = source_tree(path, sources, trees)
@@ -492,7 +502,7 @@ def _python_results(
     # separate the first member from the rest of a calculation.
     found: dict[int, tuple[int, str | None]] = {
         node.lineno - 1: (node.lineno - 1, None)
-        for node in _result_nodes(module, sources[path])
+        for node in _result_nodes(module, source)
         if isinstance(node, (ast.Return, ast.Yield))
         and node.end_lineno == node.lineno
         and isinstance(node.value, ast.Attribute)
