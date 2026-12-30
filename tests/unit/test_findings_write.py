@@ -130,9 +130,9 @@ def test_a_refused_relation_names_the_schema_as_one_quoted_name(
     world: World, schema: str, written: str
 ) -> None:
     """Fails when the refusal of a record whose schema links by a relation the namespace
-    refuses writes the schema's name outside `quoted_name`: the message of
-    `memory.record.write` holds it whole between single quotes with a quote mark written
-    as its escape, or says the name is not shown."""
+    refuses writes the schema's name outside `quoted_name`: the record write's message
+    holds it whole between single quotes with a quote mark written as its escape, or says
+    the name is not shown."""
     world.link_json = '{"address_field":"item","relation":"graded_cause","title_field":"summary"}'
     with pytest.raises(ValidationError) as refused:
         asyncio.run(records.handle_memory_record_write(record(key="k1", schema=schema)))

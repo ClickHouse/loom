@@ -6,8 +6,8 @@ non-'value' state never records a concrete value, and the refusals of an
 undeclared field and of a missing required one, which name the schema as
 one quoted name. A refusal lists the undeclared fields together by the rule
 for a listed name or counts them, and quotes a value it refuses cut as an
-error's text is. The refusals are held through the op's handler over a
-recording ClickHouse fake. The coercion cases are pure functions — no CH.
+error's text is. The refusals are held through the record write handler over
+a recording ClickHouse fake. The coercion cases are pure functions — no CH.
 """
 
 from __future__ import annotations
@@ -89,8 +89,8 @@ _DECLARED = [
 def _refused(
     fields: dict[str, Any], *, schema: str = "invoice", declared: list[dict[str, Any]] | None = None
 ) -> HTTPException:
-    """The refusal of `memory.record.write` of `fields` to the active schema `schema`,
-    which declares `declared` (`_DECLARED` when None), through the op's handler."""
+    """The refusal of a record write of `fields` to the active schema `schema`, which
+    declares `declared` (`_DECLARED` when None), through the record write handler."""
     held = _DECLARED if declared is None else declared
 
     async def active_schema(org: str, namespace: str, name: str) -> tuple[Any, ...]:
