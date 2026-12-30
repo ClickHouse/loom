@@ -49,6 +49,7 @@ from tests.unit.test_decision_review_op import (
     BEN,
     CARL,
     GOVERNING,
+    OTHER,
     _facts,
     _Op,
     _PerItem,
@@ -707,9 +708,10 @@ async def test_a_rewrite_of_a_decision_stored_in_the_shadow_writes_nothing_and_s
     """A decision's row stored in the namespace's derived shadow, of which the review queue
     and memory.get offer no correction or accept. Fails when either sent anyway writes
     anything, a correction's dry run included, or answers a caller who reads the row
-    anything but 422 `label_too_wide` with `cause: record`, naming no namespace; or when
-    the answer tells a caller the label leaves the row out more than it tells of an id
-    nobody holds."""
+    anything but 422 `label_too_wide` with `cause: record`, naming no namespace, refused
+    before the review lease and before the hash precondition, so a stale
+    `if_match_sha256` gets the 422 too, not a 409; or when the answer tells a caller the
+    label leaves the row out more than it tells of an id nobody holds."""
     head = people.m.op.head
     shadow = shadow_of("ns")
     people.m.op.held[MID] = shadow
@@ -717,17 +719,18 @@ async def test_a_rewrite_of_a_decision_stored_in_the_shadow_writes_nothing_and_s
     people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
     fixed = CorrectFields(owner="Dana")
 
-    async def send(**kw: Any) -> Any:
+    async def send(sha: str = SHA, **kw: Any) -> Any:
         if action == "accept":
-            return await _decide(BEN, "accept", **kw)
-        return await _review(BEN, "correct", if_match_sha256=SHA, fields=fixed, **kw)
+            return await _decide(BEN, "accept", sha=sha, **kw)
+        return await _review(BEN, "correct", if_match_sha256=sha, fields=fixed, **kw)
 
     def nothing_written() -> bool:
         return (people.rewrites, people.states, people.restamps) == ([], [], []) and (
-            people.m.op.world.records == []
+            people.m.op.world.records == [] and people.m.op.world.leases == []
         )
 
-    tries = [{}, {"dry_run": True}] if action == "correct" else [{}]
+    tries: list[dict[str, Any]] = [{"sha": OTHER}, {}]  # the first's hash is stale
+    tries += [{"dry_run": True}] if action == "correct" else []
     for kw in tries:
         with pytest.raises(LabelTooWideError) as e:
             await send(**kw)
@@ -754,7 +757,8 @@ async def test_a_shadow_decision_is_refused_to_a_caller_it_serves_and_missing_to
     """Two worlds, one caller sending a correction or an accept. In the first the
     decision's row is stored in the namespace's derived shadow; in the second no decision
     holds the id, the row deleted since. A caller the first world serves the row to is
-    answered 422 `label_too_wide`, `cause: record`. A caller whose label scope leaves the
+    answered 422 `label_too_wide`, `cause: record`, on the row read before the review
+    lease, with no lease taken and no read past it. A caller whose label scope leaves the
     row out finds it in no namespace (`none`), or in the namespace, as a revision that
     moved the id leaves it under both names, with no head the caller reads there
     (`namespace`). Fails when that caller's answer differs from the second world's under
@@ -795,12 +799,14 @@ async def test_a_shadow_decision_is_refused_to_a_caller_it_serves_and_missing_to
             withheld = request_work.store_parts_withheld()
         return e.value.to_detail(), withheld, list(calls)
 
-    served, _, _ = await send(LabelTooWideError)
+    served, _, served_reads = await send(LabelTooWideError)
     assert (served["reason"], served["cause"], served["namespaces"]) == (
         "label_too_wide",
         "record",
         [],
     )
+    assert served_reads == ["namespace_for_id", "live_head_by_id"]
+    assert people.m.op.world.leases == []
     read_by_id = dr.live_head_by_id
     if holder == "none":
         people.m.op.held.clear()

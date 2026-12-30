@@ -259,9 +259,10 @@ async def test_a_decision_stored_in_the_shadow_waits_for_no_rewrite(
     writer. Stored in the namespace's derived shadow by memory.move or a copy, it fails
     when its row offers correct or accept, or names either among the reader's refusals:
     the decision's records are kept beside the namespace's row alone, so decision.review
-    refuses both there 422 `label_too_wide`. It fails too when the row names owner_inactive, since decision.review corrects
-    no decision stored there. Confirm, reject and decline stay offered, and withdraw once
-    the admin's own confirmation stands, as on the decision stored in the namespace."""
+    refuses both there 422 `label_too_wide`. It fails too when the row names
+    owner_inactive, since decision.review corrects no decision stored there. Confirm,
+    reject and decline stay offered, and withdraw once the admin's own confirmation
+    stands, as on the decision stored in the namespace."""
 
     async def inactive_keys(org: str) -> Any:
         return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()

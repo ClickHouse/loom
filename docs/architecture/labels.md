@@ -780,20 +780,20 @@ stored in a shadow, a correction's dry run included, 422 `label_too_wide` with `
 record`, naming no namespace, as `memory.update_by_id` and `memory.restore` refuse a
 revision of one (`labels.refuse_kind_row_in_shadow`), with nothing written. A caller the
 row's label leaves out is answered as for an id nobody holds, before the refusal is
-judged. The review queue and the trust fields offer neither on such a decision, open or refused
-(`RowFacts.stored_apart`), and read the caller's grants on the namespace. Neither names
-`owner_inactive` for it, since `decision.review` corrects no decision stored there: the
-queue lists that kind, and the worklist's owner count counts it, from the namespace's own
-rows alone (`decision_owners.open_owned_sql`). The trust fields read a decision's edges,
-active record, re-derivations and proposals under the namespace's key, whichever name
-holds its row, as `decision.review` and the queue do. `memory.get`, which serves a person
-their kept version of a decision when it is newer than the shared one, offers and refuses
-no review action on it, and names no kind or pending revision on it. It serves the kept
-version the people fields of the key's active record, which the caller's label scope reads
-under the namespace's key as it does for the shared version, and the `use_guidance` reason
-`people_unconfirmed` they give (`DiscussionFacts.people_unconfirmed`), so the kept row
-shows nothing of the record the shared one does not. A caller that acts on the namespace's
-own rows reads them alone with `own_heads_by_ids`, under the scope's targets
+judged. The review queue and the trust fields offer neither on such a decision, open or
+refused (`RowFacts.stored_apart`), and read the caller's grants on the namespace. Neither
+names `owner_inactive` for it, since `decision.review` corrects no decision stored there:
+the queue lists that kind, and the worklist's owner count counts it, from the namespace's
+own rows alone (`decision_owners.open_owned_sql`). The trust fields read a decision's
+edges, active record, re-derivations and proposals under the namespace's key, whichever
+name holds its row, as `decision.review` and the queue do. `memory.get`, which serves a
+person their kept version of a decision when it is newer than the shared one, offers and
+refuses no review action on it, and names no kind or pending revision on it. It serves the
+kept version the people fields of the key's active record, which the caller's label scope
+reads under the namespace's key as it does for the shared version, and the `use_guidance`
+reason `people_unconfirmed` they give (`DiscussionFacts.people_unconfirmed`), so the kept
+row shows nothing of the record the shared one does not. A caller that acts on the
+namespace's own rows reads them alone with `own_heads_by_ids`, under the scope's targets
 (`without_shadows`), so no shadow row is read or noted: the conflict mark, which flags no
 shadow row, a decision report, which reads none of the shadow's heads, the link
 suggestions and the kinds an accept writes on the namespace's own rows, and the team
@@ -1971,14 +1971,13 @@ it, so the write stores only what such a record can carry:
   held restatement makes a kind's row by keeping the held head's type (`_as_held`),
   judged again by its final type and tags, and a revision or a restore of one stored in
   the shadow, a `decision.review` correction or accept included, naming none
-  (`labels.refuse_kind_row_in_shadow`); nothing is stored. This
-  change leaves writers that set no flag and still store one there, until they refuse it
-  too: `memory.move`, the copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's
-  run) and the server's rewrites (a correction plan's `revise`, a curator's rewrite),
-  which write under the row's type and the served version's label. Such a row pairs with
-  no record, and the key's records stay paired with its versions under the target, so a
-  redaction of the target version a record was written with purges the record even while
-  the row in the shadow states its text.
+  (`labels.refuse_kind_row_in_shadow`); nothing is stored. Writers that set no flag still
+  store one there: `memory.move`, the copies (`memory.copy_to`, `memory.cross_promote`, a
+  copy rule's run) and the server's rewrites (a correction plan's `revise`, a curator's
+  rewrite), which write under the row's type and the served version's label. Such a row
+  pairs with no record, and the key's records stay paired with its versions under the
+  target, so a redaction of the target version a record was written with purges the record
+  even while the row in the shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its
   default label, what the public or the whole org reaches) are stored in the target's
   summary first (`labels.record_write`) and carried by the record and its field rows.

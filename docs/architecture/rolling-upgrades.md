@@ -29377,22 +29377,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       check this rule.
 
 1132. **`decision.review` refuses a correction or an accept of a decision stored in the
-      derived shadow 422 `label_too_wide`** (no migration, no wire change, no stored
-      form). N refuses a correction, its dry run included, or an accept of a decision
-      whose row is stored in the namespace's derived shadow with 422
-      `VALIDATION_FAILED`, `detail.reason` `label_too_wide`, `detail.cause` `record`,
-      `detail.limit` 0 and no namespace named, before the review lease and any write, as
-      `memory.update_by_id` and `memory.restore` refuse a revision of such a row (rule
-      1130), and refuses so a head the read under the lease finds stored there. An N-1
-      that serves such a decision to the review (rule 1131) answers the same review 404
-      `the decision has no live record to correct; read it again`, with nothing written;
-      an older one refuses it as rule 1131 says. So during the upgrade the same review is
-      refused 404 or 422 by the replica that answers, and neither writes: a client that
-      reads either refusal confirms, marks or declines the decision instead, or writes
-      its text again from a call that reads none of the label. A caller whose label scope
-      leaves the row out is answered on both builds the 404 of an id nobody holds
-      (`no decision with that id`). Neither build's review queue or trust fields offer
-      either action on such a decision. A rollback needs no step: N stores nothing.
+      derived shadow 422 `label_too_wide`** (no migration, no stored form; wire change).
+      N refuses a correction, its dry run included, or an accept of a decision whose row
+      is stored in the namespace's derived shadow with 422 `VALIDATION_FAILED`,
+      `detail.reason` `label_too_wide`, `detail.cause` `record`, `detail.limit` 0 and no
+      namespace named, as `memory.update_by_id` and `memory.restore` refuse a revision of
+      such a row (rule 1130). It refuses on the row read before the review lease, before
+      the `if_version` and `if_match_sha256` preconditions, the review's rights, the lease
+      and any write, and again on a head the read under the lease finds stored there. An
+      N-1 that serves such a decision to the review (rule 1131) refuses the same review as
+      before: 403 to a caller the review's rights refuse (`writer_required`), 409 to a
+      stale `if_version` or `if_match_sha256`, and otherwise 404
+      `the decision has no live record to correct; read it again`; an older one refuses
+      it as rule 1131 says. So during the upgrade the same review is refused 403, 404 or
+      409 by an N-1 replica and 422 by an N replica, and neither writes: a client that
+      reads any of these refusals confirms, marks or declines the decision instead, or
+      writes its text again from a call that reads none of the label. A caller whose
+      label scope leaves the row out is answered on both builds the 404 of an id nobody
+      holds (`no decision with that id`). Neither build's review queue or trust fields
+      offer either action on such a decision. A rollback needs no step: N stores nothing.
       `tests/unit/test_decision_review_revisions.py` checks N's side, and the
       mixed-version gate does not check this rule.
 
