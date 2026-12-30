@@ -13,8 +13,8 @@ the column the server lowers, and a lineage is lowered in Python, each as lowerU
 it, whatever the database's locale. The heads' writers are matched folded under "C". A
 writer longer in bytes than in characters, which that fold may leave a capital in, is read
 once when its fold matches a pattern of a kind prefix followed by a spelling, or of a token
-(`pg_spellings.like_pattern`), and lowered in Python, and the count matches those that are
-the person's, so a writer is matched as lowerUTF8 matches it there too. When no spelling or
+(`ascii_case.like_pattern`), and lowered in Python, and the count matches those that are the
+person's, so a writer is matched as lowerUTF8 matches it there too. When no spelling or
 token has a pattern, each writer lowering to one folds to it, and that read is skipped.
 Nothing is cached and no list is cut. A revoked token whose name a later token took has no
 row there (`ORDER BY (org, name)`), and its writes are not counted.
@@ -25,11 +25,12 @@ from __future__ import annotations
 from typing import Any
 
 from server.core import pg
+from server.core.ascii_case import like_pattern
 from server.core.pg_registry import folded, folded_or_wide
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, USER
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.exports import Shown
-from server.erasure.store.pg_spellings import HEAD_WRITER, like_pattern, lowers_to
+from server.erasure.store.pg_spellings import HEAD_WRITER, lowers_to
 from server.erasure.store.predicates import pg_names_user
 from server.memory.domain.trust import names_user, principal_subject
 
