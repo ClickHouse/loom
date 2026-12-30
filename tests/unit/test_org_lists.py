@@ -20,9 +20,10 @@ the org left as empty; a move never lands in an emptied list; a writer codes int
 complete and the building generation, and into none without a set, and starts its org's
 check at most once an interval; a whole-org search reads the org's lists on the shards where
 they cover every namespace it reads, and its own lists elsewhere or when the org's read
-fails; the masking run reads its versions a page at a time; a restore drops every set under
-the Postgres authority alone. tests/integration/test_org_lists_pg.py runs them on ClickHouse
-and Postgres."""
+fails; a writer and a search look under `content_org_tree_beam` nodes of the tree, and the
+org arm asks for `knowledge_content_org_lists_min_share` of the org's rows; the masking run
+reads its versions a page at a time; a restore drops every set under the Postgres authority
+alone. tests/integration/test_org_lists_pg.py runs them on ClickHouse and Postgres."""
 
 from __future__ import annotations
 
@@ -1449,6 +1450,78 @@ async def test_search_lists_takes_the_org_arm_only_from_a_complete_set_and_the_s
     assert await app.search_lists(ORG, "n", query, readable_rows=200, share=0.2) is None
     state = OrgState(ORG, {("m", 1): _generation(complete=False)}, {SHARD: 1000})
     assert await app.search_lists(ORG, "m", query, readable_rows=900, share=0.9) is None
+
+
+def _forked(monkeypatch: pytest.MonkeyPatch) -> tuple[GenerationState, int, list[list[int]]]:
+    """A complete generation on the cell's fakes, of two top nodes with one middle node
+    each: the first holds one list, the second the next two, its centre between theirs. A
+    row or a query at the second list's centre is nearer the first top node than the second.
+    The generation, its first list, and the lists each read of the cell's leaves asks for."""
+    first = domain.list_id(1, 0)
+    tops = [TopNode(0, [100, 0], 0.01), TopNode(1, [14, 99], 0.01)]
+    mids = [MidNode(0, 0, first, 1, [100, 0], 0.01), MidNode(1, 1, first + 1, 2, [14, 99], 0.01)]
+    g = _generation(lists=3, top=tops, mid=mids)
+    state = OrgState(ORG, {("m", 1): g}, {SHARD: 1000})
+    centres = np.asarray([[1.0, 0.0], [0.8, 0.6], [-0.6, 0.8]])
+    asked: list[list[int]] = []
+
+    async def cached(org_id: int) -> OrgState:
+        return state
+
+    async def leaves(org_id: int, model: str, generation: int, wanted: Any, **_: Any) -> Any:
+        asked.append(list(wanted))
+        return domain.Leaves(np.asarray([first, first + 1, first + 2]), centres)
+
+    monkeypatch.setattr(app, "cached_state", cached)
+    monkeypatch.setattr(store, "leaves", leaves)
+    return g, first, asked
+
+
+async def test_a_writer_looks_a_row_up_under_as_many_nodes_as_the_trees_beam(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`content_org_tree_beam` is how many top nodes, then middle nodes under them, a row is
+    looked up under: a beam of one reads the lists of the nearest top node and joins one of
+    them, a beam of two reads both nodes' lists and joins the nearest of all."""
+    g, first, asked = _forked(monkeypatch)
+    row = np.asarray([[80, 60]], dtype=np.int8)
+    monkeypatch.setattr(settings, "content_org_tree_beam", 1)
+    assert await app.assign(ORG, "m", g, row) == [first]
+    app._LEAVES.clear()
+    monkeypatch.setattr(settings, "content_org_tree_beam", 2)
+    assert await app.assign(ORG, "m", g, row) == [first + 1]
+    assert asked == [[first], [first, first + 1, first + 2]]
+
+
+async def test_a_search_reads_the_lists_under_as_many_top_nodes_as_the_trees_beam(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A whole-org search probes only lists under the `content_org_tree_beam` top nodes
+    nearest its query: a beam of one never reaches the nearest list, under the other node."""
+    _, first, asked = _forked(monkeypatch)
+    query = np.asarray([0.8, 0.6])
+    monkeypatch.setattr(settings, "content_org_tree_beam", 1)
+    found = await app.search_lists(ORG, "m", query, readable_rows=1000, share=1.0)
+    assert found is not None and found[0] == (first,)
+    app._LEAVES.clear()
+    monkeypatch.setattr(settings, "content_org_tree_beam", 2)
+    found = await app.search_lists(ORG, "m", query, readable_rows=1000, share=1.0)
+    assert found is not None and first + 1 in found[0]
+    assert asked == [[first], [first, first + 1, first + 2]]
+
+
+async def test_search_lists_takes_the_org_arm_at_the_share_its_setting_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller that reads a fifth of the org's rows reads the org's lists while
+    `knowledge_content_org_lists_min_share` is below that share, and the namespaces' own
+    lists once it is above."""
+    _forked(monkeypatch)
+    query = np.asarray([0.8, 0.6])
+    monkeypatch.setattr(settings, "knowledge_content_org_lists_min_share", 0.1)
+    assert await app.search_lists(ORG, "m", query, readable_rows=200, share=0.2) is not None
+    monkeypatch.setattr(settings, "knowledge_content_org_lists_min_share", 0.3)
+    assert await app.search_lists(ORG, "m", query, readable_rows=200, share=0.2) is None
 
 
 # -- a restore -----------------------------------------------------------------------------
