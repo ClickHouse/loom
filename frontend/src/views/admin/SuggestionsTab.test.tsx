@@ -611,7 +611,8 @@ describe("the Suggestions tab", () => {
     seed("viewer");
     render(<SuggestionsPanel />);
     expect(await screen.findByText(words)).toBeVisible();
-    expect(screen.getByText(EMPTY)).toBeVisible();
+    // The empty text waits for the change requests' own read, which can end after this one.
+    expect(await screen.findByText(EMPTY)).toBeVisible();
   });
 
   // Fails if the suggestions not shown are not counted, the line blames the reader's access
