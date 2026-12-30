@@ -5,8 +5,12 @@ One statement per call. It reads `loom.memory` under FINAL without the value col
 tags each row with the kinds whose predicate it meets, joins the key's served reads over
 the window (`served.by_key_sql`) and keeps `lim` rows of each kind after the order, with
 the kind's whole count beside every row. Both reads of `loom.memory` take the request's
-namespace condition (`label_scope`) after the merge. The rows of the changed-evidence kind
-are those the caller names by id.
+namespace condition (`label_scope`) on that table after the merge, as the Review queue's
+count does (`conflicts.count_review`), so the caller's own rows of a set read on its own
+rows, and a version an open publication request names, wait there too. The kinds that
+report on the namespace's rows (`UNREQUESTED_KINDS`) take that condition without the
+requested versions as well. The rows of the changed-evidence kind are those the caller
+names by id.
 """
 
 from __future__ import annotations
@@ -42,6 +46,13 @@ KIND_SQL: dict[str, str] = {
     DUPLICATE: DUPLICATE_SQL,
 }
 
+# A verification gone stale and a stored duplicate are read as `namespace.validate`'s
+# checks and `memory.dedup_list` read them, with no version an open publication request
+# lets in (`label_scope.without_requested`): a holder acts on such a version through its
+# `publication_requested` entry. The conflict and proposal kinds count what the Review
+# queue counts, a requested proposal among them.
+UNREQUESTED_KINDS = ("stale_verification", DUPLICATE)
+
 
 def _statement(
     label: LabelScope,
@@ -59,6 +70,13 @@ def _statement(
     predicates = dict(KIND_SQL)
     if own_captures:
         predicates["proposal"] += f" AND {VISIBLE_PROPOSAL_SQL}"
+    if label.requested:
+        # Bound under a prefix of its own beside the whole condition's `ls` names.
+        unrequested = label_scope.namespaces_sql(
+            label_scope.without_requested(label), params, prefix="lw", table="loom.memory"
+        )
+        for kind in UNREQUESTED_KINDS:
+            predicates[kind] = f"({predicates[kind]}) AND {unrequested}"
     if evidence:
         predicates[EVIDENCE_CHANGED] = " OR ".join(
             f"memory_id IN {{{name}:Array(UUID)}}" for name in evidence
@@ -66,14 +84,15 @@ def _statement(
     kinds = ", ".join(f"if({predicate}, '{kind}', '')" for kind, predicate in predicates.items())
     # Each predicate in its own parentheses: one may hold an OR of its own.
     waiting = " OR ".join(f"({predicate})" for predicate in predicates.values())
-    names = label_scope.namespaces_sql(label, params)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     served = by_key_sql(label, params, scope_sql)
     # The limit binds as `lim`: the oldest supported native client refuses a parameter
     # named `limit`. The id is selected as `id`: an alias named memory_id would shadow the
     # column.
     return f"""
     SELECT w.kind AS kind, toString(w.memory_id) AS id, w.memory_key AS memory_key,
-           w.agent AS agent, w.user_id AS user_id, w.session_id AS session_id,
+           w.namespace AS namespace, w.agent AS agent, w.user_id AS user_id,
+           w.session_id AS session_id,
            w.version AS version, w.redacted_at AS redacted_at, w.memory_type AS memory_type,
            w.source_class AS source_class, w.sensitivity AS sensitivity,
            w.updated_at AS updated_at,
@@ -83,9 +102,9 @@ def _statement(
            if(s.served > 0, s.last_at, NULL) AS last_served_at,
            count() OVER (PARTITION BY w.kind) AS total
     FROM (
-        SELECT memory_id, memory_key, agent, user_id, session_id, version, redacted_at,
-               memory_type, source_class, sensitivity, updated_at, verified_by, verified_at,
-               confirmed_at,
+        SELECT memory_id, memory_key, namespace, agent, user_id, session_id, version,
+               redacted_at, memory_type, source_class, sensitivity, updated_at, verified_by,
+               verified_at, confirmed_at,
                arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
@@ -112,7 +131,9 @@ async def ranked(
     the days after `since` (most first), then the oldest write, then the id. Each row
     carries its kind's whole count (`total`), its attestation (`verified_by`,
     `verified_at`) and the columns `lifecycle.served_rows` reads: the identity tuple,
-    `version` and `redacted_at`. `scope` bounds both reads of
+    `version` and `redacted_at`. Its `namespace` is the one the row is stored in, a
+    labelled row's derived shadow, where the Postgres authority holds its head; the reply
+    names the target. `scope` bounds both reads of
     `loom.memory`: the waiting rows and the copies whose served reads are summed.
     `evidence_ids` are the rows of the changed-evidence kind; with none, the kind has no
     row. They are bound in lists that each fit one form field. `visible_to` is
@@ -132,4 +153,4 @@ async def ranked(
         ),
         params=params,
     )
-    return [{**r, "org": org, "namespace": namespace} for r in rows]
+    return [{**r, "org": org} for r in rows]
