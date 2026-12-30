@@ -42,17 +42,25 @@ FORMAT = "loom-instance-bundle"
 VERSION = 4
 # An older reader would accept the heads while ignoring their revisions.
 HISTORY_VERSION = 5
-ACTIVITY_VERSION = 6
-ACTIVITY_SECTIONS = frozenset({"turns", "todos"})
+PLAIN_ACTIVITY_VERSION = 6
+# A reader of plain activity would drop the user and make claimed work runnable.
+ACTIVITY_VERSION = 7
+ACTIVITY_SECTIONS = frozenset({"turns", "todos", "review_tasks"})
+
+
+def carries_activity(manifest: Mapping[str, Any]) -> bool:
+    return manifest.get("version") in (PLAIN_ACTIVITY_VERSION, ACTIVITY_VERSION)
 
 
 def carries_history(manifest: Mapping[str, Any]) -> bool:
     return manifest.get("version") == HISTORY_VERSION or (
-        manifest.get("version") == ACTIVITY_VERSION and manifest.get("with_memory_history") is True
+        carries_activity(manifest) and manifest.get("with_memory_history") is True
     )
 
 
 def sections(version: int) -> frozenset[str]:
+    if version == PLAIN_ACTIVITY_VERSION:
+        return SECTIONS | {"turns", "todos"}
     return SECTIONS | ACTIVITY_SECTIONS if version == ACTIVITY_VERSION else SECTIONS
 
 
@@ -317,7 +325,7 @@ def _shaped(m: dict[str, Any]) -> bool:
     """Whether a manifest holds, in the types an export writes, every field a reader of the
     bundle reads: one a reader would fail on part way is refused when it opens instead. Its
     namespaces are of its orgs, as every export writes them."""
-    if m.get("version") == ACTIVITY_VERSION and not isinstance(m.get("with_memory_history"), bool):
+    if carries_activity(m) and not isinstance(m.get("with_memory_history"), bool):
         return False
     if carries_history(m):
         counts = m.get("counts")
@@ -378,10 +386,12 @@ class Bundle:
             raise BundleError(f"the bundle's {MANIFEST} holds a lone surrogate")
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
             raise BundleError(f"the bundle is not a {FORMAT}")
-        if manifest.get("version") not in (VERSION, HISTORY_VERSION, ACTIVITY_VERSION):
+        if manifest.get("version") not in (VERSION, HISTORY_VERSION) and not carries_activity(
+            manifest
+        ):
             raise BundleError(
                 f"the bundle is version {manifest.get('version')}; this build reads {VERSION}, "
-                f"{HISTORY_VERSION} and {ACTIVITY_VERSION}"
+                f"{HISTORY_VERSION}, {PLAIN_ACTIVITY_VERSION} and {ACTIVITY_VERSION}"
             )
         # Its version's shape: a reader would otherwise fail on a field part way.
         if not _shaped(manifest):

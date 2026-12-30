@@ -925,6 +925,35 @@ stay live. The separate rejection rule uses `mode` and `reject_after_fails`.
 
 ### Schedule maintenance
 
+A team administrator can open **Team settings → General → Scheduled maintenance**.
+Choose a prefix and one or more actions, then select **Schedule preview**.
+Check **Curator** after the next scheduled review. To let Loom apply the rule, select
+**Allow automatic changes** and **Enable automatic maintenance**. **Pause maintenance**
+stops future changes and keeps the settings. This runs on the server even when
+the dashboard is closed.
+
+For an agent, read `namespace.get` and keep the existing proposal settings.
+A signed-in administrator saves the following object as `proposal_policy.maintenance`
+with `namespace.register`. Read the rule back to confirm it was saved.
+
+```json
+{
+  "mode": "preview",
+  "key_prefix": "alerts/",
+  "actions": ["episodic", "reject_preferences"],
+  "max_changes": 5,
+  "expiry_days": 21
+}
+```
+
+Inspect `curator.status` → `last_pass.maintenance` for the counts. Use mode `apply`
+to make changes or `paused` to stop. Keep the prefix small enough to fit
+[the scan limits](../architecture/curator.md#scheduled-team-maintenance).
+The scheduled rule can also demote personal preferences (`preference`) or direct
+facts (`direct`), pin verified facts (`pin`) and rotate agent pins (`rotate` with
+`pin`). Search-gap analysis and individually approved conversions are available
+in the CLI. Avoid running a second job with the same rule.
+
 **Build maintenance rules for a scheduled job** on the Curator tab produces a
 file for the CLI. Save it as `curator.json` and replace the example org and team.
 A job uses its caller's permissions. Give it access only to the team.

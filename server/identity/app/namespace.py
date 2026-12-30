@@ -416,7 +416,7 @@ def registry_row(
         "evidence_threshold": int((existing or {}).get("evidence_threshold") or 5),
         # Preserved unless the form set it.
         "proposal_policy": (
-            _serialize_proposal_policy(input.proposal_policy)
+            _updated_policy(input.proposal_policy, existing)
             if input.proposal_policy is not None
             else str((existing or {}).get("proposal_policy") or "")
         ),
@@ -562,6 +562,14 @@ def _form_value_or_stored(
     return fresh if stored is None else stored
 
 
+def _updated_policy(policy: Any, existing: dict[str, Any] | None) -> str:
+    """A client editing only the proposal thresholds leaves the schedule alone."""
+    if existing and "maintenance" not in policy.model_fields_set:
+        saved = _parse_proposal_policy(existing.get("proposal_policy"))
+        policy = policy.model_copy(update={"maintenance": saved.maintenance})
+    return _serialize_proposal_policy(policy)
+
+
 def _serialize_proposal_policy(policy: Any) -> str:
     from server.memory.domain.proposal_policy import serialize_policy
 
@@ -580,22 +588,49 @@ async def _admit_promotion(row: dict[str, Any], existing: dict[str, Any] | None)
     from server.settings import settings
 
     policy = _parse_proposal_policy(row["proposal_policy"])
-    if not policy.promotion:
+    if not policy.promotion and not policy.maintenance:
         return
     prior = _parse_proposal_policy((existing or {}).get("proposal_policy"))
     resumes = (
         curator.stored_mode((existing or {}).get("curator_mode")) == curator.MODE_OFF
         and curator.stored_mode(row["curator_mode"]) != curator.MODE_OFF
     )
-    if (prior != policy or resumes) and (
-        not existing
-        or not settings.auth_actually_required()
-        or not await reviewers.own_admin_call(row["org"], row["namespace"])
+    reactivates = (
+        existing is not None and not existing.get("active", True) and row.get("active", True)
+    )
+    if policy.maintenance and (prior.maintenance != policy.maintenance or resumes or reactivates):
+        if policy.maintenance.mode != "paused" and (
+            curator.stored_mode(row["curator_mode"]) == curator.MODE_OFF
+            or not row.get("active", True)
+            or row.get("classification") == "restricted"
+        ):
+            raise ValidationError(
+                "Enable Curator in a shared, unrestricted memory namespace first."
+            )
+        if (
+            not existing
+            or not settings.auth_actually_required()
+            or not await reviewers.own_admin_call(row["org"], row["namespace"])
+        ):
+            raise AuthInsufficientError("Sign in as a team administrator to schedule maintenance.")
+    if (
+        policy.promotion
+        and (prior != policy or resumes)
+        and (
+            not existing
+            or not settings.auth_actually_required()
+            or not await reviewers.own_admin_call(row["org"], row["namespace"])
+        )
     ):
         raise AuthInsufficientError(
             "Sign in as a team administrator to enable automatic publication."
         )
-    if prior != policy and curator.stored_mode(row["curator_mode"]) == curator.MODE_OFF:
+    if (
+        policy.promotion
+        and prior.model_copy(update={"maintenance": None})
+        != policy.model_copy(update={"maintenance": None})
+        and curator.stored_mode(row["curator_mode"]) == curator.MODE_OFF
+    ):
         raise ValidationError("Choose a Curator mode before enabling automatic publication.")
 
 

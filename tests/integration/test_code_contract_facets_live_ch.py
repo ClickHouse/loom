@@ -1,8 +1,8 @@
 """loom.code_contract_facets on a live ClickHouse: the rows the per-file key-diff writes
 read back whole by path, a later parse of the file retires what it no longer yields, and a
-deleted file leaves no live contract row while another file's rows and its own test facets
-stay as they were. The route sites a registration line is looked for at leave out the
-routes of `.java` files."""
+deleted file leaves no live contract or test facet row while another file's rows stay as
+they were. The route sites a registration line is looked for at leave out the routes of
+`.java` files."""
 
 from __future__ import annotations
 
@@ -96,9 +96,8 @@ async def test_contract_rows_follow_a_file_through_an_edit_and_a_delete(ch_clien
     assert [r["name"] for r in await repo.live_contracts_for_path(org, ns, USERS)] == [
         "GET /v1/users"
     ]
-    assert [r["facet_kind"] for r in await repo.live_facets_for_path(org, ns, ORDERS)] == [
-        "http_route"
-    ]
+    # the server side of the contract goes with the file too
+    assert await repo.live_facets_for_path(org, ns, ORDERS) == []
 
 
 async def test_route_sites_leave_out_java_routes(ch_client: Any) -> None:

@@ -319,7 +319,7 @@ async def _org_admin(subject: str, org: str) -> bool:
     try:
         return await _holds_org_admin(subject, org)
     except Exception:  # noqa: BLE001 — a sign-in never fails on this read; writer is the lesser role
-        log.warning("login: org admin read failed for %r in %r; signing in as writer", subject, org)
+        log.warning("Org admin lookup failed. Signing in as writer.")
         return False
 
 

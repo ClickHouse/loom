@@ -645,6 +645,8 @@ class CuratorCorrectionCount(BaseModel):
 class CuratorLastPass(BaseModel):
     """The namespace's newest scheduled pass, from its row of the run ledger."""
 
+    # The scheduled rule counted these matches, changes and skipped actions.
+    maintenance: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
     # The pass row's id, the one `run.get` and `run.list` serve it under.
     run_id: str
     # When the pass started, as the run ledger serves it.
