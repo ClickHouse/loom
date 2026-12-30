@@ -29426,9 +29426,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and those entries where N-1 sent none. The tags reads' `source_withhold_unread`
       entry follows the sample on both. While both serve, a dry run's figures, compute
       CPU, mark and those entries follow the build that served it; its answer and its read
-      receipts are the same on both. A rollback needs no step.
+      receipts are the same on both, but for the pages the draw reads past the items the
+      caller may not read (rule 1135). A rollback needs no step.
       `tests/unit/test_source_profile.py` checks N's side; the mixed-version gate does not
       check this rule.
+
+1135. **A source profile preview's draw reads on past the items the caller may not read**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `source_profile._sampled`, `sources.sample_source_uris`). A dry run of a source that
+      is not mirrored on N draws the source's addresses the caller's label scope admits in
+      hash order, 400 at a time, and reads on past the last address of a page until it
+      keeps 400 items the caller reads, a page comes back short, or it has read five pages
+      (`PREVIEW_DRAW_PAGES`). N-1 draws one page of 400 and keeps those of it the checks
+      admit. So where items the checks drop (a copy a read of the source's home withholds,
+      an item whose namespace the caller does not reach) hash ahead of those the caller
+      reads, N samples, lists, counts and receipts items N-1 does not, and its range check
+      reads the highest number among more items; with no such item, both keep the same
+      items. N reads its later pages as private work, as it reads the first (rule 1134),
+      and they add to the request's time alone. While both serve, a dry run's answer and
+      its read receipts follow the build that served it. A rollback needs no step.
+      `tests/unit/test_source_profile.py` and `tests/unit/test_knowledge_sources_sql.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

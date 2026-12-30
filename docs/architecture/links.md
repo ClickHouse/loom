@@ -1076,10 +1076,17 @@ source whose turns compare none.
 
 **Preview.** A dry run (`source_profile.preview`) runs the writer's plan with the
 candidate profile (`preview_plan`) on up to 200 stored items of the source that the
-caller reads, writing nothing. Of a source that is not mirrored it samples up to 400 of
-the stored addresses that the caller's label scope admits, in a stable order
-(`cityHash64`), reads their heads as a links read does (`head_rows`) and keeps the first
-200 whose head that read's visibility check admits. Of a mirrored source it takes the
+caller reads, writing nothing. Of a source that is not mirrored it draws the stored
+addresses that the caller's label scope admits in a stable order (`cityHash64`), 400 at a
+time, keeps those a read of the source's home serves and whose head, read as a links read
+reads it (`head_rows`), that read's visibility check admits, and reads on past the last
+address of a page until it keeps 400 items, a page comes back short, which is the end, or
+it has read five pages (`PREVIEW_DRAW_PAGES`, 2,000 addresses); it plans the first 200
+kept. So an item the checks drop takes none of the places, and where the sample stops
+does not follow how many such items hash ahead of those the caller reads. The bound is
+the trade-off: a dry run reads the source's live rows at most five times, and a sample
+still stops short where more than 1,600 items the checks drop hash ahead of the last
+item it would keep without them. Of a mirrored source it takes the
 copies the caller's listing of that source selects first (`source_listing.select`,
 newest written first, at most 200): the selection's own admission decides, so a copy is
 in the sample when its access list admits the caller, search and listing show it to them
@@ -1111,8 +1118,9 @@ carries the titles and match context of the items it lists, so the dry run is re
 as a read of each listed item at the revision it read ([read
 receipts](read-receipts.md#what-gets-a-receipt)).
 
-Of a source that is not mirrored, the sample, the head read and the visibility check read
-items the caller may not read before the check drops them. So the dry run first takes the
+Of a source that is not mirrored, the pages, the head reads and the visibility checks read
+items the caller may not read before the checks drop them, and where those fall decides
+how many pages the draw reads. So the dry run first takes the
 caller's link scope and reads what a read of the source's home withholds
 (`copy_freshness.withheld`, its stamps included), whether or not the source holds an
 item, and runs the rest as private work (`source_profile._sampled`, through
@@ -1124,17 +1132,18 @@ request's time still includes them. The withhold state is read in a shared read 
 own (`NamespaceReads`), which counts in no request. The link scope and the text and head
 reads of the items kept stay counted, so no `ch` or `pg` part of a dry run's
 `Server-Timing` and none of its ledger row's statement figures move whether or not an
-item the caller may not read is sampled, beside the backfill count, which counts every
+item the caller may not read is drawn, beside the backfill count, which counts every
 live copy. Since the link scope and the withhold state are read for every such dry run,
 the mark of a request whose plan binds a mirror (the reply's `mirrored` flag, which also
 leaves the `ch` and `pg` parts out of `Server-Timing`) and the `degraded` entries the
 scope and the withhold state note (`mirror_unread`, `extractor_links_lead`,
 `copy_stamps_unread`, `source_withhold_unread`) never follow the sample, an empty one
-included. Two tags reads of a native withhold run inside: the sample's, and the
-visibility check's withheld-copies read over the items the label scope and the reach
-check admit (`link_targets.readable_rows`, through `copy_freshness.served`). Each runs
-only for addresses that are no copy address, and the second can fail after the first
-succeeded, so the `source_withhold_unread` entry either notes still follows the sample. A
+included. Two tags reads of a native withhold run inside for each page: the page's,
+and the visibility check's withheld-copies read over the items the label scope and the
+reach check admit (`link_targets.readable_rows`, through `copy_freshness.served`). Each
+runs only for addresses that are no copy address, and the second can fail after the
+first succeeded, so the `source_withhold_unread` entry either notes still follows the
+pages. A
 check inside that could not verify still marks the answer the server's, and what the
 visibility check notes reaches the request only for an item it keeps. A mirrored
 source's selection runs as private work already (`source_profile._listed`).

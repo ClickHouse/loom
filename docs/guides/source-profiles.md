@@ -648,8 +648,9 @@ list fewer strips and blocks than a write under the change gives, such as a bloc
 written as an HTML comment, with the links and facet values that block gives. A range
 check in a preview reads the highest number among the sampled items you can read. Of a
 mirrored source, the sample is the first 200 copies your listing of the source shows
-you, newest written first; of any other source, a stable sample of up to 200 items you
-can read. An item written again or deleted while the dry run plans it is left out. A dry
+you, newest written first; of any other source, the first 200 items you can read in a
+stable order, which the dry run looks for past the items you cannot read among the first
+2,000 of the source's stored items in that order. An item written again or deleted while the dry run plans it is left out. A dry
 run leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as
 a read of the item would. Each listed item names its `source_class`, and over MCP what
 the preview quotes of a copied item (its title, matches and the text around them, keys,
