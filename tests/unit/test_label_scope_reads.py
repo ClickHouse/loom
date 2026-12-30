@@ -309,7 +309,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.history:_status_before",
             "server.memory.store.history:fetch_version_rows",
             "server.memory.store.history:revision_by_client_op",
-            "server.memory.store.history:rollback_change_rows",
             "server.memory.store.learnings:rule_promoted",
             "server.memory.store.lifecycle:_clear_clickhouse_scope",
             "server.memory.store.lifecycle:_head_versions",
@@ -511,6 +510,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.search.sql:superseded_naming_sql",
             "server.memory.store.conflict_candidates:_peer_candidates_sql",
             "server.memory.store.conflict_candidates:pinned_peers_sql",
+            "server.memory.store.history:_change_statement",
+            "server.memory.store.history:rollback_change_rows",
+            "server.memory.store.history:rollback_incoming_labels",
             "server.memory.store.lexical_pool:level_nearest",
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
@@ -959,6 +961,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the scope it builds decides what is served, and it serves no row"
     ),
     "server.identity.app.namespace_validate:meaning": _DETAIL,
+    "server.identity.app.namespace_validate:_severity": (
+        "reads the severity kept beside each check's statement without running the statement"
+    ),
     "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
     **dict.fromkeys(
         (

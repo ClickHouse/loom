@@ -29166,6 +29166,90 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the upgrade needs no operator step. `tests/unit/test_derived_erasure_heads.py`
       checks N's side; the mixed-version gate does not check this rule.
 
+1127. **A `number` or `integer` field refuses a number outside a float's finite range and a
+      `string` field a text UTF-8 cannot encode, a record's JSON holds an infinity or a NaN
+      as its text, a rewrite, a copy and a decision version carry or leave out a stored
+      value its field refuses, and the decision people-field match reads a record text that
+      is not valid JSON** (no migration, setting or wire field; the answer to a
+      `memory.record.write` of such a value, a stored `record_json` and what a rewrite or a
+      new version of a stored record writes differ by build). N refuses, with 400
+      `BAD_FIELD_VALUE` and nothing stored, a `number` or `integer` value that is an
+      infinity, a NaN or an integer past a float's range, sent as a number or as its text,
+      where N-1 stores an infinity or a NaN in a `number` field and answers an error for one
+      in an `integer` field and for the integer; and a `string` value that holds half of a
+      surrogate pair, where N-1 answers an error. N writes an infinity or a NaN in a
+      record's JSON as its text (`inf`, `-inf`, `nan`), the text its field row holds, where
+      N-1 writes the token `Infinity`, `-Infinity` or `NaN`; both builds parse either text.
+      A rewrite or a copy of a key's records (`records.restamp_records`,
+      `records.copy_records`) on N writes a value the stored record holds that its field
+      refuses as stored (the field row that holds it again, or `absent` and null in the JSON
+      with no field row), where N-1 writes an infinity or a NaN of a `number` field again
+      and refuses the call, for every record in it, for any other such value. A decision
+      version written over a stored record on N (`decision.outcome`, a `decision.review`
+      correction or accept, a narrowing's copy, a version a source states) leaves such a
+      value out and stores the field `absent`, where N-1 stores an infinity or a NaN of a
+      `number` field again and refuses the call for any other such value; a row either build
+      writes this way is an ordinary row to the other. The people-field match of a person
+      erasure (`decision_purge.keys_holding`, `holding_of`, `records_holding`,
+      `people_left`) on N also takes a record row whose text is not valid JSON and holds one
+      of the person's keys; a `speaker.decisions` step matches as the build that runs it. N
+      reads the `field_type`, `value_number` and `value_bool` columns of
+      `loom.memory_record_fields`, which every schema version holds.
+      `tests/unit/test_memory_record_write_validation.py`,
+      `tests/unit/test_record_rewrite_stored_values.py`,
+      `tests/unit/test_decision_restated_values.py`,
+      `tests/unit/test_speaker_decisions_people.py` and
+      `tests/unit/test_decision_revision.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1128. **`namespace.rollback` reports and audits the keys of the derived shadow as its caller
+      sees them, writes the keys with a row it does not read after the answer, and plans no
+      key whose head already holds its version then** (no migration, no setting, no wire
+      field; no stored row changes shape). On N the plan of the shadow holds the keys whose
+      head and version as of the instant the caller's label scope admits, and those of which
+      it admits one row, counted as coming into its reads or going out of them, or as gone
+      already for a delete over a version it does not read; `reinstate`, `remove`, the
+      `skipped_*` counts, `sample`, `truncated`, `held_total`, the `as_of` refusals and the
+      audit row the caller is served leave out a key at which the caller sees nothing
+      change, and such a key takes no place in `max_keys`. A key that comes into the
+      caller's reads takes none either and is counted past the bound; one that goes out of
+      them takes its place, sorts and is counted as a key created since is, and `sample` is
+      in key order. N writes the keys with a row the caller does not read in a task after
+      the answer, without the bound of `max_keys`, a range of 5,000 heads at a time to the
+      last key, as their heads stood when the call was made, and one such task of a
+      namespace at a time under a lease named for the org and the namespace. A task whose
+      call is older than that of a task of a call without `memory_keys` already spawned
+      writes nothing, and a running task stops at its next page once the task of such a
+      later call is spawned, which each reads from a mark of its own, taken as the task of a
+      call without `memory_keys` is spawned, a lease row the keeper sweep deletes an hour
+      after it was taken, and a task leaves every head written since its call. It writes a
+      key that goes out of the caller's reads only when the call counted it, and leaves one
+      that a required suite holds, a blacklist pattern or a deletion refuses, or the
+      protection keeps. The task audits what it wrote, the keys its checks left (`left`) and
+      those whose heads turned protected since its read (`skipped_protected`) on a
+      `namespace.rollback` row of its own (`apart: true`) that carries the label of every
+      row it wrote, left or kept and every head under them, so only a reader who reads all
+      of them is served it. An applied rollback on N leaves the `ch` and `pg` parts out of
+      `Server-Timing` and the statement figures out of its ledger row, notes for its ledger
+      and audit rows the row the caller reads of each key it counts that the task writes,
+      the version then of a named key that comes into its reads past the bound too, and logs
+      one line with the counts it answers. N leaves out of the plan a key whose head holds
+      what its version then held, compared as a reinstatement writes each column, so a
+      rollback sent again goes on past the keys an earlier one returned, where N-1 plans
+      them again. N-1 counts every key of the shadow, refuses the whole rollback 409
+      `CHECKS_REQUIRED` or 422 for one of them, and writes them in the caller's batches. N-1
+      takes no lease, spawns no task and takes no mark, so its rollback can write keys of a
+      namespace while N's task writes them, and neither stops an earlier N task nor is
+      ordered against one: the N task goes on by its own instant, leaves the keys N-1 wrote
+      since its call, and sets back to its earlier instant those N-1 left because they
+      already stood as of the later one, until the N-1 rollback is sent again once the task
+      has ended. Each build writes a key over the head it read. While both builds serve, the
+      same rollback can answer other counts and refusals by the replica that served it. Both
+      builds write each key by the shadow's own history, so the rows written are alike, and
+      N-1 reads what N wrote, its audit rows too. No operator step is needed and a rollback
+      needs none. `tests/unit/test_rollback_readable_totals.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 1127. **A write of a decision's or another kind's row refuses a label stored apart, and
       `memory.redact` pairs a kind's records with the key's versions under the target**
       (no migration; no wire field removed). N refuses 422 `label_too_wide`,

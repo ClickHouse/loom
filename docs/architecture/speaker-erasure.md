@@ -934,6 +934,9 @@ then and kept whatever `include_naming_decisions` asks, the person removed from 
 confirmation deletes no decision its preview could not list, and removing the person's
 keys and words is what the request asks of every decision in its reach. The receipt
 counts it in `decisions_person_removed`, or on the mirror's line.
+A record whose text is not valid JSON is found by a key in its text, where its refs hold
+one: ClickHouse's JSON functions read no field of such a text, and the rewrite reads it as
+Python parses it.
 The person's keys are the entity person keys of the scope's emails, which the saga draws
 from the stored email hashes once the entity key is loaded, and those of the records the
 person's upstream ids name in the identity stream of each searched source of their kind,
@@ -1001,7 +1004,11 @@ after the purge:
    the keys and stays. Names, groups, bases, status and said time stay. A record
    rewritten since its read leaves the step to run again. A run rewrites only the
    records that hold one of the person's keys or of which an earlier scrub left a row
-   the census counts, so a rerun leaves a settled record alone.
+   the census counts, so a rerun leaves a settled record alone. A value a record already
+   stores that its field refuses does not stop the rewrite: a field row that holds it is
+   written again as stored, and with no field row the value is written `absent`, null in
+   the record's JSON. A rewritten record's JSON holds an infinity or a NaN as its text,
+   so it stays text the JSON functions read.
 2. Each scrubbed version's quotes, and the speaker of an edge left supporting no other
    version, are emptied under the erasure cause, which no later extraction replaces, and
    each memory version holding its text is redacted as `memory.redact` redacts one,
