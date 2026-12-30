@@ -985,9 +985,11 @@ force-push dropped is replaced by the new tip, and the first index starts over f
 first file, as it does from a cursor no pin of the entry's prefixes names. Rows of files
 only the dropped tree had stay live through that index's edge pass, which can bind to their
 symbols, until content reconciliation retires them and resolves their dependents again. The
-Python files below a class whose bases the pass rewrote are found again in every slice; a
-slice whose search used up the budget it started with still resolves one round of them, so
-the pass ends.
+Python files below a class whose bases the pass rewrote are found again in every slice, by
+the version of the rows it wrote. Slices can run on workers whose clocks differ, so a slice
+writes no row below the version the position records. A slice past its budget starts no
+search; one whose search used the budget up still resolves one round of them, so the pass
+ends.
 
 ### The edited files of a checkout
 

@@ -110,9 +110,11 @@ def owed_reason(owed: str) -> str:
 @dataclass(frozen=True)
 class _Position:
     """Where the worker's pass stands. `since` is the version from which the pass wrote
-    `inherits` rows, 0 before its first file. Once every file is resolved, the files below
-    the classes those rows belong to are resolved again in rounds: `stamp` is the version
-    the current round began at, 0 before it begins, and `after` the last path it did."""
+    `inherits` rows, 0 before its first file; the slices may run on workers whose clocks
+    differ, so each writes from the recorded version on (`versions_from`). Once every file
+    is resolved, the files below the classes those rows belong to are resolved again in
+    rounds: `stamp` is the version the current round began at, 0 before it begins, and
+    `after` the last path it did."""
 
     reason: str
     done: int = 0
@@ -189,14 +191,16 @@ class _Resolver:
     def expired(self) -> bool:
         return self.stop_after is not None and time.monotonic() >= self.stop_after
 
-    async def run(self, paths: list[str], *, budget: bool = True) -> int:
+    async def run(self, paths: list[str], since: int, *, budget: bool = True) -> int:
         """How many of `paths`, in order, were taken on before the budget (none with
         `budget` off). The files that failed, a source read among them, are tried once more
         whatever the budget, as `loom code backfill` does: the pass moves past them for
         good. Every read is sequential: the name table's last rows came from other
         connections, this slice's index phase among them, and a replica that has yet to
-        receive them binds nothing."""
-        with sequential_reads():
+        receive them binds nothing. No row is written below the version `since`."""
+        from server.code.store.index import versions_from
+
+        with sequential_reads(), versions_from(since):
             attempted = await self._rounds(paths, budget)
             if again := self.failed:
                 self.failed = []
@@ -291,7 +295,8 @@ async def edges_slice(
             # as they are, and their subclasses are found from this version.
             at = replace(at, since=version_now())
             await repo.set_state(org, ns, EDGES_OWED_KEY, str(at))
-        at = replace(at, done=at.done + await files.run(paths[at.done : at.done + limit]))
+        taken = await files.run(paths[at.done : at.done + limit], at.since)
+        at = replace(at, done=at.done + taken)
         await repo.set_state(org, ns, EDGES_OWED_KEY, str(at))
     finished = at.done >= len(paths) and await _rebind_slice(files, at, paths, limit)
     return EdgeSlice(
@@ -307,31 +312,32 @@ async def _rebind_slice(files: _Resolver, at: _Position, paths: list[str], limit
     """Resolve again the Python files below a class whose `inherits` rows the pass wrote,
     as the backfill does (`_rebind_subclasses`), within what the slice has left of `limit`
     and of its budget; True once no round is left. The walk that finds them reads from
-    its first page in every slice: one whose discovery (the live paths, then the walk)
-    used up a budget it started with still takes a round of files, so every slice gets
-    further than the last."""
+    its first page in every slice, so none starts past the budget, and one that used the
+    budget up still takes a round of files: every slice that starts a walk gets further
+    than the last."""
     from server.code.app.index.round_reads import round_size
     from server.code.store.index import version_now
 
+    if at.round >= REBIND_ROUNDS:
+        return True
+    if files.expired():
+        return False
     repo, org, ns = files.repo, files.cfg.org, files.cfg.namespace
-    owed_round = not files.expired()  # read before any discovery query spends the budget
     with sequential_reads():  # a lagging replica's empty list would end the pass here
         python = set(paths) & set(await repo.live_paths_for_lang(org, ns, "python"))
-    while python and at.round < REBIND_ROUNDS:
-        stamp = at.stamp or version_now()
+    while python:
+        # Not below `since`, which another worker's clock may have set.
+        stamp = at.stamp or max(version_now(), at.since)
         found = await below_rewritten_classes(repo, org, ns, python, at.since)
         below = [p for p in found if p > at.after]
         if not below and not at.stamp:
             break
         left = limit - files.resolved
-        past = owed_round and files.expired()
-        if below and (left <= 0 or (files.expired() and not past)):
+        if below and left <= 0:
             return False
-        take = below[:left]
-        if past:
-            take = take[: round_size() or 1]
-        owed_round = False
-        took = await files.run(take, budget=not past)
+        past = files.expired()
+        take = below[: min(left, round_size() or 1) if past else left]
+        took = await files.run(take, stamp, budget=not past)
         if took < len(below):
             # cut by the budget or the limit: the next slice walks again
             at = replace(at, stamp=stamp, after=below[took - 1] if took else at.after)
@@ -340,4 +346,8 @@ async def _rebind_slice(files: _Resolver, at: _Position, paths: list[str], limit
         # A row written behind `after` while the round ran is newer than its stamp.
         at = replace(at, since=stamp, round=at.round + 1, stamp=0, after="")
         await repo.set_state(org, ns, EDGES_OWED_KEY, str(at))
+        if at.round >= REBIND_ROUNDS:
+            break
+        if files.expired():
+            return False
     return True

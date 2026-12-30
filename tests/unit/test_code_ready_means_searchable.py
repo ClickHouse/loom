@@ -418,10 +418,107 @@ def test_the_budget_stops_the_files_below_rewritten_classes(
     repo = _Repo()
     owed = "first-index:1:5:0:0:"
     repo.state |= {bs.CURSOR_KEY: "1", edge_pass.EDGES_OWED_KEY: owed}
-    _python(monkeypatch, repo, ["a.py"], lambda _n: ["a.py"])
+    listed: list[str] = []
+    asked = _python(
+        monkeypatch, repo, ["a.py"], lambda _n: ["a.py"], on_live=lambda: listed.append("live")
+    )
     progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=0.0))
     assert progress["partial"] is True and calls == []
+    assert listed == asked == []  # both can read the whole hierarchy: neither starts late
     assert repo.state[edge_pass.EDGES_OWED_KEY] == owed and "git_head" not in repo.state
+
+
+def test_a_round_that_spends_the_budget_starts_no_other_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import ingest as ing
+
+    _wire(monkeypatch, ["a.py"], _Real())
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    async def ingest_file(*_a: Any, **_kw: Any) -> Any:
+        clock[0] = 6.0  # six seconds of a five-second budget
+        return SimpleNamespace(error="")
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _Repo()
+    repo.state |= {bs.CURSOR_KEY: "1", edge_pass.EDGES_OWED_KEY: "first-index:1:5:0:0:"}
+    asked = _python(monkeypatch, repo, ["a.py"], lambda n: ["a.py"] if n == 1 else [])
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))
+    assert progress["partial"] is True and len(asked) == 1
+    assert repo.state[edge_pass.EDGES_OWED_KEY].split(":")[3] == "1"  # the round counts
+    clock[0] = 0.0
+    asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))
+    assert len(asked) == 2 and repo.state["git_head"]
+
+
+@pytest.mark.parametrize("written_in", ["the pass", "a round"])
+def test_a_base_written_by_a_worker_whose_clock_is_behind_reaches_its_subclass(
+    monkeypatch: pytest.MonkeyPatch, written_in: str
+) -> None:
+    """Each slice runs on a worker whose clock is behind the last one's. `Leaf` resolves
+    before `Middle`'s base is written, by a later slice: it is resolved again after."""
+    from server.code.app.index import ingest as ing
+    from server.code.store.index import build_row
+
+    leaf, middle, other = "a.py", "b.py", "c.py"
+    bases = {leaf: [("Leaf", "Middle")], middle: [("Middle", "Base")], other: []}
+    if written_in == "a round":  # `Middle` is in the round for its other base
+        bases |= {middle: [("Middle", "Other")], other: [("Other", "Root")]}
+    paths = [leaf, middle, other]
+    _wire(monkeypatch, paths, _Real())
+    clock = [1_000]
+    monkeypatch.setattr(time, "time_ns", lambda: clock[0])
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    resolved: list[str] = []
+
+    async def ingest_file(_repo: Any, org: str, ns: str, *, path: str, **_kw: Any) -> Any:
+        resolved.append(path)
+        wrote = list(bases[path])
+        if path == middle and resolved.count(middle) == 2:
+            wrote.append(("Middle", "Base"))
+        for frm, to in wrote:
+            if (frm, to) not in rows:  # an unchanged edge keeps its row
+                rows[frm, to] = build_row(
+                    "code_edges",
+                    org=org,
+                    namespace=ns,
+                    edge_kind="inherits",
+                    from_symbol_id=frm,
+                    to_symbol_id=to,
+                    path=path,
+                )
+        return SimpleNamespace(error="")
+
+    class _Edges(_Repo):
+        async def live_paths_for_lang(self, *_a: Any) -> list[str]:
+            return paths
+
+        async def inherits_written_since(
+            self, _o: str, _n: str, since: int, *, after: str = ""
+        ) -> list[tuple[str, str]]:
+            new = {r["from_symbol_id"]: r["path"] for r in rows.values() if r["version"] >= since}
+            return sorted((c, p) for c, p in new.items() if c > after)
+
+        async def edges_for_symbols(self, _o: str, _n: str, ids: list[str], **_kw: Any) -> Any:
+            return [r for r in rows.values() if r["to_symbol_id"] in ids]
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _Edges()
+    repo.state[bs.CURSOR_KEY] = "3"
+    for _ in range(20):
+        asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=1))
+        clock[0] -= 1
+        if "git_head" in repo.state:
+            break
+    assert repo.state["git_head"]
+    if written_in == "a round":
+        assert ("Middle", "Base") in rows and resolved.count(middle) >= 2
+        written = [i for i, p in enumerate(resolved) if p == middle][1]
+    else:
+        written = resolved.index(middle)
+    assert leaf in resolved[written + 1 :]
 
 
 def test_a_failed_file_is_tried_again_after_the_budget_ran_out(

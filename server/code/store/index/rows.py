@@ -9,7 +9,9 @@ test failure, not a silently zeroed column under FINAL.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 
@@ -466,8 +468,23 @@ VERSION_INVARIANT_COLS: dict[str, frozenset[str]] = {
 }
 
 
+_version_floor: ContextVar[int] = ContextVar("loom_code_version_floor", default=0)
+
+
+@contextmanager
+def versions_from(floor: int) -> Iterator[None]:
+    """No row built in this block gets a version below `floor`, one another process
+    recorded: a reader that asks for the rows from `floor` on finds them although this
+    process's clock is behind."""
+    token = _version_floor.set(floor)
+    try:
+        yield
+    finally:
+        _version_floor.reset(token)
+
+
 def version_now() -> int:
-    return time.time_ns()
+    return max(time.time_ns(), _version_floor.get())
 
 
 def build_row(table: str, **overrides: Any) -> dict[str, Any]:
