@@ -869,7 +869,7 @@ describe("CopyRules: schedule", () => {
       HINT,
       `Last run ${listTime(AGO())}: proposed 0 that every reader here sees`,
       "Undecided proposals every reader here sees: 23",
-      "Waiting: the rule holds 25 undecided proposals, its limit, counting any some readers do not see. Decide some and the next run proposes more.",
+      "Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more.",
       `Next run ${listTime(due)}`,
     ]);
   });

@@ -8,8 +8,9 @@ or the schedule, is named on the audit rows and is no authority for it: the run 
 what the rule selects at the consented revision and nothing a caller names.
 
 The function reads no token. A requested run reads the request's label scope, of the
-source for its candidates and of the destination for what it answers; a scheduled run has
-no request and reads the plain filter. Whoever asks, the bound counts every undecided copy
+source for its candidates and of the destination for the copies it answers, and names and
+counts every proposal it wrote whatever the requester reads; a scheduled run has no
+request and reads the plain filter. Whoever asks, the bound counts every undecided copy
 of the rule, and the run record counts the undecided copies and the proposals written that
 every reader reads, a proposal written over one of those once. What is left of the
 owner's authority is checked at every run (`copy_rule_standing.standing`), and a run that

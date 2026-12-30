@@ -158,8 +158,14 @@ def test_every_field_a_run_records_is_kept_or_withheld() -> None:
         applied=1,
     )
     # The subject the stored row holds, which `run_audit_subject` returns as kept.
-    stored = {"org": "acme", "namespace": "team", "rule_id": "runbooks", "revision": 1}
-    recorded = set(copy_rules._run_subject(answer, {**stored, "owner": "alice"}, "manual", []))
+    stored = {
+        "org": "acme",
+        "namespace": "team",
+        "rule_id": "runbooks",
+        "revision": 1,
+        "owner": "alice",
+    }
+    recorded = set(copy_rules._run_subject(answer, stored, "manual", []))
     kept, withheld = set(RUN_SUBJECT_KEPT), set(RUN_SUBJECT_WITHHELD)
     assert not kept & withheld
     assert recorded <= kept | withheld, f"unclassed: {sorted(recorded - kept - withheld)}"
