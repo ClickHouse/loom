@@ -749,9 +749,10 @@ steps: the removal's delete tombstones an address only at the version the remova
 ([removal records](decision-lineage.md#removal-records)), and under the Postgres authority
 the removal is refused before it writes a record over a head a write committed after its
 read. The same rows name the step and that kind, and the server log names the namespace.
-No reconcile applies: the recovery worker runs the step again, and the step reads the
-address again and decides on what it reads there then. A step that fails with either kind
-counts as one of the erasure's five attempts.
+No reconcile applies: the recovery worker runs the step again, or
+`loom erasure-re-verify --id <id> --resume` does once recovery has stopped retrying it,
+and the step reads the address again and decides on what it reads there then. A step that
+fails with either kind counts as one of the erasure's five attempts.
 
 `speaker.suppress` first copies the preview record under the erasure's id, so the ledger
 row covers it under either authority and every step reads it as the saga's own. It reads

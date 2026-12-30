@@ -81,10 +81,10 @@ def reads(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Reads:
     return r
 
 
-def _list_delete_refuses(monkeypatch: pytest.MonkeyPatch, error: HeadMoved) -> None:
+def _list_delete_refuses(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     """The funnel's list delete raises `error`: a plain `HeadMoved` as for an address at
     another version than the delete was handed (`over`), `HeadUnpublished` as for a head
-    ClickHouse does not hold."""
+    ClickHouse does not hold, an error of another class as for any other refusal."""
 
     async def bulk_delete(
         input: Any, *, review_route: str, over: Mapping[str, int] | None = None
@@ -313,6 +313,26 @@ async def test_a_refused_removal_raises_the_error_of_a_count_read_that_fails(
     assert _nothing_written(world)
 
 
+# Fails when `_funnel` catches a refusal of the list delete that is no `HeadMoved`: the
+# call raises that error as it is, and no count read is made for it.
+async def test_a_removal_refused_with_an_error_of_another_class_raises_that_error(
+    world: _World, reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Other(RuntimeError):
+        pass
+
+    world.heads = {ONE: _head(DOC_A), TWO: _head(DOC_B)}
+    reads.kept = None
+    error = Other()
+    _list_delete_refuses(monkeypatch, error)
+    with pytest.raises(Other) as refused:
+        await speaker_documents.erase_derived(
+            ORG, NS, {ONE: 3, TWO: 3}, erasure_id=E1, held=NO_HOLDS
+        )
+    assert refused.value is error
+    assert reads.asked == []
+
+
 async def _erase_judged() -> int:
     res, _revised = await speaker_documents.erase_derived(
         ORG, NS, {ONE: 3, TWO: 3}, erasure_id=E1, held=NO_HOLDS
@@ -394,6 +414,8 @@ _REFUSALS = [
 _REFUSAL_IDS = ["a head ClickHouse does not hold", "a document written since"]
 
 
+# Each arm is the call into the funnel that its step makes, run under the step's name as
+# the one step of a saga: no arm runs the step's own function.
 # Fails when the reason a step stores for a refused removal is not its name and the kind
 # of the refusal, when the step is recorded completed, when the failed run does not count
 # as an attempt, when an address reaches a row or the answer, or when the refusal's text,

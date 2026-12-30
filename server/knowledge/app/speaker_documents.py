@@ -1253,7 +1253,7 @@ async def purge_deleted(
     address restored before its record joins `left` after a tombstone again, and
     `SpeakerHeadsUnpublished` is raised when the funnel refuses that tombstone over a
     head ClickHouse does not hold at its version, `SpeakerDocumentsWrittenSince` when
-    it refuses it for an address written after the removal read it."""
+    it refuses it for an address written after `tombstone_again` read it."""
     if not docs:
         return PurgeResult(done=[], left=[], statements=0)
     records = await document_removals.removed_records_of(org, ns, sorted(docs))
