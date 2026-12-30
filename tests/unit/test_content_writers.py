@@ -3142,6 +3142,42 @@ async def test_an_operation_cancelled_inside_its_take_wait_lets_its_row_go(
     await asyncio.wait_for(writers.renewer, 1)
 
 
+@pytest.mark.parametrize(
+    "found",
+    [None, RELEASED, UNHEARD, HANDED],
+    ids=["missing", "released", "unheard", "handed-over"],
+)
+async def test_an_operation_that_waited_out_every_writer_waits_for_none_of_its_take(
+    monkeypatch: pytest.MonkeyPatch, writers: cw._Writers, found: leases.WriterRow | None
+) -> None:
+    """An org deletion past its stop wait takes each lease at once (`waited`). Fails when
+    it still waits the take's wait, a minute here and, by default, the TTL plus the send
+    bound for each namespace, which holds the deletion pass past its deadline."""
+    monkeypatch.setattr(settings, "pg_durability", "local")
+    monkeypatch.setattr(cw, "_ttl", lambda: 0.06)
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 60.0)
+    _rows(monkeypatch, found)
+
+    async def ask_hand_over(_address: str, _lease: Any, _own: str) -> tuple[int, float]:
+        return 41, 60.0
+
+    monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
+    taking = cw.take_for_operation("acme", "team", 0, waited=True)
+    lease = await asyncio.wait_for(taking, 1)
+    assert writers.operations[("acme", "team", 0)] is lease
+    released: list[str] = []
+
+    async def release_row(held: leases.RowLease) -> bool:
+        released.append(held.name)
+        return True
+
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    await cw.hand_back("acme", "team", 0)
+    assert released == [lease.name] and writers.operations == {}
+    assert writers.renewer is not None
+    await asyncio.wait_for(writers.renewer, 1)
+
+
 async def test_an_operation_cancelled_again_while_it_lets_its_row_go_stops_its_renewal(
     monkeypatch: pytest.MonkeyPatch, writers: cw._Writers
 ) -> None:
@@ -3943,7 +3979,7 @@ async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_rel
         return TWO
 
     async def take_for_operation(
-        _org: str, _ns: str, bucket: int, *, entry: object = None
+        _org: str, _ns: str, bucket: int, *, entry: object = None, waited: bool = False
     ) -> leases.RowLease:
         steps.append(("take", bucket))
         if len([s for s in steps if s[0] == "take"]) % 2 == 0:
@@ -4047,7 +4083,7 @@ async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_rele
         return DIRECTORY
 
     async def take_for_operation(
-        _org: str, _ns: str, bucket: int, *, entry: object = None
+        _org: str, _ns: str, bucket: int, *, entry: object = None, waited: bool = False
     ) -> leases.RowLease:
         return leases.RowLease(cw.lease_name(7, NS_ID, bucket), ttl_s=30)
 

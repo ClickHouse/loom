@@ -33,6 +33,7 @@ from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.api.models_contract import DeclaredContract, DeclaredContractField
 from server.knowledge.api.models_knowledge import KnowledgeMediaParticipant
+from server.knowledge.api.models_sources import MAILBOXES_MAX
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.email_thread import MEDIA_TYPE as EMAIL_THREAD_MEDIA_TYPE
 from server.knowledge.domain.entry_links import ENTRY_FACETS_MAX, ENTRY_LINKS_MAX
@@ -1098,7 +1099,8 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     )
     mailbox_evidence: list[KnowledgeSourceWorkerMailboxEvidence] | None = Field(
         None,
-        max_length=500,
+        max_length=MAILBOXES_MAX,
+        fail_fast=True,
         description="With `done`, of a mail source, to a server that lists `mail_sources`: "
         "the evidence of every mailbox the worker's mapping names, those the claim withheld "
         "included; a mailbox of the source the list leaves out is one the mapping does not "
@@ -1106,7 +1108,8 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     )
     mailbox_members: list[KnowledgeSourceWorkerMailboxMembers] | None = Field(
         None,
-        max_length=500,
+        max_length=MAILBOXES_MAX,
+        fail_fast=True,
         description="With `done`, of a mail source, to a server that lists `mail_terms`: what "
         "the worker's listing of each mailbox's delegates or members found, in place of the "
         "mailbox's stored report; a mailbox the list leaves out reads as not complete. On a "

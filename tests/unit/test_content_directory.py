@@ -821,8 +821,9 @@ def test_the_target_check() -> None:
 def test_the_directory_tables_hold_no_memory_content_and_say_why() -> None:
     for table in TABLES:
         assert len(PG_NO_MEMORY_CONTENT[table]) >= 20, table
-    # Org deletion keeps the org-keyed ones while the org's shard rows remain.
-    assert set(TABLES[:3]) <= set(org_scope.PG_ORG_KEPT)
+    # Org deletion deletes the org-keyed ones by `forget_org`, once its shard rows are gone.
+    assert set(TABLES[:3]) <= set(org_scope.PG_ORG_CONTENT)
+    assert not set(TABLES) & {b.table for b in org_scope.PG_ORG_BATCHES}
 
 
 _WRITE = re.compile(
@@ -855,6 +856,10 @@ CALLER_ROLES = {
     ("server/core/content_placement.py", "_found"): "search",
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
+    ("server/erasure/app/content_compaction.py", "_bounds"): "writer",
+    ("server/erasure/app/content_retired_purge.py", "purge_shard"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
     ("server/knowledge/app/content_cutover.py", "cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
@@ -867,7 +872,7 @@ CALLER_ROLES = {
     ("server/knowledge/app/shard_reads.py", "_held_keys"): "search",
     ("server/knowledge/app/content_search.py", "held_on"): "search",
     ("server/knowledge/store/shard_segments.py", "_held"): "search",
-    ("server/knowledge/app/content_erasure.py", "_mark_dropping"): "writer",
+    ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
     ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
     ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",
@@ -925,6 +930,10 @@ RAW_CLIENTS = {
     ("server/core/content_directory.py", "search_client"),
     # A warehouse's writer service, before a restore names a shard on it.
     ("server/core/content_directory.py", "warehouse_client"),
+    # A service by its endpoint: an org deletion drops the caches of a dedicated
+    # warehouse's every service (`service_clients`), and the doctor asks whether one still
+    # answers.
+    ("server/core/content_directory.py", "endpoint_client"),
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
     ("server/knowledge/app/content_search.py", "_fresh_client"),
