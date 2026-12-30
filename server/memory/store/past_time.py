@@ -1715,12 +1715,12 @@ def _changes(
     of touched keys go to the index up to `sql.INDEX_SET_CAP` keys: a few prune the reads
     to their granules, and many take longer to look up than to read unpruned. Measured
     on 2,510,000 version rows and 318,752 heads, the median of three runs: with 100,000
-    keys touched, a page of 500 (its three statements) reads 124,804 rows in 121 ms and
-    the counts 4,998,082 rows in 322 ms with 126 MiB, where looking the whole set up took
-    14,121 ms and 447 MiB; with 50 keys touched, the page reads 41,604 rows in 158 ms and
-    the counts 28,226 rows in 108 ms, where reading unpruned read 296,002 rows in 134 ms.
+    keys touched, a page of 500 (its three statements) reads 124,804 rows in 125 ms and
+    the counts 4,999,106 rows in 358 ms with 142 MiB, where looking the whole set up took
+    13,720 ms and 447 MiB; with 50 keys touched, the page reads 42,756 rows in 172 ms and
+    the counts 29,378 rows in 115 ms, where reading unpruned read 296,258 rows in 130 ms.
     For a request that also reads the shadow's 572,499 rows, the counts of 100,000 keys
-    read 9,560,307 rows in 484 ms with 250 MiB, the line columns included."""
+    read 6,136,387 rows in 484 ms with 183 MiB, the line columns included."""
     in_range, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)
     params |= {"live": list(CHANGE_LIVE_STATUSES), "now_s": int(query.now_s)}
     judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
