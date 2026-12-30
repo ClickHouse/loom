@@ -55,6 +55,7 @@ from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.transport import lean_results, mcp_outcome
 from server.transport.next_render import Listing, continuation_places, render_nexts
 from tests.integration import _speakers, fixtures_live
+from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
 from tests.integration._links import insert_links
 from tests.integration._live_targets import LiveTargets
@@ -169,7 +170,12 @@ def _token(org: str, role: str) -> str:
     from server.auth.jwt import mint_token
 
     return mint_token(
-        subject=f"parity-{role}", org=org, namespaces=[NAMESPACE], roles=[role], ttl_seconds=900
+        subject=f"parity-{role}",
+        org=org,
+        namespaces=[NAMESPACE],
+        roles=[role],
+        ttl_seconds=900,
+        is_service_account=role != "viewer",  # `governance.labelled_list` answers a person
     )
 
 
@@ -397,9 +403,20 @@ def test_every_leg_gives_the_same_answer(
     body = {**asked, "org": parity.org} if "org" in asked else dict(asked)
     if op == "memory.get_by_id":
         body["memory_id"] = parity.note_id
+    if op == "knowledge.search":
+        # An MCP connection is served the rows an item admits; a client that names no
+        # build asks for them.
+        body["include_per_item"] = True
     volatile = vector.get("volatile", [])
     monkeypatch.setenv("LOOM_API_KEY", parity.viewer)
 
+    if op == "knowledge.catalog":
+        # The first read starts the count of the pushed sets and answers without it.
+        wait_until(
+            lambda: _http(parity, op, body)[1]["coverage"]["complete"],
+            max_wait=30.0,
+            description="the pushed sets counted",
+        )
     status, answered = _http(parity, op, body)
     http: Outcome
     if "refusal" in vector:

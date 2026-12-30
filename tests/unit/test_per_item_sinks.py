@@ -2,7 +2,7 @@
 per-item item: each store `per_item_sinks` names consults the mirror mark before it writes,
 each op that stores a conversation's turns takes the per-item outcome of its reads, each
 other op that stores a session's content is session content, and no export op marks a
-request."""
+request itself."""
 
 from __future__ import annotations
 
@@ -119,11 +119,14 @@ def test_every_export_op_is_in_the_census() -> None:
 def test_no_export_op_marks_its_request(op: str) -> None:
     """An export op's handler module neither marks its request nor reads through a module
     that does: an export that read a mirror would store or hand on per-item content no
-    one checked, so a new read of one fails here first."""
+    one checked, so a new read of one fails here first. An audit row listed under a
+    per-item item marks the request too, once the item's list admits the caller
+    (`audit_label.served`)."""
     module = importlib.import_module(OPERATIONS_BY_NAME[op].handler.__module__)
     tree = ast.parse(inspect.getsource(module))
     assert not _calls_mark_mirrored(tree), f"{op} marks its request"
-    assert not (_imported(tree) & _marking_modules()), f"{op} reads through a mirror reader"
+    marking = _marking_modules() - {"server.core.audit_label"}
+    assert not (_imported(tree) & marking), f"{op} reads through a mirror reader"
 
 
 def test_the_marking_modules_are_found() -> None:

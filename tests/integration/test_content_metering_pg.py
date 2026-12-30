@@ -193,7 +193,7 @@ async def test_the_worker_meters_stored_bytes_and_search_cpu_per_org_and_namespa
             with ch.query_tag("knowledge.search it_req"), ch.namespaces_tag(ns_ids):
                 await search.query_all(sql, {"org_id": entry.org_id})
         ch.set_quota_key("")
-        await c.execute("SYSTEM FLUSH LOGS")
+        await c.execute("SYSTEM FLUSH LOGS query_log")
         monkeypatch.setattr(settings, "content_metering_log_lag_seconds", 0)
         monkeypatch.setattr(settings, "content_metering_backfill_hours", 1)
         later = datetime.now(UTC) + timedelta(hours=1)

@@ -648,7 +648,9 @@ ROUTES: tuple[Route, ...] = (
     ),
     Route(
         EXEMPT,
-        "deletes what was read from a source whose terms or whose owner removed it",
+        "deletes what was read from a source whose terms or whose owner removed it, and a "
+        "per-item decision no one can read, once a collection's admin purges it",
+        ops=("decision.purge_orphaned",),
         modules=("server.memory.app.decision_cascade",),
         cause="source_purge",
     ),
