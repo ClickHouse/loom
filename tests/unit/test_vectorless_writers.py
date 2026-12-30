@@ -153,7 +153,7 @@ def _calls(path: Path) -> set[str]:
 @pytest.mark.parametrize(
     "module",
     # copy_ops for a copy rule's run, whose proposal the worker embeds.
-    ["memory/app/copy_ops.py", "memory/app/snapshot_rows.py"],
+    ["cli/instance_import.py", "memory/app/copy_ops.py", "memory/app/snapshot_rows.py"],
 )
 def test_a_module_that_leaves_the_vector_to_the_worker_queues_it(module: str) -> None:
     assert "queue_written" in _calls(SERVER / module), (

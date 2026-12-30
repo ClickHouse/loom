@@ -641,9 +641,12 @@ class _World:
                 world.add(key, source_resource_id=inp.source_resource_id, version=9)
             return SimpleNamespace(memory_key=key)
 
-        async def mem_update(inp, *, in_namespace):
-            # The write names the namespace of the row the run read.
-            assert in_namespace in {r.namespace for r in world.rows if r.memory_id == inp.memory_id}
+        async def mem_update(inp, *, in_namespace, at_key):
+            assert (in_namespace, *at_key) in {
+                (r.namespace, r.agent, r.user_id, r.session_id, r.memory_key)
+                for r in world.rows
+                if r.memory_id == inp.memory_id
+            }
             if world.refuse_update:
                 raise world.refuse_update
             if inp.memory_id in world.value_moved:

@@ -263,6 +263,9 @@ _EXPECTED_MUTATIONS = Counter(
             "memory_chunk_vectors_staging",
             "DROP PARTITION",
         ): 1,
+        # Not a mutation: an org's deletion drops the org's partition of the replicated
+        # registry, metadata only. A delete would leave Keeper naming the emptied part.
+        ("server/erasure/store/org_scope.py", "namespaces", "DROP PARTITION"): 1,
         # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
         # grants' partition once Postgres holds them, metadata only.
         ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
@@ -1725,8 +1728,9 @@ GOVERNANCE_PATHS = (
 
 def test_governance_adds_no_in_place_path() -> None:
     """Fails on a lightweight UPDATE or an ALTER mutation added on a governance path: the
-    retention restamp's stamp rewrite, the redaction's scrubs and the graph and staging
-    partitions an erasure drops are the only ones."""
+    retention restamp's stamp rewrite, the redaction's scrubs, the graph and staging
+    partitions an erasure drops and the registry partition an org's deletion drops are the
+    only ones."""
     paths = sorted(
         path
         for path in Path("server").rglob("*.py")
@@ -1744,6 +1748,7 @@ def test_governance_adds_no_in_place_path() -> None:
     )
     assert altered == Counter(
         {
+            ("server/erasure/store/org_scope.py", "namespaces", "DROP PARTITION"): 1,
             **dict.fromkeys(
                 (
                     ("server/memory/store/redaction.py", table, "UPDATE")

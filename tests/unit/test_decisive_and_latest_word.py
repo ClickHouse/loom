@@ -4,11 +4,11 @@ word on an identifier get their own reads; the supersession note rides along."""
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.ask import identifiers, question_shapes
 from server.memory.domain.sensitivity import HELD_MARGIN as _HELD_MARGIN
 
@@ -99,9 +99,7 @@ def _run(
     import server.embedding as emb
 
     monkeypatch.setattr(emb, "get_embedder", lambda: _Emb())
-    si = SimpleNamespace(
-        query=query, org="o", namespace="n", scope="private", agent="a", user_id=None
-    )
+    si = MemorySearchInput(org="o", namespace="n", agent="a", query=query)
     out = asyncio.run(identifiers._inject_identifier_memories(si, ["117831"], []))
     return repo, out
 

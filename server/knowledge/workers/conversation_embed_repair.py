@@ -16,9 +16,10 @@ writer and user.
 
 The cursor, on the pass's loom.worker_status row, is the last turn walked, or the last
 before the first turn the walk left for a later pass, which the next pass reads again: a
-turn of a thread whose lock stays busy, of an identity whose calls are held, or of an org
-whose key a metering gateway refuses; until such a hold ends, the passes leave the
-identity's or the org's turns without a try (`server.workers.holds`). A pass that walks
+turn of a thread whose lock stays busy, of a namespace or thread an unfinished erasure may
+reach (`ErasureUnfinished`), of an identity whose calls are held, or of an org whose key a
+metering gateway refuses; until such a hold ends, the passes leave the identity's or the
+org's turns without a try (`server.workers.holds`). A pass that walks
 every page it may read steps past the turns it left, and one that reaches the window's end
 with none left leaves the cursor there. With no cursor, or one older than
 `conversation_embed_repair_window_seconds`, the walk starts at the window's edge. Any other
@@ -41,6 +42,7 @@ from server.clients._http_errors import CredentialsRefused
 from server.core import naming, org_registry
 from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import naive_utc_now
+from server.core.errors import ErasureUnfinished
 from server.embedding.embedder import provider_for
 from server.knowledge.app import conversations
 from server.knowledge.store import conversations as conversation_repo
@@ -134,9 +136,10 @@ class _Pass:
     """What one pass counts and passes over: the orgs that refuse work (`refused`), the orgs
     whose model calls are off (`held_orgs`), the threads whose lock stayed held once (a busy
     lock is waited for once per thread in a pass, the thread named as its lock names it,
-    `_thread`), and the first turn it left for a later pass (`deferred`); whether a call's
-    identity keeps its namespace (`apart`, read once a pass, so a hold's key has one shape
-    in it)."""
+    `_thread`), the namespaces, or the threads, that an unfinished erasure may reach
+    (`erasing`: each is asked once in a pass), and the first turn it left for a later pass
+    (`deferred`); whether a call's identity keeps its namespace (`apart`, read once a pass,
+    so a hold's key has one shape in it)."""
 
     refused: Collection[str] = ()
     held_orgs: set[str] = field(default_factory=set)
@@ -147,6 +150,7 @@ class _Pass:
         )
     )
     busy_threads: set[tuple[str, str, str]] = field(default_factory=set)
+    erasing: set[tuple[str, ...]] = field(default_factory=set)
     # The first turn left for a later pass: the cursor stays before it, so the next pass
     # reads it again with every turn after it that still owes a vector.
     deferred: WalkedTurn | None = None
@@ -174,12 +178,20 @@ def _thread(turn: WalkedTurn) -> tuple[str, str, str]:
     return turn.org, naming.target_of(turn.namespace), turn.thread_id
 
 
+def _erasing(run: _Pass, turn: WalkedTurn) -> bool:
+    """Whether an erasure this pass met may reach `turn`: one of its namespace, as its lock
+    names it (`_thread`), or of its thread."""
+    thread = _thread(turn)
+    return thread[:2] in run.erasing or thread in run.erasing
+
+
 async def _walk(page: list[WalkedTurn], run: _Pass) -> int:
     """Embed the turns of `page`, in order, while the pass's tries and time last, the cell
     gate stays open, the pass is not stopped and `_embed_once` does not stop the walk; how
     many turns of the page it walked. A turn the pass does not take (`_takes`) is passed
-    over; a turn of a busy thread, or of a held identity or org key, is left for a later
-    pass, counted `busy` or `held`, and the cursor moves no further."""
+    over; a turn of a busy thread, of a namespace or thread an unfinished erasure may reach,
+    or of a held identity or org key, is left for a later pass, counted `busy` or `held`,
+    and the cursor moves no further."""
     counts = run.counts
     for walked, turn in enumerate(page):
         if org_registry.gate_shut():
@@ -193,7 +205,11 @@ async def _walk(page: list[WalkedTurn], run: _Pass) -> int:
         elif _thread(turn) in run.busy_threads:
             counts["busy"] += 1
             run.defer(turn)
-        elif _REFUSED_KEYS.left(turn.org) or _HELD_WHO.left(_held_as(run, turn)):
+        elif (
+            _erasing(run, turn)
+            or _REFUSED_KEYS.left(turn.org)
+            or _HELD_WHO.left(_held_as(run, turn))
+        ):
             counts["held"] += 1
             run.defer(turn)
         elif not await _embed_once(turn, run):
@@ -214,6 +230,13 @@ async def _embed_once(turn: WalkedTurn, run: _Pass) -> bool:
     except ThreadLockBusy:
         run.busy_threads.add(_thread(turn))
         counts["busy"] += 1
+        run.defer(turn)
+    except ErasureUnfinished as e:
+        # The erasure's scope, not the store: the pass leaves the turns it may reach and
+        # walks on, so other namespaces' turns are not held behind it.
+        thread = _thread(turn)
+        run.erasing.add(thread[:2] if e.whole_namespace else thread)
+        counts["held"] += 1
         run.defer(turn)
     except customer.ModelCallsDisabled:
         run.held_orgs.add(turn.org)

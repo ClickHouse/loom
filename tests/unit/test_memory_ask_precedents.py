@@ -752,6 +752,7 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     request["label_scope"] = {"beside": []}
     request["held_turns"] = True
     request["read_no_turn"] = True
+    request["side_reads_in_bounds"] = True
     canonical = json.dumps(request, sort_keys=True, default=str, separators=(",", ":"))
     assert await _shape(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -777,6 +778,7 @@ async def test_ask_shape_marks_the_probation_hold() -> None:
     unmarked = _input().model_dump(exclude=excluded, exclude_defaults=True)
     unmarked["label_scope"] = {"beside": []}
     unmarked["read_no_turn"] = True
+    unmarked["side_reads_in_bounds"] = True
     marked = digest({**unmarked, "held_turns": True})
     off = digest({**unmarked, "settings": {"memory_ask_exclude_unverified_external": False}})
     assert marked != digest(unmarked) != off
@@ -1663,6 +1665,7 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
     shape["label_scope"] = {"beside": []}
     shape["held_turns"] = True
     shape["read_no_turn"] = True
+    shape["side_reads_in_bounds"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     without_pin = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     assert unpinned == precedent_key(body.query, without_pin)

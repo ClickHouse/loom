@@ -622,7 +622,7 @@ def revising(
         return race.read()
 
     async def keyed(input: Any, ch: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": race.source.memory_id}]
+        return [race.source.model_dump()]
 
     async def verify_read(input: Any) -> Any:
         head = race.read()
