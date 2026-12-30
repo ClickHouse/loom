@@ -29421,7 +29421,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needed. `tests/unit/test_label_one_document.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1124. **A bulk document write decides over each document as its caller is served it** (no
+1133. **A bulk document write decides over each document as its caller is served it** (no
       migration, no setting, no wire field; no stored row changes shape;
       `writes._seen_all`, `writes._unserved_held`, `writes._over_unserved`,
       `writes._head_stayed`, `writes.handle_knowledge_bulk_delete_op`). On N a
