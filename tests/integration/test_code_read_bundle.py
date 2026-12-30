@@ -563,7 +563,10 @@ async def test_an_edit_retains_declarations_at_a_verified_revision() -> None:
         assert "declaration_digest" not in result.plain[0]
 
 
-async def test_file_links_keep_a_nested_python_caller_in_its_enclosing_chunk(monkeypatch) -> None:
+@pytest.mark.parametrize("redefinition", [b"", b"42", b"Store.make()"])
+async def test_file_links_keep_a_nested_python_caller_in_its_enclosing_chunk(
+    monkeypatch, redefinition: bytes
+) -> None:
     from server.code.app import file_declarations, file_links
     from server.code.app.index.ingest import ingest_file
     from server.embedding.embedder import served_model_label
@@ -572,14 +575,14 @@ async def test_file_links_keep_a_nested_python_caller_in_its_enclosing_chunk(mon
     org, ns = unique_org("nested-caller"), "code-nested"
     model = served_model_label(settings.embedding_model)
     monkeypatch.setattr(file_links, "_SECONDS", 10)
+    again = b"    def invoke():\n        return " + redefinition + b"\n" if redefinition else b""
     sources = {
         "pkg/store.py": b"class Store:\n    @classmethod\n    def make(cls):\n        return cls()\n",
         "pkg/factory.py": (
             b"from .store import Store\n"
             b"def factory():\n"
             b"    def invoke():\n"
-            b"        return Store.make()\n"
-            b"    return invoke\n"
+            b"        return Store.make()\n" + again + b"    return invoke\n"
         ),
     }
     async with _repo() as repo:
@@ -592,7 +595,16 @@ async def test_file_links_keep_a_nested_python_caller_in_its_enclosing_chunk(mon
         before = await file_declarations.generation(repo, org, ns)
         paths, _ = await repo.list_files(org, ns, glob_re="^.*$", limit=10)
         out = await file_declarations.listing(repo, org, ns, paths, before, include_links=True)
-        assert out is not None and out.linked is not None
+        assert out is not None
+        # Identical signatures share a storage key. Only the first span
+        # survives. A second call under that key contradicts the first span.
+        declarations = out.plain[0]["declarations"]
+        assert len(declarations) == 2
+        assert (declarations[1]["start_line"], declarations[1]["end_line"]) == (3, 4)
+        if redefinition == b"Store.make()":
+            assert out.linked is None
+            return
+        assert out.linked is not None
         caller, target = out.linked
         assert caller["declarations"][1]["qualified_name"] == "pkg.factory::factory::invoke"
         assert target["declarations"][1]["qualified_name"] == "pkg.store::Store::make"
