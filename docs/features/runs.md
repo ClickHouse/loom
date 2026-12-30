@@ -1190,11 +1190,12 @@ it that you read. The plugins send no key served with `access: "per_item"` in
 whoever searched, and a label may have lapsed since. `run.get` serves, and `run.get` and
 `run.complete` count in `recalled`, only the recalled keys whose served row your labels read
 now, as `memory.search_trace_log` lists them ([labels](../architecture/labels.md)). A key
-the log names no row for (a chunk, a digest, a summary, a key in the run's row, one an
-older build logged) is served only when your labels hide no row of the namespace, and is
-left out whatever rows are stored at it when they may hide one. A key no row holds any
-more is left out too. A run whose stored `recalled_keys` are all hidden from you answers
-with no `recalled_keys` in its `metadata`, as one that stored none does.
+the log names no row for (a chunk, a digest, a summary, a computed figure, a hit whose row
+the search did not find, a key in the run's row, one an older build logged) is served only
+when your labels hide no row of the namespace, and is left out whatever rows are stored at
+it when they may hide one. A memory key, chunk or summary no row holds any more is left out
+too. A run whose stored `recalled_keys` are all hidden from you answers with no
+`recalled_keys` in its `metadata`, as one that stored none does.
 `run.list` leaves `recalled_keys` out of each run's `metadata`: nothing reads them from
 `run.list`, and up to 500 keys a run would add up to 100,000 keys to the page's read.
 The keys of the report a run's row stores, in `memories_used`, `misled` and `likely_used`,
@@ -1209,11 +1210,13 @@ Postgres memory authority that read waits for ClickHouse as `run.get` does. When
 does not end in time, or ClickHouse lags past the wait, the lists the fields ask for answer
 empty and `degraded` names `stored_keys_unread`, whatever keys the page stores; the runs are
 still listed, and a key is never served unjudged. Raising the op's budget
-(`LOOM_LATENCY_BUDGET_OVERRIDES`) gives a large namespace's pages more time. While your labels may hide a row of the namespace, `run.list` with
-`memory_activity` and its `relied_on_*` orders read every run's lists as empty, as its rows
-answer them: `with` keeps only the active runs and those off the record, `without` every
-other run, and the relied-on orders fall to start time. Otherwise they read the lists as
-stored.
+(`LOOM_LATENCY_BUDGET_OVERRIDES`) gives a large namespace's pages more time. While your
+labels may hide a row of the namespace, `run.list` with `memory_activity` and its
+`relied_on_*` orders read every run's lists as empty, as its rows answer them: `with` keeps
+only the active runs and those off the record, `without` every other run, and the relied-on
+orders fall to start time. So they do too while the namespace's derived shadow holds a label
+set you do not read, or a labelled row whose set an erasure took. Otherwise they read the
+lists as stored.
 `run.complete` counts its recalled keys before it writes anything, and what the run wrote
 before it credits the memories you name, so a count that fails fails the call with nothing
 credited, and the call can be sent again. A failed wait for Postgres is the exception: the

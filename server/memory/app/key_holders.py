@@ -12,10 +12,12 @@ from functools import partial
 from typing import Any, Final, NamedTuple
 
 import server.memory.store as memory_repo
+from server.auth import namespace_labels
 from server.core import label_scope, naming
 from server.core.background import gather_or_cancel
 from server.core.ch import op_named
 from server.core.diagnostics import private_work
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import link_ends
 from server.memory.app.digest_chain import DIGEST_KEY_PREFIX
@@ -33,6 +35,16 @@ OBSERVATION_PREFIX: Final = "observation:"
 ENTITY_SUMMARY_PREFIX: Final = "entity_summary:"
 # The hits one read of a run's trace rows takes (`run_keys_served`).
 TRACE_KEYS_PAGE: Final = 10_000  # not a setting: a scale bound
+
+
+def names_memory_row(key: str) -> bool:
+    """Whether a search hit's key can name a memory row: not a chunk's id, an observation's
+    or an entity summary's hit key, nor a computed hit's. A session digest's key
+    (`summary:<session>`) can."""
+    return not (
+        key.startswith(("chunk:", OBSERVATION_PREFIX, ENTITY_SUMMARY_PREFIX))
+        or key in COMPUTED_KEYS
+    )
 
 
 async def keys_held(org: str, namespace: str, memory_keys: Sequence[str]) -> set[str]:
@@ -148,7 +160,9 @@ async def trace_hits_read(
     org: str, namespace: str, hits: Collection[TraceHit], *, live_only: Collection[str] = ()
 ) -> set[TraceHit]:
     """Of `hits`, as a search's trace row lists them, each a key with the row it came from
-    where the trace names one (`TraceHit`), those the request's label scope serves:
+    where the trace names one (`TraceHit`), those the request's label scope serves. A key
+    a caller holds with no row, such as one a run's row stores, is passed as a hit that
+    names none (`TraceHit(key)`) and judged as such:
 
     - a hit from a row of a namespace other than `namespace` and its derived shadow is
       not served;
@@ -157,10 +171,11 @@ async def trace_hits_read(
       live or deleted, and every other row of that id at the key there
       (`reads.rows_read`), whatever it reads of the other rows at the key;
     - any other hit, which names no row (a chunk, a digest, an entity summary, a computed
-      hit, a hit whose row the search's head read did not find, one a build before rows
-      were named logged, a key a run's row stores), only while the scope hides no row of
-      the namespace and its shadow (`LabelScope.hides_none_of`), so whether a request is
-      served one follows its own scope, never which rows are stored at the key. To such a
+      hit, a memory or current-state hit whose row's head the search did not find or could
+      not read, one a build before rows were named logged, a key a run's row stores), only
+      while the scope hides no row of the namespace and its shadow
+      (`LabelScope.hides_none_of`), so whether a request is served one follows its own
+      scope, never which rows are stored at the key. To such a
       request, by every row its name could mean, under the namespace the trace names for
       it, else under the namespace and its shadow, live or deleted: a memory key, or the
       key a current-state hit quotes, while a row is stored at it and the scope reads
@@ -171,10 +186,19 @@ async def trace_hits_read(
       and the scope reads every one (`read_entity_summaries`); `summary:<session>` while
       the scope reads every row stored at the key and is served the session's latest
       digest or a live row holds the key (`link_ends.withheld_digests`); a computed hit's
-      key (`COMPUTED_KEYS`) unless the rows a key of that name holds are hidden from it.
-      With nothing hidden these read whether the hit's rows are still stored; a row of a
-      label set stored since the scope's copy of the sets was cached is read as hidden,
-      and its hits are not served.
+      key (`COMPUTED_KEYS`), figured from several rows, while the scope reads every row
+      stored at it, if any. With nothing hidden these read whether a memory key's, a
+      chunk's or a summary's rows are still stored. After them the shadow's live label
+      sets are read again, past the scope's cached copy (`namespace_labels.live_set_ids`):
+      a set is stored before its rows, so one stored since the copy was cached, which the
+      request does not read, or a shadow too large to list, leaves every such hit
+      unserved. That read runs whenever a hit is judged by its name, which follows the hits
+      listed and the scope alone. When the request reads each of those sets, one more
+      statement asks whether the shadow holds a row of any other set in the tables those
+      hits are judged by (`reads.shadow_holds_other_sets`): a user's erasure takes the
+      label sets that hold the user's person entry and leaves the rows that carry them,
+      which no request reads, so such a row leaves every such hit unserved too. Whether it
+      runs follows the hits listed, the scope and the shadow's live sets, never the rows.
 
     A hit whose key is also among `live_only` is served only while the namespace holds a
     live row at the key that the request reads, too (`keys_held`), as a per-item
@@ -242,6 +266,12 @@ async def trace_hits_read(
             read_rows: set[tuple[str, str, str]]
             held: set[str]
             parents, digests, summaries, read_rows, held = await gather_or_cancel(*reads)
+            # A set is stored before its rows: every live set of a row the reads above
+            # found is listed now, whatever the scope's cached copy of the sets holds.
+            if by_name and not await _reads_every_set(
+                org, namespace, label, _judged_tables(keys, chunk_at, entity_of)
+            ):
+                by_name = set()
     at_pair: dict[tuple[str, int], list[ReadChunk]] = {}
     for c in found:
         at_pair.setdefault((c.session_id, c.chunk_index), []).append(c)
@@ -255,7 +285,8 @@ async def trace_hits_read(
         elif key in entity_of:
             ok = judged.summary(entity_of[key], names)
         elif key in COMPUTED_KEYS:
-            ok = key not in judged.keys.hidden
+            # Figured from several rows: none need be stored at its key.
+            ok = all(_stored(judged.keys.whole, key, names))
         elif key.startswith(DIGEST_KEY_PREFIX):
             ok = judged.digest(key, names)
         else:
@@ -263,6 +294,58 @@ async def trace_hits_read(
         if ok:
             served.add(h)
     return {h for h in served if h.memory_key not in live - held}
+
+
+async def names_served(
+    org: str, namespace: str, tables: Collection[str] = ("loom.memory",)
+) -> bool:
+    """Whether the request may be served any key that names no row and is judged by its
+    rows in `tables`, by `trace_hits_read`'s rule before any key's rows are read: its label
+    scope hides no row of `namespace` and its shadow (`LabelScope.hides_none_of`), reads
+    each of the shadow's live label sets, read now past the scope's cached copy, and the
+    shadow holds no row of any other set in `tables` (`_reads_every_set`). The answer is
+    the same for every such key of the namespace. The scope is taken first, where its notes
+    reach the request; the reads after it are private work with the op in each statement's
+    `log_comment` (`ch.op_named`), and run only for a scope that hides no row: whether they
+    run follows the scope alone. Raises what a read raises."""
+    label = await label_scope.scope(org, [namespace])
+    if not label.hides_none_of(namespace):
+        return False
+    with private_work(logs_after=True), op_named():
+        return await _reads_every_set(org, namespace, label, tables)
+
+
+async def _reads_every_set(
+    org: str, namespace: str, label: LabelScope, tables: Collection[str]
+) -> bool:
+    """Whether `label` reads each live label set of `namespace`'s shadow, read now past
+    its cached copy (`namespace_labels.live_set_ids`; a shadow with more sets than one read
+    lists reads as one it does not), and the shadow holds no row of any other set in
+    `tables` (`reads.shadow_holds_other_sets`): a user's erasure takes the sets that hold
+    the user's person entry and leaves the rows that carry them, which no request reads.
+    The second read runs only once the first finds every set read, so whether it runs
+    follows the scope and the shadow's live sets, never the rows."""
+    shadow = naming.shadow_of(namespace)
+    stored = await namespace_labels.live_set_ids(org, shadow)
+    return (
+        stored is not None
+        and label.hides_none_of(namespace, stored)
+        and not await memory_repo.shadow_holds_other_sets(org, shadow, stored, tables)
+    )
+
+
+def _judged_tables(
+    keys: Collection[str], chunk_at: Mapping[str, Any], entity_of: Mapping[str, str]
+) -> set[str]:
+    """The tables whose shadow rows the hits of `keys`, judged by their names, are judged
+    by: a key's memory rows, a chunk's parent's included; a chunk's rows; an entity's
+    summaries."""
+    tables = {"loom.memory_chunks"} if chunk_at else set()
+    if entity_of:
+        tables.add("loom.entity_summaries")
+    if set(keys) - entity_of.keys():
+        tables.add("loom.memory")
+    return tables
 
 
 class RunKeys(NamedTuple):
@@ -294,18 +377,18 @@ async def run_keys_served(
     next is read, until a page comes back short or `cut` keys are served and the page ends
     past the last of them, so a key left out takes no place in the cut, the last key's
     hits on the next page are read too, and no bound but the keys' own decides which
-    served keys are read. A page past the first is read only because hidden hits left the
-    cut short or the last key's hits ran past the page, so it and its judgment are private
-    work. So is the first: its statement runs on every call, but the bytes it reads
-    include those of hits hidden from the request. Each runs with the op in its
+    served keys are read. A page past the first is read only because hits left out made
+    the cut short or the last key's hits ran past the page, so it and its judgment are
+    private work. So is the first: its statement runs on every call, but the bytes it
+    reads include those of hits hidden from the request. Each runs with the op in its
     statements' `log_comment` and its log records kept (`ch.op_named`, `private_work`'s
     `logs_after`). The label scope is taken first, on the request, then the wait for
     Postgres (`published_reads` of the namespace and its shadow), once for the run, before
     its first page, which each page's judgment finds taken; each page is judged even when
     it lists no hit. So neither the scope's notes nor a refusal while ClickHouse lags tell
-    a run whose hits are all hidden from one that recalled none, nor a run of one page from
-    one of more. `since`, a time before the run began, lets each read skip the rows logged
-    before it; with none, each page reads every row the namespace's log keeps."""
+    a run whose hits are all hidden from one that recalled none, nor a run of one page
+    from one of more. `since`, a time before the run began, lets each read skip the rows
+    logged before it; with none, each page reads every row the namespace's log keeps."""
     judged_by = judge or partial(trace_hits_read, org, namespace)
     await label_scope.scope(org, [namespace])
     keys: list[str] = []
@@ -315,7 +398,8 @@ async def run_keys_served(
     after = TraceHit("")
     with private_work(logs_after=True), op_named():
         # One wait for the whole run, before its first page; each page's judgment finds it
-        # taken. Whether it fails follows the lag alone, not how many pages hidden hits took.
+        # taken. Whether it fails follows the lag alone, not how many pages hits left out
+        # took.
         async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
             while True:
                 page = await memory_repo.run_trace_keys(

@@ -544,17 +544,17 @@ async def _page_served(input: RunListInput, keys: Collection[str]) -> set[str]:
 
 
 async def _stored_keys_unserved(input: RunListInput) -> bool:
-    """Whether the caller of run.list `input` is served no key a run's row stores: its
-    labels may hide a row of the namespace (`LabelScope.hides_none_of`), and such a key
-    names no row (`_served_recalled`). The answer follows what the scope's loader read
-    (the shadow's label sets, the removal entries still counted on rows), the same for
-    every run of the namespace: it reads no memory row and no stored key, and the lists a
+    """Whether the caller of run.list `input` is served no key a run's row stores, by the
+    part of `_served_recalled`'s rule that holds for every key of the namespace alike
+    (`key_holders.names_served`): its labels may hide a row of the namespace, a live label
+    set of the shadow is one they do not read, or the shadow holds a memory row of a set
+    no longer stored. The answer follows the scope, the shadow's live sets and whether
+    such a row exists, never a stored key nor which rows are stored at one, and the lists a
     page serves show it anyway. It is taken only for a request whose filter or order reads
     the lists."""
     if input.memory_activity == "" and input.order_by not in runs_store.UNSERVED_ORDERS:
         return False
-    scope = await label_scope.scope(input.org, [input.namespace])
-    return not scope.hides_none_of(input.namespace)
+    return not await key_holders.names_served(input.org, input.namespace)
 
 
 def _report(r: RunLedgerRow) -> list[Reported]:
@@ -615,13 +615,16 @@ async def _recalled(
 
 
 def _recalled_count(recalled: list[str] | None) -> int:
-    """`recalled` as an answer counts it: -1 for None (the trace log is off)."""
+    """`recalled` as an answer counts it: -1 for None (the trace log is off, or a client's
+    close found the wait for Postgres failed)."""
     return -1 if recalled is None else len(recalled)
 
 
 async def _served_recalled(org: str, namespace: str, keys: Collection[str]) -> set[str]:
     """Of recalled `keys`, stripped, those the caller is served, each judged as a hit
-    that names no row (`_served_hits`)."""
+    that names no row (`_served_hits`): none to a caller whose labels may hide a row of the
+    namespace or its shadow, whichever rows are stored at the key; to any other caller, a
+    key while it reads every row stored there (`key_holders.trace_hits_read`)."""
     asked = {TraceHit(k.strip()) for k in keys if k.strip()}
     return {h.memory_key for h in await _served_hits(org, namespace, asked)}
 
@@ -2749,8 +2752,8 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     `degraded` names `stored_keys_unread`, never unjudged."""
     # A caller served no key a run's row stores folds, orders and counts every run as one
     # whose lists are empty, as its rows answer them, so neither the page, its order nor
-    # `total` follows the keys hidden from it. Any other caller's loaded label sets and
-    # removals hide no row, so the stored lists serve as they are.
+    # `total` follows the keys hidden from it. Any other caller's labels hide no row of
+    # the namespace and its shadow, so the stored lists serve as they are.
     unserved = await _stored_keys_unserved(input)
     where, params = _run_list_filters(input, unserved=unserved)
     order_by: str = input.order_by
@@ -2799,7 +2802,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     runs = [_row_to_model(r) for r in read]
     await hide_store_writes(runs, input.org, input.namespace)
     # A row leaves out its recalled keys: nothing reads them from run.list, and up to 500
-    # a run would multiply the slices of the page's judgment below. run.get serves a
+    # a run would add up to 100,000 keys to the page's judgment below. run.get serves a
     # run's, judged.
     for run in runs:
         run.metadata.pop(RECALLED, None)

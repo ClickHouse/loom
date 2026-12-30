@@ -461,3 +461,46 @@ async def test_an_entity_is_read_where_every_summary_of_it_is_read(
         ("team", "mixed"): False,
     }
     assert await reads.read_entity_summaries("acme", "team", [], ch=ch) == {}  # type: ignore[arg-type]
+
+
+async def test_a_shadow_holds_a_row_of_another_set_in_the_tables_asked(tmp_path: Path) -> None:
+    """Fails when `shadow_holds_other_sets` misses a shadow row of a set outside those given
+    in a table asked, a deleted one or an unmerged older version included, or counts one
+    of a table not asked, of another namespace or of another org. A list of sets past one
+    form field is bound whole."""
+    ch = _Answers(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("memory_chunks"),
+        ddl("entity_summaries"),
+        _chunk(_SHADOW, "u1", "s1", 3, "", label_set_id=9),
+        _entity_summary(_SHADOW, "alice", label_set_id=11, gone=True),
+        _entity_summary("other~derived", "alice", label_set_id=5),
+    )
+    ch.answers = []
+    # Two inserts, two parts: the newer version of `k` does not replace the older one
+    # until a merge.
+    older = _stored("u1", "s1", "k", namespace=_SHADOW, label_set_id=13)
+    elsewhere = {**_stored("u1", "s1", "k", namespace=_SHADOW, label_set_id=5), "org": "other"}
+    await ch.insert("loom.memory", [older, elsewhere])
+    await ch.insert(
+        "loom.memory", [_stored("u1", "s1", "k", namespace=_SHADOW, label_set_id=7, version=2)]
+    )
+
+    async def holds(sets: Any, *tables: str) -> bool:
+        return await reads.shadow_holds_other_sets("acme", _SHADOW, sets, tables, ch=ch)  # type: ignore[arg-type]
+
+    memory, chunks, summaries = reads.SHADOW_ROW_TABLES
+    assert not await holds({7, 13}, memory)
+    # The older version of `k` carries 13 until a merge replaces it.
+    assert await holds({7}, memory)
+    assert not await holds({9}, chunks)
+    assert await holds({7, 13}, memory, chunks)
+    assert await holds({7, 9, 13}, summaries)
+    assert not await holds({7, 9, 11, 13}, memory, chunks, summaries)
+    many = set(range(100_000, 120_000)) | {7, 9, 11, 13}
+    assert not await holds(many, memory, chunks, summaries)
+    assert await holds(many - {11}, memory, chunks, summaries)
+    statements = len(ch.answers)
+    assert not await holds({7}) and len(ch.answers) == statements

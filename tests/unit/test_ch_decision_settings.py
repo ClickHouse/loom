@@ -336,6 +336,7 @@ from server.memory.store import (
     record_query,
     review_gate,
     rows_read,
+    shadow_holds_other_sets,
     withheld_writer_keys,
 )
 from server.memory.store import decision_purge as decision_purge_store
@@ -4860,6 +4861,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "team",
         [("team", "00000000-0000-0000-0000-000000000001", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A shadow row of a set no longer stored decides whether a trace's hits that name no
+    # row are listed.
+    "shadow rows of other label sets": lambda c: shadow_holds_other_sets(
+        "acme",
+        "team~derived",
+        [7],
+        ["loom.memory"],
         ch=c,  # type: ignore[arg-type]
     ),
     "session digests named by served links": lambda c: _through(

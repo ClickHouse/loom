@@ -749,7 +749,9 @@ def trace_row(hit: Any, namespace: str) -> tuple[str, str]:
     holding the hit (`_memory_id`), with the namespace it read that head in (`hit_row`);
     for a hit with no such head, the namespace its leg read the row in, a labelled row's
     derived shadow (`stored_namespace`), else the namespace the hit names when that is
-    another target, and '' where the leg read no namespace of a row of `namespace`."""
+    another target, and '' where the leg read no namespace of a row of `namespace`. A
+    current-state hit's leg reads no id: the search names the row it quotes after the
+    answer, before the trace row's insert (`telemetry._name_current_state`)."""
     memory_id = str(getattr(hit, "_memory_id", "") or "")
     if memory_id:
         return hit_row(hit, namespace)[0], memory_id

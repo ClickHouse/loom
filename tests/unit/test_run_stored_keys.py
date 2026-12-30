@@ -35,6 +35,7 @@ from tests.unit.test_run_ledger import (
     _FakeCH,
     _labels_hide,
     _run_row,
+    _shadow_holds_no_label_set,  # noqa: F401 — autouse: the shadow's live sets, none
     env,  # noqa: F401 — the fixture `ledger` takes
 )
 
@@ -440,9 +441,10 @@ def test_run_list_folds_counts_and_orders_by_the_lists_the_caller_is_served(
     asked: list[str] = []
     judge = LabelScope.hides_none_of
 
-    def hides_none_of(self: LabelScope, target: str) -> bool:
-        asked.append(target)
-        return judge(self, target)
+    def hides_none_of(self: LabelScope, target: str, sets: Any = None) -> bool:
+        if sets is None:
+            asked.append(target)
+        return judge(self, target, sets)
 
     monkeypatch.setattr(LabelScope, "hides_none_of", hides_none_of)
     expected = {
@@ -470,6 +472,60 @@ def test_run_list_folds_counts_and_orders_by_the_lists_the_caller_is_served(
     _page(fake, [])
     asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n", fields=["run_id"])))
     assert asked == []
+
+
+def _shadow_holds(monkeypatch: pytest.MonkeyPatch, case: str) -> list[Any]:
+    """The shadow's label sets as `case` stores them, past the caller's cached copy, which
+    holds none: a set stored since the copy was cached, more sets than one read lists, or
+    no live set but a memory row of a set an erasure took. Returns the tables each read of
+    the shadow's rows of other sets names."""
+    from server.auth import namespace_labels
+    from server.memory import store
+
+    tables: list[Any] = []
+
+    async def live_set_ids(org: str, shadow: str) -> frozenset[int] | None:
+        return {"set-stored-since": frozenset({9}), "too-many-sets": None}.get(case, frozenset())
+
+    async def other_sets(org: str, shadow: str, sets: Any, read: Any, **_: Any) -> bool:
+        tables.append(sorted(read))
+        return case == "erased-set-rows"
+
+    monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
+    monkeypatch.setattr(store, "shadow_holds_other_sets", other_sets)
+    return tables
+
+
+@pytest.mark.parametrize("case", ["set-stored-since", "too-many-sets", "erased-set-rows"])
+def test_run_list_folds_as_unserved_while_the_shadow_holds_rows_no_cached_set_reads(
+    ledger, monkeypatch, case
+) -> None:
+    """Fails when run.list's fold and relied-on order read the stored lists while a key of
+    them is served to no one by the rule its rows take: a label set of the shadow stored
+    since the caller's copy of the sets was cached, a shadow with more sets than one read
+    lists, or a shadow row of a set an erasure took leaves every stored key unserved, so its
+    rows answer each list empty. The fold and order must read them as empty too, or a run
+    whose keys the caller is served none of sits under `with` and ranks first by them."""
+    fake, _, h = ledger
+    tables = _shadow_holds(monkeypatch, case)
+    _page(fake, [])
+    listed = RunListInput(org="o", namespace="n", memory_activity="with", fields=["run_id"])
+    asyncio.run(h.handle_run_list(listed))
+    page = _page_statement(fake)
+    assert runs_store.MEMORY_ACTIVE_UNSERVED in page
+    assert runs_store.MEMORY_ACTIVE not in page
+    _page(fake, [])
+    listed = RunListInput(org="o", namespace="n", order_by="relied_on_desc", fields=["run_id"])
+    asyncio.run(h.handle_run_list(listed))
+    fallen = runs_store.LIST_ORDERS[runs_store.UNSERVED_ORDERS["relied_on_desc"]]
+    assert f"ORDER BY {fallen}" in " ".join(_page_statement(fake).split())
+    # The rows of other sets are read in the memory table alone, once each list read finds
+    # every live set read.
+    assert tables == ([] if case != "erased-set-rows" else [["loom.memory"]] * 2)
+    # The served lists answer as the fold reads them.
+    _page(fake, _listed_rows(hidden=False))
+    out = asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
+    assert out.runs and all(run.memories_used == [] for run in out.runs)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
