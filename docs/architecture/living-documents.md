@@ -2377,9 +2377,10 @@ nothing, and a source back to the text used marks its part `returned`. A source 
 key is its `edge_id` and its `row_version` the edge's version read under the claim.
 Inside a request the reverse read and the effect waves, with the closes a write's new
 replaces edges add, run uncounted in it (`document_effects._write_effects`,
-[labels](labels.md)): the pages they read, claim and write include those in namespaces
-and derived shadows the caller may not read, so none of their statements, rows or bytes
-count in its `Server-Timing` or ledger row.
+[reading a shadow](labels.md#reading-a-shadow)): the pages they read, claim and write
+include those in namespaces and derived shadows the caller may not read, so none of their
+statements, rows or bytes count in its `Server-Timing` or ledger row, and its spans and
+metrics leave them out: the mark counters do not count the parts they raise and close.
 
 **The links leg.** The `code_doc_anchors_reconcile` pass gives a fifth of its budget to
 `link_pass.verify_links`, which pages each org's live edges from the `links` cursor with

@@ -4727,7 +4727,9 @@ one run as the analyst, gets the hash alone. A new background loop calls
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads and for a derived shadow's
-document heads read by address, `ch.uncounted_in_request`; for a links read's pages and the
+document heads read by address, `ch.uncounted_in_request`, and for a document write's wave
+that holds a derived shadow's document and its effects on other documents,
+`context.uncounted_apart` in `document_effects`; for a links read's pages and the
 reads that find its starting items, `knowledge.links.read`, `knowledge.links.expand`,
 `knowledge.links.filter`, `knowledge.links.derived` or `code.bisect.causes`, and the op
 itself for a tracker's edges, the decision chain and the code plane's closing read), it

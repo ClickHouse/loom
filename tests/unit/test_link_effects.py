@@ -21,7 +21,8 @@ ends; a bulk write that claims again a replaced document it holds (in the replac
 or an earlier one), or leaves its marks open; a write of a document a live document
 replaces (a restore, an older source revision) that opens a source mark on it; a rests_on
 edge built while the decision links gate is closed; a write whose counted work or memos
-take anything from the pages built from it that its caller cannot read."""
+take anything from documents its caller cannot read: the pages built from it, or another
+document that replaces a document it replaces."""
 
 from __future__ import annotations
 
@@ -958,10 +959,9 @@ async def test_bulk_delete_of_150_with_a_cross_wave_dependant(
     assert store.source_parts(live) == [("e3", "deleted")]
 
 
-# A page built from A that a caller of `docs` alone cannot read: one stored in the derived
-# shadow under label set 9, which the caller does not hold, and one in a namespace it holds
-# no grant on.
-_HIDDEN_PAGES = {"shadow": SHADOW_PAGE, "namespace": ("ops", PAGE[1])}
+# A document a caller of `docs` alone cannot read: one stored in the derived shadow under
+# label set 9, which the caller does not hold, and one in a namespace it holds no grant on.
+_HIDDEN = {"shadow": SHADOW_PAGE, "namespace": ("ops", PAGE[1])}
 # Every read and insert of `_Store`, and the label read of a shadow page's head.
 _STORE_CALLS: tuple[tuple[object, str], ...] = (
     (document_links, "of_documents"),
@@ -1037,7 +1037,7 @@ def _in_request(bag: request_work.RequestWork) -> Iterator[None]:
 
 @pytest.mark.document_anchors
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hidden", list(_HIDDEN_PAGES))
+@pytest.mark.parametrize("hidden", list(_HIDDEN))
 async def test_a_writes_counted_work_is_the_same_whatever_pages_it_cannot_read_are_built_from_it(
     store: _Store, monkeypatch: pytest.MonkeyPatch, hidden: str
 ) -> None:
@@ -1048,7 +1048,7 @@ async def test_a_writes_counted_work_is_the_same_whatever_pages_it_cannot_read_a
     `Server-Timing` and the figures of its ledger row. Fails when the reverse read
     of the pages built from A, or the claim wave that marks a page, counts on the
     request."""
-    page = _HIDDEN_PAGES[hidden]
+    page = _HIDDEN[hidden]
     _hidden_world(monkeypatch, page)
     runs: list[tuple[Any, ...]] = []
     for built in (False, True):
@@ -1288,6 +1288,44 @@ async def test_a_replaced_document_whose_link_ended_keeps_its_marks(
     effects = {OLD: [link_effects.CloseReplaced("r9", close)]}
     result = await link_effects.write_effects(ORG, effects, actor="human:ada")
     assert waves.plans[0].marks.transitions == [] and result.closed == 0
+
+
+@pytest.mark.document_anchors
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hidden", list(_HIDDEN))
+async def test_a_writes_counted_work_is_the_same_whatever_hidden_documents_replace_its_target(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, hidden: str
+) -> None:
+    """A writer of `docs` alone writes kb/new.md in an HTTP request with `replaces` naming
+    kb/old.md, which holds an open code mark: once with no other document replacing
+    kb/old.md, and once with a document it cannot read (`hidden`) replacing it too through
+    edge r9. The write closes the mark either way, and both writes answer the same and
+    count the same work: the statements, rows and bytes of the request in its
+    `Server-Timing` and the figures of its ledger row. Fails when the wave that closes
+    kb/old.md's marks, which reads every replaces edge naming it, counts on the request."""
+    replacer = _HIDDEN[hidden]
+    _hidden_world(monkeypatch, replacer)
+    write = WriteContext(
+        ORG, NS, "kb/new.md", "knowledge.upsert", "human:ada", None, _doc("kb/new.md")
+    )
+    runs: list[tuple[Any, ...]] = []
+    for also in (False, True):
+        store.edges = [_replaces_edge("r9", replacer, OLD)] if also else []
+        store.marks = {OLD: [_code_mark()]}
+        bag = request_work.RequestWork()
+        with _in_request(bag):
+            (out,) = await document_effects.after_publish_many(
+                [replace(write, links=LinkPlan(None, (_replaced(),)))]
+            )
+            timing = server_timing_header(5, narrowed=False)
+        assert store.marks[OLD] == []  # closed `replaced`
+        ledger = {
+            k: v
+            for k, v in event_args.request_work_columns(bag).items()
+            if k.startswith(("out_ch_", "out_pg_"))
+        }
+        runs.append((out, timing, ledger))
+    assert runs[0] == runs[1]
 
 
 NEW = (NS, "kb/new.md")
