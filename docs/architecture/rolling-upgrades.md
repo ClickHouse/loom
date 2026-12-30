@@ -27994,7 +27994,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1096. **An audit row names a removed, excluded or retired document by a keyed hash of its
+1097. **An audit row names a removed, excluded or retired document by a keyed hash of its
       address** (no migration; a stored form: audit subject fields, output fields of
       `audit.list` and `audit.mirror_purges` and the `args` of a `loom.agent_events` row;
       wire change: `audit.mirror_purges`, new on N by rule 1091, takes `document`). N's
