@@ -70,6 +70,16 @@ def _coerce_number(value: Any, field_name: str, *, integer: bool) -> float:
     return n
 
 
+def same_value(value: Any, other: Any) -> bool:
+    """Whether two values of a record's JSON are one value: of one type and equal, a NaN
+    equal to a NaN."""
+    if type(value) is not type(other):
+        return False
+    if isinstance(value, float) and math.isnan(value):
+        return math.isnan(other)
+    return bool(value == other)
+
+
 def coerce_record_value(
     value: Any,
     field_type: str,

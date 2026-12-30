@@ -74,7 +74,12 @@ from server.memory.domain.record_kinds import (
     ends_at_valid_to,
     writer_assessment,
 )
-from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
+from server.memory.domain.record_values import (
+    FIELD_RE,
+    _check_record_fields,
+    coerce_record_value,
+    same_value,
+)
 from server.memory.domain.temporal_sql import past_end
 from server.memory.store import (
     ActiveRecord,
@@ -1411,12 +1416,19 @@ def _record_row(
     }
 
 
-async def write_closed_record(input: MemoryRecordWriteInput, removals: Sequence[str] = ()) -> str:
+async def write_closed_record(
+    input: MemoryRecordWriteInput,
+    removals: Sequence[str] = (),
+    *,
+    before: Callable[[], Awaitable[None]] | None = None,
+) -> str:
     """Insert a `superseded` record version beside the key's active one, with the input's
     validity and its field rows, at `next_version()`; it supersedes nothing. Its fields are
     checked as `write_record` checks them, and the record and its field rows carry
-    `removals`, as `write_record`'s do. A closed version lives in ClickHouse under either
-    memory authority. Answers the record id."""
+    `removals`, as `write_record`'s do. `before` runs once the fields are checked, right
+    before the insert, so a caller's write that the version depends on is not made for a
+    version a field refuses. A closed version lives in ClickHouse under either memory
+    authority. Answers the record id."""
     schema_id, field_defs, field_map, _link = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
@@ -1440,6 +1452,8 @@ async def write_closed_record(input: MemoryRecordWriteInput, removals: Sequence[
     # Built before the record's insert: a value its field refuses raises here, so a
     # refused version stores nothing.
     rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
+    if before is not None:
+        await before()
     removed = {"reach_removed": list(removals)} if removals else {}
     await get_client().insert("loom.memory_records", [row | removed])
     await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
@@ -1505,16 +1519,6 @@ class _Rewritten(NamedTuple):
     kept: dict[str, record_rewrites.StoredField]
 
 
-def _same_value(value: Any, other: Any) -> bool:
-    """Whether two values of a record's JSON are one value: of one type and equal, a NaN
-    equal to a NaN."""
-    if type(value) is not type(other):
-        return False
-    if isinstance(value, float) and math.isnan(value):
-        return math.isnan(other)
-    return bool(value == other)
-
-
 def _restamped_fields(
     record_json: Mapping[str, Any],
     stored: Mapping[str, record_rewrites.StoredField],
@@ -1551,7 +1555,7 @@ def _restamped_fields(
                     constraints=record_constraints.loads(spec.get("constraints")),
                 )
             except HTTPException:
-                if name not in was or not _same_value(value, was[name]):
+                if name not in was or not same_value(value, was[name]):
                     raise
                 if valued is not None:
                     kept[name] = valued

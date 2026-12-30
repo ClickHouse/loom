@@ -288,6 +288,35 @@ def test_a_write_refused_for_a_value_sends_no_statement_that_changes_a_row(
     assert _changes(ch) == []
 
 
+@pytest.mark.parametrize(
+    ("value", "ran", "sent"),
+    [
+        pytest.param("yes", [0], [_RECORD, _FIELDS], id="stored"),
+        pytest.param("maybe", [], [], id="refused"),
+    ],
+)
+def test_a_closed_version_makes_its_callers_write_once_its_fields_are_checked(
+    value: str, ran: list[int], sent: list[tuple[str, str]]
+) -> None:
+    """Fails when the write a closed version's caller makes before it (`before`, which
+    closes the version said before it) runs for a version a field refuses, or after the
+    version's own inserts: it runs once, with no statement of the version sent yet, and
+    never for a refused version."""
+    made: list[int] = []
+
+    async def before() -> None:
+        made.append(len(_changes(records.get_client())))
+
+    async def closed(record: MemoryRecordWriteInput) -> str:
+        return await records.write_closed_record(record, before=before)
+
+    refusal, ch = _attempt(
+        {"f": {"value": value}}, declared=[{"field_name": "f"} | _BOOLEAN], key="k1", write=closed
+    )
+    assert (refusal is None) == bool(sent)
+    assert made == ran and _changes(ch) == sent
+
+
 # A number no float holds, as a write sends it, and how its refusal quotes it.
 _NOT_FINITE = [
     pytest.param(10**400, str(10**400), id="integer-past-a-float"),
