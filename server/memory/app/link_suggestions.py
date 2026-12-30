@@ -52,7 +52,7 @@ from itertools import batched, chain, groupby
 from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
-from server.core import tenant_slots
+from server.core import request_work, tenant_slots
 from server.core.background import bounded_gather
 from server.core.ch import get_client, own_write_reads
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -103,6 +103,7 @@ from server.memory.app.provenance import (
     session_owner,
     writer_actor,
 )
+from server.memory.app.read_receipts import row_label
 from server.memory.domain import chain_text, fact_scope, memory_stage, record_kinds, trust
 from server.memory.domain import link_suggestions as domain
 from server.memory.domain import provenance as _prov
@@ -441,14 +442,23 @@ async def list_page(
 async def pending_for_keys(org: str, namespace: str, keys: Sequence[str]) -> list[Suggestion]:
     """The live pending suggestions naming one of `keys` at either end that the caller may
     be shown, newest first, as the store's key read answers them. Any other is left out
-    uncounted: the chain read counts the rows the caller cannot read itself."""
+    uncounted: the chain read counts the rows the caller cannot read itself. A suggestion
+    is drawn from its ends' text, so once the answer is built each end of one answered is
+    noted for the run's record with the label columns it was read with
+    (`request_work.note_served_row`): a read that fails notes none."""
     now = naive_utc_now()
     rows = await store.pending_for_keys(org, namespace, keys, now=now)
     if not rows:
         return []
     held_seen = await capture_review.visible_to(org, namespace)
     ends = await heads_in_scope(org, namespace, _end_ids(rows), request_scope())
-    return await _listed(org, namespace, _visible(rows, ends, held_seen)[0], _me(), now)
+    shown = _visible(rows, ends, held_seen)[0]
+    found = await _listed(org, namespace, shown, _me(), now)
+    for s in shown:
+        for end in (s.memory, s.target):
+            if end is not None:
+                request_work.note_served_row(end.namespace, **row_label(end))
+    return found
 
 
 def _label(r: Mapping[str, Any]) -> str:

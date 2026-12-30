@@ -355,6 +355,52 @@ async def test_a_read_under_a_wildcard_user_or_session_names_the_class_of_the_ro
 
 
 @pytest.mark.asyncio
+async def test_a_decision_found_under_a_wildcard_axis_takes_its_trust_from_where_it_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision the open-axis read (`_key_head`) finds in its target's derived shadow takes
+    its trust fields from its key there, the name it is stored under, as a read that serves
+    the row by its key (`get_by_key`) does. Fails when the trust read keys it by the target,
+    whose key holds another row or none: `[('ns', ...)] == [('ns~derived', ...)]`."""
+    head = {
+        "mid": "mem-w",
+        "stored_in": "ns~derived",
+        "value": "Ship on Fridays.",
+        "sensitivity": "",
+        "memory_type": "decision",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s1",
+        "source_resource_id": "",
+        "source_class": "",
+        "label_set_id": 7,
+        "reach_removed": [],
+    }
+    ch = _FakeCH(links=[], evidence=[], heads=[head])
+    trusted: list[tuple[str, ...]] = []
+
+    async def missed(identity: Any, key: str, **kw: Any) -> Any:
+        return None
+
+    async def apply_page_trust(org: str, pairs: Any, **_: Any) -> None:
+        trusted.extend(
+            tuple(r[c] for c in ("namespace", "agent", "user_id", "session_id", "memory_key"))
+            for _m, r in pairs
+        )
+
+    monkeypatch.setattr(memory_repo, "get_by_key", missed)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", apply_page_trust)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(
+            org="o", namespace="ns", agent="a", user_id="u", session_id="*", memory_key="k"
+        )
+    )
+    assert (out.found, out.memory_id) == (True, "mem-w")
+    assert trusted == [("ns~derived", "a", "u", "s1", "k")]
+
+
+@pytest.mark.asyncio
 async def test_a_high_rows_evidence_read_is_audited(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.observability import audit
 

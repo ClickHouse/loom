@@ -132,6 +132,10 @@ class Version:
     state: Pursuit = ""
     state_cause: str = ""
     namespace: str = ""
+    # Its label columns, where the ladder's statement selected them: always for
+    # `ladder_versions_by_name`, for `ladder_versions` while the condition reads them.
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
