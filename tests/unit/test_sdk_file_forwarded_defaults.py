@@ -2203,6 +2203,25 @@ def test_repeated_lookups_of_the_same_receiver_keep_the_same_identity() -> None:
     _check_bindings(_SOURCE.replace("return ship_order", setup + "return ship_order"))
 
 
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "initial,expected",
+    [
+        ("second = False\n    if order.reversed > 0: second = True", _PAIR),
+        ("second = first", ()),
+    ],
+)
+def test_unresolved_flags_with_the_same_choices_can_be_independent(
+    point: str, initial: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"first = False\n    if order.active > 0: first = True\n    {initial}\n    "
+        "if order.active:\n        first = not order.reversed\n        second = first\n    "
+        "if first: second = not second\n    if not second: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
 def test_two_unresolved_bindings_can_have_different_numbers_of_choices() -> None:
     setup = (
         "first = 0\n    second = False\n    "

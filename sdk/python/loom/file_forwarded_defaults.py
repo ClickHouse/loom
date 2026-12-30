@@ -45,6 +45,11 @@ class _Runtime(NamedTuple):
         )
 
     @property
+    def position_source(self) -> object:
+        # Without a source, only aliases of this binding share its positions.
+        return self.source if self.source is not None else id(self)
+
+    @property
     def receiver_key(self) -> object:
         if not isinstance(self.source, _InputPair):
             return self.source
@@ -629,10 +634,8 @@ def _branch_value(
         def branch(value: object, selected: bool) -> tuple[object, tuple[object, ...]]:
             if isinstance(value, _Runtime):
                 inputs = value.choices or _IDENTITY_INPUTS
-                # Without a source, only aliases of this binding share its positions.
-                source = value.source if value.source is not None else id(value)
                 kept = tuple(i for i in range(len(inputs)) if retained(value, i, selected))
-                return (source, len(inputs), kept), tuple(inputs[i] for i in kept)
+                return (value.position_source, len(inputs), kept), tuple(inputs[i] for i in kept)
             return None, (value,)
 
         first, before = branch(left, True)
@@ -653,7 +656,7 @@ def _branch_value(
             for i, item in enumerate(value.choices)
             if retained(value, i, branch)
         )
-        return value.source, indexes
+        return value.position_source, indexes
 
     key = positions(left, True), positions(right, False)
     if len(outcomes) > _MAX_BRANCH_OUTCOMES:
