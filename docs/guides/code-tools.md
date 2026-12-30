@@ -708,7 +708,7 @@ still earns a credit. Where does checkout validate the coupon expiration,
 and where does the wallet apply the credit to the balance?” A nearby call
 or a write and read of the same field can support a second location.
 If direct matches leave the choice open, the catalog compares the top
-match for the report with a second file. For files linked by a call,
+match for the report with a second file. When the strongest link is a call,
 each action needs a distinct term in the matching code or in the name
 of a call tied to its declaration. If the top match already explains
 both actions, the other file needs an action term in code beyond the
