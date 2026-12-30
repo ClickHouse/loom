@@ -166,10 +166,11 @@ def test_a_module_imported_under_a_patch_is_imported_again_with_the_real_names(
     result.assert_outcomes(passed=3)
 
 
-# `_op_registry_imported`, in a fresh process whose one test file imports no registry, as in
-# a run of a few files. A module-scoped fixture is set up after every session-scoped one and
-# before the first function-scoped one, where `_test_double_bound_at_import_dropped` takes
-# its snapshot: the registry it finds was imported outside every test's window.
+# `_op_registry_imported` of tests/conftest.py, in a fresh process whose one test file imports
+# no registry, as in a run of a few files. A module-scoped fixture is set up after every
+# session-scoped one and before the first function-scoped one, where
+# `_test_double_bound_at_import_dropped` takes its snapshot: the registry it finds was
+# imported outside every test's window.
 _REGISTRY_TESTS = """
 import sys
 
@@ -190,7 +191,7 @@ def test_the_op_registry_is_imported_before_the_first_function_scoped_fixture(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
-    pytester.makeconftest("from tests.unit.conftest import _op_registry_imported  # noqa: F401\n")
+    pytester.makeconftest("from tests.conftest import _op_registry_imported  # noqa: F401\n")
     pytester.makepyfile(test_inner=_REGISTRY_TESTS)
     result = pytester.runpytest_subprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
