@@ -1054,7 +1054,9 @@ async def refuse_hidden(
     text of many items of `namespaces` and masks none of it, when a field class is hidden
     from the request in any of them; `instead` says what the caller may do. A class hidden
     with every role read decides first. Called once the gate admitted the caller to each,
-    so it tells nothing of a namespace the caller does not read."""
+    or for a namespace an export shows its caller that declares no class (the personal
+    collection of an exported user), so it tells nothing of a namespace the caller does
+    not read."""
     masking = await masking_for(org, namespaces)
     hidden = sorted(
         (ns in masking.unverified, ns, cls)

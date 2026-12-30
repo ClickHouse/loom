@@ -107,8 +107,7 @@ function token(): string | null {
 }
 
 export function authHeader(t: string | null = token()): Record<string, string> {
-  if (PROXY_MODE) return {};
-  return t ? { Authorization: `Bearer ${t}` } : {};
+  return !PROXY_MODE && t ? { Authorization: `Bearer ${t}` } : {};
 }
 
 export function setToken(jwt: string): Promise<boolean> {
@@ -791,7 +790,7 @@ async function send(
   signal: AbortSignal | undefined,
   retried: boolean,
   headers: Record<string, string>,
-  keepalive = false,
+  keepalive: boolean,
 ): Promise<Response> {
   // Awaited only when due: any other call reaches fetch with no await before it. A call sent
   // as the page goes away waits for nothing: the refresh's answer would be lost with it.
@@ -807,55 +806,51 @@ async function send(
     err.sessionEnded = true;
     throw err;
   }
+  // Send the token whose owner we checked. Another tab can change storage before fetch.
+  const auth = authHeader(sent);
   // A file goes as its bytes (`knowledge.upload`); any other body is the op's JSON.
   const raw = body instanceof Blob;
-  const r = await fetch(
-    path,
-    method === "POST"
-      ? {
-          method,
-          headers: {
-            "Content-Type": raw ? "application/octet-stream" : "application/json",
-            ...headers,
-            ...BUILD_HEADERS,
-            ...DECLARATION,
-            ...authHeader(),
-          },
-          body: raw ? body : JSON.stringify(asDashboardCall(path, body)),
-          signal: boundedSignal(signal),
-          ...(keepalive ? { keepalive } : {}),
-        }
-      : {
-          method,
-          headers: { ...headers, ...BUILD_HEADERS, ...DECLARATION, ...authHeader() },
-          signal: boundedSignal(signal),
-        },
-  );
-  if (r.status === 401 && sent) {
+  const posting = method === "POST";
+  const r = await fetch(path, {
+    method,
+    headers: {
+      ...(posting ? { "Content-Type": raw ? "application/octet-stream" : "application/json" } : {}),
+      ...headers,
+      ...BUILD_HEADERS,
+      ...DECLARATION,
+      ...auth,
+    },
+    ...(posting
+      ? { body: raw ? body : JSON.stringify(asDashboardCall(path, body)), ...(keepalive ? { keepalive } : {}) }
+      : {}),
+    signal: boundedSignal(signal),
+  });
+  if (r.ok) return r;
+  const refused = r.status === 401 && Object.hasOwn(auth, "Authorization");
+  if (refused) {
     // A password session's token refused (it ran out while the browser was away, or this
     // browser's clock is behind the server's): its refresh token is asked once, and the call
     // goes with the next token. A refresh no one answered ends nothing.
-    if (!retried && !keepalive && refreshFor(sent)) {
+    if (!retried && !keepalive && sent !== null && refreshFor(sent)) {
       const got = await refreshSession(sent);
       if (got === "fresh") return send(method, path, body, signal, true, headers, keepalive);
       if (got === "unanswered") throw refreshUnanswered();
     }
     // The first refusal of the stored token ends the session, with no await between the
     // check and the end, so concurrent ones end it once.
-    const ending = sent === token();
+    const current = token();
+    const ending = sent === current;
     if (ending) signInRejected?.();
     // A single-user install has no sign-in: the stale token is gone (this refusal or a
     // concurrent one dropped it), so the call goes again without it.
     if (isAuthDisabled() && !retried) return send(method, path, body, signal, true, headers, keepalive);
     // A call raced by another tab's sign-in is not sent again under a token this tab has
     // not checked: Retry sends it, and the error says so instead of "sign in again".
-    if (!ending && token() && ownsToken(token())) throw new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE" });
-    const err = await apiErrorFromResponse(r);
-    err.sessionEnded = true;
-    throw err;
+    if (!ending && current && ownsToken(current)) throw new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE" });
   }
-  if (!r.ok) throw await apiErrorFromResponse(r);
-  return r;
+  const err = await apiErrorFromResponse(r);
+  err.sessionEnded = refused;
+  throw err;
 }
 
 /** An ok answer's JSON body, its privacy flag observed before anything shows it. A body

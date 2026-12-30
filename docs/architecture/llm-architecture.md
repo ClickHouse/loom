@@ -942,15 +942,17 @@ restates memories and carries none of their keys, so a call that prints one runs
 the cache too. A session chunk or digest hit is no raw turn for this rule: a call that
 prints one stays cached. A hit that neither quotes nor restates a memory row (the interval
 between two event dates, which prints the dates alone, and a typed record or a session
-passage with no parent memory) is listed under its own key: a delete by a memory's key
-finds a row written from such a hit through the other rows of its window, and the row
-otherwise leaves with its TTL. A typed record written for a memory is keyed by that memory.
-A precedent (`loom.memory_ask_precedents`) lists each hit of its window under the hit's own
-key alone, since the read that serves a precedent compares that list with the fresh window.
-So an answer is stored as no precedent when its window holds an entity summary, or a hit
-that quotes a memory under another key (a chunk with a parent memory, a digest of memories
-it names, an observation, a derived aggregate) while the window does not hold the row of
-each memory it quotes.
+passage with no parent memory) is listed under its own key: a `user_id` erasure deletes the
+rows that list the key of a row it deletes, in the step that deletes that row
+([erasure](../features/memory/retention-and-erasure.md#erasure)), and a delete by one
+memory's key (`memory.redact`) finds a row written from such a hit through the other rows
+of its window, the row otherwise leaving with its TTL. A typed record written for a memory
+is keyed by that memory. A precedent (`loom.memory_ask_precedents`) lists each hit of its
+window under the hit's own key alone, since the read that serves a precedent compares that
+list with the fresh window. So an answer is stored as no precedent when its window holds an
+entity summary, or a hit that quotes a memory under another key (a chunk with a parent
+memory, a digest of memories it names, an observation, a derived aggregate) while the
+window does not hold the row of each memory it quotes.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |

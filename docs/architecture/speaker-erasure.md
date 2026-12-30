@@ -2157,7 +2157,9 @@ read the org's whole ledger, so the first page reads them and every cursor it is
 carries them. The per-user sections (`memory`, `knowledge`, `conversations`,
 `conversation_threads`, `agent_events`, `audit_log`) are in the export only for an
 org-wide admin and a person who is a Loom user, each user's rows in turn; any other export
-holds none, and its `scope.user_ids` is empty.
+holds none, and its `scope.user_ids` is empty. A page of their `knowledge` section refuses
+as any export's does where a field class is hidden from the request in a namespace that
+stores a chunk of the page ([field classes](sharing.md#field-classes)).
 
 Every section pages as any export does
 ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)),
