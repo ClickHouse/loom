@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, naming, pg
+from server.core import label_scope, pg
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.erasure.store import consent, steps_pg
@@ -129,16 +129,14 @@ async def _pinned_heads(conn: Any) -> list[dict[str, Any]]:
     ):
         await _head(
             conn,
-            ("o", naming.shadow_of("n"), "b", "u1", "s1", "k"),
+            ("o", shadow_of("n"), "b", "u1", "s1", "k"),
             PINNED_ID,
             seq=3,
             pinned=1,
             label_set_id=label_set_id,
             input_namespaces=list(entries),
         )
-    guarded = label_scope.LabelScope(
-        targets=("n",), shadows={naming.shadow_of("n"): (label_set_id,)}
-    )
+    guarded = LabelScope(targets=("n",), shadows={shadow_of("n"): (label_set_id,)})
     return await pg_memory.pinned_key_heads("o", guarded, ["k"])
 
 

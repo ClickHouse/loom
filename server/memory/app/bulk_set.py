@@ -201,7 +201,12 @@ async def _kept_scope_holders(
         if fact_scope.is_scoped(row.tags) and not states_scope:
             kept.add((e.memory_key, fact_scope.scope_id(row.tags, row.session_id)))
     return await conflict_candidates.pinned_key_holders(
-        ch, writer, {key for key, _ in kept}, {scope for _, scope in kept}, others=True
+        ch,
+        writer,
+        {key for key, _ in kept},
+        {scope for _, scope in kept},
+        others=True,
+        held_now=pin_guard.entries_held,
     )
 
 
@@ -248,6 +253,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
                 {e.memory_key for e in input.entries if judged or not e.pinned},
                 {fact_scope.scope_id(e.tags or (), input.session_id) for e in input.entries},
                 others=True,
+                held_now=pin_guard.entries_held,
             ),
         )
         held, state.pinned_holders = reads

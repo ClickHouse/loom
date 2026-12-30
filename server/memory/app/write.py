@@ -205,8 +205,9 @@ async def _key_holder(
     """The pinned row that holds the write's key in the scope of `tags`, under any identity,
     or under another one for a write that pins or says its own pinned row again (`own_pin`),
     among the rows a row of `label` (None: unlabelled) is judged beside: the target's, and
-    for a labelled row those of its own set in the shadow
-    (`conflict_candidates.pinned_key_holders`). A person's write that pins asks for none."""
+    for a labelled row those of its own set in the shadow, with the one of the other name
+    beside it (`conflict_candidates.pinned_key_holders`, `PinnedHolder.beside`). A person's
+    write that pins asks for none."""
     key, scope_id = input.memory_key, fact_scope.scope_id(tags, input.session_id)
     pins = input.pinned or own_pin
     guarded = [key] if not pins or protection_gate.judges() else []
@@ -251,11 +252,12 @@ async def _guard_existing_row(
     *,
     label: LabelSet | None,
 ) -> tuple[bool, MemorySetOutput | None]:
-    """What the live row under this key, and the pinned row that holds the key and scope
-    under any identity (`holder`), permit a memory.set to do. `label`: the label the row is
-    stored with (None: unlabelled), beside whose rows a holder read again is read
-    (`_key_holder`); a row it stores in the shadow offers no change request for its text
-    (`pin_guard.held_change`).
+    """What the live row under this key, and the pinned rows that hold the key and scope
+    under any identity (`holder` and those beside it under the write's other names, each
+    judged: `pin_guard.refusing`, `pin_guard.pin_refusal`), permit a memory.set to do.
+    `label`: the label the row is stored with (None: unlabelled), beside whose rows a
+    holder read again is read (`_key_holder`); a row it stores in the shadow offers no
+    change request for its text (`pin_guard.held_change`).
 
     Returns ``(restated, refusal)``. A byte-identical value is a restatement: it passes every
     guard, and a restatement of a pinned row keeps the pin. A changed value meets the lock
@@ -290,7 +292,8 @@ async def _guard_existing_row(
             )
     own_pin = bool(getattr(existing, "pinned", False))
     if restated and (
-        (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
+        (kept := _kept_tags(input, existing)) != input.tags
+        or (holder is not None and any(h.own for h in holder.each_name))
     ):
         # A pinned row that reads serve stands where it stood. One they do not comes back to
         # them, beside whoever else holds the key there.
@@ -319,18 +322,17 @@ async def _guard_existing_row(
     if own_pin:
         blocker = str(getattr(existing, "memory_id", "") or "")
         change = protection.change_of(existing, "text", input.value, written=input)
-    elif (
-        holder is None
-        # A create over the writer's own row is told that the row exists.
-        or (input.if_match_sha256 == "absent" and not _absent(existing))
-        or not pin_guard.refuses(
-            holder, sha, existing if restated else None, valid_to=input.valid_to
-        )
-    ):
-        return restated, None
     else:
-        blocker = pin_guard.blocker_id(holder)
-        change = pin_guard.held_change(holder, input, input.value, apart=apart)
+        # A create over the writer's own row is told that the row exists.
+        absent = input.if_match_sha256 == "absent" and not _absent(existing)
+        head = existing if restated else None
+        blocking = (
+            None if absent else pin_guard.refusing(holder, sha, head, valid_to=input.valid_to)
+        )
+        if blocking is None:
+            return restated, None
+        blocker = pin_guard.blocker_id(blocking)
+        change = pin_guard.held_change(blocking, input, input.value, apart=apart)
     refusal = await pin_guard.offered_refusal(input.memory_key, blocker, change)
     if input.dry_run:
         return restated, _pinned_dry_run_output(

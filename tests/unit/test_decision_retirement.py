@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1277,6 +1277,12 @@ async def test_a_delete_the_write_fence_catches_answers_not_found(
     assert await _history() == ["tombstoned", "active"]
 
 
+async def _not_held(_org: str, _entries: Sequence[str]) -> bool:
+    """The gate's answer for an entry the label scope did not find held: not held now
+    (`conflict_candidates.pinned_key_holders`'s `held_now`)."""
+    return False
+
+
 def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
     """memory.set reduced to its real pin guard against the caller's live row and the pinned
     row that holds the key, and its insert."""
@@ -1297,7 +1303,7 @@ def _set_with_pin_guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
             identity, inp.memory_key, strong=True, scope=WHOLE_NAMESPACE
         )
         held = await conflict_candidates.pinned_key_holders(
-            ch, identity, [] if inp.pinned else [inp.memory_key], ["everywhere"]
+            ch, identity, [] if inp.pinned else [inp.memory_key], ["everywhere"], held_now=_not_held
         )
         await _guard_existing_row(
             existing, inp, "", held.get((inp.memory_key, "everywhere")), label=None

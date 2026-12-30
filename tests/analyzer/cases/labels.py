@@ -22,7 +22,7 @@ key are read in the target and, for a labelled write, among the shadow rows of i
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from typing import Any
@@ -392,6 +392,12 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
 
 
+async def _not_held(_org: str, _entries: Sequence[str]) -> bool:
+    """The gate's answer for an entry the label scope did not find held: not held now
+    (`conflict_candidates.pinned_key_holders`'s `held_now`)."""
+    return False
+
+
 async def _pinned_key_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The pinned rows that hold a write's key, under a scope that reads one set of the
     target's shadow: an unlabelled write's in the target alone, a labelled one's beside
@@ -419,6 +425,7 @@ async def _pinned_key_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
             ["k1"],
             ["everywhere"],
             written=conflict_candidates.UNLABELLED if c["set"] == "none" else written,
+            held_now=_not_held,
         )
     finally:
         label_scope._loader = previous

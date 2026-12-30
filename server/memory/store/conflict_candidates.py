@@ -273,7 +273,7 @@ _PINNED_KEY_SQL = f"""
           AND scope_id IN {{scope_ids:Array(String)}}
           AND NOT (own AND {{others:Bool}})
         ORDER BY own DESC, {protection.protected_sql()} DESC, version DESC
-        LIMIT 1 BY memory_key, scope_id
+        LIMIT 1 BY namespace, memory_key, scope_id
         SETTINGS use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1
         """
 
@@ -282,7 +282,10 @@ class PinnedHolder(NamedTuple):
     """The pinned row that holds a key in one scope (`fact_scope.scope_id`): its id, whose it
     is, its text's hash, whether it is the writer's own row, whether the caller's label
     scope leaves it out (`hidden`), what protects it (`protection.held_by`), its version and
-    whether it is labelled `high`."""
+    whether it is labelled `high`. `beside` holds the rows that hold the key and scope under
+    the write's other names, a labelled write's target and its own set in the shadow, one
+    per name and ranked as this one outranks them: a write is judged beside each
+    (`each_name`)."""
 
     scope_id: str
     memory_id: str
@@ -294,6 +297,13 @@ class PinnedHolder(NamedTuple):
     held_by: HeldBy = ""
     version: int = 0
     high: bool = False
+    beside: tuple[PinnedHolder, ...] = ()
+
+    @property
+    def each_name(self) -> tuple[PinnedHolder, ...]:
+        """This holder and those `beside` it, ranked: every pinned row a write of the key
+        and scope is judged beside, whichever of its names holds it."""
+        return (self, *self.beside)
 
 
 class WrittenLabel(NamedTuple):
@@ -322,8 +332,9 @@ class WrittenLabel(NamedTuple):
 UNLABELLED: Final = WrittenLabel()
 
 # Whether the request holds every one of a label's entries now, judged at the gate
-# (`namespace_labels.entries_admitted`); False where a reach could not be verified.
-EntriesHeld = Callable[[str, Sequence[str]], Awaitable[bool]]
+# (`namespace_labels.entries_held`); None where a reach could not be verified or the check
+# failed.
+EntriesHeld = Callable[[str, Sequence[str]], Awaitable[bool | None]]
 
 
 async def pinned_key_holders(
@@ -334,13 +345,15 @@ async def pinned_key_holders(
     *,
     others: bool = False,
     written: WrittenLabel = UNLABELLED,
-    held_now: EntriesHeld | None = None,
+    held_now: EntriesHeld,
 ) -> dict[tuple[str, str], PinnedHolder]:
     """The pinned row that holds each of `keys` in each of `scope_ids` (`fact_scope.scope_id`),
     by (key, scope id): the writer's own row before another agent's or session's, then one a
-    person stands behind before an agent's own pin, then the newest. Another user's own row
-    is never one, nor with `others` is the writer's own. Read with sequential consistency,
-    as the head a write is judged on; a failed read raises, so the write is refused.
+    person stands behind before an agent's own pin, then the newest, with the one of each
+    other name the write is judged beside (`PinnedHolder.beside`), ranked so too. Another
+    user's own row is never one, nor with `others` is the writer's own. Read with
+    sequential consistency, as the head a write is judged on; a failed read raises, so the
+    write is refused.
 
     The rows read are those a write of the label `written` into the target of `writer`'s
     namespace is judged beside (`label_scope.beside_write`): the target's own rows and, for
@@ -353,11 +366,11 @@ async def pinned_key_holders(
     stand beside it, and no refusal names it. A write with no caller hides no row. Where
     the request's label sets could not be read whole (`shadows_unread`) and its scope does
     not read a labelled write's set, or a revision keeps a set that carries items whose
-    check could not be verified (`_reads_unseen`), whether the caller reads that set is
-    unknown: the write is refused, `BackendUnavailableError` 503 `label_state_unavailable`,
-    before any row is read, so the refusal is the same whatever pins the set holds.
-    `held_now` judges, at the gate, an entry of the write's set that the scope did not
-    find the request holding (`_holds`); without it such an entry is not held.
+    check could not be verified, or the gate could not answer for an entry of the set
+    (`_reads_unseen`), whether the caller reads that set is unknown: the write is refused,
+    `BackendUnavailableError` 503 `label_state_unavailable`, before any row is read, so the
+    refusal is the same whatever pins the set holds. `held_now` judges, at the gate, an
+    entry of the write's set that the scope did not find the request holding (`_holds`).
 
     A labelled write's guard takes the request's label scope of the target before the read
     and notes nothing it lets in as served (`request_work.uncollected`): the guard serves
@@ -395,8 +408,9 @@ async def pinned_key_holders(
     if not rows:
         return {}
     label = await label_scope.scope(writer.org, [target])
-    return {
-        (str(r["memory_key"]), str(r["scope_id"])): PinnedHolder(
+    holders: dict[tuple[str, str], PinnedHolder] = {}
+    for r in rows:  # ranked, one per name: the first of a key and scope holds it
+        held = PinnedHolder(
             scope_id=str(r["scope_id"]),
             memory_id=str(r["memory_id"]),
             user_id=str(r["user_id"]),
@@ -408,16 +422,19 @@ async def pinned_key_holders(
             version=int(r["version"]),
             high=r["sensitivity"] == HIGH,
         )
-        for r in rows
-    }
+        at = (str(r["memory_key"]), held.scope_id)
+        first = holders.get(at)
+        holders[at] = held if first is None else first._replace(beside=(*first.beside, held))
+    return holders
 
 
 # A labelled write's refusal where the request's label sets could not be read
-# (`LabelScope.shadows_unread`): whether it reads its own set is unknown, so it is refused
-# whatever pinned rows that set holds.
+# (`LabelScope.shadows_unread`), nor the gate answer for an entry of its own set, nor a
+# revision's item check be verified: whether it reads its own set is unknown, so it is
+# refused whatever pinned rows that set holds.
 OWN_SET_UNREAD_TEXT: Final = (
-    "The label sets of this write's namespace could not be read, so the pinned memories "
-    "its label set holds were not checked; nothing was written. Retry."
+    "The label sets of this write's namespace, or a grant they name, could not be read, so "
+    "the pinned memories its label set holds were not checked; nothing was written. Retry."
 )
 
 
@@ -434,7 +451,7 @@ async def _reads_unseen(
     shadow: str,
     written: WrittenLabel,
     org: str,
-    held_now: EntriesHeld | None,
+    held_now: EntriesHeld,
 ) -> bool:
     """Whether the pin guard of a labelled write of `written` reads the rows of its own set
     in `shadow`, its target's, which the request's scope `label` does not read, failing
@@ -457,22 +474,25 @@ async def _reads_unseen(
     return shadow in label.capped and await _holds(label, org, written, held_now)
 
 
-async def _holds(
-    label: LabelScope, org: str, written: WrittenLabel, held_now: EntriesHeld | None
-) -> bool:
+async def _holds(label: LabelScope, org: str, written: WrittenLabel, held_now: EntriesHeld) -> bool:
     """Whether the caller holds every entry of `written` now: as the loader judged what the
     request holds (`LabelScope.held`, a person entry by whom the request reads as), and
     an entry it did not find held, at the gate now (`held_now`): the loader judges only
     the namespaces its loaded sets name, so a set past a capped shadow's cut may name one
     it never judged. What the writer's runs read once is not enough: a grant revoked
-    since leaves the caller without it."""
+    since leaves the caller without it. Where the gate could not answer, whether the
+    caller holds the set is unknown, and the write is refused 503 before any pinned row
+    is read, as for unread label sets."""
     held = label.held
     pending = [
         e for e in written.entries if held is None or not label_scope.entry_admitted(e, held)
     ]
     if not pending:
         return True
-    return held_now is not None and await held_now(org, pending)
+    answer = await held_now(org, pending)
+    if answer is None:
+        raise _own_set_unread()
+    return answer
 
 
 async def _pinned_key_heads(
@@ -484,7 +504,7 @@ async def _pinned_key_heads(
     others: bool,
 ) -> list[dict[str, Any]]:
     """The rows of `_PINNED_KEY_SQL` from the Postgres heads under the names `guarded`
-    reads, the one to keep of a key and scope last."""
+    reads: one of each name, key and scope, ranked as that statement ranks them."""
     heads = await pg_memory.pinned_key_heads(writer.org, guarded, list(keys))
 
     def own(h: Mapping[str, Any]) -> bool:
@@ -503,4 +523,12 @@ async def _pinned_key_heads(
         and h["status"] in SERVED_STATUSES
         and not past_end(h["expires_at"], None if own(h) else h["valid_to"])
     ]
-    return sorted(held, key=lambda h: (h["own"], protection.is_protected(h), h["version"]))
+    ranked = sorted(
+        held,
+        key=lambda h: (h["own"], protection.is_protected(h), h["version"]),
+        reverse=True,
+    )
+    kept: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for h in ranked:
+        kept.setdefault((h["namespace"], h["memory_key"], h["scope_id"]), h)
+    return list(kept.values())

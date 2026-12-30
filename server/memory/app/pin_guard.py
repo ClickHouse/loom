@@ -5,6 +5,7 @@ among the rows a write of its label set is judged beside (`label_scope.beside_wr
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
@@ -14,7 +15,9 @@ from fastapi import HTTPException
 from server.auth import namespace_labels
 from server.auth.context import current_auth
 from server.core import naming
+from server.core.error_summary import error_summary
 from server.core.hashing import served_row_value
+from server.core.logging_config import log_value
 from server.memory.app import change_requests
 from server.memory.app.set_commit import _peer_in_read_scope
 from server.memory.domain import fact_scope, protection
@@ -26,6 +29,8 @@ from server.memory.domain.temporal_sql import LIVE_STATUSES, past_end
 from server.memory.store import conflict_candidates, protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder, WrittenLabel
 from server.memory.store.rows import Identity, MemoryRow, row_field, served_now
+
+log = logging.getLogger(__name__)
 
 
 def pinned_refusal(
@@ -67,12 +72,18 @@ def written_label(label: LabelSet | None) -> WrittenLabel:
     return _written(label.label_set_id, label.entries, items_read=items_read)
 
 
-async def entries_held(org: str, entries: Sequence[str]) -> bool:
+async def entries_held(org: str, entries: Sequence[str]) -> bool | None:
     """Whether the request holds every one of `entries` now, at the gate
-    (`namespace_labels.entries_admitted`): what a pin guard asks of an entry of a write's
-    own label set that its label scope did not find held
-    (`conflict_candidates.pinned_key_holders`)."""
-    return await namespace_labels.entries_admitted(org, entries)
+    (`namespace_labels.entries_held`): what a pin guard asks of an entry of a write's own
+    label set that its label scope did not find held
+    (`conflict_candidates.pinned_key_holders`). None where the gate could not verify a
+    reach or its check failed: whether the caller reads the set is unknown, so the write
+    is refused 503 whatever pins the set holds."""
+    try:
+        return await namespace_labels.entries_held(org, entries)
+    except Exception as e:  # noqa: BLE001 — a failed gate check answers 503, never itself
+        log.warning("pin guard gate check of org %s failed: %s", log_value(org), error_summary(e))
+        return None
 
 
 def _written(
@@ -136,6 +147,21 @@ def refuses(
     )
 
 
+def refusing(
+    holder: PinnedHolder | None,
+    sha: str,
+    head: MemoryRow | Mapping[str, Any] | None = None,
+    *,
+    valid_to: datetime | None,
+) -> PinnedHolder | None:
+    """The first of `holder` and the rows beside it under the write's other names
+    (`PinnedHolder.each_name`) that refuses an unpinned row of the text `sha` (`refuses`),
+    the one a refusal names; None where none does, or there is no holder."""
+    if holder is None:
+        return None
+    return next((h for h in holder.each_name if refuses(h, sha, head, valid_to=valid_to)), None)
+
+
 def outranked(holder: PinnedHolder) -> bool:
     """Whether an agent's new pin or pinned text would stand beside a row of another
     identity that a person stands behind, over which reads would rank it."""
@@ -158,22 +184,24 @@ async def pin_refusal(
     holder: PinnedHolder | None, written: Any, value: Any, *, apart: bool
 ) -> MemoryProtectedError | None:
     """The 423 of an agent's new pin or pinned text, the `value` of `written` stored labelled
-    or not (`apart`, `held_change`), beside `holder` (`outranked`), where only people change
-    protected memories; None where it may stand."""
-    if holder is None or not outranked(holder):
+    or not (`apart`, `held_change`), beside `holder` or a row beside it under the write's
+    other names (`PinnedHolder.each_name`, `outranked`), where only people change protected
+    memories; None where it may stand."""
+    if holder is None:
         return None
-    if not await protection_gate.of(
+    over = next((h for h in holder.each_name if outranked(h)), None)
+    if over is None or not await protection_gate.of(
         str(row_field(written, "org")), str(row_field(written, "namespace"))
     ):
         return None
-    named = _readable(holder)
+    named = _readable(over)
     return MemoryProtectedError(
         str(row_field(written, "memory_key")),
-        holder.held_by,
+        over.held_by,
         "text",
-        memory_id=holder.memory_id if named else "",
-        version=holder.version if named else 0,
-        change=held_change(holder, written, value, apart=apart),
+        memory_id=over.memory_id if named else "",
+        version=over.version if named else 0,
+        change=held_change(over, written, value, apart=apart),
     )
 
 
@@ -216,9 +244,9 @@ async def refuse_beside_pin(
         if over := await pin_refusal(holder, row, text, apart=apart):
             await change_requests.explain(over)
             raise over
-    elif holder is not None and refuses(holder, sha, valid_to=row["valid_to"]):
-        change = held_change(holder, row, text, apart=apart)
-        raise await offered_refusal(key, blocker_id(holder), change)
+    elif (blocking := refusing(holder, sha, valid_to=row["valid_to"])) is not None:
+        change = held_change(blocking, row, text, apart=apart)
+        raise await offered_refusal(key, blocker_id(blocking), change)
 
 
 async def refuse_new_text(

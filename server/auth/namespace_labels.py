@@ -3386,12 +3386,18 @@ async def requested_targets(org: str, shadow: str, version: label_scope.Version)
 
 
 async def entries_admitted(org: str, entries: Iterable[str]) -> bool:
+    """Whether the current request holds every one of a label's `entries` now
+    (`entries_held`); False when a reach could not be verified."""
+    return bool(await entries_held(org, entries))
+
+
+async def entries_held(org: str, entries: Iterable[str]) -> bool | None:
     """Whether the current request holds every one of a label's `entries` now, as a read
     of a row carrying them holds them (`label_scope.set_admitted`): each namespace entry
     at its current incarnation through the gate, a person entry as the request reads as.
-    False when a reach could not be verified."""
+    None when the gate could not verify a reach, in this call or earlier in the request."""
     wanted = list(entries)
     names = {label_scope.entry_namespace(e) for e in wanted if not label_scope.is_person_entry(e)}
     persons = any(label_scope.is_person_entry(e) for e in wanted)
     admit, unverified, _cut, _asker = await _admission(org, names, needs_persons=persons)
-    return not unverified and label_scope.set_admitted(wanted, admit)
+    return None if unverified else label_scope.set_admitted(wanted, admit)

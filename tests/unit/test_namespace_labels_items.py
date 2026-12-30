@@ -707,6 +707,29 @@ async def test_the_scope_names_each_set_whose_every_item_was_checked(
     assert scope.items_judged == ({SHADOW: frozenset(judged)} if judged else {})
 
 
+async def test_a_set_checked_beside_sets_an_unverified_check_left_is_judged_alone(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the scope judges its sets by whether any was left unchecked: the
+    request's memo keeps that the check could not verify A, B and C, so 21 and 22 stay
+    unchecked, while 25, whose one item E the check admits, is checked whole and judged
+    on its own."""
+    world.check.admits = None
+    await _read()
+    world.items[105] = (E,)
+    world.check.admits = {A, B, C, D, E}
+    sets = (*SETS, ShadowSet(25, ("r1#0",), 105, 1))
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(sets if s == SHADOW else ()) for s in shadows}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    scope = await _read()
+    assert scope.items_unchecked is True
+    assert scope.items_judged == {SHADOW: frozenset({25})}
+    assert scope.per_item == {SHADOW: frozenset({25})}
+
+
 async def test_a_set_an_unverified_check_refused_earlier_stays_unchecked(world: Any) -> None:
     """A repeat of the request's read is answered from its memo, which keeps that the
     check could not verify the items: the set is still unchecked, not refused by a list."""
