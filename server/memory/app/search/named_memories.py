@@ -144,11 +144,7 @@ def links_of(terms: Sequence[MemoryTerm], in_scope: str, *, held: bool = False) 
 def terms_names(scope: label_scope.LabelScope) -> list[str]:
     """The names a read of the terms under `scope` reads memories of, as `fill_terms`
     renders its condition (`label_scope.read_names`): the targets, and each shadow whose
-    sets the request reads, on any row or on the rows the reader wrote alone. A capture
-    stores a labelled fact, its links and its turns in the target's derived shadow, so a
-    hit's links and turns are read under the name its memory is stored in, and a name left
-    out here opens none: a link of the namespace can name a turn stored in the shadow under
-    a set the request does not read, which only a link of the shadow opens."""
+    sets the request reads, on any row or on the rows the reader wrote alone."""
     return label_scope.read_names(label_scope.without_requested(scope), table=MEMORIES)
 
 

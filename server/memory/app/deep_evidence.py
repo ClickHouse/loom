@@ -265,12 +265,13 @@ def _links_sql(
 
 
 # The evidence rows the links name, under each name `named_memories.link_turns` gives a
-# link (`pairs`): the same versioned shape (latest version per id, no FINAL), keyed as
-# UUIDs. `evidence_id` is last in the table's primary key, so the key alone selects the
-# namespaces and the row filter decides which granules' `content` is read — 256-row
-# granules make that a read of the rows asked for, not their 8,192 neighbours. The class
-# is that of the version picked: probation reads it after the read, never as a predicate
-# here, where an older version of another class would stand in for a held one.
+# link (`pairs`): the same versioned shape (latest version per `(namespace, evidence_id)`,
+# no FINAL), keyed as UUIDs. `evidence_id` is last in the table's primary key, so the key
+# alone selects the namespaces and the row filter decides which granules' `content` is
+# read — 256-row granules make that a read of the rows asked for, not their 8,192
+# neighbours. The class is that of the version picked: probation reads it after the read,
+# never as a predicate here, where an older version of another class would stand in for a
+# held one.
 def _evidence_sql(in_scope: str) -> str:
     return f"""
         SELECT namespace, toString(evidence_id) AS evidence_id, role,
@@ -305,10 +306,10 @@ def join_links_to_evidence(
     under the first of the link's names that holds it (`named_memories.link_turns`).
     `fetch_raw_evidence` orders the rows of every name together (`_joined_order`)."""
 
-    by_id = {_stored(e): e for e in evidence}
+    by_turn = {_stored(e): e for e in evidence}
     out: list[dict[str, Any]] = []
     for link in links:
-        ev = next((by_id[turn] for turn in _turns_of(link) if turn in by_id), None)
+        ev = next((by_turn[turn] for turn in _turns_of(link) if turn in by_turn), None)
         if ev is None:
             continue
         char_start = int(link.get("char_start") or 0)
