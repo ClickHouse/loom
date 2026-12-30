@@ -282,10 +282,14 @@ def _stated(sql: str, found: list[str], order: str) -> list[dict[str, str]]:
 
 def _head_fold(sql: str, handle: str, source: str = "", target: str = "") -> str:
     """`handle` as the head's statement `sql` folds it before it compares it with the name:
-    its ASCII letters lowered, then, where the statement translates that fold, `İ` as the
-    two characters it lowers to and each character of `source` as the one of `target`."""
+    its ASCII letters lowered, and the Kelvin sign as `k` where the statement folds the
+    handle as an address, then, where the statement translates that fold, `İ` as the two
+    characters it lowers to and each character of `source` as the one of `target`."""
+    if _ADDRESS_IS_NAME in sql:
+        return ascii_lower(handle.replace("\u212a", "k"))
     fold = ascii_lower(handle)
     if "translate(" not in sql:
+        assert _FOLDS_TO_NAME in sql, sql
         return fold
     assert _LOWERS_TO_NAME in sql, sql
     return fold.replace("\u0130", "i\u0307").translate(str.maketrans(source, target))
@@ -397,8 +401,19 @@ async def test_the_other_handles_of_a_names_length_take_no_place_of_the_bound(
 @pytest.mark.parametrize(
     ("name", "stored", "others"),
     [
-        # The Kelvin sign lowers to `k`.
+        # The Kelvin sign lowers to `k`: alone, beside another capital beyond ASCII, and
+        # beside `İ`.
         ("Kim", ["Kim", "kim", "\u212aim"], ["kin", "\u212ain"]),
+        (
+            "\u00c5ke",
+            ["\u00c5KE", "\u00c5\u212ae", "\u00e5ke", "\u212b\u212aE"],
+            ["\u00e5ka", "\u00d6ke", "\u00d6\u212ae"],
+        ),
+        (
+            "k\u0130m",
+            ["Ki\u0307m", "k\u0130m", "\u212a\u0130m"],
+            ["Kim", "kim", "\u212aim"],
+        ),
         # `İ` lowers to `i` and a combining dot, and no handle without the dot is the name.
         (
             "\u0130nce",
@@ -444,8 +459,9 @@ async def test_under_postgres_the_bound_counts_a_name_with_its_other_sigma(
 
 # The Postgres statement of `aliases.account_handles` (`_handles_in_postgres`), whole: each
 # handle once, in byte order, one past the bound. The fold of a handle is matched on its
-# index key, then whole (`pg_registry.equals`); for a name that a capital beyond ASCII
-# lowers into, the fold is lowered the rest of the way for that name and compared with it.
+# index key, then whole (`pg_registry.equals`), with the Kelvin sign as `k` for a name
+# that sign alone lowers into; for a name that another capital beyond ASCII lowers into,
+# the fold is lowered the rest of the way for that name and compared with it.
 _HANDLES_HEAD = (
     'SELECT DISTINCT owner_email COLLATE "C" AS owner_email FROM loom.namespaces'
     " WHERE org = $1 AND active AND {named}"
@@ -454,6 +470,11 @@ _HANDLES_HEAD = (
 _FOLDS_TO_NAME = (
     '(loom.email_key(lower(owner_email COLLATE "C")) = loom.email_key($2::text)'
     ' AND lower(owner_email COLLATE "C") = $2::text)'
+)
+_ADDRESS_IS_NAME = (
+    "(loom.email_key(lower(replace(owner_email, U&'\\212A', 'k') COLLATE \"C\"))"
+    " = loom.email_key($2::text)"
+    " AND lower(replace(owner_email, U&'\\212A', 'k') COLLATE \"C\") = $2::text)"
 )
 _LOWERS_TO_NAME = (
     "translate(replace(lower(owner_email COLLATE \"C\"), U&'\\0130', U&'i\\0307'),"
@@ -468,13 +489,14 @@ async def test_under_postgres_the_handles_of_a_name_are_one_ordered_head_stateme
     """Under the Postgres authority `account_handles` asks the registry head once, by the
     whole statement: the org's active accounts whose handle, its ASCII letters lowered, is
     the name in lower case, each handle once, in byte order, one past the bound. A name
-    that a capital beyond ASCII lowers into (the Kelvin sign lowers to `k`) binds those
-    capitals and what they lower to. Fails when ClickHouse is sent a statement, when a name
-    Postgres cannot store is asked of the head, or when a head read that fails answers: a
-    revocation reaches no handle on a guess."""
+    with a `k`, which the Kelvin sign lowers to, is matched with that sign as `k`, and a
+    name that another capital beyond ASCII lowers into binds those capitals and what they
+    lower to. Fails when ClickHouse is sent a statement, when a name Postgres cannot store
+    is asked of the head, or when a head read that fails answers: a revocation reaches no
+    handle on a guess."""
     from server.core import pg
 
-    stored = {"lee": ["Lee", "lee"], "kim": ["Kim", "\u212aim"]}
+    stored = {"lee": ["Lee", "lee"], "kim": ["Kim", "\u212aim"], "\u00e5sa": ["\u00c5sa"]}
     asked: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -490,10 +512,15 @@ async def test_under_postgres_the_handles_of_a_name_are_one_ordered_head_stateme
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     assert await al.account_handles("acme", "LEE") == (stored["lee"], False)
     assert await al.account_handles("acme", "Kim") == (stored["kim"], False)
+    assert await al.account_handles("acme", "\u00c5SA") == (stored["\u00e5sa"], False)
     assert await al.account_handles("acme", "le\x00e") == ([], False)
     assert asked == [
         (_HANDLES_HEAD.format(named=_FOLDS_TO_NAME), ("acme", "lee")),
-        (_HANDLES_HEAD.format(named=_LOWERS_TO_NAME), ("acme", "kim", "\u212a", "k")),
+        (_HANDLES_HEAD.format(named=_ADDRESS_IS_NAME), ("acme", "kim")),
+        (
+            _HANDLES_HEAD.format(named=_LOWERS_TO_NAME),
+            ("acme", "\u00e5sa", "\u00c5\u212b", "\u00e5\u00e5"),
+        ),
     ]
     assert ch.calls == []
     monkeypatch.setattr(pg, "fetch", down)

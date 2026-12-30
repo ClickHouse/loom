@@ -76,7 +76,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
-from server.core.ascii_case import ascii_lower, translation
+from server.core.ascii_case import DOTTED_I, KELVIN_SIGN, ascii_lower, translation
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
@@ -671,18 +671,21 @@ async def _handles_in_postgres(org: str, low: str) -> list[dict[str, Any]]:
     byte order, one past the bound, as the ClickHouse statement answers them. The head
     folds ASCII letters alone (`pg_registry.folded`). Where that fold of every handle
     `str.lower()` lowers to `low` is `low` itself, a handle is matched on its index key,
-    then whole (`pg_registry.equals`). For any other `low` the statement lowers the fold
-    the rest of the way (`ascii_case.translation`): `İ` to the two characters it lowers
-    to, each capital beyond ASCII that lowers to a character of `low` to that character,
-    and the sigma that ends a word to the one within it, in `low` too. So a handle the
-    statement reads lowers to `low`, or to `low` with a sigma in its other form. The
-    caller's fold leaves out the second, the only kind of handle that takes a place of
-    the bound and is not answered."""
+    then whole (`pg_registry.equals`). Where the Kelvin sign is the one capital beyond
+    ASCII that lowers into `low`, a handle is matched the same way with that sign as `k`,
+    the fold of the `namespaces_owner_address` index. For any other `low` the statement
+    lowers the fold the rest of the way (`ascii_case.translation`): `İ` to the two
+    characters it lowers to, each capital beyond ASCII that lowers to a character of `low`
+    to that character, and the sigma that ends a word to the one within it, in `low` too.
+    So a handle the statement reads lowers to `low`, or to `low` with a sigma in its other
+    form. The caller's fold leaves out the second, the only kind of handle that takes a
+    place of the bound and is not answered."""
     from server.core import pg
     from server.core.pg_registry import equals, folded
 
-    handle = folded("owner_email")
-    lowered = translation(low)
+    handle, lowered = folded("owner_email"), translation(low)
+    if lowered is not None and lowered[0] == KELVIN_SIGN and DOTTED_I not in low:
+        handle, lowered = folded("replace(owner_email, U&'\\212A', 'k')"), None
     if lowered is None:
         named, args = equals(handle, "$2::text"), [org, low]
     else:

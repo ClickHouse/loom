@@ -11,6 +11,8 @@ from functools import cache
 from typing import Final
 
 _ASCII_LOWER: Final = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+# The one character beyond ASCII that `str.lower()` lowers into ASCII, to `k`.
+KELVIN_SIGN: Final = "\u212a"
 # The one character `str.lower()` turns into two, and those two.
 DOTTED_CAPITAL_I: Final = "\u0130"
 DOTTED_I: Final = "i\u0307"

@@ -7,7 +7,13 @@ import sys
 from collections.abc import Iterator
 from functools import cache
 
-from server.core.ascii_case import DOTTED_CAPITAL_I, DOTTED_I, ascii_lower, translation
+from server.core.ascii_case import (
+    DOTTED_CAPITAL_I,
+    DOTTED_I,
+    KELVIN_SIGN,
+    ascii_lower,
+    translation,
+)
 
 
 def _code_points() -> Iterator[str]:
@@ -50,7 +56,9 @@ def test_a_translation_holds_the_capitals_that_lower_to_a_character_of_the_name(
     it lowers to, in the order of those characters, and a name with a sigma ends them with
     the sigma that ends a word as the one within it. A name no such capital lowers to has
     no translation, unless it holds what `İ` lowers to."""
-    assert translation("kim") == ("\u212a", "k", "kim")
+    assert translation("kim") == (KELVIN_SIGN, "k", "kim")
+    # The Kelvin sign is the one capital beyond ASCII that lowers into ASCII.
+    assert [c for c in map(chr, range(128)) if translation(c) is not None] == ["k"]
     assert translation("\u00e5sa") == ("\u00c5\u212b", "\u00e5\u00e5", "\u00e5sa")
     assert translation("οδός") == ("ΔΟΣΌς", "δοσόσ", "οδόσ")
     assert translation("οδόσ") == translation("οδός")
