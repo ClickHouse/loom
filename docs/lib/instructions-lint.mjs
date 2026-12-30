@@ -560,6 +560,13 @@ async function readCapped(response, maxBytes) {
   return { text: new TextDecoder("utf-8", { fatal: false }).decode(bytes) };
 }
 
+function pathInTree(entries, leftover) {
+  const prefix = `${leftover}/`;
+  return entries.some(
+    (entry) => entry && typeof entry.path === "string" && (entry.path === leftover || entry.path.startsWith(prefix)),
+  );
+}
+
 function rawUrl(owner, repo, branch, path) {
   const file = path.split("/").map(encodeURIComponent).join("/");
   return `${RAW}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}/${file}`;
@@ -598,9 +605,10 @@ export async function checkRepository(input, options = {}) {
     return { ok: false, kind: "github", message: "GitHub did not name a branch for this repository." };
   }
   const branch = parsed.branch || defaultBranch;
-  // /tree/main/docs is a branch plus a directory. The longest prefix GitHub
-  // has as a branch is the one to read. A named branch is tried whole first,
-  // so release/1.2 stays one ref when that ref exists.
+  // /tree/main/docs is a branch plus a directory. A named ref is tried whole
+  // first, so release/1.2 stays one branch when that ref exists. A shorter
+  // prefix is used only when the rest is a path in that tree. Otherwise a
+  // missing release/1.2 would be read as the branch release.
   const segments = branch.split("/");
   let tree = null;
   let resolved = branch;
@@ -609,6 +617,10 @@ export async function checkRepository(input, options = {}) {
     const treeUrl = `${API}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/trees/${encodeURIComponent(candidate)}?recursive=1`;
     const attempt = await githubJson(fetchImpl, treeUrl, signal);
     if (attempt.ok) {
+      if (attempt.body?.truncated) return { ok: false, kind: "truncated", message: TRUNCATED };
+      const leftover = segments.slice(length).join("/");
+      const entries = Array.isArray(attempt.body?.tree) ? attempt.body.tree : [];
+      if (leftover && !pathInTree(entries, leftover)) continue;
       tree = attempt;
       resolved = candidate;
       break;
@@ -622,7 +634,6 @@ export async function checkRepository(input, options = {}) {
     }
   }
   if (!tree) return { ok: false, kind: "missing", message: "That branch was not found on this repository." };
-  if (tree.body?.truncated) return { ok: false, kind: "truncated", message: TRUNCATED };
   const entries = Array.isArray(tree.body?.tree) ? tree.body.tree : [];
   const blobs = entries.filter((entry) => entry && entry.type === "blob" && typeof entry.path === "string");
   const paths = new Set(blobs.map((entry) => entry.path));

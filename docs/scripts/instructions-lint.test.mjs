@@ -94,7 +94,10 @@ test("a directory after the branch is not part of the branch name", async () => 
       if (href.includes("/git/trees/main?")) {
         return jsonResponse(200, {
           truncated: false,
-          tree: [{ path: "CLAUDE.md", type: "blob", mode: "100644" }],
+          tree: [
+            { path: "CLAUDE.md", type: "blob", mode: "100644" },
+            { path: "docs/guide.md", type: "blob", mode: "100644" },
+          ],
         });
       }
       if (href.endsWith("/CLAUDE.md")) return textResponse("# Notes\n");
@@ -126,6 +129,25 @@ test("a branch that contains a slash is requested whole before a shorter prefix"
   assert.equal(result.ok, true);
   assert.equal(result.report.branch, "release/1.2");
   assert.deepEqual(trees, ["https://api.github.com/repos/acme/widgets/git/trees/release%2F1.2?recursive=1"]);
+});
+
+test("a missing slash branch is not replaced by a shorter branch", async () => {
+  const result = await checkRepository("https://github.com/acme/widgets/tree/release/1.2", {
+    fetch: async (url) => {
+      const href = String(url);
+      if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      if (href.includes("/git/trees/release%2F1.2")) return jsonResponse(404, { message: "Not Found" });
+      if (href.includes("/git/trees/release?")) {
+        return jsonResponse(200, {
+          truncated: false,
+          tree: [{ path: "CLAUDE.md", type: "blob", mode: "100644" }],
+        });
+      }
+      throw new Error(`unexpected fetch ${href}`);
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.kind, "missing");
 });
 
 function jsonResponse(status, body, headers = {}) {
