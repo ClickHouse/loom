@@ -83,8 +83,14 @@ def test_ddl_read_back_names_the_aliases_again() -> None:
     )
 
 
+_COLUMNS = {("x", "s", "k"), ("x", "keyed", "k"), ("x", "keyed", "keys")} | {
+    ("x", db, "k") for db in ("loom", "acme_loom")
+}
+
+
 # A view of another database, by what its `TO` table and query name; `{db}` is the schema's
-# database. The queries are spelled as `system.tables` holds them.
+# database. The queries are spelled as `system.tables` holds them. None: the DDL and the columns
+# of the sources do not tell. The sources are `_COLUMNS`.
 @pytest.mark.parametrize(
     ("ddl", "names"),
     [
@@ -153,6 +159,26 @@ def test_ddl_read_back_names_the_aliases_again() -> None:
             False,
         ),
         ("TO x.t AS SELECT {db}.k FROM x.s AS {db} GROUP BY k, {db}.k", False),
+        # The same alias over a source with a column `keys`, and over one without it, where
+        # ClickHouse reads the table.
+        ("TO x.t AS SELECT k FROM x.keyed AS {db} WHERE k IN ({db}.keys)", False),
+        ("TO x.t AS SELECT k FROM x.keyed AS {db} WHERE k IN ({db}.`keys`)", False),
+        ("TO x.t AS SELECT k FROM x.s AS {db} WHERE k IN ({db}.keys)", None),
+        ("TO x.t AS SELECT k FROM x.{db} WHERE k IN ({db}.keys)", None),
+        ("TO x.t AS SELECT k FROM x.s AS {db} WHERE k IN ({db}.k) AND k IN ({db}.keys)", None),
+        ("TO x.t AS SELECT k FROM x.keyed AS {db} WHERE k IN ({db}.keys.k)", None),
+        # The name is given to another thing than one table.
+        ("TO x.t AS SELECT k FROM (SELECT k FROM x.s) AS {db} WHERE k IN ({db}.k)", None),
+        ("TO x.t AS WITH {db} AS (SELECT k FROM x.s) SELECT k FROM {db} WHERE k IN ({db}.k)", None),
+        ("TO x.t AS SELECT k, 1 AS {db} FROM x.s WHERE k IN ({db}.k)", None),
+        ("TO x.t AS SELECT k, 1 AS {db} FROM x.s AS {db} WHERE k IN ({db}.k)", None),
+        ("TO x.t AS SELECT k FROM x.{db} AS a WHERE k IN ({db}.k)", None),
+        # Another query of the view reads a table of the database.
+        (
+            "TO x.t AS SELECT k FROM x.s AS {db} WHERE k IN ({db}.keys) UNION ALL SELECT k "
+            "FROM {db}.memory",
+            True,
+        ),
         # Another database, and a string.
         ("TO x.t AS SELECT k FROM {db}_damaged.memory", False),
         ("TO x.t AS SELECT '{db}.memory' AS k FROM x.s", False),
@@ -160,19 +186,19 @@ def test_ddl_read_back_names_the_aliases_again() -> None:
 )
 @pytest.mark.parametrize("db", ["loom", "acme_loom"])
 def test_a_view_names_the_schema_only_by_a_table_of_it(
-    monkeypatch: pytest.MonkeyPatch, db: str, ddl: str, names: bool
+    monkeypatch: pytest.MonkeyPatch, db: str, ddl: str, names: bool | None
 ) -> None:
     monkeypatch.setattr(settings, "ch_database", db)
     # The view's own name changes nothing, also when it is the database's.
     for view in ("v", db):
         sql = f"CREATE MATERIALIZED VIEW x.{view} {ddl.format(db=db)}"
-        assert ch_names.names_schema(sql) is names
+        assert ch_names.names_schema(sql, lambda *c: c in _COLUMNS) is names
 
 
 def test_ddl_names_the_configured_schema(renamed: None) -> None:
     db = ch_names.quote(ch_names.database())
-    assert ch_names.names_schema(f"SELECT 1 FROM {db}.memory")
-    assert not ch_names.names_schema("SELECT 1 FROM loom.memory")
+    assert ch_names.names_schema(f"SELECT 1 FROM {db}.memory", lambda *_: False) is True
+    assert ch_names.names_schema("SELECT 1 FROM loom.memory", lambda *_: False) is False
 
 
 def test_only_the_telemetry_database_moves(monkeypatch: pytest.MonkeyPatch) -> None:

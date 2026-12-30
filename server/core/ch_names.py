@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import re
+from collections.abc import Callable
 from typing import Any
 
 from server.settings import settings
@@ -156,27 +157,47 @@ _QUERY_STARTS = frozenset(("AS", "(", "UNION", "INTERSECT", "EXCEPT", "ALL", "DI
 _IN = re.compile(r"(?:global)?(?:not)?(?:null)?in(?:ignoreset)?", re.IGNORECASE)
 
 
-def names_schema(ddl: str) -> bool:
+def _identifier(word: str) -> str:
+    """The name a word of a statement spells, or "" when it is none or holds an escape."""
+    name = word[1:-1] if word[:1] in ("`", '"') else word
+    return "" if "\\" in name or "`" in name or not re.match(r"[\w`\"]", word) else name
+
+
+def _source(words: list[str], i: int) -> tuple[str, str] | None:
+    """The table (database, name) that the word at `i` of a clause that lists tables names,
+    or is the alias of; None when it is another thing, such as the alias of a subquery. A
+    table that has an alias of its own is not known by its name alone."""
+    if words[i - 1] == "AS":
+        i -= 2
+    elif words[i + 1] == "AS":
+        return None
+    listed = i > 3 and words[i - 1] == "." and (words[i - 3] in _CLAUSES or words[i - 3] == ",")
+    table = _identifier(words[i - 2]), _identifier(words[i])
+    return table if listed and all(table) else None
+
+
+def names_schema(ddl: str, has_column: Callable[[str, str, str], bool]) -> bool | None:
     """Whether the DDL of a materialized view, read back from ClickHouse, names a table of
     the schema's configured database: as its `TO` table, in a `FROM` or a join, or as the
     set of an `IN`. A column qualified by an alias or a table spelled as the database is
     (`SELECT loom.org FROM reports.source AS loom`) names none. `IN (loom.x)` can be
-    either; it is read as a column only in a query that itself gives that name to one of
-    its tables or expressions. An alias of an enclosing query does not reach it, and the
-    view's own name and its definer are no alias. The DDL does not list the columns of a
-    source: where such a query has no column `x`, ClickHouse reads the table `x`, and this
-    misses it."""
+    either: ClickHouse reads the column `x` when the query itself gives the name to a source
+    that has one, and else the table `x`. An alias of an enclosing query does not reach it,
+    and the view's own name and its definer are no alias. `has_column(database, table,
+    column)` says whether a source has the column. None when the DDL gives the name to a
+    source that is not seen to have it, or to anything but one table: a subquery, a query of
+    a WITH, an expression."""
     db = database()
     spelled = {db, f"`{db}`", f'"{db}"'}
     words = [w for w in _LEXEMES.findall(ddl) if not w.startswith(("--", "/*"))]
-    words = ["", *words, ""]
-    bound: set[int] = set()  # the queries that give the name to something of their own
-    sets: set[int] = set()  # the queries with an `IN` of a name the database qualifies
+    words = ["", *words, "", "", ""]
+    bound: dict[int, list[tuple[str, str] | None]] = {}  # by query, what it gives the name to
+    sets: list[tuple[int, str]] = []  # the query and `x` of each `IN (loom.x)`
     queries = 0
     # For each open parenthesis: the word before it, its query, and whether the clause it
     # is in lists tables.
     within: list[tuple[str, int, bool]] = [("", 0, False)]
-    for i, w in enumerate(words[1:-1], 1):
+    for i, w in enumerate(words[1:-3], 1):
         before, after = words[i - 1], words[i + 1]
         opener, query, tables = within[-1]
         if w == "(":
@@ -193,13 +214,20 @@ def names_schema(ddl: str) -> bool:
             if after == "." and listed:
                 return True
             if after == "." and before in ("(", ",") and _IN.fullmatch(opener):
-                sets.add(query)
+                # A longer path (`loom.x.y`) is looked up as no column.
+                sets.append((query, "" if words[i + 3] == "." else _identifier(words[i + 2])))
             # An alias, a query of a WITH, or a table of another database.
             # `ON a.loom = b.k` has a column there, so the word before the database counts.
             other = tables and before == "." and (words[i - 3] in _CLAUSES or words[i - 3] == ",")
             if after != "." and (before == "AS" or listed or other):
-                bound.add(query)
-    return not sets <= bound
+                bound.setdefault(query, []).append(_source(words, i) if tables else None)
+    if any(query not in bound for query, _ in sets):
+        return True
+    for query, column in sets:
+        source = bound[query][0] if len(bound[query]) == 1 else None
+        if not (source and column and has_column(*source, column)):
+            return None
+    return False
 
 
 # The driver methods that take a statement first, positionally or by name.

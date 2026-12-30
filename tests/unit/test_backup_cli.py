@@ -101,6 +101,8 @@ class _CH:
         self.tables: int | None = 0  # tables of the target database; None: no database
         # (database, name, definition) of each materialized view outside the target database
         self.foreign: list[tuple[str, str, str]] = []
+        # (database, table, column) of the tables those views read
+        self.foreign_columns: set[tuple[str, str, str]] = set()
         self.views: list[str] = []
         self.codec: list[dict[str, Any]] = []  # the codec settings system.settings lists
         self.settings: dict[str, Any] = {}  # statement -> the settings it went with
@@ -216,6 +218,9 @@ class _NoDatabase:
         self.ch.reads.append(sql)
         if "FROM system.named_collections" in sql or "FROM system.disks" in sql:
             return SimpleNamespace(result_rows=[[int(self.ch.destination)]])
+        if "FROM system.columns" in sql:
+            column = (parameters["db"], parameters["table"], parameters["column"])
+            return SimpleNamespace(result_rows=[[int(column in self.ch.foreign_columns)]])
         assert "FROM system.tables" in sql, sql
         if "engine = 'MaterializedView'" in sql:
             left_out = set(parameters.values())
@@ -1632,6 +1637,37 @@ def test_a_restore_refuses_while_a_view_of_another_database_names_the_target(
     )
     assert offline.ch.sent == []
     assert offline.no_database.closed
+
+
+@pytest.mark.parametrize("has_keys", [True, False])
+def test_a_restore_asks_to_check_a_view_whose_alias_may_hide_a_table(
+    offline: _World, capsys: pytest.CaptureFixture[str], has_keys: bool
+) -> None:
+    """`IN (loom.keys)` is the source's column where it has one, and else the table: the
+    refusal of a view the restore cannot tell names no DROP."""
+    db = database()
+    offline.ch.foreign = [
+        (
+            "reports",
+            "aliased",
+            f"CREATE MATERIALIZED VIEW reports.aliased TO reports.days (`k` UInt64) AS "
+            f"SELECT k FROM reports.source AS {db} WHERE k IN ({db}.keys)",
+        )
+    ]
+    offline.ch.foreign_columns = {("reports", "source", "k")}
+    if has_keys:
+        offline.ch.foreign_columns.add(("reports", "source", "keys"))
+        assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 0
+        return
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 2
+    assert capsys.readouterr().err == (
+        f"loom backup restore: materialized views of other databases use {db} as a name of their "
+        f"own, and an IN ({db}.x) in them reads a table of {db} where that name has no column x. "
+        "The restore cannot tell which it is. Check the query of each, give that name another "
+        "spelling in it with ALTER TABLE ... MODIFY QUERY, then run the restore again:\n"
+        "  reports.aliased: SHOW CREATE TABLE reports.aliased\n"
+    )
+    assert offline.ch.sent == []
 
 
 def test_a_restore_leaves_the_deployments_own_telemetry_view(offline: _World) -> None:
