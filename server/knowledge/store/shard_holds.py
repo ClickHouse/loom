@@ -47,7 +47,7 @@ WAIT_END: Final = (2**32 - 1, UUID(int=2**128 - 1), b"\xff" * 16)
 # The namespaces with a waiting row on the shard, each with the count of its waiting rows
 # and the key of one of them, which `salt` picks.
 _WAITING_NAMESPACES = (
-    f"{WAITS} SELECT org_id, ns_id, any(org) AS org, count() AS waits, "
+    f"{WAITS} SELECT org_id, ns_id, any(org) AS org, count() AS count, "
     "argMin(hold, pick) AS hold, argMin(erasure, pick) AS erasure, "
     "hex(argMin(doc_key, pick)) AS doc_key_hex FROM ("
     "SELECT org_id, ns_id, org, hold, erasure, doc_key, "
@@ -97,13 +97,13 @@ class Waiting:
 
 @dataclass(frozen=True)
 class WaitingNamespace:
-    """A namespace with `waits` waiting rows on a shard, and the key (hold, erasure, doc_key)
+    """A namespace with `count` waiting rows on a shard, and the key (hold, erasure, doc_key)
     of one of them, `drawn` at random."""
 
     org_id: int
     ns_id: int
     org: str
-    waits: int
+    count: int
     drawn: tuple[int, UUID, bytes]
 
 
@@ -216,8 +216,9 @@ async def waiting(
     org_id: int,
     ns_id: int,
     limit: int,
-    after: tuple[int, UUID, bytes] = WAIT_START,
-    upto: tuple[int, UUID, bytes] = WAIT_END,
+    *,
+    after: tuple[int, UUID, bytes],
+    upto: tuple[int, UUID, bytes],
 ) -> list[Waiting]:
     """Up to `limit` waiting rows of the namespace on the shard behind `c`, in key order
     past `after` and up to `upto` (hold, erasure, doc_key)."""
@@ -244,7 +245,7 @@ async def waiting_namespaces(c: ch.ContentShardClient, salt: int) -> list[Waitin
             int(r["org_id"]),
             int(r["ns_id"]),
             str(r["org"]),
-            int(r["waits"]),
+            int(r["count"]),
             (int(r["hold"]), _uuid(r["erasure"]), bytes.fromhex(str(r["doc_key_hex"]))),
         )
         for r in rows
