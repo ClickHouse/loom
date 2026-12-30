@@ -343,8 +343,10 @@ class Released:
     """What a release pass did: holds whose keys it deleted, erased heads it wrote, user
     erasure waits it finished, holds or namespaces it left for unread holds, and whether it
     left work a pass could do at once (`left`): a full page of holds let go, which more may
-    follow, or holds or waits past its stop time. A hold on a namespace that is not active,
-    and a failure, are left for a later pass and do not set it."""
+    follow, holds, shards or namespaces past its stop time, or a namespace's waits past its
+    share of that time when those read last held one no hold names. A hold on a namespace
+    that is not active, waits a hold still names, and a failure, are left for a later pass
+    and do not set it."""
 
     holds: int = 0
     erased: int = 0
