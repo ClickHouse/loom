@@ -754,11 +754,19 @@ ingestion by its number and is not combined with a time
 ([reading a document at a past time](../knowledge.md#reading-a-document-at-a-past-time)).
 `knowledge.inspect` with `source_uri` lists the document's ingestions under
 `revisions`, newest first, at most 50. A read at a past time never returns a
-document's original file. It reads the passages of the namespace and of its derived
-shadow that the caller's label condition admits, and judges each ingestion by the
-retirements filed under the name it is stored under, so a labelled document deleted or
-replaced by then is not served. `knowledge.inspect` dates each revision's retirement
-the same way.
+document's original file. It reads today's row of the document as a read of today
+does, the one the caller is served under the namespace or its derived shadow, so a
+document stored with a label is read by a reader of its label set, and an address whose
+rows the caller may not read answers `found: false`, as one that holds nothing. It reads
+the passages of the namespace and of its derived shadow that the caller's label
+condition admits, and judges each ingestion by the retirements filed under the name it
+is stored under, so a labelled document deleted or replaced by then is not served;
+`knowledge.inspect` dates each revision's retirement the same way. The records
+`knowledge.restore` writes are read under the same names (deleted and restored, below).
+An answer carries the `label` of today's row, and `labelled` as its audience label when
+that row or a passage it serves is stored in the shadow; each passage is masked for the
+document stored where its chunk is. A search hit is read where its chunk is stored too:
+its audience label, masking, title and link are its stored document's.
 
 | Operation          | Answers at `known_as_of`                                  | Block              |
 | ------------------ | --------------------------------------------------------- | ------------------ |
@@ -789,9 +797,10 @@ the same way.
   `before_retained_history`: the time is before the oldest stored ingestion the caller
   may read, in the namespace or its derived shadow. `retention_window`: the time is
   older than the chunk retention window, the audit log's, or, in a namespace that holds
-  a document of class `imported`, the time a replaced version of such a document is
-  kept (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a
-  chunk or a restore's record of then may be gone.
+  a document of class `imported` the caller may read, there or in its derived shadow,
+  the time a replaced version of such a document is kept
+  (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a chunk or
+  a restore's record of then may be gone.
   `below_precision`: a retirement is stamped in the second asked, the precision a
   retirement is recorded to. It counts only when the caller is served the ingestion it
   retired, judged by that ingestion's own chunks under the label condition the document
@@ -832,9 +841,14 @@ the same way.
   cut at its bound.
 - **Deleted and restored.** A document deleted at the time asked answers
   `found: false`, and so does one whose delete was undone later: the record a
-  `knowledge.restore` writes holds the delete time and the version it restored. A
-  document deleted since is read by its address (`since: "deleted"`) and is not found
-  by a search.
+  `knowledge.restore` writes holds the delete time and the version it restored.
+  `knowledge.restore` restores the namespace's own document, so it files the record
+  under the namespace. A record is read under every name the read takes passages from
+  and leaves out only the passages stored under the name it is filed under: a document
+  at the same address in the derived shadow that was live then is still served. A
+  restore that recorded no delete time marks only an answer that serves passages
+  stored under its name (`restored_since`, `not_recorded`). A document deleted since is
+  read by its address (`since: "deleted"`) and is not found by a search.
 - **Erasure.** A chunk an erasure stamped is never returned, and while an erasure that
   may cover a document is unfinished the document answers as one that does not exist.
 - **Withheld copies.** A copy of an assigned source nobody verified within the bound is

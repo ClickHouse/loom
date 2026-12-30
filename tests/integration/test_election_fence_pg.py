@@ -299,5 +299,5 @@ async def test_a_deposed_terms_org_delete_writes_no_batch_record_or_quiet_time(
     record.rounds = 0
     await batches(Term(current))
     row = await pg.fetchrow("SELECT step, cursor FROM loom.org_deletions WHERE org = 'gone'")
-    assert (row["step"], row["cursor"]) == (org_deletions.ERASE, None)
+    assert (row["step"], row["cursor"]) == (org_deletions.CONTENT_SHARDS, None)
     assert await pg.fetchval("SELECT count(*) FROM loom.memory_journal_floor") == 0

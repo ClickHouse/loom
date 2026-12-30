@@ -1109,7 +1109,8 @@ async def _per_item_leg(
     namespace without them. None for a list of no mode, and for one that does not fold
     in a namespace with no live mirror read through its items. A list that folds none in
     never fails on the leg: a failed read leaves its count unstated
-    (`per_item_scope.note_uncounted`)."""
+    (`per_item_scope.note_uncounted`), as does a copy its check could not confirm now
+    (`decision_mirror.read_leg`)."""
     if mode is None:
         return None
     if mode == "fold":

@@ -63,7 +63,9 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     async def org_entries(_org: str, names: Any = None) -> list[Directory]:
         return [e for e in f.entries if names is None or e.namespace in names]
 
-    async def take(_org: str, ns: str, bucket: int, *, entry: Any = None) -> None:
+    async def take(
+        _org: str, ns: str, bucket: int, *, entry: Any = None, waited: bool = False
+    ) -> None:
         if bucket == f.take_fails:
             raise content_writer.WriterStarting(1)
         # Without the row as read, the take reads it for a write, which refuses `dropping`.

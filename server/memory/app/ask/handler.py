@@ -899,7 +899,7 @@ def _schedule_cited_used(input: MemoryAskInput, res: Any) -> None:
     # An evaluation read credits nothing.
     if not input.reinforce:
         return
-    from server.memory.app.recall_credit import is_measurement_read
+    from server.memory.app.recall_credit import is_measurement_read, reader_label
 
     if is_measurement_read(agent=input.agent):
         return  # a bench / probe label is a measurement read
@@ -919,8 +919,8 @@ def _schedule_cited_used(input: MemoryAskInput, res: Any) -> None:
     for h in hits:
         key = str(getattr(h, "memory_key", "") or "")
         if key in cited:
-            # The row's own name: a labelled row's derived shadow, where the reply names
-            # its target.
+            # The row's own namespace: a labelled row's derived shadow, not its target,
+            # whose copy of the key the answer did not cite.
             ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(key)
 
     async def _bg() -> None:
@@ -928,12 +928,13 @@ def _schedule_cited_used(input: MemoryAskInput, res: Any) -> None:
             from server.memory.store import usage as memory_repo_usage
 
             # The ask's own credit is `used_cited`, not `used` — `used` is what an agent
-            # reports (memory.outcome / run.complete).
+            # reports (memory.outcome / run.complete). On a copy the reader's labels admit.
             await memory_repo_usage.record_usage_for_keys(
                 input.org,
                 ns_keys,
                 event_type=memory_repo_usage.USED_CITED_EVENT,
                 agent=input.agent,
+                label=await reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — credit never fails an answer
             log.warning("memory.ask: cited-used credit failed (non-fatal): %s", e)
@@ -1020,7 +1021,7 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
     weight is tuned separately."""
     if not input.reinforce:
         return
-    from server.memory.app.recall_credit import is_measurement_read
+    from server.memory.app.recall_credit import is_measurement_read, reader_label
 
     if is_measurement_read(agent=input.agent):
         return  # a bench / probe label is a measurement read
@@ -1033,6 +1034,7 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
     ns_keys: dict[str, list[str]] = {}
     for h in hits:
         if str(getattr(h, "memory_key", "") or "") == key:
+            # The row's own namespace, as the cited-used credit takes it.
             ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(key)
             break
     if not ns_keys:
@@ -1047,6 +1049,7 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
                 ns_keys,
                 event_type="contradicted",
                 agent=input.agent,
+                label=await reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — a dropped mark never fails an answer
             log.warning("memory.ask: contradicted mark failed (non-fatal): %s", e)

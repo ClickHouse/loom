@@ -588,7 +588,12 @@ is the writer of the version it removed, not who removed it.
   turns is in the caller's [session reach](../../architecture/security.md#session-reach),
   and when the namespace directory or the thread could not be read, which `degraded` names
   as `thread_unread`);
-- the authored links (`memory.link`) touching the row;
+- the newest 50 authored links (`memory.link`) touching the key, both ways, leaving out a
+  link whose other end is a key the caller is not served, as `memory.backlinks` does. A
+  token narrowed to one user or one session is listed only the links whose other end holds
+  a live row of its own that it may read, whatever the row's status, or is a session digest
+  it is served. When the links cannot all be judged, none are listed and `degraded` names
+  `links_unread`;
 - for a key a copy wrote (`memory.copy_to`, `memory.cross_promote`, a copy rule's run),
   `copied_from_namespace` and `copied_from_memory_id`, the lineage the copy stores, and
   `copied_from_key`, the source's key while it is live there. Later writes to the key keep
@@ -1119,7 +1124,9 @@ namespace got another text, was superseded or was set aside, after the memory wa
 written or confirmed. A memory with a `repo:` tag is marked by the decisions of its own
 repositories and by those with no such tag. An undecided memory, one about a stated time,
 and the types `episodic` and `experiment` are not marked, and a memory linked to the decision
-has its upstream note instead.
+has its upstream note instead. A memory stored in the namespace's derived shadow (a labelled
+memory, or a person's kept version) is marked by the namespace's decisions as any memory is,
+a kept version and the shared one at its key each by its own text.
 
 **Which names.** Products, packages, services, commands, flags, variables and paths that the
 old text used and the new one does not keep in force. The new text must say that the name is
@@ -1155,6 +1162,9 @@ Not found:
 - "gone" said in another language than English;
 - a memory imported after the replacement: it counts as written at its import;
 - a decision that was moved to another key, or deleted with nothing in its place;
+- a decision stored in the namespace's derived shadow: a labelled decision (one written
+  from reads of other namespaces) or a person's kept version. The list is kept for every
+  reader of the namespace, so it holds none;
 - a replaced decision past the newest 4,000 of a namespace, or past the newest 2,000 that
   dropped a name (`loom.memory.names_replaced.cut`, in
   [telemetry](../observability/telemetry.md#retrieval-quality));
