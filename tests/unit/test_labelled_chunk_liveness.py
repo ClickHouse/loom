@@ -295,7 +295,8 @@ def test_a_kept_document_and_the_shared_one_at_one_address_are_answered_apart(
 
 
 # The kept document of `KEPT_PAIR` kept out of the content checks: by its own switch, a
-# newer row of it with `check_off`, or by its parse record's `loom-check: false`.
+# newer row of it with `check_off`, or by `loom-check: false` in the parse record current
+# for its live version.
 KEPT_OUT = {
     "switch": (
         "INSERT INTO loom.documents (org, namespace, source_uri, title, content, version, "
@@ -303,8 +304,8 @@ KEPT_OUT = {
         f"7, {READ_SET}, 1)"
     ),
     "frontmatter": (
-        "INSERT INTO loom.document_parses (org, namespace, source_uri, fm_check, version) "
-        f"VALUES ('o', '{SHADOW}', 'docs/k.md', 0, 1)"
+        "INSERT INTO loom.document_parses (org, namespace, source_uri, doc_version, fm_check, "
+        f"version) VALUES ('o', '{SHADOW}', 'docs/k.md', 6, 0, 1)"
     ),
 }
 

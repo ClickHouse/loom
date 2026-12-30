@@ -1636,7 +1636,7 @@ read the target (an unreadable namespace, a withheld copy) or no live document i
 the two read alike.
 
 **Not checked.** Links are trusted only in a record at `LINKS_SINCE_PARSE_VERSION` (4) or
-later, current for its document's text (`CURRENT_SQL`, `_current_of_live`).
+later, current for its document's text (`CURRENT_SQL`, `current_of_live`).
 `document_parses.parse_coverage` counts the live documents with no current record and
 those with one from before the links were stored; `skipped` names them per rule as "not
 checked", with the anchor worker's state when its reconcile leg is off, and the finding

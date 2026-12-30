@@ -4901,80 +4901,49 @@ at the top of the tab says why the report is still open, with **Open the report*
 **Try again**, which reads the report again first
 ([the review in the dashboard](../architecture/curator.md#the-review-in-the-dashboard)).
 
-The **Curator** tab (`?tab=curator`) opens on **What to review**. A namespace
-admin can open one section or choose **Full report** to see all the cards in the
-[curator's report](../architecture/curator.md#the-dashboard-tab).
-The cards cover
-**Proposals** (how many wait, how long the oldest has waited, how many were filed and
-decided in the last 7 days, a line with how many were accepted and rejected in the last
-7 and the last 30 days and how many times people decided against the model's opinion,
-and a link to the Proposals tab), **Drafted answers** (how
-many of the curator's drafts wait for review against the 20 that may, a link for each
-that opens its review in the Learnings tab, a line with how many drafts were accepted,
-rejected and rewritten in the last 30 days, and, in a namespace with a mirrored document
-source, which searches the curator counts there), **Owners & review dates** (how many
-items are in each review state and how many have nobody to act, the inbox of the
-[weekly reminder](../architecture/stewardship.md#reminders) or that reminders are off or
-not posted, the newest reminder with a link to its task, and a link to
-**Owners & review dates** unless the list is too large to load), **Needs a second look**
-(facts with an open report that they are incorrect or outdated, facts reported harmful,
-and facts used by runs graded fail; a reported fact's count links to its report in
-the Reports tab, or to its reports there when it has several; under a reported fact's
-reason one line says where the newest correction on its report stands, such as
-"Correction prepared", with **Open the correction**, which opens it in the Corrections
-tab, and a fact no shared document covers says to add one and carries no link
-([where a correction shows](../architecture/curator.md#where-a-correction-shows)); when
-the corrections could not be read the card says so under the list; under the facts, the
-reported documents the namespace holds, each opening on the Knowledge page with a link
-to its reports, and one line with the open reports of each kind, when the oldest was
-filed, a link to the Reports tab and how many reported items are not listed; reports
-that could not be read are said so, with no count), **Out of date** (facts whose
-linked code or source document changed, and facts whose cited document holds another
-title or text or was deleted; under the list the card says what lists such a fact and
-that saving the fact's text takes it off, and when those facts could not all be read it
-says that they are not shown), **Startup budget** (the guide and the pinned
-facts, each as a meter against its budget), **Worth pinning** and **Pins to remove**. A
-finding shows why the fact is listed, in the server's words, with the fact's key and the
-count behind the reason. A row of **Worth pinning** also says the days of the last 7 the
-fact was served on, and the readers and sessions it was served to, as counts: "Served on
-5 of 7 days to 4 readers in 9 sessions". It says the days alone for a fact whose readers
-were not counted, and when the readers of the namespace could not be counted the card
-says above its list that facts read by many readers are not listed. The key opens that fact in the drawer, where it is edited, pinned
-or unpinned. The tab changes no memory; a skill draft started from it is saved by the skill
-editor. **Start a skill draft** on **Startup budget** starts one from the namespace's pinned
-facts, and on **Pins to remove** from the facts that card lists
-([start a draft from memories](skills.md#start-a-draft-from-memories)). Where more than one agent, user or session
-holds a fact under the key, the drawer opens the one the finding lists. Under each key of
-**Needs a second look**, **Served revisions** opens the same fact with its
-[Served revisions](#served-revisions) section unfolded. The tab asks for 50 findings a
-section, and a card draws the first 10 of a list. The tab reads once each time it
-opens. A section the server could not compute says why, and a section with no finding
-says **Nothing to do**. Above the cards, **Scheduled pass** says
-[whether the curator's scheduled pass runs](../architecture/curator.md#whether-the-pass-runs)
-in the namespace: off, not turned on for the deployment, waiting for its first pass,
-overdue, failed, or on with the time the next pass is due. Under that it lists
-[what the curator still needs](../architecture/curator.md#what-the-curator-needs) in the
-namespace, each with what it is needed for (a pass, model opinions or a draftable
-question) and who can change it: an operator of the deployment, an org admin or a
-namespace admin. It shows when the newest pass ran and how it ended and, for a pass that
-asked a model, how that ended, the calls it made, what they cost and what the curator
-spent "over the current hour and the 24 before it" against its share of the namespace's
-daily cost cap. For a pass that
-took up reported facts, a **Corrections:** line counts how each ended, such as "A
-correction was prepared (2)". **Pass history**
-opens the [Runs page](runs.md#curator-passes) on the curator's passes. Every role sees the tab: below admin it shows when the newest
-pass ran and how it ended, and names the role the report needs.
-On a deployment whose server does not serve the report, the tab says in one line that the
-curator's findings are not available there.
+The **Curator** tab (`?tab=curator`) opens on **What to review**. If you administer the namespace,
+choose a finding to open its card. For example, when someone reports that a refund period changed,
+open **Needs a second look**, read the report and check the cited policy before you correct the answer.
+Opening Curator leaves the memories unchanged.
 
-A card whose list holds more than 10 findings has **Show the other N** under them and
-says "Showing 10 of 24.", or "Showing 10 of at least 50." when the list is as long as the
-tab asked for. A list drawn whole at that length reads "Showing the first 50. Settle
-these to list the rest.", and the reported documents say "The first 50 documents are
-listed.". The **Proposals** card says "More proposals are pending than the Proposals tab
-lists at once." and how many need a new opinion, where the report says so. **Scheduled
-pass** says how long the newest pass took, after "Took", and lists under **Questions**
-the questions the pass counted, each a line of its title and its count.
+**Overview** shows what needs attention now. **Full report** includes checks with no findings,
+the schedule and [more detail about each check](../architecture/curator.md#the-dashboard-tab).
+Both views use the same results. Reopen Curator to refresh them. If a check could not finish,
+open **Full report** to see why.
+
+| Card                      | What to check                                                                                                                                                                                                                                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Needs a second look**   | Open a flagged memory or a reported document. The report count takes you to **Reports**. Use [Served revisions](#served-revisions) to check which version an agent used. If a correction is ready, [open the correction](../architecture/curator.md#where-a-correction-shows) and compare it with the source. |
+| **Out of date**           | Check what changed in the linked code or document. Update the memory if its advice is out of date.                                                                                                                                                                                                            |
+| **Proposals**             | Check which suggested memories are waiting and how long the oldest has waited. Choose **Open Proposals** to accept or reject one. You can decide without a model opinion.                                                                                                                                     |
+| **Drafted answers**       | Open a draft and compare the answer with the cited passage. Review it before sharing it with agents.                                                                                                                                                                                                          |
+| **Owners & review dates** | Check which reviews are due, who can act and where the [weekly reminder](../architecture/stewardship.md#reminders) goes. Open the review list to schedule another memory or document.                                                                                                                         |
+| **Startup budget**        | Compare the guide and pinned memories with the space available when a session starts. Shorten the guide or unpin less useful memories if they exceed the budget.                                                                                                                                              |
+| **Worth pinning**         | Check how often agents used a memory and, when available, how many readers and sessions used it. Pin it if it belongs in every session.                                                                                                                                                                       |
+| **Pins to remove**        | Unpin memories that no longer need to appear at startup. Unpinning keeps the memory.                                                                                                                                                                                                                          |
+
+A memory key opens the record behind the finding. Check the writer, user and session when several records share a key.
+**Start a skill draft** on **Startup budget** starts from pinned memories. On **Pins to remove** it starts
+from that card's list. Use the [skill editor](skills.md#start-a-draft-from-memories) to check and save the draft.
+
+Curator requests up to 50 entries per list. In a longer list of memory findings, the card shows the first 10 memories.
+For example, **Show the other 27** expands a list of 37. The cards show all the reported documents and drafts
+that the server returns. A plus sign means more memories may match. If the list reaches 50, review those
+entries and reopen Curator to check for more.
+
+Open **Full report** and check **Scheduled reviews** for the latest run, its duration and the next due time
+when available. **Curator run history** opens the [Runs page](runs.md#curator-passes) filtered to Curator.
+The full report includes how many proposals were filed and decided in the last seven days. It shows model usage and spending when available. **Questions** and **Corrections** summarize
+what the worker did with questions and reported facts when it recorded those counts.
+People without admin access see the role required for the report. They may also see the latest run if they can read it.
+
+[Setup requirements](../architecture/curator.md#what-the-curator-needs) explain who can unblock a review.
+Only shared memory namespaces can schedule reviews. A namespace admin can choose **Findings only**
+to save counts without model calls. Check the publication rule first. Turning scheduled reviews back on resumes
+any saved rule, so matching copies can go live after passing grades.
+If the deployment has scheduling disabled, ask the operator to check `LOOM_CURATOR_ENABLED`.
+During an upgrade the operator may need to check server readiness. For a restricted namespace, the operator
+can check worker access. Current findings refresh when you open Curator even while scheduled reviews are blocked.
 
 ### Regression suites
 
