@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 
-from server.code.app.search.entries import lead_units
+import pytest
+
+from server.code.app.search.entries import _repo_name, lead_manifest_paths, lead_units
 from server.code.app.search.priors import (
     _apply_fusion_signals,
     _noise_path,
@@ -43,6 +45,9 @@ def test_orientation_queries_are_the_tour_and_the_start() -> None:
     assert not is_orientation_query("safeParse")
     assert not is_orientation_query("where is the cache documentation")
     assert not is_orientation_query("how are the tests organized")
+    assert not is_orientation_query("give me a tour of how parse works")
+    assert not is_orientation_query("walk me through the parse function")
+    assert is_orientation_query("walk me through this codebase")
 
 
 def test_tests_benchmarks_lockfiles_and_workflows_fall_below_source() -> None:
@@ -143,6 +148,33 @@ def test_an_unnamed_root_leads_with_the_package_the_repository_is_named_for() ->
     )
     assert [path for path, _cands in groups] == ["packages/zod/package.json"]
     assert groups[0][1][0] == "packages/zod/src/index.ts"
+
+
+def test_the_root_and_named_package_are_read_ahead_of_a_full_page() -> None:
+    listed = [f"apps/pkg{i}/package.json" for i in range(40)]
+    listed.append("node_modules/left/package.json")
+    paths = lead_manifest_paths(listed, "zod")
+    assert paths[0] == "package.json"
+    assert "packages/zod/package.json" in paths[:5]
+    assert all("node_modules" not in path for path in paths)
+
+
+def test_the_lead_uses_the_repository_of_the_searched_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.code.domain.index import repos
+
+    def entries() -> list[SimpleNamespace]:
+        return [
+            SimpleNamespace(org="acme", namespace="code-other", repo="acme/other"),
+            SimpleNamespace(org="acme", namespace="code-zod", repo="colinhacks/zod"),
+        ]
+
+    monkeypatch.setattr(repos, "configured_repos", entries)
+    assert _repo_name("acme", "code-zod") == "zod"
+    assert _repo_name("acme", "missing") == ""
 
 
 def test_an_orientation_lead_puts_the_entry_ahead_of_a_higher_score() -> None:

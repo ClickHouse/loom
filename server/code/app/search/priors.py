@@ -137,10 +137,11 @@ _CONVERT_INTENT = frozenset(
     {"convert", "conversion", "json", "stringify", "serialize", "serialise"}
 )
 _ORIENTATION_RE = re.compile(
-    r"\b(?:tour|overview|orientation)\b"
+    r"\b(?:tour|overview|orientation)\b.{0,40}\b(?:codebase|repository|repo|project)\b"
+    r"|\b(?:codebase|repository|repo|project)\b.{0,40}\b(?:tour|overview|orientation)\b"
     r"|\bwhere\b.{0,48}\b(?:start|starts|begins|entry)\b"
     r"|\b(?:codebase|repository|repo|project)\b.{0,32}\b(?:start|starts|organized|structured|layout)\b"
-    r"|\bwalk me through\b",
+    r"|\bwalk me through\b.{0,40}\b(?:codebase|repository|repo|project)\b",
     re.I | re.S,
 )
 
@@ -359,8 +360,8 @@ def is_orientation_query(query: str) -> bool:
     """A question about where a repository starts or how it is laid out.
 
     "Where does this codebase start?" and "Give me a tour of this codebase"
-    match. A question about how a function behaves, and a lookup of a symbol,
-    do not. Test and documentation intent stay on the penalties those intents
+    match. A tour of one function does not, and neither does a lookup of a
+    symbol. Test and documentation intent stay on the penalties those intents
     already skip.
     """
     if asks_for_tests(query) or asks_for_docs(query):

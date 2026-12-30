@@ -31,8 +31,46 @@ _MANIFESTS = 40
 _HOPS = 12
 
 
-def _repo_name() -> str:
-    return str(settings.code_repo or "").rsplit("/", 1)[-1]
+def _repo_name(org: str, ns: str) -> str:
+    """The repository name of this namespace's entry.
+
+    The process-wide scalar can be empty, or name a different repository, when
+    several entries are configured. The lead matches the package directory to
+    the entry being searched."""
+    try:
+        from server.code.domain.index.repos import configured_repos
+
+        entries = configured_repos()
+    except Exception as e:  # noqa: BLE001 — a missing registry leaves the lead unnamed
+        log.debug("entry repo name skipped: %s", e)
+        return ""
+    for cfg in entries:
+        if cfg.org == org and cfg.namespace == ns and cfg.repo:
+            return str(cfg.repo).rsplit("/", 1)[-1]
+    return ""
+
+
+def lead_manifest_paths(listed: list[str], preferred: str) -> list[str]:
+    """The root manifest and the package named like the repository, then `listed`.
+
+    A path-ordered page of package.json files can be full of `apps/` before
+    either of those. Manifests under `node_modules` are not entries."""
+    named: list[str] = []
+    if preferred and "/" not in preferred and preferred not in (".", ".."):
+        named = [
+            f"{preferred}/package.json",
+            f"packages/{preferred}/package.json",
+            f"apps/{preferred}/package.json",
+            f"libs/{preferred}/package.json",
+        ]
+    out: list[str] = []
+    seen: set[str] = set()
+    for path in ("package.json", *named, *listed):
+        if not path or path in seen or "/node_modules/" in f"/{path}":
+            continue
+        seen.add(path)
+        out.append(path)
+    return out
 
 
 def lead_units(paths: list[str], ranked: list[CodeUnit]) -> list[CodeUnit]:
@@ -101,13 +139,14 @@ async def _load(
     repo: Any, org: str, ns: str, model: str
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     files, _total = await repo.list_files(org, ns, glob_re=r"(^|/)package\.json$", limit=_MANIFESTS)
+    preferred = _repo_name(org, ns)
+    listed = [str(row.get("path") or "") for row in files]
     manifests: list[tuple[str, str]] = []
-    for row in files:
-        path = str(row.get("path") or "")
+    for path in lead_manifest_paths(listed, preferred):
         text = await _manifest_text(repo, org, ns, path)
         if text:
             manifests.append((path, text))
-    groups = ordered_lead_groups(manifests, preferred=_repo_name())
+    groups = ordered_lead_groups(manifests, preferred=preferred)
     flat = [cand for _path, cands in groups for cand in cands]
     found = await _existing(repo, org, ns, model, flat)
     entries: list[str] = []
