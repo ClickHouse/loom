@@ -42869,6 +42869,8 @@ pub struct ConflictCandidateMemory {
     pub value: Value,
     pub pinned: bool,
     pub created_at: String,
+    #[serde(default = "default_conflict_candidate_memory_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

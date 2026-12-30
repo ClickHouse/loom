@@ -238,6 +238,9 @@ async def test_an_attributed_capture_held_for_review_is_refused_before_anything_
     with pytest.raises(AuthInsufficientError) as e:
         await X.handle_memory_set_from_messages(_inp(proposed=True, session_id="s1", defer=True))
     assert e.value.to_detail()["reason"] == "review_required" and ran == []
+    assert "your review" in e.value.message
+    assert "Keep the capture private with all source references" in e.value.message
+    assert "without proposed" not in e.value.message
 
 
 @pytest.mark.asyncio
@@ -275,6 +278,10 @@ async def test_an_attributed_capture_the_review_rule_holds_is_refused_before_any
         with pytest.raises(AuthInsufficientError) as e:
             await X.handle_memory_set_from_messages(_inp(defer=True))
         assert e.value.to_detail()["reason"] == "review_required" and ran == []
+        assert "namespace admin" in e.value.message
+        assert "Keep the capture private with all source references" in e.value.message
+        assert "check source access" in e.value.message
+        assert "under a user or a session" not in e.value.message
     else:  # the read of the operator's policy comes before the model call
         with pytest.raises(AssertionError, match="policy"):
             await X.handle_memory_set_from_messages(_inp(defer=True))

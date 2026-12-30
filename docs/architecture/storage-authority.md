@@ -2073,14 +2073,15 @@ ClickHouse retrieves and ranks; Postgres says what is current
   `loom.memory`. The chunk leg reads its chunks' parent heads by agent, user, session and
   key, a blank user or session read as `-`: it drops a chunk whose parent has a head the
   read would not serve, and keeps one whose parent has none. A chunk whose session has no
-  digest takes the newest dates over the live heads of its parent's key under any identity
+  digest takes the newest dates over the live heads of its parent's key inside the read's
+  agent, user, session and run bounds
   ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
-  keys' live heads by namespace and key, inside the reader's user and session, the evidence
-  count the greater of the head's and its `loom.memory_usage_counters` row's. A set chunk is
-  matched against its row's head; a head read for set chunks that fails beside the chunk
-  leg's stage 2 is made again after the legs. Any other failed head read leaves out the
-  chunk rows, the counters or the set chunks it was for, noted in `degraded`, as a failed
-  ClickHouse read does.
+  keys' live heads by namespace and key, inside the reader's user, session and set of
+  sessions, the evidence count the greater of the head's and its
+  `loom.memory_usage_counters` row's. A set chunk is matched against its row's head; a head
+  read for set chunks that fails beside the chunk leg's stage 2 is made again after the
+  legs. Any other failed head read leaves out the chunk rows, the counters or the set chunks
+  it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** The check reads up to one page of replacements from the ranked remainder.
   `stale_dropped` counts the dropped hits. An ordinary replacement does not repeat the
   assembler's per-key, session and token limits. If a match by name goes stale, the

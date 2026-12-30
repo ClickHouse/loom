@@ -28001,23 +28001,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       from `loom.llm_response_cache` and `loom.memory_ask_precedents` with their own
       statements over columns of the baseline schema (`window_keys`, `cited_keys`), by key
       within the org. On N `shared.tombstone`, `memory_chunks.tombstone`,
-      `summaries.tombstone` and `records.tombstone` read the key a window lists each of
-      their rows under (`predicates.USER_HIT_KEYS`; a copy's own key) and delete the rows
-      of the two tables that list one, before their own rows and again after, and
-      `memory.retire` does so around the copies and chunks it deletes again;
-      `llm_response_cache.delete` and `ask_precedents.delete` bind, beside each key of the
-      user's memories and of the summaries built from them, `observation:<key>`
-      (`predicates.USER_LISTED_KEY_LIST`), and N's census counts the two tables by that
-      list. Rule 1080 says which keys a row lists on each build; a row either build stored
-      lists each hit under the hit's own key, which N's steps match. So those rows are
-      deleted by a step build N runs. One of the four row steps or an answer step that
-      either build recorded as completed is run again only when the saga's last census
-      counted a row of a table it owns in the user scope; a copy the census counted runs
-      `memory.retire` again, which owns `loom.shared` there. No operator step: a `user_id`
-      erasure requested once every replica runs N deletes by every key. A rollback
-      restores N-1's statements, and nothing is left behind.
-      `tests/unit/test_erasure_cache_key_axis.py`, `tests/unit/test_erasure_step_order.py`
-      and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
+      `summaries.tombstone` and `records.tombstone` stamp `tombstoned_at` on their rows,
+      read the key a window lists each of their rows under, a stamped row's too
+      (`predicates.USER_HIT_KEYS`; a copy's own key), and delete the rows of the two
+      tables that list one, before their own rows and again after, and `memory.retire`
+      does so around the copies and chunks it deletes again; `llm_response_cache.delete`
+      and `ask_precedents.delete` bind, beside each key of the user's memories and of the
+      summaries built from them, `observation:<key>` (`predicates.USER_LISTED_KEY_LIST`),
+      and N's census counts the two tables by that list. Rule 1080 says which keys a row
+      lists on each build; a row either build stored lists each hit under the hit's own
+      key, which N's steps match. So those rows are deleted by a step build N runs. The
+      stamp is the statement N-1's row steps send for a request without `purge` (rule
+      249), over a baseline column the retrieval of `memory.ask` filters on both builds,
+      and N-1 resuming a saga N started deletes a stamped row with the others. One of the
+      four row steps or an answer step that either build recorded as completed is run
+      again only when the saga's last census counted a row of a table it owns in the user
+      scope; a copy the census counted runs `memory.retire` again, which owns
+      `loom.shared` there. No operator step: a `user_id` erasure requested once every
+      replica runs N deletes by every key. A rollback restores N-1's statements, and
+      nothing is left behind. `tests/unit/test_erasure_cache_key_axis.py`,
+      `tests/unit/test_erasure_step_order.py` and
+      `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
 1097. **A citation check, an outline and a proposal's document source read a labelled
@@ -28280,25 +28284,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       payload, or for a failure N-1 recorded from its source name
       (`memory.set_from_messages:<session>:<run>`) when that name splits into exactly
       those three parts. Otherwise it reads and writes nothing and gives the failure up
-      as `unread_session`: the source name does not tell the session apart, and the
-      repair gives it up rather than guess. So a failure N-1 recorded for a capture
-      whose session or run id holds `:` is given up. A chunk write's repair reads the
-      source's turns under the capture's session alone. N links the turns of a
-      `memory_belief_sources` failure to the live rows of its keys under the capture's
-      agent, user and session, one row a key. N-1 reads no `session_id` there: it
-      replays every `memory_belief_sources` failure, N's too, by linking every live row
-      of its keys under the agent, across users and sessions, and it reads the session
-      of a chunk write's failure from the text between the first two `:` of its source
-      name. So on N-1 a row the capture did not write takes the capture's turns as its
-      evidence, and since those links share the table's sort key (`org`, `namespace`,
-      `memory_key`, `evidence_id`) and their `created_at`, the table keeps one of them
-      under FINAL and after a merge, which can name another user's row in place of the
-      capture's; and the chunks of a capture whose session id holds `:` are stored again
-      under part of that id, or under `-`. While an N-1 replica runs the repair, a
-      failure it replays can still do so; once only N replays, each failure is replayed
-      under its capture's session or given up. No pass removes a link or a chunk an
-      earlier repair wrote. A rollback restores N-1's replay, which reads N's failures
-      as its own and leaves a failure N gave up abandoned, and needs no step.
+      as `unread_session`, since the name does not tell the session apart. So a failure
+      N-1 recorded for a capture whose session or run id holds `:` is given up. A chunk
+      write's repair reads the source's turns under the capture's session alone. N links
+      the turns of a `memory_belief_sources` failure to the live rows of its keys under
+      the capture's agent, user and session, one row a key. N-1 reads no `session_id`
+      there: it replays every `memory_belief_sources` failure, N's too, by linking every
+      live row of its keys under the agent, across users and sessions, and it reads the
+      session of a chunk write's failure from the text between the first two `:` of its
+      source name, and reads every turn stored under that name as the capture's. So on
+      N-1 a row the capture did not write takes the capture's turns as its evidence, and
+      since those links share the table's sort key (`org`, `namespace`, `memory_key`,
+      `evidence_id`) and their `created_at`, the table keeps one of them under FINAL and
+      after a merge, which can name another user's row in place of the capture's; the
+      chunks of a capture whose session id holds `:` are stored again under part of that
+      id, or under `-`; and two captures whose session and run ids spell the same name
+      share their turns. While an N-1 replica runs the repair, a failure it replays can
+      still do so; once only N replays, each failure is replayed under its capture's
+      session or given up. No pass removes a link or a chunk an earlier repair wrote. A
+      rollback restores N-1's replay, which reads N's failures as its own and leaves a
+      failure N gave up abandoned, and needs no step.
       `tests/unit/test_belief_source_retry_scope.py`,
       `tests/unit/test_projection_failures.py` and
       `tests/unit/test_model_call_recovery.py` check N's side; the mixed-version gate
@@ -28674,7 +28679,103 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       upgrade needs no operator step. `tests/unit/test_delete_version_hidden_head.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1115. **A review record names the version it was made on** (migration
+1115. **A write over a document its writer is not served takes none of that document's
+      edges or marks** (no migration, no setting, no wire field;
+      `document_effects.end_left_behind`). A labelled `knowledge.upsert`, or a
+      `knowledge.bulk_add` entry written alone, over a document at its address that the
+      writer's label scope does not admit writes over it as none. Right before the row
+      is stored, N ends what the deleted document then at the address left there, the
+      one the write removed or one deleted before: its `derived_from` edges, which a
+      delete leaves live and inert for a restore, and what a delete whose effects did not
+      land or are still to publish leaves (its live anchors and parse record, its open
+      marks, its `replaces` and `rests_on` edges). A write that then stores nothing, its
+      end failed or its store known not to have landed with its head unmoved, writes those
+      `derived_from` edges back live, so a restore of that document observes them again.
+      N-1 stores the row over that state, so the new document keeps the hidden document's
+      `derived_from` edges: its readers are served those sources, a change of one opens a
+      source mark on it, and the write's answer can name that document's open marks. A
+      document N-1 wrote so keeps those edges after the rollout: no pass ends them, and a
+      later write by a writer served that document keeps them as its own. Both builds
+      write and read the same edge and mark rows, so a rollback needs no step.
+      `tests/unit/test_link_effects.py` and `tests/unit/test_label_one_document.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1116. **A search's tier rows, chunk parent rows, mention entities and usage counters, and
+      the rows, chunks and turns an ask adds beside its searches, are read inside the
+      read's session bound** (no migration, no setting; no wire field added or removed; no
+      stored row changes shape). On N, a `memory.search` bounded to a session or to a set
+      of sessions (`session_id`, `session_ids`, or `read_scope` `own_session`) reads its
+      `recent_first` and `anchor_first` rows, the entities `mention_boost` weighs and the
+      rows of a hit's `include_usage` counters from that session or set, and
+      `retrieval_cost_estimate` counts no entity-vector read under a session bound and no
+      graph read for a search the graph stages do not run for. The rows that give a chunk
+      its parent's entity overlap, dates and classes are rows of the parent key inside the
+      read's agent, user, session and run bounds, under either memory authority, and the
+      mention entities are read inside the read's user and run too and, when the search
+      names an agent, from that agent's rows and the shared rows. A `memory.ask` bounded
+      to a session adds beside its searches rows, chunks and turns of that session alone:
+      the rows and chunks the question names and each hop of their chase, the chunks of
+      the sessions its dates mention, the rows that state an option, bridge and facet
+      completion, the turns that state a value a count question names, the turns of a
+      batch still waiting for extraction, the turns of the time window an ordering
+      question names, and those for the second reading of an answer that says the memories
+      do not record the fact. A chunk an ask adds takes its parent's classes from rows of
+      the parent key under the ask's agent, user and session. N-1 runs these reads with
+      fewer of those bounds or with none, so while both builds serve, the same request can
+      be answered on N-1 from rows N does not read; under `read_scope` `own_session`
+      neither build recalls a turn of another session. A request bounded to no agent,
+      user, session or run reads the same rows on both builds. An answer an ask stores
+      (`memory_ask_precedents`, off by default, or an ask's `precedents` field) is keyed
+      by a shape that carries a mark N-1 does not hash, so neither build serves an answer
+      the other stored: after the upgrade an ask whose answer N-1 stored is answered from
+      retrieval once and stored again. A process answers by its own build, and a page of a
+      list N-1 parked can serve that list's rows on N until the list expires after
+      `search_page_ttl_s`, so the bounds hold for every request once every process runs N
+      and those lists have expired. The change stores nothing else, no operator step is
+      needed and a rollback needs none. `tests/unit/test_ask_reads_session_bound.py` and
+      `tests/unit/test_search_reads_session_bound.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1117. **A failed evidence link is linked again to the memories its capture adopted** (no
+      migration, no setting, no wire field; the payload of a `memory_belief_sources`
+      failure also holds `adopted`, and a repair gives a failure up as `no_rows_named`). N
+      records in the payload of a failed `memory_belief_sources` link the key and id of
+      each stored undecided memory the capture adopted (`adopted`): a row of the capture's
+      agent and user that keeps the session it was written in. N's repair links each such
+      row that is live under that agent and user, by its key and id, beside the rows of
+      the failure's keys under the capture's session, and links neither when that session
+      does not read (`unread_session`). It links each row to every turn of the capture, as
+      it does the rows the capture wrote. N links the rows of a `memory_belief_sources` or
+      `memory_belief_sources_apart` failure that `loom.memory` holds live, and keeps the
+      failure active, those rows linked again on each pass, while a row it names that
+      `loom.memory` does not show is a live head or the read of it fails: by id, a row of
+      its `memory_ids` or an adopted row, and under the Postgres memory authority, the
+      capture's row of one of its keys under its session (a deleted row's restore or
+      rollback not published yet, or a ClickHouse restored from a backup before
+      `loom reconcile` publishes the head again). With no row of it live, a failure that
+      names a row by id, in `memory_ids` or `adopted`, is done: a row deleted since is
+      waited for no longer. One that finds no row and names none by id fails its retry on
+      every pass and stays active, on both builds. A delete leaves a row's links in place,
+      so a `memory.restore` or `namespace.rollback` that brings the row back under its id
+      once the failure is done brings it back without the capture's turns as its evidence.
+      N-1 waits only for the rows a failure names in `memory_ids`: it resolves a failure
+      once it linked the rows `loom.memory` shows while a row of one of its keys, or an
+      adopted row, is live only in the authority, and fails its retry, on every pass, of a
+      failure whose adopted rows are all deleted and that names no `memory_ids` and has no
+      row of its keys live, which N is done with. A failure N-1 recorded names no adopted
+      row: N links what it names, the rows of its keys, and the rows its capture adopted
+      stay without that link, as they do on N-1. One that names no key either, from a
+      capture that only adopted, N gives up as `no_rows_named` before any read, since no
+      pass can tell which rows its capture adopted; N-1 fails its retry on every pass and
+      leaves it active. N-1 reads no `adopted`: it replays N's failure by its keys alone,
+      so an adopted row stays without that link when an N-1 replica resolves the failure,
+      and an N failure from a capture that only adopted fails N-1's retry and stays active
+      until an N replica links it. No pass removes a link an earlier repair wrote. A
+      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N gave
+      up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1118. **A review record names the version it was made on** (migration
       `533_decision_review_version.sql`): `loom.decision_reviews` gains `reviewed_version`,
       `UInt64 DEFAULT 0`. N stores the version of the decision row each record was made on
       (the head `decision.review`, `memory.verify` or `stewardship.review` acted on; for a
@@ -28709,7 +28810,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_review_op.py` check N's side, and the mixed-version gate
       does not check this rule.
 
-1116. **The review queue and change requests serve a decision or a pin stored in the
+1119. **The review queue and change requests serve a decision or a pin stored in the
       namespace's derived shadow** (no migration, no wire change, no stored form). A
       labelled write can store a decision's or a pin's row in the shadow. N's
       `decision.review_queue` lists such a decision to a caller whose label scope reads
@@ -28719,7 +28820,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and the trust fields read them; its page statements count a record of such a decision
       by the same test (`store.review_queue._counted`), so no record of a version the caller
       does not read lists, filters, counts or offers to withdraw such a decision, and none
-      N-1 wrote, which names version 0 (rule 1115). It names the
+      N-1 wrote, which names version 0 (rule 1118). It names the
       decision's pending proposed revision, which both builds store under the namespace's
       name, since the extractor proposes over the namespace's own rows alone. N's
       `decision.review` of such a decision reads its grants on the namespace, and its
