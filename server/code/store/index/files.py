@@ -1231,18 +1231,20 @@ class FilesMixin(CodeRepoBase):
         `glob_re` is the anchored RE2 of an rg-style glob; `stem` matches
         the basename without extension exactly or as its leading prefix
         (`05138_with_fill` → 05138_with_fill_step_below_precision.sql),
-        exact first. The second value is the count before `limit`."""
+        exact first, ignoring case. The second value is the count before `limit`."""
         if not (glob_re or stem or path_prefix):
             return [], 0
         stem_expr = "splitByChar('.', arrayElement(splitByChar('/', path), -1))[1]"
+        # A question word is lowercase. `Parse.java` still matches `parse`.
+        stem_key = f"lowerUTF8({stem_expr})"
         conds = []
         if path_prefix:
             conds.append("AND startsWith(path, {prefix:String})")
         if glob_re:
             conds.append("AND match(path, {glob_re:String})")
         if stem:
-            conds.append(f"AND startsWith({stem_expr}, {{stem:String}})")
-        order = f"({stem_expr} != {{stem:String}}), path" if stem else "path"
+            conds.append(f"AND startsWith({stem_key}, lowerUTF8({{stem:String}}))")
+        order = f"({stem_key} != lowerUTF8({{stem:String}})), path" if stem else "path"
         rows = await self._ch.query_all(
             f"""
             SELECT path, lang, size_bytes, loc, indexed_commit,

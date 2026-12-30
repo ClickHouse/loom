@@ -17,6 +17,7 @@ from server.code.app.search.priors import (
     _QUERY_STOPWORDS,
     _noise_path,
     asks_for_implementation,
+    is_generated_file,
     is_orientation_query,
 )
 from server.code.domain.extract.tokenize import code_tokens
@@ -25,7 +26,21 @@ from server.code.domain.units import CodeUnit, unit_from_chunk
 
 log = logging.getLogger(__name__)
 
-_KINDS = frozenset({"function", "method", "const", "class_skeleton"})
+# Symbol kinds a definition can have. `class_skeleton` is a chunk kind, not one of these.
+_KINDS = frozenset(
+    {
+        "function",
+        "method",
+        "const",
+        "class",
+        "struct",
+        "interface",
+        "type",
+        "enum",
+        "trait",
+        "record",
+    }
+)
 _MAX_KEYWORDS = 3
 _MAX_FILES = 3
 _LISTED = 20
@@ -74,11 +89,14 @@ def chunk_for_keyword(keyword: str, rows: list[dict[str, Any]]) -> dict[str, Any
     return best if rank(best)[0] else rows[0]
 
 
+def _skipped(path: str) -> bool:
+    """Tests, benchmarks and generated files stay out of the lead."""
+    return _noise_path(path, prose=True) or is_generated_file(path)
+
+
 def files_defining(keyword: str, listed: list[str], symbols: list[dict[str, Any]]) -> list[str]:
     """Listed paths whose stem is `keyword` and that define it, tests excluded."""
-    exact = [
-        path for path in listed if _stem(path) == keyword and not _noise_path(path, prose=True)
-    ]
+    exact = [path for path in listed if _stem(path) == keyword and not _skipped(path)]
     if not exact:
         return []
     wanted = set(exact)
@@ -108,7 +126,7 @@ async def lead_stem_files(
             listed = [str(row.get("path") or "") for row in listed_rows]
             symbols: list[dict[str, Any]] = []
             for path in listed:
-                if _stem(path) != word or _noise_path(path, prose=True):
+                if _stem(path) != word or _skipped(path):
                     continue
                 symbols.extend(await repo.symbols_by_name(org, ns, word, path=path, limit=_LISTED))
             for path in files_defining(word, listed, symbols):

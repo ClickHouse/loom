@@ -794,7 +794,8 @@ root `package.json` or a published workspace package. It favors a package whose
 directory matches the repository name. A tour also ranks licenses, locale
 tables and scripts below implementation files. When a word of a prose question
 is the name of a source file that defines that word, search leads with that
-file. Path filters, exact symbol lookups and
+file. The match ignores case, a class counts as a definition, and a generated
+file does not lead. Path filters, exact symbol lookups and
 a reranker's picks keep their order. If search finds no matches, it skips the
 package lookup.
 

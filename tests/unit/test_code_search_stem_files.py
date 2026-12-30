@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from typing import Any
 
 from server.code.app.search.stem_files import (
@@ -19,6 +20,24 @@ def test_a_tour_and_a_test_question_name_no_file() -> None:
     assert question_keywords("Give me a tour of this codebase") == []
     assert question_keywords("where are the tests for parse") == []
     assert question_keywords("safeParse") == []
+
+
+def test_a_class_defines_the_word_and_a_generated_file_does_not() -> None:
+    listed = ["src/Parse.java", "generated/parse.ts"]
+    symbols = [
+        {"path": listed[0], "name": "Parse", "kind": "class"},
+        {"path": listed[1], "name": "parse", "kind": "function"},
+    ]
+    assert files_defining("parse", listed, symbols) == ["src/Parse.java"]
+    skeleton = [{"path": "src/parse.ts", "name": "parse", "kind": "class_skeleton"}]
+    assert files_defining("parse", ["src/parse.ts"], skeleton) == []
+
+
+def test_a_stem_listing_matches_ignoring_case() -> None:
+    from server.code.store.index.files import FilesMixin
+
+    source = inspect.getsource(FilesMixin.list_files)
+    assert "lowerUTF8" in source
 
 
 def test_only_a_file_that_defines_the_word_leads() -> None:
