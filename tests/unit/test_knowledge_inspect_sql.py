@@ -19,7 +19,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.domain.screen import HELD_UNEMBEDDED
 from server.knowledge.store import inspect as store
 from server.memory.store.document_decisions import decisions_by_document
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -104,6 +104,8 @@ SETUP = [
     _chunk("docs/a.md", 2, 2, "abc", dim=0),
     _chunk("https://x.example/r/report.pdf?dl=1", 3, 0, "pdf text"),
     _chunk("https://example.com", 1, 0, "site"),
+    # The deleted document's chunk, retired with it.
+    _chunk("gdrive://abc", 1, 0, "drive text"),
     # A held value's placeholder: no vector on purpose, so neither embedded nor unembedded.
     _chunk("https://example.com", 1, 1, "held", dim=0, error=HELD_UNEMBEDDED),
     _chunk("docs/old.md", 1, 0, "old model", model="embed-old"),
@@ -183,9 +185,11 @@ def test_retired_versions_count_each_document_version_once() -> None:
     # docs/a.md's first version, the deleted gdrive document's, and the ingest attempt
     # that never published, which no revision numbers.
     assert _go(store.retired_versions("o", "ns", ch=_Local())) == 3
-    assert _go(store.document_retired_versions("o", "ns", [INGEST], ch=_Local())) == {INGEST: 1}
+    assert _go(store.document_retired_versions("o", "ns", [INGEST], ch=_Local())) == {
+        ("ns", INGEST): 1
+    }
     assert _go(store.document_retired_versions("o", "ns", ["docs/a.md", "x"], ch=_Local())) == {
-        "docs/a.md": 1
+        ("ns", "docs/a.md"): 1
     }
 
 
@@ -248,6 +252,41 @@ def test_newest_documents_fill_their_page_past_the_rows_left_out() -> None:
     assert [r["source_uri"] for r in rows] == [r["source_uri"] for r in whole[2:5]]
     none = _go(store.newest_documents("o", "ns", limit=3, exclude=lambda _p: "", ch=_Local()))
     assert none == whole[:3]
+
+
+def test_one_document_is_the_newest_live_row_the_reader_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled write over an unlabelled document leaves the target's tombstone beside
+    the derived shadow's live row at one address. Fails when the read answers whichever row
+    it meets first: a reader of the label would be told the document is deleted. With both
+    rows deleted the newest version answers, and a reader who does not read the label is
+    answered the tombstone, as if the shadow's row were not there."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+
+    shadow = naming.shadow_of("ns")
+
+    def reads(*sets: int) -> None:
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return LabelScope(targets=targets, shadows={shadow: sets})
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+
+    uri = "docs/moved.md"
+    tombstone = _doc(uri, 3, superseded_at="2026-01-05 00:00:00")
+    live = _doc(uri, 2, ns=shadow, label_set_id=7)
+    deleted = _doc(uri, 2, ns=shadow, label_set_id=7, superseded_at="2026-01-04 00:00:00")
+
+    def one(*rows: str) -> list[tuple[int, bool]]:
+        found = _go(store.one_document("o", "ns", uri, ch=LocalCH(ddl("documents"), *rows)))
+        return [(int(r["version"]), r["superseded_at"] is None) for r in found]
+
+    reads(7)
+    assert one(tombstone, live) == [(2, True)]
+    assert one(tombstone, deleted) == [(3, False)]
+    reads(8)
+    assert one(tombstone, live) == one(tombstone) == [(3, False)]
 
 
 def test_document_chunks_measure_the_live_chunks_of_the_listed_documents() -> None:

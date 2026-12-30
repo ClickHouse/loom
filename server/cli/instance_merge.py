@@ -51,6 +51,7 @@ class Source:
     renames: dict[str, str] = field(default_factory=dict)  # source org: target org
     namespaces: tuple[str, ...] = ()
     with_memory_history: bool = False
+    with_activity: bool = False
 
     def state(self, map_text: str) -> dict[str, Any]:
         """The record an apply checks: the dry run's source, selection and map."""
@@ -59,6 +60,7 @@ class Source:
             "orgs": sorted(self.orgs),
             "namespaces": sorted(self.namespaces),
             **({"with_memory_history": True} if self.with_memory_history else {}),
+            **({"with_activity": True} if self.with_activity else {}),
             "map_sha256": hashlib.sha256(map_text.encode()).hexdigest(),
         }
 
@@ -123,7 +125,12 @@ def add_merge_parser(isub: Any, run: Any) -> None:
         "--with-memory-history",
         action="store_true",
         help="With --from-env on ClickHouse alone, bring eligible revisions of live "
-        "memories into fresh namespaces in the target org",
+        "memories and keep the destination value current on a merge",
+    )
+    m.add_argument(
+        "--with-activity",
+        action="store_true",
+        help="With --from-env on ClickHouse alone, bring eligible turns and unclaimed tasks",
     )
     m.add_argument(
         "--map",
@@ -170,13 +177,20 @@ def source_of(args: argparse.Namespace) -> Source:
             raise MergeRefused("--namespace selects what an export writes: a bundle holds its own")
     if kind in ("env", "url") and not orgs:
         raise MergeRefused("name the source orgs to bring with --org")
-    if args.with_memory_history and kind != "env":
+    if (args.with_memory_history or args.with_activity) and kind != "env":
+        option = "--with-activity" if args.with_activity else "--with-memory-history"
         raise MergeRefused(
-            "--with-memory-history needs --from-env. With --from-bundle, "
+            f"{option} needs --from-env. With --from-bundle, "
             "set it on the source's instance export instead"
         )
     return Source(
-        kind, where, tuple(orgs), renames, tuple(args.namespaces), args.with_memory_history
+        kind,
+        where,
+        tuple(orgs),
+        renames,
+        tuple(args.namespaces),
+        args.with_memory_history,
+        args.with_activity,
     )
 
 
@@ -376,6 +390,8 @@ def fetch(src: Source, out: Path, token_file: Path | None) -> None:
         argv = ["instance", "export", "--out", str(out)]
         if src.with_memory_history:
             argv.append("--with-memory-history")
+        if src.with_activity:
+            argv.append("--with-activity")
     argv += [f"--org={o}" for o in src.orgs] + [f"--namespace={n}" for n in src.namespaces]
     print(f"→ export from {src.where}", file=sys.stderr)
     done = subprocess.run(

@@ -388,9 +388,9 @@ async def test_the_same_text_read_counts_readable_documents_by_address(
     kept: KeptCH, asked: list[tuple[str, ...] | None]
 ) -> None:
     """`same.md` is live and readable under both names and both records hold one section
-    text, which counts once and takes one place: one address. `other.md` holds it too, so
-    two documents share it. The hidden shadow document at `x.md`, whose record holds it as
-    well, adds neither a document nor a place."""
+    text, which counts once and takes one place, named with the target: one address.
+    `other.md` holds it too, so two documents share it. The hidden shadow document at
+    `x.md`, whose record holds it as well, adds neither a document nor a place."""
     await kept.execute(_doc("same.md", ns=NS, sha="s"))
     await _parse(kept, NS, "same.md", sha="s", big=True)
     await kept.execute(_doc("same.md", sha="s2"))
@@ -403,8 +403,22 @@ async def test_the_same_text_read_counts_readable_documents_by_address(
     bodies, cut = await document_parses.identical_bodies(ORG, NS, min_chars=5, ch=kept)
     assert not cut
     assert [(b["body_sha256"], b["documents"], b["places"]) for b in bodies] == [
-        ("h", 2, [("other.md", "k1"), ("same.md", "k1")])
+        ("h", 2, [("other.md", "k1", NS), ("same.md", "k1", NS)])
     ]
+
+
+async def test_a_same_text_place_names_the_namespace_whose_record_holds_it(
+    kept: KeptCH, asked: list[tuple[str, ...] | None]
+) -> None:
+    """A readable document stored only in the shadow (`kept.md`) takes its place with the
+    shadow, whose record holds the text, and `own.md` in the target with the target, so
+    the report names each place from the record that holds it."""
+    await kept.execute(_doc("kept.md", sha="k"))
+    await _parse(kept, SHADOW, "kept.md", sha="k", big=True)
+    await kept.execute(_doc("own.md", ns=NS, sha="o"))
+    await _parse(kept, NS, "own.md", sha="o", big=True)
+    bodies, _ = await document_parses.identical_bodies(ORG, NS, min_chars=5, ch=kept)
+    assert [b["places"] for b in bodies] == [[("kept.md", "k1", SHADOW), ("own.md", "k1", NS)]]
 
 
 MINE, OWN_SET = "sa:me", 9  # the reader, and a set it reads on the rows it wrote alone
