@@ -3936,29 +3936,33 @@ through `guidance_heads`, which reads Postgres heads there.
   Any other ref is not there for the call: a marker, decline, keep or undo of its id stays
   unmatched unless one served ref of the call shares the id (below), the commit applies to
   it counted nowhere, and it names no namespace in `unwritable_namespaces`. There an id no
-  namespace the call tried can hold is left alone, whatever refs it has, and any other id
-  is known only by a served ref of the call's namespaces or of a readable namespace the
-  call tried: an id whose every ref is hidden, or whose refs sit only in namespaces the
-  token does not read or the call did not try, is looked up as one no ref knows; a failed
-  head read, after the writes, names no namespace from a ref and notes a partial answer.
-  In the sync's own lookup a hidden ref still holds its id: its marker is not looked up,
-  as one whose refs sit in another namespace is not, so no lookup writes a second ref of
-  the id (another version of the key, or a restored namespace's copy) that would leave the
-  marker resolving nowhere for every caller. A caller who reads another memory of the id,
-  one no served ref of the call names, sees its marker unmatched where a call without the
-  hidden ref would resolve it, as a ref of any other namespace already causes. A hidden
-  ref does not count toward the several refs that leave an id unmatched: beside one served
-  ref of the id, a marker, decline, keep or undo of the id resolves to that ref, as it
-  would without the hidden one. The statements a sync runs still depend on refs the caller
-  does not read. The head read runs whenever the namespaces it names hold a ref; a ref of
-  a marker's id in any namespace spares the lookup of the id in the call's namespaces; a
-  hidden ref the commit applies to is written; the lookup behind `unwritable_namespaces`
-  runs when a namespace tried is older than the commit by its watermark row, whether or
-  not the token reads that namespace; and that answer's head read covers hidden refs of
-  the readable namespaces tried, so whether it runs, and can fail with the
-  `unwritable_labels_unread` note, can depend on them. So every sync's answer leaves its
-  statement count and bytes read out of `Server-Timing`
-  (`request_work.withhold_store_parts`); its ledger row and compute still count them. The
+  namespace the call tried can hold is left alone, whatever refs it has, and once any
+  other id is left the token's reach on the namespaces tried is checked, whatever refs it
+  has. An undone decline's id is never looked up. A marker's, decline's or keep's id is
+  known only by a served ref of the call's namespaces or of a readable namespace the call
+  tried: one whose every ref is hidden, or whose refs sit only in namespaces the token
+  does not read or the call did not try, is looked up as one no ref knows. A failed head
+  read, after the writes, names no namespace from a ref, looks up no id a ref it was to
+  judge knows, and notes a partial answer. In the sync's own lookup a hidden ref still
+  holds its id: its marker is not looked up, as one whose refs sit in another namespace is
+  not, so no lookup writes a second ref of the id (another version of the key, or a
+  restored namespace's copy) that would leave the marker resolving nowhere for every
+  caller. A caller who reads another memory of the id, one no served ref of the call
+  names, sees its marker unmatched where a call without the hidden ref would resolve it,
+  as a ref of any other namespace already causes. A hidden ref does not count toward the
+  several refs that leave an id unmatched: beside one served ref of the id, a marker,
+  decline, keep or undo of the id resolves to that ref, as it would without the hidden
+  one. The statements a sync runs still depend on refs the caller does not read. The head
+  read runs whenever the namespaces it names hold a ref; a ref of a marker's id in any
+  namespace spares the lookup of the id in the call's namespaces; a hidden ref the commit
+  applies to is written; the reach checks and the lookup behind `unwritable_namespaces`
+  run when a namespace tried is older than the commit by its watermark row, whether or not
+  the token reads that namespace; and that answer's head read covers hidden refs of the
+  readable namespaces tried, so whether it runs, whether it can fail with the
+  `unwritable_labels_unread` note, and which ids a failed one leaves unlooked up can
+  depend on them. So every sync's answer leaves its statement count and bytes read out of
+  `Server-Timing` (`request_work.withhold_store_parts`); its ledger row and compute still
+  count them. The
   read of the repository's refs selects refs of namespaces and rows the caller does not
   read (below), so it runs as private work, counted nowhere in the request, as
   `memory.instructions_plan`'s read of them does. The head read binds two identity keys

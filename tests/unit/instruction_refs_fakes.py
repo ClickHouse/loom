@@ -4,10 +4,10 @@ its real handler and compares the work the request counts.
 `CountedRefs.refs` holds every ref in the org, in any namespace. Each read of the store
 (the repository's refs under the names it binds, and whether the org holds any) notes one
 statement of 100 bytes for each ref it selects on the request's work bag, as the ClickHouse
-client notes a statement's summary. Each return from
-`instruction_hide.present_refs` notes one more statement of no rows, so a private block
-left open past the hide hides that statement too. A module that imports `present_refs` by
-name (`memory.for_file`) is named in `imported_by`, so its calls note that statement too.
+client notes a statement's summary. Each return from `instruction_hide.present_refs` notes
+one more statement of no rows, so a private block left open past the hide hides that
+statement too. A module that imports `present_refs` by name (`memory.for_file`) is named
+in `imported_by`, so its calls note that statement too.
 
 `refs_on_local` holds refs in the real table on clickhouse-local, for a test that runs the
 real refs read.

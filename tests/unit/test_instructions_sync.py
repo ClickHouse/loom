@@ -1311,17 +1311,17 @@ async def test_a_marker_a_served_ref_resolves_beside_a_hidden_ref_names_no_unwri
     assert world.inserts == []
 
 
-@pytest.mark.parametrize("copy", ["Z", "W"], ids=["not-named", "named-unreadable"])
+@pytest.mark.parametrize("copy", ["Z", "W"], ids=["not-tried", "taken-up-unreadable"])
 @pytest.mark.parametrize("applies", [True, False], ids=["applied", "not-applied"])
 async def test_a_ref_of_a_namespace_the_token_does_not_read_names_no_fewer_unwritable(
     world: World, copy: str, applies: bool
 ) -> None:
     """X, which the call reads and cannot write, holds memory 1, whose marker no ref of the
     call resolves. A namespace the token does not read, a restored copy of X with the same
-    memory ids, holds a ref of memory 1: Z, which the call does not name, or W, which it
-    names and cannot read. X is named in `unwritable_namespaces` with or without that ref,
-    whether P applies the commit or is synced at it. Fails when the copy's ref counts as
-    knowing the id, so the id is not looked up in X."""
+    memory ids, holds a ref of memory 1: Z, which the call neither names nor takes up, or
+    W, which it takes up and cannot read. X is named in `unwritable_namespaces` with or
+    without that ref, whether P applies the commit or is synced at it. Fails when the
+    copy's ref counts as knowing the id, so the id is not looked up in X."""
     world.readable = {"X"}
     world.taken_up = ["X", "W"]
     world.memory(1, "X")
@@ -1335,6 +1335,58 @@ async def test_a_ref_of_a_namespace_the_token_does_not_read_names_no_fewer_unwri
         out = await sync(include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1)])
         answers.append((out.applied, out.unwritable_namespaces))
     assert answers == [(applies, ["X"])] * 2
+
+
+async def test_a_failed_head_read_looks_up_an_id_only_an_unread_namespace_knows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """X, which the call reads and cannot write, holds memory 1 with no ref, and a ref of
+    memory 2, so `unwritable_namespaces` reads the heads of X's refs; that read fails. W,
+    which the call takes up and cannot read, holds a ref of memory 1 in one case. No head
+    read judged W's ref, so memory 1 is looked up and X is named with or without it.
+    Fails when an id that only an unjudged ref knows is left unlooked up on a failed read."""
+    world.readable = {"X"}
+    world.taken_up = ["X", "W"]
+    world.memory(1, "X")
+    world.memory(2, "X")
+
+    async def label_heads(keys: Sequence[tuple[str, ...]], **kw: Any) -> dict[Any, Any]:
+        raise RuntimeError("ClickHouse unreachable")
+
+    monkeypatch.setattr(instructions, "label_heads_by_identity_keys", label_heads)
+    answers = []
+    for with_ref in (False, True):
+        world.table = []
+        world.watermark("P", T1)
+        world.ref(2, "X", state="present")
+        if with_ref:
+            world.ref(1, "W", state="present")
+        out = await sync(
+            include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1), marker(2)]
+        )
+        answers.append(out.unwritable_namespaces)
+    assert answers == [["X"], ["X"]]
+    assert any("unwritable_labels_unread" in note for note in degradations.current())
+
+
+async def test_an_undo_whose_only_ref_sits_in_an_unread_namespace_checks_the_same_reach(
+    world: World,
+) -> None:
+    """An undo of memory 1, which no ref of the call holds, always counts, so the namespaces
+    the call takes up are checked for reach whether or not W, which the call takes up and
+    cannot read, holds a ref of memory 1. Fails when W's ref decides whether the reach
+    checks run."""
+    world.readable = {"X"}
+    world.taken_up = ["X", "W"]
+    seen = []
+    for with_ref in (False, True):
+        world.table = []
+        world.reaches.clear()
+        if with_ref:
+            world.ref(1, "W", state="declined")
+        out = await sync(include_taken_up=True, undeclined=[id12(mid(1))])
+        seen.append((out.unmatched, out.unwritable_namespaces, world.viewer_checks()))
+    assert seen == [(1, [], ["X", "W"])] * 2
 
 
 async def test_refs_of_a_namespace_the_call_does_not_name_change_no_sync_count(
@@ -1588,7 +1640,7 @@ async def test_unwritable_reads_nothing_when_the_refs_answer(world: World) -> No
 async def test_an_id_no_tried_namespace_can_hold_is_never_looked_up(
     world: World, ref_in: str
 ) -> None:
-    """P, X (read, not writable) and W (named, not read) are synced at the commit, so no
+    """P, X (read, not writable) and W (taken up, not read) are synced at the commit, so no
     namespace the call tried can hold memory 1's marker, which no ref of the call resolves.
     It checks no reach and looks nothing up, with a ref of the id in X, a hidden one in
     X's shadow (set 21, where the caller reads 22), one in W, or none. Fails when a ref of
