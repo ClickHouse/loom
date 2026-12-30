@@ -421,6 +421,7 @@ def client(
         return None
 
     def emit(**kw: Any) -> None:
+        from server.core.request_ids import call_tag_for
         from server.observability.ledger import turn_identity
         from server.observability.traffic_class import current_traffic_class
 
@@ -428,6 +429,10 @@ def client(
         rows.append(
             {
                 **kw,
+                # What `emit_agent_event` files as the row's call tag where none is named.
+                "call_tag": call_tag_for(kw["request_id"])
+                if kw.get("call_tag") is None
+                else kw["call_tag"],
                 "cost": acc.cost_usd if acc else 0.0,
                 "run": current_ledger_run(),
                 "traffic_class": current_traffic_class(),

@@ -160,6 +160,8 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, org_admin: bool) 
         else f"AND mirror_marked = 0 AND NOT has(args.keys, '{STORE_PARTS_WITHHELD}')"
     )
     # The scope's rows build the join's table: they are fewer than the log's statements.
+    # `notEmpty(call_tag)` keeps out a row of no call: it stores the zero UUID, which a
+    # statement's word of 32 zeros parses to as well.
     return f"""
         SELECT {selected}
         FROM ({_CALL_CPU_SQL}) AS c

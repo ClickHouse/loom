@@ -22,7 +22,7 @@ N1_ABSENT = ("prompt_id", "tool_call_id", "bot", "audience", "unpriced_calls", "
 # A column's type ends where its first modifier starts.
 _MODIFIER = re.compile(r" (?:DEFAULT|MATERIALIZED|ALIAS|CODEC)\b")
 # A `UUID` column reads no empty text: the driver writes an empty value as the zero UUID.
-_NO_UUID = "00000000-0000-0000-0000-000000000000"
+_ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 
 
 def event_row(**fields: Any) -> dict[str, Any]:
@@ -70,7 +70,7 @@ def insert_sql(table: str, rows: Sequence[dict[str, Any]]) -> str:
     structure = ", ".join(f"{n} {types[n]}" for n in names)
 
     def value(name: str, v: Any) -> Any:
-        return _NO_UUID if types[name] == "UUID" and v == "" else _json(v)
+        return _ZERO_UUID if types[name] == "UUID" and v == "" else _json(v)
 
     data = "\n".join(json.dumps({n: value(n, r[n]) for n in names}) for r in rows)
     listed = ", ".join(names)

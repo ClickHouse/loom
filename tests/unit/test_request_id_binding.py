@@ -27,6 +27,7 @@ from server.transport import http as http_transport
 from server.transport._common import begin_call
 from tests.unit.nesting_transports import IDENT, probe, wire
 from tests.unit.test_assistant_authorization import client as client  # the fixture
+from tests.unit.test_assistant_authorization import native_model as native_model  # the fixture
 from tests.unit.test_assistant_authorization import world as world  # the fixture
 
 
@@ -230,6 +231,17 @@ def test_the_mirror_admission_read_alone_carries_its_tag(monkeypatch: pytest.Mon
     assert after == bound and _tagged(bound, "assistant.ask", "rid-9")
 
 
+def _filed_rows(monkeypatch: pytest.MonkeyPatch) -> list[AgentEvent]:
+    """The rows the assistant route files through the ledger's own `emit_agent_event`,
+    which reads the call tag bound to the row's request id when the route names none."""
+    from server.assistant.app import routes
+
+    rows: list[AgentEvent] = []
+    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
+    monkeypatch.setattr(routes, "emit_agent_event", ledger.emit_agent_event)
+    return rows
+
+
 def test_the_assistant_routes_row_carries_the_tag_its_statements_carry(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -246,12 +258,83 @@ def test_the_assistant_routes_row_carries_the_tag_its_statements_carry(
         tags.append(current_query_tag())
         raise ActedForRefused("the acted-for subject is deactivated")
 
-    http, rows = client
+    http, _ = client
+    rows = _filed_rows(monkeypatch)
     monkeypatch.setattr(routes, "check_acted_for", refused)
     answer = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION})
     assert answer.status_code == 403
     [tag] = tags
     (row,) = rows
-    assert row["request_id"] == answer.headers["X-Request-Id"]
-    assert re.fullmatch("[0-9a-f]{32}", row["call_tag"])
-    assert tag == f"assistant.ask {row['request_id']} {row['call_tag']}"
+    assert row.request_id == answer.headers["X-Request-Id"]
+    assert re.fullmatch("[0-9a-f]{32}", row.call_tag)
+    assert tag == f"assistant.ask {row.request_id} {row.call_tag}"
+
+
+def test_a_streamed_answers_row_carries_its_tag_after_a_tool_call(
+    client: Any, world: Any, native_model: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A streamed answer files its row once the route has returned, from the response's
+    body task, after its tool calls ran, and the row records the call tag the route's
+    statements carry, read where the row is filed. Each tool call is a request of its own
+    that binds its own id and tag in a task of its own, which leaves the answer's binding
+    in place. A row filed in a context without the route's binding records no tag."""
+    from server.assistant.app import routes, tools
+    from tests.unit._assistant_script import unlabelled
+    from tests.unit.test_assistant_authorization import HEADERS, QUESTION, ROUTE
+
+    tags: dict[str, str] = {}
+
+    async def tool(self: Any, name: str, args: Any) -> dict[str, Any]:
+        bind_request("memory.search", "tool-call")  # as the in-process MCP call does
+        tags["tool"] = current_query_tag()
+        return {"results": []}
+
+    async def classified(*_a: Any) -> tuple[str, str]:
+        tags["route"] = current_query_tag()
+        return "interactive", "namespace"
+
+    http, _ = client
+    rows = _filed_rows(monkeypatch)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(tool))
+    monkeypatch.setattr(routes, "classify", classified)
+    answer = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "stream": True})
+    assert answer.status_code == 200 and b"data: [DONE]" in answer.content
+    assert _tagged(tags["tool"], "memory.search", "tool-call")  # it ran before the row
+    (row,) = rows
+    assert row.success is True and re.fullmatch("[0-9a-f]{32}", row.call_tag)
+    assert tags["route"] == f"assistant.ask {row.request_id} {row.call_tag}"
+
+
+def test_the_answers_own_statements_carry_the_requests_call_tag(
+    client: Any, world: Any, native_model: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The native answer loop's statements carry its step after the request's op, id and
+    call tag, and the answer's statements after the loop the request's tag, so
+    `cost.summary` counts both on the answer's row. A step tag set for the loop and left
+    in place names neither the request nor its call."""
+    from server.assistant.app import runtime
+    from tests.unit.test_assistant_authorization import HEADERS, QUESTION, ROUTE
+
+    tags: dict[str, str] = {}
+    names, verify = runtime.citations.unknown_names, runtime._verify
+
+    async def unknown_names(*a: Any, **k: Any) -> Any:
+        tags["loop"] = current_query_tag()  # the final text's check, inside the loop
+        return await names(*a, **k)
+
+    async def verified(*a: Any, **k: Any) -> None:
+        tags["after"] = current_query_tag()
+        await verify(*a, **k)
+
+    http, _ = client
+    rows = _filed_rows(monkeypatch)
+    monkeypatch.setattr(runtime.citations, "unknown_names", unknown_names)
+    monkeypatch.setattr(runtime, "_verify", verified)
+    for streamed in (False, True):
+        answer = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "stream": streamed})
+        assert answer.status_code == 200
+        row = rows.pop()
+        bound = f"assistant.ask {row.request_id} {row.call_tag}"
+        assert re.fullmatch("[0-9a-f]{32}", row.call_tag)
+        assert tags == {"loop": f"{bound} assistant.native", "after": bound}
+        tags.clear()

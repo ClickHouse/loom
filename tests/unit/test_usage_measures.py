@@ -335,6 +335,8 @@ _LOG = [
     ("QueryFinish", "acme:" + ALICE, f"memory.ask req-a {TAG_OTHER}", 8_000_000),
     # A statement of a build that mints no call tag joins no row.
     ("QueryFinish", "acme:" + ALICE, "memory.ask req-a", 6_500_000),
+    # A third word that reads as the zero UUID joins no row of no call, which stores it.
+    ("QueryFinish", "acme:" + ALICE, f"memory.ask req-a {'0' * 32}", 5_500_000),
     ("QueryFinish", "acme:" + BOB, f"memory.ask req-b {TAG_B}", 250_000),
     ("ExceptionWhileProcessing", "acme:" + BOB, f"memory.ask req-b {TAG_B}", 250_000),
     # Another org's statement under the same tag counts nothing here.
