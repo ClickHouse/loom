@@ -14,7 +14,8 @@ check too.
 
 A defect these fail on: a reader whose `Server-Timing` differs between two worlds that
 differ by one row at an asked key that the caller is not served, under either memory
-authority; a reader that holds the figures back in an org that holds no labelled row; a
+authority; a Postgres read of heads that goes to the authority directly and does not
+decide first; a reader that holds the figures back in an org that holds no labelled row; a
 caller that judges the rows by a scope that reads a label set and keeps its figures where
 the org's check has not seen one; a caller whose keys are all of its scope's own names
 keeping them under the plain filter in an org that may hold a labelled row; and
@@ -38,11 +39,18 @@ import pytest
 from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
-from server.memory.app import bulk_set, conflicts, instructions_plan, older_notes
+from server.memory.app import (
+    bulk_set,
+    conflicts,
+    instructions_plan,
+    older_notes,
+    projection_failures,
+)
 from server.memory.app.retrieval import pool
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.summary_provenance import render_summary
 from server.memory.store import pg_memory, reads, refusals, summary_sources
+from server.memory.store import shared as shared_store
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
@@ -190,59 +198,42 @@ async def test_in_an_org_that_holds_no_labelled_row_the_figures_are_kept(
 
 @pytest.mark.usefixtures("clickhouse_authority")
 @pytest.mark.parametrize(
-    ("judged_under", "withheld"),
-    [(READS_A_SET, True), (PLAIN, False), (None, False)],
-    ids=["a scope that reads a set", "the plain filter", "no scope"],
-)
-async def test_the_scope_a_caller_judges_by_decides_what_the_org_check_has_not_seen(
-    judged_under: LabelScope | None,
-    withheld: bool,
-    org_labels: Callable[[bool], list[str]],
-) -> None:
-    """A scope that reads a label set can leave a row at the key out wherever this
-    replica's check of the org stands; the plain filter, and no scope, keep the figures
-    where that check has seen no labelled row."""
-    org_labels(False)
-    work = request_work.RequestWork()
-    with request_work.bind(work):
-        await reads.memory_rows_by_identity_keys([KEY], ch=_KeysCH(True), judged_under=judged_under)
-    assert work.store_parts_withheld is withheld
-
-
-@pytest.mark.usefixtures("clickhouse_authority")
-@pytest.mark.parametrize(
     ("possible", "judged_under", "withheld"),
     [
-        (True, PLAIN, True),
-        (False, PLAIN, False),
         (False, READS_A_SET, True),
+        (False, PLAIN, False),
+        (False, None, False),
+        (True, PLAIN, True),
         (True, None, True),
     ],
     ids=[
-        "the plain filter, an org that may hold a labelled row",
-        "the plain filter, an org that holds none",
         "a scope that reads a set, an org that holds none",
+        "the plain filter, an org that holds none",
+        "no scope, an org that holds none",
+        "the plain filter, an org that may hold a labelled row",
         "no scope, an org that may hold a labelled row",
     ],
 )
-async def test_keys_of_the_scopes_own_names_take_the_org_check_under_the_plain_filter(
+async def test_the_scope_a_caller_judges_by_only_adds_a_hold(
     possible: bool,
     judged_under: LabelScope | None,
     withheld: bool,
     org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """A key of the scope's own name can share a granule with the first rows of the
-    name's shadow, so the plain filter there holds the figures back in an org that may hold
-    a labelled row and keeps them in one that holds none; a scope that reads a set holds
-    them back wherever the org check stands."""
+    """A scope that reads a label set can leave a row at the key out, so it holds the
+    figures back wherever this replica's check of the org stands, and asks it nothing. The
+    plain filter takes that check as no scope does, at a key of its own name too, which
+    can share a granule with the first rows of its shadow: it holds them back where the
+    org may hold a labelled row and keeps them where it holds none."""
     asked = org_labels(possible)
     work = request_work.RequestWork()
     with request_work.bind(work):
-        await reads.memory_rows_by_identity_keys(
-            [(ORG, NS, *KEY[2:])], ch=_KeysCH(False), judged_under=judged_under
-        )
+        for key in (KEY, (ORG, NS, *KEY[2:])):
+            await reads.memory_rows_by_identity_keys(
+                [key], ch=_KeysCH(True), judged_under=judged_under
+            )
     assert work.store_parts_withheld is withheld
-    assert asked == ([] if judged_under is READS_A_SET else [ORG])
+    assert set(asked) == (set() if judged_under is READS_A_SET else {ORG})
 
 
 # Other keys of the namespace and its shadow, another agent's, a part each, as a namespace
@@ -309,7 +300,9 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
-@pytest.mark.parametrize("possible", [True, False], ids=["labels possible", "no label state"])
+@pytest.mark.parametrize(
+    "possible", [True, False], ids=["an org that may hold a labelled row", "an org that holds none"]
+)
 async def test_heads_by_ids_under_the_plain_filter_decides_by_the_org_check(
     possible: bool,
     org_labels: Callable[[bool], list[str]],
@@ -319,7 +312,7 @@ async def test_heads_by_ids_under_the_plain_filter_decides_by_the_org_check(
     judges them by that namespace's scope (`reads.hold_figures_under`), which under the
     plain filter holds the figures back where the org may hold a labelled row and keeps
     them where it holds none. Its key read, which runs here after the locate finds the
-    key, decides nothing of its own."""
+    key, asks the same check again and changes nothing."""
     org_labels(possible)
     scope_of(PLAIN)
     ch = _KeysCH(True)
@@ -469,8 +462,8 @@ async def test_a_caller_that_judges_by_the_scope_decides_the_figures_by_it(
         (SHADOW, READS_A_SET, False, True),
     ],
     ids=[
-        "the scope's own name, the plain filter, labels possible",
-        "the scope's own name, the plain filter, no label state",
+        "the scope's own name, the plain filter, an org that may hold a labelled row",
+        "the scope's own name, the plain filter, an org that holds none",
         "the scope's own name, a scope that reads a set",
         "the shadow, the plain filter",
         "the shadow, a scope that reads a set",
@@ -521,7 +514,8 @@ _IDENT = dict(
 
 
 def _pg_heads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """The Postgres authority, its heads of every key none; the keys of each read."""
+    """The Postgres authority, its heads and live ids of every key none; the keys of each
+    read."""
     read: list[Any] = []
 
     async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
@@ -530,6 +524,7 @@ def _pg_heads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+    monkeypatch.setattr(pg_memory, "live_ids_by_keys", heads)
     return read
 
 
@@ -556,6 +551,40 @@ async def _embedding_sources(label: LabelScope) -> Any:
     return await refusals._embedding_sources(None, [_hidden_row()])  # type: ignore[arg-type]
 
 
+async def _source_publication(label: LabelScope) -> Any:
+    """`memory.promote`'s check that its source, KEY's head, is still the authority's: no
+    head there refuses the publication after the read."""
+    source = memory_head(org=ORG, namespace=SHADOW, agent="a", memory_key="k", value="v")
+    try:
+        async with refusals.source_publication(None, source, "k"):  # type: ignore[arg-type]
+            raise AssertionError("a source with no head is not published")
+    except pg_memory.AdmissionContendedError:
+        return None
+
+
+async def _shared_embedding_source(label: LabelScope) -> Any:
+    """The shared embedding repair's read of the heads its shared row was promoted from,
+    KEY's among them."""
+    return await shared_store.shared_embedding_source(
+        {"org": ORG, "namespace": SHADOW, "memory_key": "k"},
+        ch=None,  # type: ignore[arg-type]
+    )
+
+
+async def _unpublished(label: LabelScope) -> Any:
+    """A projection failure's retry asking whether its capture's row at KEY is a live head
+    the authority has not published yet."""
+    failure = SimpleNamespace(org=ORG, namespace=SHADOW, agent="a", memory_keys=["k"])
+    return await projection_failures._unpublished(
+        failure,  # type: ignore[arg-type]
+        set(),
+        adopted=set(),
+        keys={"k"},
+        owner=("-", "-"),
+        ch=None,
+    )
+
+
 # Each Postgres read of heads that goes to the authority directly and judges them after,
 # and whether it judges them by a scope it is handed.
 AUTHORITY_READS: dict[str, tuple[Callable[[LabelScope], Awaitable[Any]], bool]] = {
@@ -563,6 +592,9 @@ AUTHORITY_READS: dict[str, tuple[Callable[[LabelScope], Awaitable[Any]], bool]] 
     "conflicts._peer_heads": (_peers, True),
     "pool._row_values": (_row_values, True),
     "refusals._embedding_sources": (_embedding_sources, False),
+    "refusals.source_publication": (_source_publication, False),
+    "shared.shared_embedding_source": (_shared_embedding_source, False),
+    "projection_failures._unpublished": (_unpublished, False),
 }
 
 
@@ -582,6 +614,16 @@ async def test_a_postgres_read_of_heads_at_keys_decides_before_it_reads(
     """The org decides for every one of them, and a scope that reads a set decides for the
     reads it is handed to, whatever the org check has seen."""
     read = _pg_heads(monkeypatch)
+
+    async def unrefused(*_: Any) -> None:
+        return None
+
+    async def shared_row(*_: Any, **__: Any) -> dict[str, Any]:
+        entry = "/".join((ORG, SHADOW, "a", "-", "-", "k"))
+        return {"tombstoned_at": None, "promoted_from": [entry], "value": "v"}
+
+    monkeypatch.setattr(refusals, "_refuse_unchecked_publication", unrefused)
+    monkeypatch.setattr(shared_store, "fetch_shared", shared_row)
     org_labels(possible)
     run, judged = AUTHORITY_READS[name]
     label = dataclasses.replace(scope, targets=(NS,))

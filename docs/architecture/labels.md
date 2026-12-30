@@ -1211,8 +1211,9 @@ left in the shadow (`instructions_plan.read_heads`, `read_moved`), and a read's 
 session digest's sources (`summary_sources.current_summary_sources`), under either
 authority. A scope only adds a hold: under the plain filter these callers take the org check
 as the others do. `namespace.rollback` reads and judges the shadow's rows in private work
-(`namespace_rollback._unseen`), which counts nothing. `heads_by_ids` reads its heads apart
-from these and decides by its own scope, as above.
+(`namespace_rollback._unseen`), which counts nothing. `heads_by_ids` decides by its own
+scope, as above, and `heads_by_ids_for_write` by the org check, before the key read, whose
+own org check repeats theirs.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only

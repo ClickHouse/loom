@@ -303,8 +303,8 @@ class World:
         judged_under: label_scope.LabelScope | None = None,
     ) -> dict[tuple[str, ...], MemoryRow]:
         """Each key's head, as the store's read of them gives it: a deleted one only with
-        `include_tombstoned`. The scope its caller judges them by decides store figures
-        alone."""
+        `include_tombstoned`. `judged_under` decides only the request's store figures, which
+        this world does not count."""
         if keys:  # the store sends no statement for no key
             self.head_reads.append(list(keys))
         return {

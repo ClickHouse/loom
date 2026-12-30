@@ -1197,9 +1197,7 @@ async def _clickhouse_heads_by_ids(
             for r in located
         }
     )
-    # `heads_by_ids`, `heads_by_ids_for_write` and `served_heads_by_ids` decide the store
-    # figures themselves, so the heads are read without a decision of their own.
-    rows = await _rows_by_identity_keys(keys, ch=ch, sequential=sequential)
+    rows = await memory_rows_by_identity_keys(keys, ch=ch, sequential=sequential)
     # An id found under two keys (a restore) answers with its newer head. A key whose head
     # is another id's row is that id's head; `heads_by_ids` keeps only the ids asked.
     heads: dict[str, MemoryRow] = {}
@@ -1233,27 +1231,6 @@ async def memory_rows_by_identity_keys(
     if not keys:
         return {}
     await hold_figures_at_keys(keys, judged_under)
-    return await _rows_by_identity_keys(
-        keys,
-        ch=ch,
-        sequential=sequential,
-        include_tombstoned=include_tombstoned,
-        max_value_chars=max_value_chars,
-    )
-
-
-async def _rows_by_identity_keys(
-    keys: Sequence[IdentityKey],
-    *,
-    ch: _CHClient | None,
-    sequential: bool,
-    include_tombstoned: bool = False,
-    max_value_chars: int | None = None,
-) -> dict[IdentityKey, MemoryRow]:
-    """`memory_rows_by_identity_keys`' read, which decides no store figure: for the
-    readers by id that decided them before it (`_clickhouse_heads_by_ids`)."""
-    if not keys:
-        return {}
     if pg.enabled():
         heads = await pg_memory.heads_by_keys(
             keys, include_tombstoned=include_tombstoned, max_value_chars=max_value_chars
