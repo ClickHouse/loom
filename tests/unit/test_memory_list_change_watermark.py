@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import inspect
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pytest
 
 from server.memory import store as memory_repo
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 SHADOW = "team~derived"
 # The time the list reads while a case runs: the key of its remembered counts ends in the
@@ -474,3 +476,143 @@ async def test_a_kept_list_of_no_kept_row_names_no_watermark(
     out = await _handle_memory_list(MemoryListInput(**kept, known_version="4100"), None)
     assert (out.unchanged, out.namespace_version, out.entries) == (False, "", [])
     assert store.asked == [] and _Calls.lists == 0
+
+
+# A removal entry of `team`'s rows that lapsed and the request does not hold.
+REMOVED = "src#1:everyone"
+
+
+def _row(key: str, version: int, removed: tuple[str, ...] = ()) -> str:
+    """One version of a `team` row, carrying the removal entries `removed`."""
+    entries = ", ".join(f"'{e}'" for e in removed)
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, reach_removed) VALUES"
+        f" ('acme', 'team', 'bot', '-', '-', '{key}', 'fact', 'v', {version}, [{entries}])"
+    )
+
+
+# The rows of `team` before the hidden write: one every reader reads, and one carrying the
+# lapsed removal entry, written last.
+_BEFORE = (ddl("memory"), _row("seen", 100), _row("hidden", 150, (REMOVED,)))
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(
+    "label",
+    [
+        pytest.param({"unheld": {"team": (REMOVED,)}}, id="a_lapsed_removal_not_held"),
+        pytest.param({"summary_unread": True}, id="the_removals_unread"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_write_to_a_row_the_request_is_not_served_leaves_its_watermark(
+    monkeypatch: pytest.MonkeyPatch, label: dict[str, Any]
+) -> None:
+    """The same list, against a world where a row of the namespace the request's removals
+    hide is written again and one where it is not, answers the same watermark: the newest
+    version among the rows it may read. A version a hidden row carries moves no reader's
+    watermark that is not served the row, so a poll learns nothing of it."""
+    from server.core import label_scope
+    from server.memory.app.query import _handle_memory_list
+    from server.memory.store import reads
+
+    async def scope(org: str, targets: Any, **kw: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("team",), **label)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    served = []
+    for world in (_BEFORE, (*_BEFORE, _row("hidden", 300, (REMOVED,)))):
+        monkeypatch.setattr(
+            memory_repo, "namespace_version", partial(reads.namespace_version, ch=LocalCH(*world))
+        )
+        served.append((await _handle_memory_list(_listed(), None)).namespace_version)
+    assert served[0] == served[1], "a hidden row's write moved the watermark"
+    assert served == ["100", "100"], "the newest version of the row the request reads"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_a_reader_of_the_row_sees_its_write_move_the_watermark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request whose scope leaves out no row of the namespace reads the statement with no
+    label column, and its watermark is the newest version of every row: the write moves it."""
+    from server.memory.app.query import _handle_memory_list
+    from server.memory.store import reads
+
+    served, sent = [], []
+    for world in (_BEFORE, (*_BEFORE, _row("hidden", 300, (REMOVED,)))):
+
+        class _Seen(LocalCH):
+            async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+                sent.append(sql)
+                return await super().query_all(sql, params, **kw)
+
+        monkeypatch.setattr(
+            memory_repo, "namespace_version", partial(reads.namespace_version, ch=_Seen(*world))
+        )
+        served.append((await _handle_memory_list(_listed(), None)).namespace_version)
+    assert served == ["150", "300"]
+    assert sent and not any("reach_removed" in sql for sql in sent)
+
+
+class _Hidden:
+    """`team` as the store answers a request whose removals hide some of its rows: the
+    newest version among the rows the request reads (`namespace_version` with its label)
+    and the newest of every row (with none)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, version: int) -> None:
+        from server.core import label_scope
+
+        self.readable = self.whole = version
+
+        async def namespace_version(org: str, ns: str, *, label: Any = None, **kw: Any) -> int:
+            return self.readable if label is not None else self.whole
+
+        async def scope(org: str, targets: Any, **kw: Any) -> label_scope.LabelScope:
+            return label_scope.LabelScope(targets=("team",), unheld={"team": (REMOVED,)})
+
+        monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
+        monkeypatch.setattr(label_scope, "scope", scope)
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_write_to_the_namespace_leaves_the_poll_and_counts_the_list_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write to a row of the namespace the request's removals hide moves no watermark of
+    the request: its poll answers unchanged. Such a write can still take a row out of its
+    list, a revision that adds an entry it does not hold, so a list that reads the page
+    counts again, under the newest version of every row of the namespace."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Hidden(monkeypatch, 4200)
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4200"
+    store.whole = 4300
+    polled = await _handle_memory_list(_listed(known_version="4200"), None)
+    assert polled.unchanged is True and polled.namespace_version == "4200"
+    assert (_Calls.lists, _Calls.counts) == (1, 2), "no page, no total, no today"
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4200"
+    assert _Calls.counts == 4, "the namespace's newest version moved: counted again"
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4200"
+    assert _Calls.counts == 4, "the same versions remember the counts"
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_write_during_the_page_read_still_serves_the_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check after the rows compares the versions the request reads: a write to a row
+    its removals hide, landing while the page is read, leaves the answer's version as it
+    would be without that write."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Hidden(monkeypatch, 4200)
+
+    async def list_by_namespace(identity: Any, **kw: Any) -> list[Any]:
+        store.whole = 4300
+        return []
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4200"

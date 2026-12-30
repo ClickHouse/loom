@@ -905,15 +905,25 @@ counts every row of a namespace, so a search reads it only while its scope leave
 of the namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
 The change watermark of a `memory.list` answer (`namespace_version`) is the later of the
-namespace's newest version and the newest among the rows of its shadow the request's scope
-reads (`reads.readable_shadow_version`); a `kept_only` list's is the newest among the rows
-of the person's kept sets alone. A write stored in the shadow alone moves it for the readers
-of that write and for no one else, so a `known_version` poll lists the write for a caller
-who may read it and answers `unchanged` to one who may not. The statement takes no `FINAL`:
-it serves no row, and each version is tested on its own label columns. The list's remembered
-counts key on the two versions the watermark is the later of, since it names the later one
-alone, and on the newest version of the whole shadow, since a revision that adds an entry
-the caller does not hold takes the row out of its list.
+newest version among the namespace's rows the request's scope reads
+(`reads.namespace_version`, which leaves out the rows that carry a removal entry the
+request does not hold, `removals_and`, and tests no label column when none is left out)
+and the newest among the rows of its shadow the request's scope reads
+(`reads.readable_shadow_version`); a `kept_only` list's is the newest among the rows of the
+person's kept sets alone. A write stored in the shadow alone moves it for the readers of
+that write and for no one else, and a write to a row of the namespace that the request's
+removals hide moves it for no reader the row is hidden from. So a `known_version` poll
+lists the write for a caller who may read it and answers `unchanged` to one who may not,
+and the check after a list's rows serves the version a list would name without such a
+write. The statements take no `FINAL`: they serve no row, and each version is tested on its
+own label columns. The list's remembered counts key on the two versions the watermark is
+the later of, since it names the later one alone, and on the newest version of every row
+of the namespace, where the scope leaves some of them out, and of the whole shadow, since a
+revision that adds an entry the caller does not hold takes the row out of its list: keyed
+on the versions the caller reads alone, a count would hold that row until the next write
+the caller reads. So whether a list counts again, and the statements its answer reports
+with it, can follow a write to a row the caller is not served, in the process that
+remembered the counts; the counts it serves cannot.
 
 The watermark names a newest version, so a `known_version` poll can be answered `unchanged`
 after a change that leaves that version where it was; a list sent without `known_version` is
@@ -925,9 +935,10 @@ under a version below one the watermark already names, and leaves the watermark 
 grant change, a removal entry that lapses, a change to an item's list, and a hard delete by
 an erasure or the retention window write no version: each can change what a caller lists and
 leave its watermark where it was. A `total` or `today` the list remembers can be served
-after a write stored under a version below the newest its key holds for it (the namespace's
-for a row of the namespace, the newest the request reads of the shadow for a shadow row it
-reads, the whole shadow's for any other shadow row), or after such a hard delete, for the
+after a write stored under a version below the newest its key holds for it (the newest the
+request reads of the namespace for a row of it the request reads, the whole namespace's for
+any other row of it, the newest the request reads of the shadow for a shadow row it reads,
+the whole shadow's for any other shadow row), or after such a hard delete, for the
 rest of its UTC day at most. The total a list counts again under a scope serving every
 per-item row its caller's check admits ([access lists](access-lists.md)), from which it
 takes its `left_out`, is remembered under the request's own two versions: a per-item row the

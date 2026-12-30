@@ -3785,20 +3785,28 @@ async def live_keys(
     )
 
 
-async def namespace_version(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The namespace's newest memory version — the change watermark for
-    pollers. Every write path inserts a row with a
-    higher `version`, so `max(version)` moves on any set, update, delete,
-    pin or restore. No FINAL: the maximum over every version row IS the
-    newest. 0 for an empty namespace."""
+async def namespace_version(
+    org: str, namespace: str, *, label: LabelScope | None = None, ch: _CHClient | None = None
+) -> int:
+    """The namespace's newest memory version among its rows `label`, the request's label
+    scope of the namespace, admits; of every row with none, for a key of what every row
+    holds. The change watermark for pollers: every write path inserts a row with a higher
+    `version`, so `max(version)` moves on any set, update, delete, pin or restore of a row
+    the request may read, and a write to a row its removals hide (`label_scope.removals_and`)
+    moves it for no reader the row is hidden from. No FINAL: the maximum over every version
+    row IS the newest, and each version is judged by its own label columns, so a version the
+    request may not read never raises the answer. A scope that leaves out no row of the
+    namespace reads the statement with no label column. 0 when the request reads no row."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    hidden = label_scope.removals_and(label, namespace, params) if label is not None else ""
     rows = await ch.query_all(
-        """
+        f"""
         SELECT max(version) AS v
         FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}{hidden}
         """,
-        params={"org": org, "ns": namespace},
+        params=params,
     )
     return int((rows[0] if rows else {}).get("v") or 0)
 

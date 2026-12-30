@@ -29539,6 +29539,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_effects.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1136. **The `namespace_version` of a `memory.list` answer moves for no write to a row
+      the caller is not served** (no migration, no setting, no wire field added or
+      removed; nothing is stored; `reads.namespace_version`, `query._change_watermark`).
+      For a request whose label scope leaves out rows of the namespace, those carrying a
+      lapsed removal entry it does not hold or, with the removals unread, any entry it does
+      not hold, N answers the newest version among the namespace's rows it reads beside
+      the shadow's (rule 1069), and N-1 the newest version of every row of the namespace,
+      which a write to such a row moves. Every other request is answered the same value
+      by both builds. A poll sends the value back as `known_version`, and each build
+      answers `unchanged` only to the value it would answer itself, so while both serve, a
+      poll that carries one build's value to the other is answered the full list in place
+      of `unchanged` wherever the two values differ; the client keeps the value that list
+      names and polls with it. A client that pages a list ends the read incomplete when a
+      page names another value than the first, as it does after any write. Nothing is
+      lost and nothing is stored: each process computes the value for each request and
+      remembers its own counts. A rollback needs no step.
+      `tests/unit/test_memory_list_change_watermark.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

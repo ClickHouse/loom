@@ -265,15 +265,15 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 
 
 # A listing's (total, today) counts, keyed by its read scope, its label scope, its filters
-# and the two versions its change watermark is the later of (`_Watermark`: the namespace's
-# newest and the newest among the shadow rows the request reads), and by the newest version
-# of the namespace's whole derived shadow for a listing that counts rows of it
-# (`_shadow_version`): a write stored in the shadow for other readers, which can still take
-# a row out of the listing, moves the last, and a grant change the label scope. A change
-# that moves none of them leaves an entry served for the rest of its UTC day, the key's
-# last part, or until the bound drops it: a write stored under a version below the one of
-# the three it would move (a write draws its version before its insert), and a delete that
-# writes no version (an erasure, the retention window).
+# and the two versions its change watermark is the later of (`_Watermark`: the newest among
+# the namespace's rows and among the shadow rows the request reads), and by the newest
+# version of every row of the namespace and of its whole derived shadow where the request
+# leaves some of them out (`_whole_versions`): a write to a row hidden from the request,
+# which can still take a row out of the listing, moves those, and a grant change the label
+# scope. A change that moves none of them leaves an entry served for the rest of its UTC
+# day, the key's last part, or until the bound drops it: a write stored under a version
+# below the one of the four it would move (a write draws its version before its insert),
+# and a delete that writes no version (an erasure, the retention window).
 # The total a list counts again under a scope serving every per-item row its caller's check
 # admits (`_counts_noting_left_out`) is an entry too, under that scope's label scope and
 # the request's own two versions: a per-item row the request leaves out is a shadow row it
@@ -470,12 +470,13 @@ def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | No
 
 
 class _Watermark(NamedTuple):
-    """The two versions a list's change watermark is the later of: the namespace's newest
-    (`own`, 0 for a kept list, which lists no row of the namespace itself) and the newest
-    among the shadow rows the request reads (`readable_shadow`, 0 for a request that reads
-    none; `reads.readable_shadow_version`). The watermark hides the earlier of the two, so
-    the check after a list's rows and the key of its counts (`_list_counts_cache`) take
-    the pair."""
+    """The two versions a list's change watermark is the later of: the newest among the
+    namespace's rows the request reads (`own`, 0 for a kept list, which lists no row of the
+    namespace itself; `reads.namespace_version`) and the newest among the shadow rows the
+    request reads (`readable_shadow`, 0 for a request that reads none;
+    `reads.readable_shadow_version`). The watermark hides the earlier of the two, so the
+    check after a list's rows and the key of its counts (`_list_counts_cache`) take the
+    pair."""
 
     own: int
     readable_shadow: int
@@ -488,13 +489,15 @@ class _Watermark(NamedTuple):
 
 async def _change_watermark(input: MemoryListInput) -> _Watermark:
     """The two versions a list's change watermark is the later of. The watermark is the
-    namespace's newest version or, when that is later, the newest among the rows of its
-    derived shadow the request reads (`reads.readable_shadow_version`): a write stored in
-    the shadow alone, a labelled or kept row of a key the namespace does not hold or a
-    disclosure in place, moves it for the readers of that write and for no one else. A
-    kept list's rows are the person's kept rows of the shadow, so its watermark is the
-    newest version among those (`kept_count.kept_list_sets`, raising as it does). For a
-    request that reads no row of the shadow it is the namespace's newest version, one
+    newest version among the namespace's rows the request reads (`reads.namespace_version`)
+    or, when that is later, the newest among the rows of its derived shadow the request
+    reads (`reads.readable_shadow_version`): a write stored in the shadow alone, a labelled
+    or kept row of a key the namespace does not hold or a disclosure in place, moves it for
+    the readers of that write and for no one else, and a write to a row of the namespace
+    the request's removals hide moves it for no reader the row is hidden from. A kept
+    list's rows are the person's kept rows of the shadow, so its watermark is the newest
+    version among those (`kept_count.kept_list_sets`, raising as it does). For a request
+    that reads no row of the shadow it is the namespace's newest version it reads, one
     read. 0 with no version to name."""
     import server.memory.store as memory_repo
     from server.memory.app import kept_count
@@ -505,9 +508,9 @@ async def _change_watermark(input: MemoryListInput) -> _Watermark:
         kept = await kept_count.kept_list_sets(input.org, input.namespace)
         if not kept:
             return _Watermark(0, 0)
-    else:
-        own = await memory_repo.namespace_version(input.org, input.namespace)
     label = await label_scope.scope(input.org, [input.namespace])
+    if not input.kept_only:
+        own = await memory_repo.namespace_version(input.org, input.namespace, label=label)
     if not label_scope.reads_shadows(label, [input.namespace], table="loom.memory"):
         return _Watermark(own, 0)
     return _Watermark(
@@ -916,7 +919,7 @@ async def _list_counts(
         hashlib.blake2b(repr(filters).encode(), digest_size=16).hexdigest(),
         mark.own,
         mark.readable_shadow,
-        await _shadow_version(input, label) if remembered else 0,
+        *(await _whole_versions(input, label) if remembered else (0, 0)),
         _today_start.date().isoformat(),
     )
     cached = _list_counts_cache.get(count_key) if remembered else None
@@ -951,20 +954,26 @@ async def _list_counts(
     return total, today
 
 
-async def _shadow_version(input: MemoryListInput, label: label_scope.LabelScope) -> int:
-    """The newest version of the namespace's whole derived shadow, for a list that counts
-    rows of it under `label`: those of a set the request reads, the caller's own kept rows
-    among them. A write stored in the shadow that the request may not read leaves its
+async def _whole_versions(input: MemoryListInput, label: label_scope.LabelScope) -> tuple[int, int]:
+    """The newest version of every row of the namespace and of its whole derived shadow,
+    for a list that counts rows of them under `label`, which leaves some out: of the
+    namespace, those its removals hide (`LabelScope.leaves_out`); of the shadow, those of
+    a set the request does not read. A write to a row the request may not read leaves its
     change watermark as it was (`_change_watermark`) and can still change its counts: a
     revision that adds an entry the request does not hold takes the row out of its list.
-    So the counts are remembered under both. 0 for a list that reads no row of the shadow,
-    which no such write changes."""
+    So the counts are remembered under both. 0 for the namespace of a list that reads all
+    its rows, whose watermark already holds their newest, or of a kept list, which lists
+    none, and 0 for the shadow of a list that reads no row of it, which no such write
+    changes."""
     import server.memory.store as memory_repo
 
+    own = 0
+    if not input.kept_only and label.leaves_out(input.namespace):
+        own = await memory_repo.namespace_version(input.org, input.namespace)
     shadows = label_scope.reads_shadows(label, [input.namespace], table="loom.memory")
     if not shadows:
-        return 0
-    return await memory_repo.namespace_version(input.org, shadows[0])
+        return own, 0
+    return own, await memory_repo.namespace_version(input.org, shadows[0])
 
 
 def _list_filters(

@@ -167,7 +167,7 @@ async def test_a_team_viewer_reads_which_of_their_own_deleted_notes_a_restore_wo
         HOME: _row("note", DELETED, namespace=HOME, tags=[f"private-to:{TEAM}"]),
     }
 
-    async def version(org: str, ns: str) -> int:
+    async def version(org: str, ns: str, **kw: Any) -> int:
         return 0
 
     async def count(identity: Any, **k: Any) -> int:

@@ -342,11 +342,12 @@ async def test_a_key_names_its_org_and_namespace_as_text(
 ) -> None:
     await _counted(_list(**_LIST_BASE))
     (count_key,) = query._list_counts_cache._items
-    # beside the digest: the org, the namespace, the namespace's newest version, the
-    # newest among the shadow rows the request reads, the whole shadow's newest (0 and 0
-    # for a list that reads no row of the shadow) and the UTC day
+    # beside the digest: the org, the namespace, the newest version among the namespace's
+    # rows the request reads, the newest among the shadow rows it reads, the newest of
+    # every row of the namespace (0 for a list that reads them all), the whole shadow's
+    # newest (0 and 0 for a list that reads no row of the shadow) and the UTC day
     org, namespace, digest, *versions, day = count_key
-    assert (org, namespace, versions) == ("acme", "team", [4200, 0, 0])
+    assert (org, namespace, versions) == ("acme", "team", [4200, 0, 0, 0])
     assert len(digest) == 32 and day == NOON.date().isoformat()
     walk_key = facts._traverse_key(_walk(), follow=None, rmap=IDENTITY)
     assert walk_key[:2] == ("acme", "team")
