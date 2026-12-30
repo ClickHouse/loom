@@ -420,6 +420,14 @@ def _blocked(
                 known[key] = step.test
             else:
                 known[key] = _branch_value(yes[key], no[key], known.get(key, step.test), step.test)
+        # A test can force the value it updates, even when both branches return
+        # a boolean. For example, "if x: x = not x" leaves a boolean x false.
+        writes = {
+            n.id for n in ast.walk(step) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        }
+        for key in writes.intersection(_inputs(step.test)):
+            if isinstance(known.get(key), _Runtime):
+                known[key] = step.test
     return False
 
 

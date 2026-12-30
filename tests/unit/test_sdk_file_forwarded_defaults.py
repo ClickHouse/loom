@@ -1839,6 +1839,31 @@ def test_a_forwarded_alias_keeps_the_boolean_result_of_negation(
     _check_bindings(source, expected=expected)
 
 
+@pytest.mark.parametrize(
+    "argument,condition,guard,expected",
+    [
+        ("not order.active", "enabled", "enabled is False", ()),
+        ("not order.active", "not enabled", "enabled", ()),
+        ("order.active", "enabled is None", "enabled is not None", ()),
+        ("not order.active", "order.reversed", "enabled is False", _PAIR),
+        ("order.active", "order.reversed", "enabled is not None", _PAIR),
+    ],
+)
+def test_a_conditional_negation_can_force_a_forwarded_value(
+    argument: str, condition: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("return ship_order", f"inactive = {argument}\n    return ship_order")
+        .replace("verify=verify)", "verify=verify, enabled=inactive)")
+        .replace("verify=False", "verify=False, *, enabled")
+        .replace(
+            "if verify:",
+            f"if {condition}: enabled = not enabled\n    if {guard}: raise RuntimeError\n    if verify:",
+        )
+    )
+    _check_bindings(source, expected=expected)
+
+
 @pytest.mark.parametrize("location", ["wrapper", "direct", "forwarded"])
 @pytest.mark.parametrize(
     "setup,guard,expected",
