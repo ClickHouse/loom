@@ -383,7 +383,7 @@ async def release_holds(result: Released, stop_at: float) -> None:
             result.unreadable += 1
         except Exception as e:  # noqa: BLE001 — one hold's failure leaves the rest to run
             pass_context.note_failure(e, "content hold release")
-            log.warning("content holds: release of H-%d left for the next pass: %s", hold_no, e)
+            log.warning("content holds: release of H-%d left for a later pass: %s", hold_no, e)
             result.failed.append(f"{org}/{owner}/H-{hold_no}")
     result.left |= len(let_go) >= page
 
