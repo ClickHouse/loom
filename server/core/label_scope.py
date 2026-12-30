@@ -2370,7 +2370,6 @@ async def where_stored(
     org: str,
     stored: Iterable[str],
     table: str = "",
-    per_item: Rows = Rows.ADMITTED,
     requested: bool = True,
 ) -> str:
     """`where` for a read of rows at the names they are stored under (`stored`), such as a
@@ -2383,7 +2382,6 @@ async def where_stored(
         org=org,
         targets={naming.target_of(n) for n in stored},
         table=table,
-        per_item=per_item,
         requested=requested,
     )
 

@@ -93,14 +93,6 @@ async def _where(per_item: Rows | None) -> Any:
     return sql, params
 
 
-async def _where_stored(per_item: Rows | None) -> Any:
-    params: dict[str, Any] = {}
-    sql = await label_scope.where_stored(
-        params, org="o", stored=[SHADOW], table=TABLE, **_mode(per_item)
-    )
-    return sql, params
-
-
 async def _where_pg(per_item: Rows | None) -> Any:
     args: list[Any] = []
     sql = await label_scope.where_pg(args, org="o", targets=["n"], table=TABLE, **_mode(per_item))
@@ -129,7 +121,6 @@ RENDERS: dict[str, Callable[[Rows | None], Any]] = {
     "read_names": _read_names,
     "reads_shadows": _reads_shadows,
     "where": _where,
-    "where_stored": _where_stored,
     "where_pg": _where_pg,
     "terms": _terms,
     "filled": _filled,
