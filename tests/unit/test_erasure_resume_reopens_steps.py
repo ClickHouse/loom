@@ -978,7 +978,7 @@ def _speaker_census(monkeypatch, residue: dict[str, int]) -> list[dict[str, Any]
 
     async def run_saga(**kw):
         ran.append(kw)
-        return SimpleNamespace(status="completed", residue_count=0, residue={})
+        return SimpleNamespace(status="completed", residue_count=0, residue={}, failure_reason="")
 
     monkeypatch.setattr(speaker_saga, "start_run", start_run)
     monkeypatch.setattr(speaker_saga, "speaker_residue", speaker_residue)
@@ -997,6 +997,25 @@ async def test_a_speaker_re_verify_reports_its_own_census_and_runs_nothing(
     ran += _speaker_census(monkeypatch, {})
     assert await hygiene._re_verify_speaker(_speaker_row(), resume=False) == 0
     assert ran == []
+
+
+async def test_a_blocked_speaker_resume_reports_the_fresh_count_and_retry(monkeypatch, capsys):
+    from server.cli import hygiene
+
+    run_saga = h.run_saga
+    _speaker_census(monkeypatch, {"versions:loom.documents": 3})
+    monkeypatch.setattr(h, "run_saga", run_saga)
+
+    async def busy(org):
+        return False
+
+    monkeypatch.setattr(h.import_guard, "drained", busy)
+    row = _speaker_row()
+    row["failure_reason"] = hygiene.ABANDONED_REASON_PREFIX
+    assert await hygiene._re_verify_speaker(row, resume=True) == 1
+    result = capsys.readouterr().out.splitlines()[-1]
+    assert 'failed: residue=3 {"versions:loom.documents": 3}' in result
+    assert "Retry --resume" in result
 
 
 async def test_a_speaker_resume_reopens_both_censuses_and_keeps_its_reference_and_counts(
