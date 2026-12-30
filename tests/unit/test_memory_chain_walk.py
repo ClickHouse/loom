@@ -331,10 +331,10 @@ def test_a_row_cut_short_names_no_writer_its_run_may_start_before() -> None:
     )
     # A claim written at 0, rewritten at 10 and refuted there, then restated at 20.
     versions = [_version(0, "h0"), _version(10, state="refuted"), _version(20, state="refuted")]
-    whole = chain._row("o", head, chain._Facts({"m": versions}, set(), {}))
+    whole = chain._row("o", head, chain._Facts({("n", "m"): versions}, set(), {}, []))
     assert (whole.written_by, whole.state_by) == ("w10", "w10")
     # The oldest version read starts both runs: an older one may start them.
-    cut = chain._row("o", head, chain._Facts({"m": versions[1:]}, {head.identity}, {}))
+    cut = chain._row("o", head, chain._Facts({("n", "m"): versions[1:]}, {("n", "m")}, {}, []))
     assert (cut.written_by, cut.written_at, cut.state_by, cut.state_at) == ("", None, "", None)
 
 
@@ -359,7 +359,7 @@ def test_a_state_is_dated_by_its_stamp_after_an_older_version_is_redacted() -> N
     redacted = replace(_version(0, "h0"), redacted_at=_AT + timedelta(minutes=30))
     versions, _ = event_times([redacted, _version(10, state="refuted")])
     assert versions[-1].at == _AT + timedelta(minutes=30)
-    row = chain._row("o", head, chain._Facts({"m": versions}, set(), {}))
+    row = chain._row("o", head, chain._Facts({("n", "m"): versions}, set(), {}, []))
     assert (row.state_by, row.state_at) == ("w10", _AT + timedelta(minutes=10))
 
 
@@ -407,7 +407,7 @@ def test_a_copied_row_names_its_class_and_its_edge_neither_quotes_nor_types_it(
     copied = replace(_head("note:a", _SAID, stored), memory_type=_SAID)
     ours = _head("note:b", "Keep 32 shards")
     rows = {"note:a": [copied], "note:b": [ours]}
-    facts = chain._Facts({}, set(), {})
+    facts = chain._Facts({}, set(), {}, [])
     row = chain._row("o", copied, facts)
     assert (row.source_class, row.excerpt, row.memory_type) == (named, _SAID, _SAID)
     assert chain._row("o", ours, facts).source_class == ""

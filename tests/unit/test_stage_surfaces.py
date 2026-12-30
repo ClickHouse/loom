@@ -75,7 +75,8 @@ async def test_the_stack_serves_no_undecided_row(
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        assert requested is True
         return rows, 0
 
     async def no_guidance(
@@ -126,7 +127,8 @@ async def test_session_start_and_the_stack_leave_refuted_and_set_aside_rows_out(
     listed = await reads.list_by_namespace(ident, scope=WHOLE_NAMESPACE, ch=kept)
     assert {"hyp_refuted", "exp_aside", "hyp_refuted_pinned"} <= {r.memory_key for r in listed}
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        assert requested is True
         return rows, 0
 
     async def no_guidance(

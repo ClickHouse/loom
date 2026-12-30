@@ -1,16 +1,19 @@
 """The loader of the label scope (`namespace_labels.request_scope`): which lapsed entries a
-caller holds, the fail-closed summary, and the per-request memo."""
+caller holds, the fail-closed summary, the per-request memo, and the memos of a block apart
+from the request (`context.request_memos_apart`)."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import logging
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
-from server.auth import authz, namespace_labels, reach
+from server.auth import authz, context, namespace_labels, reach
 from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope
@@ -76,6 +79,14 @@ def _reach(monkeypatch: pytest.MonkeyPatch, answers: dict[str, bool | None]) -> 
     monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
 
 
+async def _cited() -> LabelScope:
+    """The scope a write that cites rows of `t` reads them under (`citing`), with
+    `request_scope` the process's loader."""
+    namespace_labels.install(bot_of=run_reads.bot_family)
+    async with namespace_labels.citing(ORG, "t", ()) as scope:
+        return scope
+
+
 async def test_an_entry_of_an_erased_incarnation_is_unheld_by_a_caller_who_holds_the_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -106,10 +117,20 @@ async def test_a_lapsed_entry_is_held_only_where_the_gate_says_yes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a lapsed entry is held by a caller the gate refuses, or could not
-    verify (`_gate_reads` None), or is left out for a caller the gate admits."""
+    verify (`_gate_reads` None), or is left out for a caller the gate admits; or when a
+    check that could not verify leaves the scope as one a refusal leaves, which a write's
+    citation of the target's rows (`citing`) takes as whole."""
     _removals(monkeypatch, LAPSED)
     _reach(monkeypatch, {"s": None})
-    assert (await namespace_labels.request_scope(ORG, ("t",))).unheld == {"t": (LAPSED.entry,)}
+    scope = await namespace_labels.request_scope(ORG, ("t",))
+    assert (scope.unheld, scope.removals_unverified) == ({"t": (LAPSED.entry,)}, True)
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await _cited()
+    set_current_auth(_caller())  # a new request
+    _reach(monkeypatch, {"s": False})
+    scope = await namespace_labels.request_scope(ORG, ("t",))
+    assert (scope.unheld, scope.removals_unverified) == ({"t": (LAPSED.entry,)}, False)
+    assert await _cited() == scope
     set_current_auth(_caller())  # a new request
     _reach(monkeypatch, {"s": True})
     assert (await namespace_labels.request_scope(ORG, ("t",))).unheld == {}
@@ -146,15 +167,18 @@ async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a request whose read of the removals failed reads anything but the
-    fail-closed scope."""
+    fail-closed scope, or one a write's citation of the target's rows (`citing`) takes as
+    whole: the rows it hides may carry an entry the caller holds."""
 
     async def down(org: str) -> tuple[Removal, ...]:
         raise ConnectionError("the read failed")
 
     monkeypatch.setattr(namespace_labels, "_load_removals", down)
     scope = await namespace_labels.request_scope(ORG, ("t",))
-    assert scope == LabelScope(targets=("t",), summary_unread=True)
+    assert scope == LabelScope(targets=("t",), summary_unread=True, removals_unverified=True)
     assert "empty(reach_removed)" in label_scope.namespaces_sql(scope, {})
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await _cited()
 
 
 async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later(
@@ -214,7 +238,9 @@ async def test_an_org_past_the_bound_hides_every_row_that_carries_an_entry(
     ch = RecordingCH().on("FROM loom.label_removals", [row] * 101)
     ch.install(monkeypatch)
     scope = await namespace_labels.request_scope(ORG, ("t",))
-    assert scope.summary_unread
+    # Every read hides those rows: a write's citation takes the scope as whole.
+    assert (scope.summary_unread, scope.removals_unverified) == (True, False)
+    assert await _cited() == scope
     (read,) = ch.statements("FROM loom.label_removals", kind="query_all")
     assert "FINAL" in read.sql and read.params == {"org": ORG, "cap": 101}
 
@@ -326,6 +352,55 @@ async def test_a_scope_a_spawned_task_computed_serves_the_whole_request(
     assert await namespace_labels.request_scope(ORG, ("t",)) is first
     (beside,) = await asyncio.gather(namespace_labels.request_scope(ORG, ("t",)))
     assert beside is first and calls == ["s"]
+
+
+def _bound_memos() -> list[Any]:
+    """The memos `set_current_auth` binds for a request: each context variable it sets but
+    the principal itself."""
+
+    def named(node: ast.expr) -> Any:
+        if isinstance(node, ast.Attribute):
+            return getattr(named(node.value), node.attr)
+        assert isinstance(node, ast.Name)
+        return getattr(context, node.id)
+
+    found = [
+        named(node.func.value)
+        for node in ast.walk(ast.parse(inspect.getsource(set_current_auth)))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "set"
+    ]
+    return [memo for memo in found if memo is not current_auth_var]
+
+
+def test_a_block_apart_reads_its_own_copy_of_every_memo_a_request_binds() -> None:
+    """Fails when a memo `set_current_auth` binds is the request's inside
+    `context.request_memos_apart`, so an answer read inside would serve a later read of
+    the request, or is not the request's again once the block ends, a block that raised
+    included."""
+    auth = AuthInfo(
+        subject="w", org=ORG, namespaces=("t",), roles=(), is_service_account=True, creator="c"
+    )
+    set_current_auth(auth)
+    context.fanout_memo.set({})
+    memos = _bound_memos()
+    assert len(memos) == 8
+
+    def held(value: Any) -> Any:
+        """The part a read fills: the memo itself, or the one bound with the principal."""
+        return value[1] if isinstance(value, tuple) else value
+
+    request = {memo: memo.get() for memo in memos}
+    assert all(value is not None for value in request.values())
+    with context.request_memos_apart():
+        for memo in memos:
+            inside = memo.get()
+            assert inside is not None and held(inside) is not held(request[memo]), memo.name
+    assert all(memo.get() is request[memo] for memo in memos)
+    with pytest.raises(RuntimeError), context.request_memos_apart():
+        raise RuntimeError("a read inside failed")
+    assert all(memo.get() is request[memo] for memo in memos)
 
 
 async def test_a_request_with_no_caller_reads_the_plain_filter(
