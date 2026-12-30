@@ -84,11 +84,11 @@ def paths(query: str, sites: tuple[Site, ...] | None, terms: _Terms) -> tuple[st
     return _locations(query, choices[0]) if len(choices) == 1 else ()
 
 
-def _defaults(fn: _Function) -> dict[str, object]:
+def _defaults(fn: _Function) -> dict[str, ast.expr]:
     args = fn.args
     pairs = zip(reversed(args.args), reversed(args.defaults), strict=False)
     named = zip(args.kwonlyargs, args.kw_defaults, strict=True)
-    return {a.arg: d.value if isinstance(d, ast.Constant) else d for a, d in (*pairs, *named) if d}
+    return {a.arg: d for a, d in (*pairs, *named) if d}
 
 
 def _call(value: ast.expr | None) -> ast.Call | None:
@@ -130,9 +130,8 @@ def _bind(fn: _Function, value: ast.expr | None) -> dict[str, ast.expr]:
     return bound
 
 
-def _unobstructed(fn: _Function, flag: str, *names: str) -> bool:
+def _unobstructed(fn: _Function, writes: Counter[str], flag: str, *names: str) -> bool:
     # The default can take an earlier branch before it reaches the guarded call.
-    writes = _bindings(fn)
     return (
         not fn.decorator_list
         and not fn.args.posonlyargs
@@ -147,7 +146,68 @@ def _unobstructed(fn: _Function, flag: str, *names: str) -> bool:
     )
 
 
-def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr] | None:
+def _computed(fn: _Function, name: str, writes: int) -> bool:
+    """A local can supply a measured value if all paths assign an attribute."""
+    known = False
+    for step in fn.body[:-2]:
+        key, value = _assigned(step)
+        if key == name:
+            writes -= 1
+            known = isinstance(value, ast.Attribute)
+        elif isinstance(step, ast.If):
+            branches = [
+                [v for child in body for k, v in [_assigned(child)] if k == name]
+                for body in (step.body, step.orelse)
+            ]
+            if all(branches):
+                writes -= sum(map(len, branches))
+                known = all(isinstance(values[-1], ast.Attribute) for values in branches)
+    # A one-sided branch or a nested write leaves the value uncertain.
+    return known and writes == 0
+
+
+def _keyword_literals(
+    wrapper: _Function,
+    direct: _Function,
+    passed: Mapping[str, ast.expr],
+    call: ast.Call,
+    outer: Counter[str],
+    inner: Counter[str],
+) -> dict[str, ast.Constant] | None:
+    """Carry explicit values and defaults through unchanged parameters."""
+    names = {k.arg: k.value.id for k in call.keywords if k.arg and isinstance(k.value, ast.Name)}
+    if not names:
+        return {}
+    if len(names) > 16:
+        return None
+    left, right = _defaults(wrapper), _defaults(direct)
+    params = {a.arg for a in wrapper.args.args + wrapper.args.kwonlyargs}
+    literals = {}
+    for key, name in names.items():
+        if name not in passed and name not in right:
+            if not _computed(direct, name, inner[name]):
+                return None
+            continue
+        if inner[name] != 1:
+            return None
+        supplied = passed.get(name)
+        if isinstance(supplied, ast.Name):
+            if supplied.id not in params or outer[supplied.id] != 1:
+                return None
+            if supplied.id not in left:
+                continue
+            supplied = left[supplied.id]
+        elif supplied is None:
+            supplied = right[name]
+        if not isinstance(supplied, ast.Constant):
+            return None
+        literals[key] = supplied
+    return literals
+
+
+def _guard(
+    wrapper: _Function, direct: _Function
+) -> tuple[ast.Call, ast.expr, dict[str, ast.Constant]] | None:
     match wrapper.body[-1], direct.body[-2:]:
         case ast.Return(forward), [
             ast.If(test, [ast.Expr(invocation)], []),
@@ -163,7 +223,10 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr] |
         else _name(test)
     )
     passed = _bind(direct, forward)
-    left, right = _defaults(wrapper), _defaults(direct)
+    left, right = (
+        {k: v.value if isinstance(v, ast.Constant) else v for k, v in _defaults(fn).items()}
+        for fn in (wrapper, direct)
+    )
     changes = {
         k
         for k in left.keys() & right.keys() & passed.keys()
@@ -174,9 +237,14 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr] |
         or left.get(flag) is not enabled
         or right.get(flag) is not (not enabled)
         or _name(passed.get(flag)) != flag
-        or not _unobstructed(wrapper, flag)
-        or _bindings(wrapper)[direct.name]
-        or not _unobstructed(direct, flag, receiver)
+    ):
+        return None
+    outer, inner = _bindings(wrapper), _bindings(direct)
+    if (
+        outer[direct.name]
+        or inner[_name(direct.returns)]
+        or not _unobstructed(wrapper, outer, flag)
+        or not _unobstructed(direct, inner, flag, receiver)
         or not (call := _call(invocation))
         or not isinstance(call.func, ast.Attribute)
         or _name(call.func.value) != receiver
@@ -191,7 +259,10 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr] |
     for step in direct.body[:-2]:
         name, expr = _assigned(step)
         if name == receiver and isinstance(expr, ast.Call):
-            return expr, invocation
+            if isinstance(expr.func, ast.Attribute) and inner[_name(expr.func.value)]:
+                return None
+            literals = _keyword_literals(wrapper, direct, passed, call, outer, inner)
+            return (expr, invocation, literals) if literals is not None else None
     return None
 
 
@@ -235,7 +306,13 @@ def _constructed(
         return constructor.func.id == owner.name
     if not isinstance(constructor.func, ast.Attribute) or not _name(constructor.func.value):
         return False
-    if not _unique(trees[path], _name(constructor.func.value)):
+    receiver = _name(constructor.func.value)
+    if not _unique(trees[path], receiver) or not any(
+        isinstance(node, ast.ImportFrom)
+        and node.module
+        and any(a.name == receiver and not a.asname for a in node.names)
+        for node in trees[path].body
+    ):
         return False
     # A configurable factory needs an unambiguous class default as well as the annotation.
     attr = constructor.func.attr
@@ -491,7 +568,6 @@ def sites(
             for outer, inner, owner, wrapper, direct in pairs
             if (route := _guard(wrapper, direct))
             and _unique(trees[outer.path], outer.name, inner.name)
-            and not _bindings(direct)[owner.name]
         ]
         if not routes:
             return ()
@@ -501,11 +577,12 @@ def sites(
         return ()
     pending = []
     paths = set(sources)
-    for outer, inner, owner, constructor, value in routes:
+    for outer, inner, owner, constructor, value, literals in routes:
         call = _call(value)
         if not call or not (resolved := _resolve(catalog, trees, value)):
             continue
         row, cls, method, bound = resolved
+        bound.update(literals)
         keys = {k.arg for k in call.keywords if k.arg}
         if (
             row.path != owner.path
@@ -538,19 +615,25 @@ def sites(
             wrapper, direct = (tuple(terms(row.name))[-1] for row in (outer, inner))
             if len({wrapper, direct, words[0]}) == 3:
                 site = Site((outer.path, owner.path), wrapper, direct, words[0], empty)
-                pending.append((site, (outer, inner, row, delegate)))
+                bindings = {owner.name}
+                if isinstance(constructor.func, ast.Attribute):
+                    bindings.update((_name(constructor.func.value), constructor.func.attr))
+                pending.append((site, (outer, inner, row, delegate), bindings))
     if not pending:
         return ()
     # Only check for replacements once the whole chain is known.
     if scope is None:
-        watched = frozenset(row.name for _, chain in pending for row in chain)
+        watched = frozenset(row.name for _, chain, _ in pending for row in chain).union(
+            *(bindings for _, _, bindings in pending)
+        )
         scope = file_local_calls.method_scope(sources, trees, watched=watched)
         if scope is None:
             return ()
     return tuple(
         site
-        for site, (outer, inner, row, delegate) in pending
-        if not scope.hidden(row)
+        for site, (outer, inner, row, delegate), bindings in pending
+        if all(bindings.isdisjoint(writes) for writes in scope.packages.values())
+        and not scope.hidden(row)
         and not scope.hidden(delegate)
         and not scope.replaced(Link(outer, inner, "calls"))
         and not scope.replaced(Link(inner, row, "calls"))

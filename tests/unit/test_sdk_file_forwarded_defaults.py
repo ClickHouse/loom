@@ -431,3 +431,91 @@ def test_failed_wrappers_also_count_toward_the_analysis_limit() -> None:
         eager = catalog.with_sources(files, expected_commit=_REV)
     assert eager and not eager._forwarded_defaults
     guard.assert_not_called()
+
+
+def _check_bindings(source: str, initializer: str = "", expected: tuple[str, ...] = ()) -> None:
+    receiver = _RECEIVER.replace(
+        "class Parcel:", "class Parcel:\n    def __init__(self, order): pass"
+    )
+    files = {_PAIR[0]: source, _PAIR[1]: receiver, "shop/__init__.py": initializer}
+    for mode in "empty", "omitted":
+        catalog = _omitted(files, mode)
+        read = Mock(return_value=files)
+        eager = catalog.with_sources(files, expected_commit=_REV)
+        deferred = catalog.defer_sources(read, expected_commit=_REV)
+        assert eager and deferred
+        for index in eager, deferred:
+            assert index.shortlist(_REPORT, expected_commit=_REV) == expected
+
+
+@pytest.mark.parametrize(
+    "wrapper,passed,expected",
+    [
+        ("", ", limit=None", ()),
+        ("", "", ()),
+        (", cap=None", ", limit=cap", ()),
+        (", cap=3", ", limit=cap", _PAIR),
+        ("", ", limit=3", _PAIR),
+    ],
+)
+def test_forwarded_values_and_defaults_can_prevent_the_check(
+    wrapper: str, passed: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=False", "verify=False, limit=None")
+        .replace("verify=True", "verify=True" + wrapper)
+        .replace("verify=verify)", "verify=verify" + passed + ")")
+        .replace("limit=order.limit", "limit=limit")
+    )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    ["limit = None", "cap = None\n    limit = cap", "limit = 1\n    limit = None"],
+)
+def test_an_unverified_local_argument_cannot_explain_the_check(assignment: str) -> None:
+    source = _SOURCE.replace("parcel = Parcel", assignment + "\n    parcel = Parcel")
+    _verify(source=source.replace("limit=order.limit", "limit=limit"))
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "dispatch.Parcel = Alternate",
+        "alias = dispatch\nalias.Parcel = Alternate",
+        "setattr(dispatch, 'Parcel', Alternate)",
+    ],
+)
+def test_the_package_can_replace_the_imported_class(replacement: str) -> None:
+    initializer = """from . import dispatch
+from .parcel import Parcel
+class Alternate(Parcel):
+    inspect = lambda self, order, check_labels, limit: None
+"""
+    _check_bindings(_SOURCE, initializer + replacement + "\n")
+
+
+def test_a_local_binding_cannot_replace_the_factory_receiver() -> None:
+    source = "from .globals import shop\n" + _SOURCE.replace(
+        "parcel = Parcel(", "shop = other\n    parcel = shop.parcel_class("
+    )
+    config = "from .parcel import Parcel\nclass Shop:\n    parcel_class = Parcel\n"
+    _verify(source, **{"shop/config.py": config})
+    source = "shop = Unrelated()\n" + _SOURCE.replace("= Parcel(", "= shop.parcel_class(")
+    _verify(source, **{"shop/config.py": config})
+
+
+@pytest.mark.parametrize("change", ["dispatch.shop = other", "shop.parcel_class = Other"])
+def test_a_package_can_replace_the_factory_object_or_its_class(change: str) -> None:
+    source = "from .globals import shop\n" + _SOURCE.replace("= Parcel(", "= shop.parcel_class(")
+    config = "from .parcel import Parcel\nclass Shop:\n    parcel_class = Parcel\n"
+    _verify(source, **{"shop/config.py": config, "shop/__init__.py": change + "\n"})
+
+
+def test_every_branch_must_assign_the_local_input() -> None:
+    source = _SOURCE.replace("limit=order.limit", "limit=limit")
+    assignment = "limit = None\n    if order.ready:\n        limit = order.weight\n"
+    _verify(source.replace("    parcel =", "    " + assignment + "    parcel ="))
+    assignment += "    else:\n        limit = order.size\n"
+    _verify(source.replace("    parcel =", "    " + assignment + "    parcel ="), expected=_PAIR)
