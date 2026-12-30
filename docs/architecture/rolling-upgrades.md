@@ -27994,6 +27994,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1097. **A typed record of a writer's own kind at a world time is chosen in its writer's
+      line before the label condition, and the record history starts at the oldest
+      version the caller may read** (no migration, no setting, no wire field;
+      `record_query._WRITER_DECIDERS`, `record_history_start`). `memory.record.query` with
+      `as_of` serves one record for each logical key. For a requirement, hypothesis or
+      experiment, N chooses each writer's record that applied, applies the label
+      condition to it, and then chooses across the writers left. N-1 chooses across every
+      writer first and applies the condition to the record chosen, so a later record of
+      another writer that the caller may not read hides the key on N-1, while N serves the
+      caller's readable record. A reader of every record gets the same record from both
+      builds, and decision records and every other schema are chosen as before. N reads
+      where the record history starts, which an empty answer at a past time reports as
+      `before_retained_history` and `LOOM_PAST_TIME_RETAINED_FROM=true` reports as
+      `retained_from`, over the versions the caller's label condition admits after
+      `FINAL`; N-1 reads it over every version of the namespace itself. So while both
+      builds serve, one request can get a record, a gap or a start time from N that N-1
+      does not give. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

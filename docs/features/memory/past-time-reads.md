@@ -879,14 +879,18 @@ record that applied at that world time: among the records that had started by th
 written last decides the key. It is served while it holds: its status is `active` or
 `superseded`, and its `valid_to` is empty or after the time asked. A time equal to
 `valid_to` is outside the record. A `rejected` or tombstoned record that decides a key
-serves nothing, and no older record of the key comes back. A record written with no key is
-its own logical key. Filters and predicates select as they do with no time field.
+serves nothing, and no older record of the key comes back. A requirement, hypothesis or
+experiment record is its writer's own, so the record that applied is chosen in each
+writer's records of the key, and a record the caller may not read ends that writer's
+records alone: of the writers left, the record first written last decides the key. A
+record written with no key is its own logical key. Filters and predicates select as they
+do with no time field.
 
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its
 `valid_basis` (`stated` or `first_write`). The coverage block names the memory kind at
 `exact`, lists `before_retained_history` for a record time before the namespace's first
-record version and `pending` inside the settle window, and under `as_of` counts the rows
+record version the caller may read and `pending` inside the settle window, and under `as_of` counts the rows
 that state no date under `date_not_stated`. An answer that holds a record is never before
 the retained history, so by default the read asks where the record history starts only
 for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every read asks and reports

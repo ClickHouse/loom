@@ -18,7 +18,7 @@ from server.core.ch import caller_shaped, decision_reads
 from server.core.listed_names import quoted_name
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import decision_schema
-from server.memory.domain.record_kinds import ends_at_valid_to
+from server.memory.domain.record_kinds import NON_DECISION_KINDS, ends_at_valid_to
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
 from server.memory.domain.temporal_sql import record_holds_sql
 from server.memory.store import pg_records
@@ -263,16 +263,18 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
 # (`LabelScope.reads_labels`): `s` carries them behind its other columns
 # (`/*label_columns*/`, in `label_scope.DEPENDENT_COLUMNS` order), and `_ROWS_AT_K` names
 # them at `/*row_labels*/`. A scope with nothing to leave out selects none.
-_ROW_LABELS = ", s.11 AS label_set_id, s.12 AS reach_removed"
+_ROW_LABELS = ", s.13 AS label_set_id, s.14 AS reach_removed"
 
 # Each record of a schema as it stood at the record bound `k`: `s` is its newest row at
 # or below the bound. The columns go through a tuple because `argMax` skips a null
 # argument, which would take `valid_to` from an older row than `status`. A record
-# first written above the bound is not counted.
+# first written above the bound is not counted. Its writer is `identity_agent`, `user_id`
+# and `session_id`.
 _AS_OF_SOURCE = """
     SELECT namespace, memory_key, record_id,
            argMaxIf(tuple(memory_id, record_json, status, valid_at, valid_to, tombstoned_at,
-                          created_at, version, user_id, source_class/*label_columns*/),
+                          created_at, version, user_id, source_class, identity_agent,
+                          session_id/*label_columns*/),
                     version, version <= {k:UInt64}) AS s,
            argMax(cityHash64(record_json), version) AS latest_hash,
            min(version) AS first_version,
@@ -288,8 +290,8 @@ _ROWS_AT_K = f"""
     SELECT namespace, memory_key, record_id, s.1 AS memory_id, s.2 AS record_json,
            s.3 AS status, s.4 AS valid_at, s.5 AS valid_to, s.6 AS tombstoned_at,
            s.7 AS created_at, s.8 AS version, s.9 AS user_id,
-           s.10 AS source_class/*row_labels*/, latest_hash, first_version, next_version,
-           retired_now
+           s.10 AS source_class, s.11 AS identity_agent, s.12 AS session_id/*row_labels*/,
+           latest_hash, first_version, next_version, retired_now
     FROM ({_AS_OF_SOURCE})"""
 
 # The label condition applies to the row at the bound: a hidden one is absent.
@@ -299,47 +301,58 @@ _AT_K = f"""{_ROWS_AT_K}
 # The record that applied at the world time `as_of`, one a logical key: among the records
 # counted at the bound that had started by then, the one first written last. A record
 # with no key is its own logical key. The label condition applies to that record, so a
-# hidden one hides its key and never gives its place to the record it superseded. A
-# person's kept record supersedes nothing and is read by that person alone, so one the
-# request does not read is left out before the pick (`/*kept_label*/`, `_kept_aside`):
-# it never hides the shared record of its key.
+# hidden one hides its key and never gives its place to the record it superseded.
 _DECIDERS = f"""
     SELECT * FROM (
         SELECT * FROM ({_ROWS_AT_K}) AS a
-        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}/*kept_label*/
+        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
         ORDER BY a.first_version DESC, a.record_id DESC
         LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
                                                  toUUID('00000000-0000-0000-0000-000000000000'))
     )
     WHERE /*label*/"""
 
+# A requirement, hypothesis or experiment record is its writer's own: a write supersedes
+# only its writer's records of the key (`records._own`), so each writer's records of a key
+# are a line of their own. The record that applied at `as_of` is chosen in each line as
+# `_DECIDERS` chooses it, and the label condition applies to it, so a hidden one drops its
+# writer's line and never gives its place to the record it superseded; of the lines left,
+# the record first written last decides the key. So a record of another writer that the
+# request may not read never hides the key, and a reader of every line is served the
+# record `_DECIDERS` would choose.
+_WRITER_DECIDERS = f"""
+    SELECT * FROM (
+        SELECT * FROM ({_ROWS_AT_K}) AS a
+        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
+        ORDER BY a.first_version DESC, a.record_id DESC
+        LIMIT 1 BY a.namespace, a.memory_key, a.identity_agent, a.user_id, a.session_id,
+                   if(a.memory_key = '', a.record_id,
+                      toUUID('00000000-0000-0000-0000-000000000000'))
+    )
+    WHERE /*label*/
+    ORDER BY first_version DESC, record_id DESC
+    LIMIT 1 BY namespace, memory_key, if(memory_key = '', record_id,
+                                         toUUID('00000000-0000-0000-0000-000000000000'))"""
+
 # A decision's versions tile by said time (`decision_current`), and one said before the
 # current version is written after it: the record that applied at `as_of` is the one whose
 # interval holds it, among the key's active or superseded records at the bound, the one
-# that started latest, then first written last. Every other schema takes `_DECIDERS`, and
-# both leave out the kept records the request does not read before the pick.
+# that started latest, then first written last. A decision's key is one line whatever its
+# writer, since a decision write supersedes every writer's record of the key. A
+# requirement, hypothesis or experiment takes `_WRITER_DECIDERS`, every other schema
+# `_DECIDERS`.
 _DECIDERS_BY_INTERVAL = f"""
     SELECT * FROM (
         SELECT * FROM ({_ROWS_AT_K}) AS a
         WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
           AND a.status IN ('active', 'superseded') AND a.tombstoned_at IS NULL
-          AND {record_holds_sql("{as_of:DateTime}", "a")}/*kept_label*/
+          AND {record_holds_sql("{as_of:DateTime}", "a")}
         ORDER BY coalesce(a.valid_at, a.created_at) DESC, a.first_version DESC,
                  a.record_id DESC
         LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
                                                  toUUID('00000000-0000-0000-0000-000000000000'))
     )
     WHERE /*label*/"""
-
-
-def _kept_aside(label: label_scope.LabelScope, params: dict[str, Any]) -> str:
-    """The term that leaves out, before a world-time pick (`/*kept_label*/`), each record
-    of a kept set (`label_scope.kept_sql`) that `label`'s condition does not admit; '' when
-    the scope knows of no kept set in a shadow it reads, so the statement is the one a
-    scope with none renders."""
-    kept = label_scope.kept_sql(label, params, alias="a")
-    return f"\n          AND (NOT {kept} OR /*label:a*/)" if kept else ""
-
 
 # The record time the bound `k` stands for.
 _K_TIME = "fromUnixTimestamp64Nano(toInt64({k:UInt64}))"
@@ -369,8 +382,9 @@ def _build_record_query_at(
     """(sql, params) for memory.record.query at the record bound `record_ns`, read from
     the records' version history. With no `world` a record is served when its state at
     the bound is what the query with no time field serves; with one, the record that
-    applied at that world time, one a logical key (`_DECIDERS`; a decision's by its
-    interval, `_DECIDERS_BY_INTERVAL`). Each row carries the
+    applied at that world time, one a logical key: a decision's by its interval
+    (`_DECIDERS_BY_INTERVAL`), a requirement's, hypothesis's or experiment's in each
+    writer's line first (`_WRITER_DECIDERS`), any other's by `_DECIDERS`. Each row carries the
     version row chosen, whether a later version exists (`since`, `next_version`), and
     under `world` where its start came from (`valid_basis`). Pure, with every value
     bound, as `_build_record_query` is. `label` is the request's label scope of the
@@ -385,10 +399,12 @@ def _build_record_query_at(
         source, basis = _AT_K, "CAST(NULL AS Nullable(String))"
         served = _served_at(input.schema_name, _K_TIME)
     else:
-        deciders = (
-            _DECIDERS_BY_INTERVAL if input.schema_name == decision_schema.SCHEMA_NAME else _DECIDERS
-        )
-        source = deciders.replace("/*kept_label*/", _kept_aside(label, params))
+        if input.schema_name == decision_schema.SCHEMA_NAME:
+            source = _DECIDERS_BY_INTERVAL
+        elif input.schema_name in NON_DECISION_KINDS:
+            source = _WRITER_DECIDERS
+        else:
+            source = _DECIDERS
         served = _SERVED_AS_OF
         basis = "if(r.valid_at IS NULL, 'first_write', 'stated')"
         params["as_of"] = world
@@ -418,25 +434,29 @@ def _build_record_query_at(
 async def record_history_start(
     org: str,
     namespace: str,
+    label: label_scope.LabelScope,
     fenced_users: Sequence[str] = (),
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """The oldest version stamp the namespace's record history holds; 0 when it holds
-    none. It reads the namespace's whole range of the history, so a caller reads it only
-    when its answer is needed. `fenced_users` are the users an erasure's fence holds,
-    lowercased: their records are left out, as the read drops them."""
+    """The oldest version stamp of the namespace's record history that `label`, the
+    request's label scope of the namespace, admits; 0 when it admits none. The condition
+    applies to each version after `FINAL`, as the history reads take it, so a version the
+    request may not read never says where the history it is served starts. It reads the
+    namespace's whole range of the history, so a caller reads it only when its answer is
+    needed. `fenced_users` are the users an erasure's fence holds, lowercased: their
+    records are left out, as the read drops them."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace}
+    params: dict[str, Any] = {"org": org}
     fenced = ""
     if fenced_users:
         fenced = " AND lower(user_id) NOT IN {users:Array(String)}"
         params["users"] = list(fenced_users)
-    row = await ch.query_one(
-        "SELECT min(version) AS oldest FROM loom.memory_record_versions "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{fenced}",
-        params,
+    sql = (
+        "SELECT min(version) AS oldest FROM loom.memory_record_versions FINAL "
+        f"WHERE org = {{org:String}} AND /*label*/{fenced}"
     )
+    row = await ch.query_one(label_scope.fill(sql, label, params), params)
     return int(row["oldest"]) if row else 0
 
 

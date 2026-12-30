@@ -1867,50 +1867,6 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
     return scope.kept.get(shadow, frozenset()).intersection(scope.shadows.get(shadow, ()))
 
 
-def kept_sql(
-    scope: LabelScope, params: dict[str, Any], *, alias: str = "", prefix: str = "lp"
-) -> str:
-    """The rows of the shadows a read under `scope` reads (`reads_shadows`) whose label set
-    is a kept one, whoever reads it, as one parenthesized term over the namespace and
-    `label_set_id` columns under `alias`, '' when the scope knows of none there. Each value
-    is bound in `params` under a name that starts with `prefix`. A shadow's kept sets are
-    bound as `kept` holds them; past `SHADOW_IDS_BOUND_MAX` ids, and for a capped shadow,
-    a subquery over `loom.label_sets` finds every set of the shadow that holds a kept entry
-    (`holds_kept`), those the loader did not reach included. A capped shadow whose sets no
-    statement can read (`admit` None) is named whole: any set the loader did not reach may
-    be kept. A read that picks one row of a key among several takes the condition, or
-    leaves out this term, before the pick: a kept row supersedes nothing, so one the request
-    does not read never stands in place of the rows it reads."""
-    col, a = _column("namespace", alias)
-    terms = []
-    for i, shadow in enumerate(reads_shadows(scope, scope.targets or ())):
-        name, ids = f"{prefix}_s{i}", sorted(scope.kept.get(shadow, ()))
-        capped = shadow in scope.capped
-        if (capped or len(ids) > SHADOW_IDS_BOUND_MAX) and scope.admit is not None:
-            params[f"{prefix}_o"], params[f"{prefix}_p"] = scope.org, PERSON_ENTRY_PREFIX
-            params[f"{prefix}_k"] = KEPT_SUFFIX
-            sets = (
-                f"{a}label_set_id IN (SELECT label_set_id FROM loom.label_sets FINAL"
-                f" WHERE org = {{{prefix}_o:String}} AND namespace = {{{name}:String}}"
-                f" AND arrayExists(e -> startsWith(e, {{{prefix}_p:String}})"
-                f" AND endsWith(e, {{{prefix}_k:String}}), input_namespaces))"
-            )
-        elif capped:
-            params[name] = shadow
-            terms.append(f"({col} = {{{name}:String}})")
-            continue
-        elif ids:
-            params[f"{prefix}_l{i}"] = ids
-            sets = f"{a}label_set_id IN {{{prefix}_l{i}:Array(UInt64)}}"
-        else:
-            continue
-        params[name] = shadow
-        terms.append(f"({col} = {{{name}:String}} AND {sets})")
-    if len(terms) > 1:
-        return f"({' OR '.join(terms)})"
-    return terms[0] if terms else ""
-
-
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
 # condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`);
 # `/*newest_label*/` for the label columns of an argMax read's newest version (by `version`,

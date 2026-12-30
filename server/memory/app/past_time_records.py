@@ -16,7 +16,8 @@ the history's newest row is not (an erasure stamped it in place), is dropped and
 nowhere. So is the key's active record when the request may not read its writer's
 memory row (`record_query.hidden_records`): a version written before that row took a
 removal lacks it. A redaction of a decision deletes its record and that record's history,
-so nothing of it is read and no other record stands in.
+so nothing of it is read and no other record stands in. Where the record history starts,
+which the coverage reports, is read over the versions the request's label scope admits.
 
 The read writes nothing.
 """
@@ -134,18 +135,24 @@ def _coverage(
 
 
 async def _history_start(
-    org: str, namespace: str, record_ns: int, fence: Fence, *, held: bool
+    org: str,
+    namespace: str,
+    label: label_scope.LabelScope,
+    record_ns: int,
+    fence: Fence,
+    *,
+    held: bool,
 ) -> HistoryStart:
     """Whether the time asked is before the namespace's record history, and with
     `past_time_retained_from` where that history starts. `held` says the answer serves
     a record: the time asked is then inside the history, and without the setting no
     statement is sent. Otherwise one statement reads the oldest version of the
-    namespace's records, the records of the fenced users left out. A fence over the
-    whole namespace answers as a history that holds nothing."""
+    namespace's records that `label` admits, the records of the fenced users left out. A
+    fence over the whole namespace answers as a history that holds nothing."""
     dated = settings.past_time_retained_from
     if fence.whole or (held and not dated):
         return HistoryStart()
-    oldest = await record_history_start(org, namespace, sorted(fence.users))
+    oldest = await record_history_start(org, namespace, label, sorted(fence.users))
     start = HistoryStart.of(oldest, record_ns)
     return start if dated else HistoryStart(after_asked=start.after_asked)
 
@@ -176,7 +183,9 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
         served = [r for r in page if not _withheld(r, fence, heads) and str(r["rid"]) not in hidden]
         kept = [str(r["rid"]) for r in served]
         states = await record_field_states(org, namespace, schema, kept) if kept else {}
-        history = await _history_start(org, namespace, instants.record_ns, fence, held=bool(served))
+        history = await _history_start(
+            org, namespace, label, instants.record_ns, fence, held=bool(served)
+        )
     items = [_item(r, states, schema) for r in served]
     return MemoryRecordQueryOutput(
         rows=items,
