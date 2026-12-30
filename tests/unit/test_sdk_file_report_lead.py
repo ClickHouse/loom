@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit import test_sdk_file_linked_preview as linked
 from tests.unit import test_sdk_file_question_candidates as reports
 from tests.unit.test_sdk_file_handoffs import _REV, _catalog
 
@@ -31,11 +32,11 @@ def test_both_location_questions_can_identify_one_file(second: str) -> None:
         "Our overdue invoice stops an automatic transfer. "
         "Where is the account credit limit applied? " + second
     )
-    catalog = reports._catalog(text=reports._LOCAL, linked=False)
-    lazy = catalog.catalog.defer_sources(lambda *_: reports._LOCAL, expected_commit=reports._HEAD)
+    catalog = linked._catalog(text=reports._LOCAL, linked=False)
+    lazy = catalog.catalog.defer_sources(lambda *_: reports._LOCAL, expected_commit=linked._HEAD)
     assert lazy
     for source in (catalog, lazy):
-        assert source.shortlist(query, expected_commit=reports._HEAD) == (reports._OWNER,)
+        assert source.shortlist(query, expected_commit=linked._HEAD) == (reports._OWNER,)
         for other in (
             query.replace("Where is the account", "In which two files is the account"),
             query.replace("Where is the account", "Where in the billing directory is the account"),
@@ -46,7 +47,7 @@ def test_both_location_questions_can_identify_one_file(second: str) -> None:
             query.replace(second, "Where is the transfer skipped if a demo is active?"),
             query.replace(second, "Where is the invoice balance deleted?"),
         ):
-            assert not source.shortlist(other, expected_commit=reports._HEAD)
+            assert not source.shortlist(other, expected_commit=linked._HEAD)
 
 
 @pytest.mark.parametrize(
@@ -78,11 +79,11 @@ def test_both_location_questions_can_identify_one_file(second: str) -> None:
 def test_a_return_must_carry_the_requested_result(replacement: str) -> None:
     text = reports._LOCAL[reports._OWNER].replace("return balance", replacement)
     files = reports._LOCAL | {reports._OWNER: text}
-    index = reports._catalog(text=files, linked=False)
-    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=reports._HEAD)
+    index = linked._catalog(text=files, linked=False)
+    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=linked._HEAD)
     assert lazy
     for source in (index, lazy):
-        assert not source.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD)
+        assert not source.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD)
 
 
 @pytest.mark.parametrize("ext", ["ts", "js"])
@@ -102,12 +103,12 @@ def test_an_expression_can_continue_after_the_member_name(ext: str, ending: str)
         f"src/log.{ext}": "function log(a) {return a;}\n",
         f"src/tariff.{ext}": "function tariff(amount) {return amount;}\n",
     }
-    index = reports._catalog(text=files, linked=False)
-    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=reports._HEAD)
+    index = linked._catalog(text=files, linked=False)
+    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=linked._HEAD)
     assert lazy
     expected = (path,) if ending in (";", "") else ()
     for source in (index, lazy):
-        assert source.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD) == expected
+        assert source.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == expected
 
 
 @pytest.mark.parametrize("key", ["balance_type", "balance_code", "balance_v2", "balance_x"])
@@ -116,13 +117,13 @@ def test_a_return_matches_every_word_in_the_field_name(key: str) -> None:
     for expr, expected in ((key, (reports._OWNER,)), ("balance", ())):
         text = reports._LOCAL[reports._OWNER].replace("invoice.balance", "invoice." + expr)
         files = reports._LOCAL | {reports._OWNER: text}
-        index = reports._catalog(text=files, linked=False)
+        index = linked._catalog(text=files, linked=False)
         lazy = index.catalog.defer_sources(
-            lambda *_, files=files: files, expected_commit=reports._HEAD
+            lambda *_, files=files: files, expected_commit=linked._HEAD
         )
         assert lazy
         for source in (index, lazy):
-            assert source.shortlist(query, expected_commit=reports._HEAD) == expected
+            assert source.shortlist(query, expected_commit=linked._HEAD) == expected
 
 
 @pytest.mark.parametrize(
@@ -135,9 +136,9 @@ def test_a_return_matches_every_word_in_the_field_name(key: str) -> None:
 )
 def test_a_subject_can_name_a_return_or_a_yield(credit: str, first: str) -> None:
     text = reports._LOCAL[reports._OWNER].replace("account.credit", "account." + credit)
-    index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+    index = linked._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
     query = _BALANCE_QUERY.replace("Where is the account credit limit applied?", first)
-    assert index.shortlist(query, expected_commit=reports._HEAD) == (reports._OWNER,)
+    assert index.shortlist(query, expected_commit=linked._HEAD) == (reports._OWNER,)
 
 
 @pytest.mark.parametrize(
@@ -155,8 +156,8 @@ def test_verify_the_actual_result_when_the_name_contains_yield(second: str) -> N
             .replace("invoice.balance", "invoice.yield_balance")
             .replace("return balance", "return " + returned)
         )
-        index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
-        assert index.shortlist(query, expected_commit=reports._HEAD) == expected
+        index = linked._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+        assert index.shortlist(query, expected_commit=linked._HEAD) == expected
 
 
 @pytest.mark.parametrize(
@@ -171,21 +172,21 @@ def test_active_voice_also_needs_the_returned_value(second: str) -> None:
     for statement, paths in (("return balance", (reports._OWNER,)), ("log(balance)", ())):
         text = reports._LOCAL[reports._OWNER].replace("return balance", statement)
         files = reports._LOCAL | {reports._OWNER: text}
-        index = reports._catalog(text=files, linked=False)
+        index = linked._catalog(text=files, linked=False)
         lazy = index.catalog.defer_sources(
-            lambda *_, files=files: files, expected_commit=reports._HEAD
+            lambda *_, files=files: files, expected_commit=linked._HEAD
         )
         assert lazy
         for source in (index, lazy):
-            assert source.shortlist(query, expected_commit=reports._HEAD) == paths
+            assert source.shortlist(query, expected_commit=linked._HEAD) == paths
 
 
 @pytest.mark.parametrize("extra", ["", "\n" * 48 + "def echo(value):\n    return value\n"])
 def test_only_a_nearby_return_can_explain_a_requested_result(extra: str) -> None:
     text = reports._LOCAL[reports._OWNER].replace("return account.credit", "log(account.credit)")
     text = text.replace("return balance", "log(balance)") + extra
-    index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
-    assert not index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD)
+    index = linked._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+    assert not index.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD)
 
 
 @pytest.mark.parametrize("result", ["return invoice.balance", "yield balance", "return total"])
@@ -193,8 +194,8 @@ def test_the_return_can_use_a_member_or_a_local_value(result: str) -> None:
     text = reports._LOCAL[reports._OWNER].replace("return balance", result)
     if result == "return total":
         text = text.replace("balance = invoice.balance", "total = invoice.balance")
-    index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
-    assert index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD) == (reports._OWNER,)
+    index = linked._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+    assert index.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == (reports._OWNER,)
 
 
 @pytest.mark.parametrize(
@@ -212,9 +213,9 @@ def test_only_a_leading_receiver_can_be_implicit_in_a_return(
     body = reports._LOCAL[reports._OWNER].replace("settle(", "settle(self, ")
     body = body.replace("return balance", f"return {expression}")
     text = "class Ledger:\n" + "".join("    " + line for line in body.splitlines(True))
-    index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+    index = linked._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
     expected = (reports._OWNER,) if matched else ()
-    assert index.shortlist(_BALANCE_QUERY, expected_commit=reports._HEAD) == expected
+    assert index.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == expected
 
 
 _FILES = {
@@ -355,6 +356,16 @@ def test_a_write_and_a_call_can_explain_separate_operations(statement: str, quer
             (),
         ),
         (source.replace("get_receipt", "get_quote"), ()),
+        (
+            source.replace("get_receipt", "get_quote").replace("subtotal = 0", "receipt = None"),
+            (),
+        ),
+        (
+            source.replace("get_receipt", "get_quote").replace(
+                "subtotal = 0", "rate.send_receipt(order)"
+            ),
+            (),
+        ),
         (source.replace(statement, "setattr(widget, 'color', amount)"), ()),
         (source.replace(statement, "setattr(other, 'surcharge', widget.surcharge)"), ()),
         (source.replace(statement, "widget.color = widget.surcharge"), ()),
@@ -368,6 +379,11 @@ def test_a_write_and_a_call_can_explain_separate_operations(statement: str, quer
         files = _FILES | {_PATH: text}
         local = _catalog(files).with_sources(files, expected_commit=_REV)
         assert local and local._check_preview(query, "main", "code-parcel", _reply()) == expected
+    other = query.replace("a rule", "a payment processor")
+    for text in (source, source.replace("subtotal = 0", "# Ask a payment processor")):
+        files = _FILES | {_PATH: text}
+        local = _catalog(files).with_sources(files, expected_commit=_REV)
+        assert local and not local._check_preview(other, "main", "code-parcel", _reply())
 
 
 @pytest.mark.parametrize(

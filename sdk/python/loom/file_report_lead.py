@@ -344,16 +344,26 @@ def _explains(
             )
             for guard, start, end in facts.guards
         )
+    actor = passages.actor_prefix(part)
     if write := _WRITE.search(part):
+        if actor and not terms.terms(actor, digest) <= window.code:
+            return False
         return _written(part[write.end() :], observation, window, facts, digest)
-    if actor := passages.actor_prefix(part):
+    if actor:
         verb, _, obj = part.partition(actor)[2].strip().partition(" ")
         operation = terms.terms(verb, digest) & code
-        target = terms.terms(re.sub(r"\b(?:own|another|same)\b", "", obj, flags=re.I), digest)
+        target = (
+            terms.terms(re.sub(r"\b(?:own|another|same)\b", "", obj, flags=re.I), digest) & words
+        )
+        # A second call or local binding can mention the requested object.
+        # Require the distinctive object words on the operation itself.
         return (
             terms.terms(actor, digest) <= window.evidence
-            and target & words <= code
-            and any(operation & call and line in window.lines for call, line in facts.calls)
+            and target <= code
+            and any(
+                operation & call and target <= call and line in window.lines
+                for call, line in facts.calls
+            )
         )
     if change := re.search(r"\s(?:adjusted|corrected|recalculated)$", part, re.I):
         fields = terms.terms(part[: change.start()], digest)
