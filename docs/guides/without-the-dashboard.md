@@ -951,8 +951,8 @@ dashboard shows the same report on the **Review queue**'s **Curator** tab.
 
 ```console
 $ loom curator status --namespace support
-curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 2, stale 1, pin 1, primer 1, unpin 1
+curator: ok, mode findings; the next run is due 2027-01-16T07:59:00.000Z
+last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 2, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
   decided: 1 accepted, 1 rejected in the last 7 days; 8 accepted, 30 rejected in the last 30 days; 1 against the model's opinion since 2027-01-02T07:59:00.000Z
 flagged: 2
@@ -975,12 +975,24 @@ reminders: inbox curation
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
 
-The first line is the [state](../architecture/curator.md#whether-the-pass-runs): `off`,
-`deployment_off` (an operator has not turned the curator on for the deployment),
-`waiting` for the first pass, `overdue`, `failed` or `ok`, with the time the next pass
-is due. The next is the namespace's newest pass, when it has one: its run id, its
-start, how it ended and what it counted. Against a server on a build without the state,
-neither line is printed.
+The first line tells you whether scheduled reviews can run. If a requirement blocks
+them, the command names the problem and who can fix it. For example, when an operator
+has disabled scheduling, the report starts with these lines.
+
+```text
+curator: scheduled reviews blocked, mode findings
+Scheduled reviews are disabled for this deployment. Ask a deployment operator to check LOOM_CURATOR_ENABLED.
+```
+
+Use `--json` to see the [state](../architecture/curator.md#whether-the-pass-runs) and
+`setup` together. A state of `deployment_off` can mean that scheduling is disabled
+or that Loom cannot confirm all servers are ready. Missing worker access can block
+a run even when the response includes a due date.
+
+When nothing blocks the schedule, the command shows `off`, `waiting`, `overdue`,
+`failed` or `ok`, with the next due time when applicable. The `last run` line gives
+the latest run's ID, start time, result and counts, even if a requirement now
+blocks scheduled reviews. A server that omits the state supplies neither line.
 
 Decisions the server did not count, because they carry more labels than one count reads,
 print `decided: not computed (too_large)` in place of the counts, and the proposals line
@@ -1000,11 +1012,10 @@ where it stands, its plan's state, else how it ended, else its state
 ([where a correction shows](../architecture/curator.md#where-a-correction-shows)). When
 the corrections could not be read, the line `prepared corrections: not read` follows the
 `flagged` line and no fact names one. In `assist` mode a `corrections:` line under the
-last pass counts how the pass's correction step ended each reported fact it took up,
+last run shows the result of the correction step for the reported facts it examined,
 such as `corrections: 1 A correction was prepared`.
 
-Between the state and the newest pass the command prints one line for each thing the namespace's mode needs
-that is not met, with who can change it
+Before the last run, the command lists the requirements the namespace still needs and who can meet them
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable
 question need is listed only in `assist` mode. There a questions line follows the last
@@ -1014,10 +1025,10 @@ how many the pass drafted an answer to and why not the others, and then a budget
 
 ```console
 $ loom curator status --namespace support
-curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
+curator: ok, mode assist; the next run is due 2027-01-16T07:59:00.000Z
 not met: The deployment has a model provider (needed for model opinions; an operator can change it)
 not met: The namespace has a guide (needed for model opinions; a namespace admin can change it)
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
+last run: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
 model: no_provider; the deployment has no model provider; 0 calls, $0.0000
 questions: 1 draftable (A shared document could answer it), 2 no_evidence (No shared document answers it)
 budget: the curator spent $0.0000 of its $1.2500 share over the current hour and the 24 before it; the namespace $0.4000 of its $5.0000 daily cost cap
@@ -1103,10 +1114,11 @@ signed in as a person ([drafted answers](../architecture/curator.md#the-review))
 `--section` computes and prints only the sections named, and repeats: `proposals`,
 `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or
 `drafts`. The lines on whether the curator runs, what it still needs and its newest pass
-are printed with every choice. `--limit` is the most findings, reported documents and
-opinions a section lists, 1 to 50, and 20 when it is not given; it does not cut the
-drafts. A list as long as the limit says that it shows the first of them and that there
-may be more:
+are printed with every choice. `--limit` sets a maximum of 1 to 50 entries per list. The default is 20.
+The limit applies separately to flagged facts and reported documents, and to current and
+withheld opinions. With `--section opinions --limit 1` you can see one of each. The limit
+does not apply to drafts. A full list can have more results. To read the first five flagged
+facts and up to five reported documents, run the following command.
 
 ```console
 $ loom curator status --namespace support --section flagged --limit 5
