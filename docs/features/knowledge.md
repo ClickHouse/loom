@@ -12861,7 +12861,9 @@ after a privacy removal never comes back.
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and
 those it would keep because a person stood behind them (`decisions_frozen`); it reads
-no other section.
+no other section. Both count only decisions you can read: one in a namespace you do not
+read, or whose row carries a [removal entry](../architecture/labels.md) you do not hold,
+counts in neither, as a decision with no row does.
 
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
@@ -12873,7 +12875,8 @@ sync's own delete); `deleted_source`; `moved_to`, for a moved document the names
 went to when the caller reads it; `decisions_retired`, the decisions the cascade
 retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
 the ones a restore now brings back, with `decisions_restorable_until` and
-`decisions_restorable_ids` (at most 50); and `deleted_reason`, the first that holds:
+`decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
+`decisions_of` counts them; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |

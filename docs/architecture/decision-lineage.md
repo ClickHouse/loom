@@ -755,6 +755,16 @@ delete (`decisions_unfrozen`) and those it would keep (`decisions_frozen`). The
 namespace report's `cascade` and `knowledge.source.inspect`'s `cascade` and `decisions`
 count the cascade's edges by state.
 
+The preview, the source and legal hold previews that share it, and the deleted
+document list's `decisions_retired`, `decisions_restorable` and their ids count a
+decision only in a namespace the caller may read, and only when the caller is served its
+row: a row that carries a [removal entry](labels.md#reading-labelled-rows) the caller
+does not hold counts as a key with no row (`decision_lineage._served_heads`), so no read
+after the heads asks for it. Whether another document keeps a counted decision is
+judged whoever reads that document, as the cascade judges it: the count predicts what
+the removal does, and a decision mined from a document carries that document's removal
+entries ([mined decisions](labels.md#mined-decisions)).
+
 ### Metrics
 
 `loom.decision.cascade` counts decisions acted on by action, and under

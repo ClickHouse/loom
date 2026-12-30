@@ -2295,6 +2295,15 @@ person. Who reads such a decision is the current list of the item it governs fro
   wait holds for the source's other documents too and stops the source's mining in that
   pass. The pass goes on past the wait of a document that carries its own label, of one
   written again, or of a candidate (`ExtractReport.label_wait_own`).
+- **Removal counts.** What a removal of documents would do to the decisions mined from
+  them (`knowledge.inspect` `decisions_of`, a source's or a legal hold's preview), and
+  what a restore of a deleted document brings back (`knowledge.list` `deleted_only`),
+  count a decision only when the caller's scope of its target admits its row
+  (`decision_lineage._served_heads`: `admits` on `loom.memory`'s rules, with no
+  requested version). The scope of each target is read before the heads; a row it leaves
+  out counts as a key with no row, and the reads after the heads (the decision's other
+  edges, the documents they name, the author of its text) do not ask for it, so the
+  answer, the notes and the statements are those of a decision with no row.
 
 ## Derived rows
 

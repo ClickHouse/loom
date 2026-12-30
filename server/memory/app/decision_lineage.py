@@ -17,6 +17,7 @@ from typing import Any, Final, Literal
 from fastapi import HTTPException
 
 from server.auth.authz import row_in_scope
+from server.core import label_scope, naming
 from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import ValidationError
@@ -297,8 +298,9 @@ async def removal_effects(
 ) -> dict[str, tuple[int, int]]:
     """uri → (unfrozen, frozen): the served decisions mined from it that its removal would
     retire or delete, and those it would keep as "source gone". A key with another live
-    document, an unknown author, an earlier incarnation's edge here, or a namespace the
-    caller may not read counts in neither."""
+    document, an unknown author, an earlier incarnation's edge here, a namespace the
+    caller may not read, or a row the caller's label scope leaves out (`_served_heads`)
+    counts in neither."""
     if len(uris) > REMOVAL_EFFECTS_MAX:
         raise ValueError(f"at most {REMOVAL_EFFECTS_MAX} documents per removal preview")
     counts = dict.fromkeys(uris, (0, 0))
@@ -310,7 +312,7 @@ async def removal_effects(
     readable = {
         ns: await row_in_scope(org, ns, Role.VIEWER) for ns in sorted({k[0] for k in mined})
     }
-    heads = await _heads(org, [k for k in mined if readable[k[0]]], include_tombstoned=False)
+    heads = await _served_heads(org, [k for k in mined if readable[k[0]]], include_tombstoned=False)
     frozen = await _frozen_alone(org, doc_namespace, called, mined, heads)
     for k, is_frozen in frozen.items():
         for uri in {e.source_uri for e in mined[k]}:
@@ -327,6 +329,27 @@ async def _heads(
         [(org, *k) for k in keys], sequential=True, include_tombstoned=include_tombstoned
     )
     return {k6[1:]: row for k6, row in found.items()}
+
+
+async def _served_heads(
+    org: str, keys: Collection[MemoryKey], *, include_tombstoned: bool
+) -> dict[MemoryKey, MemoryRow]:
+    """`_heads` less those the request's label scope of each key's target leaves out
+    (`label_scope.admits` on `loom.memory`'s rules), so a decision whose row the caller is
+    not served counts as a key with no row, and no later read asks for it. A count reports
+    on the namespace's rows, so the scope lets in no version a publication request names
+    (`without_requested`). The scope of every target of `keys` is read before the heads,
+    whatever the read finds."""
+    scopes = {
+        ns: label_scope.without_requested(await label_scope.scope(org, [ns]))
+        for ns in sorted({naming.target_of(k[0]) for k in keys})
+    }
+    found = await _heads(org, keys, include_tombstoned=include_tombstoned)
+    return {
+        k: row
+        for k, row in found.items()
+        if label_scope.admits(row, scopes[naming.target_of(k[0])], table="loom.memory")
+    }
 
 
 async def _frozen_alone(
@@ -668,10 +691,11 @@ async def restorable_counts(
     org: str, doc_namespace: str, deleted: Mapping[str, datetime]
 ) -> dict[str, RestorableCounts]:
     """uri → what restoring that deleted document (`deleted`: uri → when it was deleted)
-    brings back, over the decisions in namespaces the caller may read and the edges
-    their current row was mined from: its `retired` edges (any age; those retired within
-    MEMORY_RESTORE_WINDOW are restorable) and the `live` edges of the served unfrozen rows
-    the cascade will retire for it (restorable until the deletion plus the window). An
+    brings back, over the decisions in namespaces the caller may read whose row its label
+    scope admits (`_served_heads`) and the edges their current row was mined from: its
+    `retired` edges (any age; those retired within MEMORY_RESTORE_WINDOW are restorable)
+    and the `live` edges of the served unfrozen rows the cascade will retire for it
+    (restorable until the deletion plus the window). An
     earlier incarnation's edge restores nothing, a frozen row is kept rather than
     retired, and an edge marked for privacy is purged: none of them counts."""
     if not deleted:
@@ -682,7 +706,7 @@ async def restorable_counts(
         if e.state in ("retired", "live") and e.cause not in PRIVACY_CAUSES
     ]
     readable = await _readable(org, {e.key[0] for e in edges})
-    heads = await _heads(
+    heads = await _served_heads(
         org, {e.key for e in edges if e.key[0] in readable}, include_tombstoned=True
     )
     own = [e for e in edges if e.key in heads and heads[e.key].memory_id == e.memory_id]

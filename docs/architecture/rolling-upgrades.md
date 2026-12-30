@@ -29539,6 +29539,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_effects.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1136. **A decision count of a removal or a restore leaves out a decision its caller is
+      not served** (no migration, no setting, no stored form, no wire field;
+      `decision_lineage.removal_effects`, `decision_lineage.restorable_counts`,
+      `decision_lineage._served_heads`). On N, `knowledge.inspect` `decisions_of`, the
+      source and legal hold previews that count decisions, and `knowledge.list`
+      `deleted_only`'s `decisions_retired`, `decisions_restorable`,
+      `decisions_restorable_until` and `decisions_restorable_ids` count and name a
+      decision only when the caller's label scope of its target admits its row; a row
+      that carries a removal entry the caller does not hold counts as a key with no row,
+      and no read after the heads asks for it. N-1 judges the namespace alone: it counts
+      such a decision and names its id. While both serve, one preview can count
+      differently by the replica that answers it. Both builds read and write the same
+      rows, a removal or a restore acts on the same decisions whichever answers, so a
+      rollback needs no step, and no operator step is needed.
+      `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
