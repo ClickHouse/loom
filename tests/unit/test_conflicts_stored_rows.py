@@ -355,11 +355,12 @@ def test_a_kept_version_read_on_its_writer_s_own_rows_folds_the_records_of_its_v
 def test_a_page_boundary_between_two_rows_of_one_version_lists_each_once(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The shared `d1` and the caller's kept version of it share one version, and a batch
-    write stamps one version on `d4` in two sessions and on `d6`: read one row a page,
-    every row is listed exactly once, newest version first and, within a version, the
-    namespace's own first. Fails when the cursor is the version alone, where the page
-    after a boundary inside a version starts below it and never lists the rest of it."""
+    """The rows as an entity pass leaves them, which re-emits the rows it extracted from
+    at one version: `d4` in two sessions and `d6` at one, the shared `d1` and the caller's
+    kept version of it, which hold one id, at another. Read one row a page, every row is
+    listed exactly once, newest version first and, within a version, the namespace's own
+    first. Fails when the cursor is the version alone, where the page after a boundary
+    inside a version starts below it and never lists the rest of it."""
     batch = (
         _row("d4", 5, "Freeze on Monday", _SHARED, version=3),
         _row("d4", 7, "Freeze on Friday", _SHARED, version=3, session="s2"),

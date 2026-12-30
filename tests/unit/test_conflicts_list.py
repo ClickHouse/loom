@@ -25,6 +25,7 @@ from server.memory.app.decision_trust import PEOPLE_WIRE
 from server.memory.domain import conflict_page
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import conflicts as conflicts_repo
+from server.settings import settings
 from tests.unit.test_decision_trust import _classed_record, _minute
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 from tests.unit.test_decision_trust import records as records  # the fixture
@@ -348,19 +349,15 @@ _FIELDS = json.loads(base64.urlsafe_b64decode(_MADE + "=="))
             {"before_version": 20, "row_cursor": base64.urlsafe_b64encode(b"[" * 12000).decode()},
             "CURSOR_INVALID",
         ),
-        (
-            {"before_version": 20, "row_cursor": "A" * (conflict_page.ROW_CURSOR_MAX_CHARS + 1)},
-            "CURSOR_INVALID",
-        ),
     ],
 )
 async def test_a_row_cursor_that_does_not_decode_to_a_row_position_is_a_422(
     monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any], refusal: str
 ) -> None:
     """A row cursor sent without the version it goes with, one that does not decode to a
-    row position (nested past the decoder's depth or longer than the bound among them), or
-    one made for another version, is the caller's error (422) and reads nothing. Fails
-    with a 500 when a nested one escapes the decoder."""
+    row position (nested past the decoder's depth among them), or one made for another
+    version, is the caller's error (422) and reads nothing. Fails with a 500 when a nested
+    one escapes the decoder."""
     monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
 
     async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
@@ -372,6 +369,56 @@ async def test_a_row_cursor_that_does_not_decode_to_a_row_position_is_a_422(
             ConflictsListInput.model_validate({"org": "o", "namespace": "n", **sent})
         )
     assert (refused.value.status_code, refused.value.code) == (422, refusal)
+
+
+@pytest.mark.asyncio
+async def test_a_row_whose_key_is_past_12_kb_pages_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing bounds a key but the request body that wrote it, so the row cursor's bound
+    is that body's limit: the cursor of a key of 13,000 two-byte characters, about 35,000
+    characters, comes back as its row's position. Fails when the bound is below it, as a
+    fixed 16,384 characters was: paging stops at that row with a 422."""
+    key = "é" * 13_000
+    first = await _listed(
+        monkeypatch, [{**_located(30, '"a"'), "memory_key": key}, _located(20, '"b"')], limit=1
+    )
+    assert first.next_row_cursor is not None and len(first.next_row_cursor) > 30_000
+    asked: list[tuple[str, ...] | None] = []
+
+    async def list_conflicted(*_args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        asked.append(kwargs["after"])
+        return []
+
+    monkeypatch.setattr(conflicts_repo, "list_conflicted", list_conflicted)
+    sent = ConflictsListInput(
+        org="o", namespace="n", limit=1, before_version=30, row_cursor=first.next_row_cursor
+    )
+    await conflicts_ops.handle_conflicts_list(sent)
+    assert asked == [("n", "bot", "-", "-", key)]
+
+
+@pytest.mark.asyncio
+async def test_a_row_cursor_longer_than_the_request_body_limit_is_a_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row cursor's bound is the request-body limit (`max_request_bytes`): a longer
+    cursor is refused before it is decoded and reads nothing; with no limit (0) it is
+    decoded."""
+    cursor = conflict_page.row_cursor({**_ROW, "memory_key": "k" * 1000, "version": 20}, "n")
+    assert len(cursor) > 1000
+    monkeypatch.setattr(settings, "max_request_bytes", 0)
+    assert conflict_page.row_position(cursor, "n", 20)[-1] == "k" * 1000
+    monkeypatch.setattr(settings, "max_request_bytes", 1000)
+    monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
+
+    async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        raise AssertionError("read with a refused cursor")
+
+    monkeypatch.setattr(conflicts_repo, "list_conflicted", list_conflicted)
+    with pytest.raises(ValidationError) as refused:
+        await conflicts_ops.handle_conflicts_list(
+            ConflictsListInput(org="o", namespace="n", before_version=20, row_cursor=cursor)
+        )
+    assert (refused.value.status_code, refused.value.code) == (422, "CURSOR_INVALID")
 
 
 @pytest.mark.asyncio

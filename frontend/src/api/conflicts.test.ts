@@ -20,8 +20,9 @@ afterEach(() => {
 });
 
 describe("conflict pages", () => {
-  // Rows of one batch write share a version: a page cut inside it goes on after its last
-  // row only with the row cursor. Fails when the next page is asked with the version alone.
+  // Rows the entity pass re-emits share a version: a page cut inside it goes on after its
+  // last row only with the row cursor. Fails when the next page is asked with the version
+  // alone.
   it("asks the next page with the version as text and the row cursor the page answered", async () => {
     const page = { rows: [], next_before_version: 1780000000000000000, next_version_cursor: "1780000000000000050" };
     const cursor = nextConflictCursor({ ...page, next_row_cursor: "WyJ0ZWFtIl0=" });
