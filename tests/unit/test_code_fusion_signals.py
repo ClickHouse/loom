@@ -13,6 +13,9 @@ from server.code.app.search.priors import (
     _NOISE_PENALTY,
     _STEM_BOOST_CAP,
     _apply_fusion_signals,
+    _auxiliary_path,
+    _auxiliary_penalty,
+    _noise_path,
     asks_for_docs,
     asks_for_tests,
 )
@@ -437,3 +440,117 @@ def test_a_template_or_program_is_not_a_published_html_document(path: str) -> No
     from server.code.app.search.priors import is_prose_path
 
     assert not is_prose_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/zod/src/v4/core/parse.test.ts",
+        "web/src/Button.spec.tsx",
+        "web/src/loader.test.mts",
+        "web/src/trpc.servertest.ts",
+        "web/src/Button.stories.tsx",
+        "web/src/grid.test-d.ts",
+        "types/test-d/grid.ts",
+        "src/__tests__/parse.ts",
+        "src/__mocks__/fs.ts",
+        "pkg/store_test.go",
+        "app/test_models.py",
+        "packages/bench/object.ts",
+        "src/parse.bench.ts",
+    ],
+)
+def test_a_test_or_bench_file_beside_the_source_is_noise(path: str) -> None:
+    assert _noise_path(path)
+    source = _u("packages/zod/src/v4/core/schemas.ts", 0.030)
+    out = _apply_fusion_signals([_u(path, 0.031), source], "how is input validated")
+    assert out[0].path == source.path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/latest.ts",
+        "src/workbench/open.ts",
+        "src/specs.ts",
+        "src/testing.py",
+        "conftest.py",
+        "ci/jobs/build.py",
+        "contrib/zlib/inflate.c",
+        "types/session.d.ts",
+        "pkg/client.pyi",
+    ],
+)
+def test_a_path_that_only_resembles_a_test_is_not_noise(path: str) -> None:
+    assert not _noise_path(path)
+
+
+AUXILIARY = [
+    ("pnpm-lock.yaml", "which lockfile pins esbuild"),
+    ("web/package-lock.json", "where are the dependencies pinned"),
+    ("Cargo.lock", "what does the lock file pin"),
+    ("go.sum", "what is in go.sum"),
+    (".github/workflows/release.yml", "which workflow publishes the package"),
+    (".github/actions/setup/action.yml", "how does ci install node"),
+    (".gitlab-ci.yml", "how is the release deployed"),
+    ("docs/conf.py", "how is the documentation built"),
+    ("packages/docs/components/tabs.tsx", "where do the docs render tabs"),
+    ("packages/docs-v3/loader.ts", "what does packages/docs-v3/loader.ts do"),
+]
+
+
+@pytest.mark.parametrize("path, asks", AUXILIARY)
+def test_an_auxiliary_file_ranks_below_source_unless_asked_for(path: str, asks: str) -> None:
+    source = _u("src/core/registry.ts", 0.030)
+    ranked = [_u(path, 0.031), source]
+    penalty = _auxiliary_penalty(eligible=True)
+    told = _apply_fusion_signals(
+        ranked, "give me a tour of this codebase", auxiliary_penalty=penalty
+    )
+    assert told[0].path == source.path
+    assert _apply_fusion_signals(ranked, asks, auxiliary_penalty=penalty)[0].path == path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/docs/render.ts",
+        "packages/docs-parser/index.ts",
+        "server/lock.py",
+        "src/Storages/table.lock.cpp",
+        "server/workflows/run.py",
+        "docs/guide.md",  # prose: `code_search_prose_penalty` is its one penalty
+    ],
+)
+def test_a_path_that_only_resembles_an_auxiliary_file_is_not_one(path: str) -> None:
+    assert not _auxiliary_path(path)
+
+
+def test_a_search_limited_to_paths_keeps_the_auxiliary_files_score() -> None:
+    ranked = [_u("packages/docs/tabs.tsx", 0.031), _u("packages/zod/tabs.ts", 0.030)]
+    penalty = _auxiliary_penalty(eligible=False)
+    out = _apply_fusion_signals(ranked, "how are tabs rendered", auxiliary_penalty=penalty)
+    assert out[0].path == ranked[0].path
+
+
+@pytest.mark.parametrize(
+    "path, asks",
+    [
+        ("packages/bench/object.ts", "where is the object benchmark"),
+        ("src/parse.bench.ts", "what does the parse bench measure"),
+        ("src/__mocks__/fs.ts", "how is fs mocked"),
+        ("src/Button.stories.tsx", "which stories show the button"),
+        ("src/parse.spec.ts", "what does parse.spec.ts cover"),
+    ],
+)
+def test_a_question_that_names_a_kind_or_a_file_keeps_its_score(path: str, asks: str) -> None:
+    ranked = [_u(path, 0.031), _u("src/core/registry.ts", 0.030)]
+    assert _apply_fusion_signals(ranked, asks)[0].path == path
+
+
+def test_a_file_named_in_a_long_report_or_inside_another_name_is_not_asked_for() -> None:
+    source = _u("src/core/registry.ts", 0.030)
+    spec = _u("src/a.spec.ts", 0.031)
+    assert _apply_fusion_signals([spec, source], "zzz data-a.spec.ts")[0].path == source.path
+    report = " ".join(_WORDS[:56]) + " at a.spec.ts"
+    assert _apply_fusion_signals([spec, source], report)[0].path == source.path
