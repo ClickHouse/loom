@@ -11,6 +11,7 @@ from contextlib import nullcontext
 from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
+from server.memory.app.ask.completion import _identity_kwargs
 from server.memory.app.ask.question_shapes import (
     is_decisive_question,
     is_latest_word_question,
@@ -110,7 +111,8 @@ def _repeats_unattested(row: Mapping[str, Any]) -> bool:
 async def _with_chunk_parents(search_input: Any, rows: list[Any]) -> list[Any]:
     """`rows` with the classes of every chunk's parent key and whether one of its rows is an
     `external` row nobody attested, read once over all the chunks among them
-    (`with_parent_classes`). A failed read leaves the chunks with no parent named, so each
+    (`with_parent_classes`) under the bound the chunks were read under
+    (`_identity_kwargs`). A failed read leaves the chunks with no parent named, so each
     is served as copied text (`provenance.chunk_class`) and held out of synthesis
     (`_repeats_unattested`)."""
     import server.memory.store as memory_repo
@@ -119,13 +121,7 @@ async def _with_chunk_parents(search_input: Any, rows: list[Any]) -> list[Any]:
     if not chunks:
         return rows
     try:
-        read = iter(
-            await memory_repo.with_parent_classes(
-                chunks,
-                org=getattr(search_input, "org", ""),
-                namespace=getattr(search_input, "namespace", ""),
-            )
-        )
+        read = iter(await memory_repo.with_parent_classes(chunks, **_identity_kwargs(search_input)))
     except Exception as e:  # noqa: BLE001 — a chunk whose parents were not read is fenced
         degradations.partial("memory.ask", "chunk_parents_unread", e)
         return rows
@@ -188,15 +184,11 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
         with tenant_slots.vector_scan(org) if qvec else nullcontext():
             rows = await _plain_chunks(
                 memory_repo.find_chunks_by_session_date,
-                org=org,
-                namespace=getattr(search_input, "namespace", ""),
                 start_date=lo.isoformat(),
                 end_date=hi.isoformat(),
                 limit=_n,
                 query_embedding=qvec or None,
-                scope=getattr(search_input, "scope", "private"),
-                agent=getattr(search_input, "agent", "*"),
-                user_id=getattr(search_input, "user_id", None),
+                **_identity_kwargs(search_input),
             )
         rows = await _with_chunk_parents(search_input, rows)
     except Exception as e:  # noqa: BLE001 — additive, never fatal
@@ -469,16 +461,12 @@ async def _read_decisive_chunks(
     try:
         return await _plain_chunks(
             memory_repo.find_chunks_by_identifier,
-            org=getattr(search_input, "org", ""),
-            namespace=getattr(search_input, "namespace", ""),
             identifiers=idents,
             limit=n,
             query_embedding=qvec or None,
             case_insensitive=case_insensitive,
-            scope=getattr(search_input, "scope", "private"),
-            agent=getattr(search_input, "agent", "*"),
-            user_id=getattr(search_input, "user_id", None),
             markers=list(_DECISIVE_MARKERS),
+            **_identity_kwargs(search_input),
         )
     except Exception as e:  # noqa: BLE001 — additive
         degradations.partial("memory.ask", "decisive_chunks_dropped", e)
@@ -503,30 +491,22 @@ async def _read_latest_word(
         for group in _identifier_groups(idents):
             rows += list(
                 await memory_repo.find_by_identifier(
-                    org=getattr(search_input, "org", ""),
-                    namespace=getattr(search_input, "namespace", ""),
                     identifiers=group,
                     limit=n,
                     query_embedding=None,
                     case_insensitive=case_insensitive,
-                    scope=getattr(search_input, "scope", "private"),
-                    agent=getattr(search_input, "agent", "*"),
-                    user_id=getattr(search_input, "user_id", None),
                     order="recency",
+                    **_identity_kwargs(search_input),
                 )
             )
         rows += await _plain_chunks(
             memory_repo.find_chunks_by_identifier,
-            org=getattr(search_input, "org", ""),
-            namespace=getattr(search_input, "namespace", ""),
             identifiers=idents,
             limit=n,
             query_embedding=None,
             case_insensitive=case_insensitive,
-            scope=getattr(search_input, "scope", "private"),
-            agent=getattr(search_input, "agent", "*"),
-            user_id=getattr(search_input, "user_id", None),
             order="recency",
+            **_identity_kwargs(search_input),
         )
     except Exception as e:  # noqa: BLE001 — additive
         degradations.partial("memory.ask", "latest_word_dropped", e)
@@ -651,19 +631,15 @@ async def _inject_identifier_memories(
                 rows: list[Any] = []
                 for _group in _identifier_groups(idents):
                     _got = await memory_repo.find_by_identifier(
-                        org=getattr(search_input, "org", ""),
-                        namespace=getattr(search_input, "namespace", ""),
                         identifiers=_group,
                         limit=_fact_limit,
                         query_embedding=qvec or None,
                         case_insensitive=case_insensitive,
                         # Identity eligibility must match the main retrieval leg — else the
                         # injected rows (prepended to synthesis at rank 1.0) can carry
-                        # another agent's/user's own or expired memories on a shared
-                        # namespace.
-                        scope=getattr(search_input, "scope", "private"),
-                        agent=getattr(search_input, "agent", "*"),
-                        user_id=getattr(search_input, "user_id", None),
+                        # another agent's, user's or session's, or expired, memories on a
+                        # shared namespace.
+                        **_identity_kwargs(search_input),
                     )
                     rows = list(rows) + list(_got or [])
                 # The same exact-substring read over verbatim chunks.
@@ -673,15 +649,11 @@ async def _inject_identifier_memories(
                     try:
                         rows = list(rows) + await _plain_chunks(
                             memory_repo.find_chunks_by_identifier,
-                            org=getattr(search_input, "org", ""),
-                            namespace=getattr(search_input, "namespace", ""),
                             identifiers=idents,
                             limit=_n_chunks,
                             query_embedding=qvec or None,
                             case_insensitive=case_insensitive,
-                            scope=getattr(search_input, "scope", "private"),
-                            agent=getattr(search_input, "agent", "*"),
-                            user_id=getattr(search_input, "user_id", None),
+                            **_identity_kwargs(search_input),
                         )
                     except Exception as e:  # noqa: BLE001 — chunks are additive too
                         degradations.partial("memory.ask", "identifier_chunks_dropped", e)
