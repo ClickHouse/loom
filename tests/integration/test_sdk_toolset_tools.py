@@ -45,7 +45,7 @@ MAX_PAGES = 60
 # The namespaces a token reads for the wide search, past the memory fan-out's default limit.
 FANOUT = 200
 # A live query's answer names the request that made it.
-REQUEST_ID = re.compile(r'"request_id":\s*"[^"]*"')
+REQUEST_ID = re.compile(r'"request_id":\s*"[^"]*"|^Request id: \S+$', re.M)
 
 
 @dataclass
@@ -158,7 +158,8 @@ async def test_a_call_reads_the_raw_tools_call_text(tenant: Tenant) -> None:
         texts: dict[str, str] = {}
         for name, arguments, sent in calls:
             texts[name] = await tools.execute(name, json.loads(json.dumps(arguments)))
-            assert texts[name] == await tenant.text(name, sent, query), name
+            raw = await tenant.text(name, sent, query)
+            assert REQUEST_ID.sub("", texts[name]) == REQUEST_ID.sub("", raw), name
         assert DOC in texts["loom_search"]
         # An operation no source of the tenant serves, answered alike but for the id of
         # the request that answered it.

@@ -420,6 +420,8 @@ async def test_a_person_named_in_their_own_request_publishes_to_its_target_alone
     # x now holds `eng`'s declassify role and writes it, as l does.
     await d.grant("x", ENG, "admin", version=3)
     memory_id = await _kept_at_home(d, "home-plan")
+    # A caller who writes the row's own namespace is offered that one, so x now only reads it.
+    await d.grant("x", HOME, "viewer", version=4)
     xd = d.dashboard("x", ENG, HOME, session=SESSION)
     opened = await d.request(memory_id, ENG, who="xh")
     assert opened.status_code == 200 and opened.json()["requested"] is True, opened.text
@@ -433,7 +435,8 @@ async def test_a_person_named_in_their_own_request_publishes_to_its_target_alone
     sent = preview.json()["disclosure_preview"]
     refused = await d.confirm(memory_id, sent, target=T2, who=xd)
     assert refused.status_code == 422, refused.text
-    assert detail(refused)["message"] == DISCLOSURE_TARGET_TEXT.format(target=ENG)
+    # A target no request names is refused against the row's own namespace.
+    assert detail(refused)["message"] == DISCLOSURE_TARGET_TEXT.format(target=HOME)
     assert (await _home_state(d, memory_id))["state"] == "open"
     done = await d.confirm(memory_id, sent, who=xd)
     assert done.status_code == 200 and done.json()["updated"] is True, done.text

@@ -26,7 +26,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on_sync, unique_org
 
 SHADOW = "~derived"
 VALUE = "The r1 incident review names three follow-ups for the platform team."
@@ -37,6 +37,8 @@ BLOCK = "handoff-notes"
 
 class _World:
     def __init__(self, base: str, mint: Any) -> None:
+        if not auth_on_sync(base):  # an auth-off server records no read and labels no write
+            pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
         tag = uuid.uuid4().hex[:6]
         self.base, self.mint = base, mint
         self.org = unique_org("label-audit")
