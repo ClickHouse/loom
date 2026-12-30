@@ -28181,6 +28181,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_cache_key_axis.py` check N's side, and the mixed-version
       gate does not check this rule.
 
+1100. **A read that leaves a `high` decision's value out serves no people field and no
+      check flag of it** (no migration, no setting, no stored form, no wire field;
+      `apply_page_trust` and `without_words` in `server/memory/app/decision_trust.py`).
+      `memory.list`, `conflicts.list`, `namespace.worklist` and `memory.inspect` list a
+      row whose sensitivity is `high` without its value, `memory.get_by_id` with
+      `omit_high_value` answers one without it, and none of them writes an audit row. On N
+      such a row of a decision carries no people field (`decision_maker`, `owner`, `due`,
+      their bases and addresses), under a `fields` list that names one too, an empty
+      `check_flags`, and its own class in `source_class`; `memory.get_by_id` also serves
+      its `quote` with an empty `text` and decides its `use_guidance` with no people and
+      no check flag. `memory.related` and `memory.timeline` list no `high` row, and serve
+      a decision labelled `high` after they located it as a listing does. On N-1 the row
+      carries its record's people, its check flags with their words and, from
+      `memory.get_by_id`, its quote's text and a `use_guidance` decided with them, under
+      the class that build names on a row served with its record's people. Both builds
+      read the same stored rows and records, and nothing is stored. So during the upgrade
+      the same call serves those fields or not by the build that serves it, until every
+      replica runs N. A reader that needs them reads the decision by key, or by id without
+      `omit_high_value` (`memory.get`, `memory.get_by_id`), an audited read that serves
+      them on both builds. A `cut.next` of such a reply names the digest of its rows
+      (`reply_set`), which holds those fields, so a continuation of a page one build cut
+      is served by the other with `set_changed: true` where a `high` decision that holds
+      people, check flags or a record of another copied class is among its rows, though no
+      row changed. A rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_decision_trust.py`, `tests/unit/test_conflicts_list.py`,
+      `tests/unit/test_namespace_worklist.py`, `tests/unit/test_memory_inspect.py` and
+      `tests/unit/test_memory_get_by_id_revision.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
