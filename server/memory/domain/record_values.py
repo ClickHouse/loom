@@ -93,11 +93,15 @@ def coerce_record_value(
         return out_n
     s = "" if value is None else str(value)
     if enum_values and s not in set(enum_values):
+        # The enumeration is a schema's, of any length: listed together as an answer lists
+        # names, or counted.
+        listed = quoted_names(enum_values)
+        among = f"the field's {len(enum_values)} enum values" if listed is None else f"[{listed}]"
         raise HTTPException(
             status_code=400,
             detail={
                 "code": "ENUM_VIOLATION",
-                "message": f"field {field_name!r}: {quoted_value(s)} not in {list(enum_values)}",
+                "message": f"field {field_name!r}: {quoted_value(s)} not in {among}",
                 "field": field_name,
             },
         )
