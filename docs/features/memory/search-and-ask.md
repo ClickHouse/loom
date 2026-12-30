@@ -921,8 +921,8 @@ sees only its own rows, and an empty answer names its reason in `empty_reason`
 own searches are listed). Each row lists only the keys whose row the reader's labels read
 now, each with the score that row took; a key it names no row for (a chunk, a digest, a
 summary, a computed figure, a hit whose row the search did not find, a row an older build
-logged) only when the reader's labels hide no row of the namespace, and then while it is
-still stored. Its `result_count` counts those alone
+logged) only when the reader's labels hide no row of the namespace, and then, for a key,
+a chunk or a summary, while it is still stored. Its `result_count` counts those alone
 ([labels](../../architecture/labels.md)).
 `run.get` uses this log to report which keys a run was served.
 

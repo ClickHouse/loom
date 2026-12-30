@@ -1193,7 +1193,7 @@ now, as `memory.search_trace_log` lists them ([labels](../architecture/labels.md
 the log names no row for (a chunk, a digest, a summary, a computed figure, a hit whose row
 the search did not find, a key in the run's row, one an older build logged) is served only
 when your labels hide no row of the namespace, and is left out whatever rows are stored at
-it when they may hide one. A key no row holds any
+it when they may hide one. A memory key, chunk or summary no row holds any
 more is left out too. A run whose stored
 `recalled_keys` are all hidden from you answers with no `recalled_keys` in its `metadata`,
 as one that stored none does.

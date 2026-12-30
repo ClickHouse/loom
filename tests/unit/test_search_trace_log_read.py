@@ -254,14 +254,16 @@ async def test_a_row_lists_an_observation_or_entity_summary_the_reader_reads(
     by the rows at the key it quotes, an entity summary's (`entity_summary:<entity>`) other
     than by every summary of the entity, in the namespace or its shadow, live or deleted,
     which the reader must read, or a computed hit's key, which names no row, other than by
-    the rows a key of that name holds."""
+    every row a key of that name holds, which the reader must read."""
     import server.memory.store as memory_repo
     from server.memory.store import HiddenKeys
 
     async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
         keys_asked.append((org, namespace, sorted(keys)))
         read = {"k1": [{"memory_key": "k1"}]}
-        return HiddenKeys({"k2", "temporal_diff"}, {"k1", "k2"}, read, _whole({"k1"}, {"k2"}))
+        # A row of `temporal_diff`'s name is stored, which the reader does not read.
+        whole = _whole({"k1"}, {"k2", "temporal_diff"})
+        return HiddenKeys({"k2", "temporal_diff"}, {"k1", "k2"}, read, whole)
 
     async def read_entity_summaries(org: str, namespace: str, entities, **_kw) -> dict:
         summaries.append(sorted(entities))
@@ -793,10 +795,16 @@ async def test_a_runs_trace_keys_are_read_in_pages_from_its_start() -> None:
 @pytest.fixture(autouse=True)
 def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """The shadow's live label sets, read past the scope's copy when a hit is judged by its
-    name (`namespace_labels.live_set_ids`): none, as no test here stores a set."""
+    name (`namespace_labels.live_set_ids`), and its rows of any other set
+    (`shadow_holds_other_sets`): none, as no test here stores a set."""
     from server.auth import namespace_labels
+    from server.memory import store
 
     async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
         return frozenset()
 
+    async def no_other_sets(*_a: object, **_kw: object) -> bool:
+        return False
+
     monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
+    monkeypatch.setattr(store, "shadow_holds_other_sets", no_other_sets)

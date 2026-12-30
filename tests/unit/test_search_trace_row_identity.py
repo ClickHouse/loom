@@ -210,6 +210,24 @@ def test_a_hit_that_names_no_row_is_judged_by_the_sets_stored_now_not_by_the_sco
     assert _listed("r5") == (["k1"], [0.1], 1)
 
 
+@pytest.mark.parametrize("orphan", [False, True], ids=["no-row-of-it", "its-row-stays"])
+def test_a_hit_that_names_no_row_is_not_served_while_a_row_of_an_erased_set_stays(
+    monkeypatch: pytest.MonkeyPatch, orphan: bool
+) -> None:
+    """Fails when a hit that names no row is judged by the rows at its key while the shadow
+    holds a row of a label set no longer stored: a user's erasure took set 9 and left its
+    row at `k1`, which no one reads, so the reader, who reads every live set, would be
+    listed `k2` and not `k1` for that row alone. While such a row stays, no hit that names
+    no row is listed; a hit that names its row still is."""
+    _reader(monkeypatch, (7,), loaded=(7,))
+    rows = _MEMORY if orphan else tuple(r for r in _MEMORY if HIDDEN not in r)
+    local = _store(monkeypatch, *rows, sets=(7,))
+    served = ([], [], 0) if orphan else (["k1", "k2"], [0.4, 0.3], 2)
+    assert _listed("r3") == served
+    assert _run_keys(local, "r3") == served[0]
+    assert _listed("r5") == (["k1"], [0.1], 1)
+
+
 def _run_keys(local: LocalCH, run_id: str) -> list[str]:
     from server.memory.app import key_holders
 

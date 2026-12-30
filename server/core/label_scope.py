@@ -1221,7 +1221,10 @@ class LabelScope:
         rows under any mode (none carries items, none is read on the reader's own rows
         alone). The sets are those the loader read (`loaded`), or `sets`, the shadow's live
         set ids read since, which a set stored after the loaded copy was cached joins. A
-        scope with no caller loads no set, so it hides none."""
+        scope with no caller loads no set and reads no shadow row (`admits`): it passes on
+        its copy alone, and on `sets` only while the shadow holds no live set. A row of a
+        set no longer stored is hidden from every scope, and this does not see it
+        (`reads.shadow_holds_other_sets`)."""
         shadow = naming.shadow_of(target)
         if self.leaves_out(target) or self.removals_unverified:
             return False

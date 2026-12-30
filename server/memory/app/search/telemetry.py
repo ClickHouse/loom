@@ -274,24 +274,24 @@ def _current_state_rows(input: MemorySearchInput, output: Any) -> dict[int, Iden
 
 async def _name_current_state(row: dict[str, Any], quoted: dict[int, IdentityKey]) -> None:
     """Fill the `returned_rows` place of each current-state hit in `quoted` with the
-    namespace and memory id of the head of the row it quotes, read by identity in one
-    statement for every such hit of the search (`reads.judged_heads`, whatever the request
-    may read: the trace names rows, and each read of it judges them). It runs after the
-    answer, before the trace row's insert. A hit whose head is not found, or a read that
-    fails, leaves the place unnamed, which a read of the trace then judges as such."""
+    namespace and memory id of the live head of the row it quotes, its id alone read by
+    identity in one statement for every such hit of the search
+    (`reads.live_ids_by_identity_keys`, whatever the request may read: the trace names
+    rows, and each read of it judges them). It runs after the answer, before the trace
+    row's insert. A hit whose live head is not found, or a read that fails, leaves the
+    place unnamed, which a read of the trace then judges as such."""
     if not quoted:
         return
-    from server.memory.store.reads import judged_heads
+    from server.memory.store.reads import live_ids_by_identity_keys
 
     try:
-        heads = await judged_heads(sorted(set(quoted.values())))
+        ids = await live_ids_by_identity_keys(sorted(set(quoted.values())))
     except Exception as e:  # noqa: BLE001 — a ledger row, never the answer: the hit stays unnamed
         log.warning("search trace: current-state heads unread (non-fatal): %s", e)
         return
     rows = list(row["returned_rows"])
     for i, key in quoted.items():
-        head = heads.get(key)
-        if head is not None and (memory_id := str(head.get("memory_id") or "")):
+        if memory_id := ids.get(key, ""):
             rows[i] = (key[1], memory_id)
     row["returned_rows"] = rows
 

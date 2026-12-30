@@ -11,10 +11,10 @@ from datetime import datetime
 from itertools import groupby, islice
 from operator import itemgetter
 from types import MappingProxyType
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 from uuid import UUID
 
-from server.core import audit_label, label_scope, pg, usage_counters
+from server.core import audit_label, ch_params, label_scope, pg, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, naive_utc_now
@@ -3010,6 +3010,42 @@ async def read_entity_summaries(
         held = (str(r["namespace"]), str(r["entity"]))
         out[held] = out.get(held, True) and bool(r["readable"])
     return out
+
+
+# The tables whose rows a trace hit judged by its name is judged by: the memory rows of a
+# key (a chunk's parent too), a chunk's own rows, an entity's summaries.
+SHADOW_ROW_TABLES: Final = ("loom.memory", "loom.memory_chunks", "loom.entity_summaries")
+
+
+async def shadow_holds_other_sets(
+    org: str,
+    shadow: str,
+    sets: Collection[int],
+    tables: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether `shadow` holds, in any of `tables` (`SHADOW_ROW_TABLES`), a row of a label
+    set other than `sets`: a row of a set that is no longer stored, such as one a user's
+    erasure took while the rows that carry it stay, or of a set stored after `sets` were
+    read. Every stored version is read, with no merge, so a version a merge has not yet
+    replaced counts too. One statement, each table read in the shadow's range of its sort
+    key and stopped at its first such row; no table, no statement. A decision read."""
+    names = [t for t in SHADOW_ROW_TABLES if t in tables]
+    if not names:
+        return False
+    outside, bound = ch_params.none_of("label_set_id", sorted(sets), "sets", of="UInt64")
+    parts = [
+        f"(SELECT 1 FROM {t} WHERE org = {{org:String}} AND namespace = {{shadow:String}}"
+        f" AND {outside} LIMIT 1)"
+        for t in names
+    ]
+    sql = f"SELECT 1 FROM ({' UNION ALL '.join(parts)}) LIMIT 1"
+    with query_step_tag("shadow_holds_other_sets"), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            sql, {"org": org, "shadow": shadow, **bound}
+        )
+    return bool(rows)
 
 
 def _key(row: dict[str, Any]) -> str:

@@ -185,13 +185,19 @@ async def trace_hits_read(
       and the scope reads every one (`read_entity_summaries`); `summary:<session>` while
       the scope reads every row stored at the key and is served the session's latest
       digest or a live row holds the key (`link_ends.withheld_digests`); a computed hit's
-      key (`COMPUTED_KEYS`) unless the rows a key of that name holds are hidden from it.
-      With nothing hidden these read whether the hit's rows are still stored. After them
-      the shadow's live label sets are read again, past the scope's cached copy
-      (`namespace_labels.live_set_ids`): a set is stored before its rows, so one stored
-      since the copy was cached, which the request does not read, or a shadow too large
-      to list, leaves every such hit unserved. That read runs whenever a hit is judged by
-      its name, which follows the hits listed and the scope alone.
+      key (`COMPUTED_KEYS`), figured from several rows, while the scope reads every row
+      stored at it, if any. With nothing hidden these read whether a memory key's, a
+      chunk's or a summary's rows are still stored. After them the shadow's live label
+      sets are read again, past the scope's cached copy (`namespace_labels.live_set_ids`):
+      a set is stored before its rows, so one stored since the copy was cached, which the
+      request does not read, or a shadow too large to list, leaves every such hit
+      unserved. That read runs whenever a hit is judged by its name, which follows the hits
+      listed and the scope alone. When the request reads each of those sets, one more
+      statement asks whether the shadow holds a row of any other set in the tables those
+      hits are judged by (`reads.shadow_holds_other_sets`): a user's erasure takes the
+      label sets that hold the user's person entry and leaves the rows that carry them,
+      which no request reads, so such a row leaves every such hit unserved too. Whether it
+      runs follows the hits listed, the scope and the shadow's live sets, never the rows.
 
     A hit whose key is also among `live_only` is served only while the namespace holds a
     live row at the key that the request reads, too (`keys_held`), as a per-item
@@ -258,10 +264,18 @@ async def trace_hits_read(
             held: set[str]
             parents, digests, summaries, read_rows, held = await gather_or_cancel(*reads)
             if by_name:
-                # A set is stored before its rows: every set of a row the reads above found
-                # is live now, whatever the scope's cached copy of the sets holds.
+                # A set is stored before its rows: every live set of a row the reads above
+                # found is listed now, whatever the scope's cached copy of the sets holds. A
+                # row of a set no longer stored, which a user's erasure leaves, is read by
+                # no one: the shadow's rows in the tables these hits are judged by tell.
                 stored = await namespace_labels.live_set_ids(org, shadow)
-                if stored is None or not label.hides_none_of(namespace, stored):
+                if (
+                    stored is None
+                    or not label.hides_none_of(namespace, stored)
+                    or await memory_repo.shadow_holds_other_sets(
+                        org, shadow, stored, _judged_tables(keys, chunk_at, entity_of)
+                    )
+                ):
                     by_name = set()
     at_pair: dict[tuple[str, int], list[ReadChunk]] = {}
     for c in found:
@@ -276,7 +290,8 @@ async def trace_hits_read(
         elif key in entity_of:
             ok = judged.summary(entity_of[key], names)
         elif key in COMPUTED_KEYS:
-            ok = key not in judged.keys.hidden
+            # Figured from several rows: none need be stored at its key.
+            ok = all(_stored(judged.keys.whole, key, names))
         elif key.startswith(DIGEST_KEY_PREFIX):
             ok = judged.digest(key, names)
         else:
@@ -284,6 +299,20 @@ async def trace_hits_read(
         if ok:
             served.add(h)
     return {h for h in served if h.memory_key not in live - held}
+
+
+def _judged_tables(
+    keys: Collection[str], chunk_at: Mapping[str, Any], entity_of: Mapping[str, str]
+) -> set[str]:
+    """The tables whose shadow rows the hits of `keys`, judged by their names, are judged
+    by: a key's memory rows, a chunk's parent's included; a chunk's rows; an entity's
+    summaries."""
+    tables = {"loom.memory_chunks"} if chunk_at else set()
+    if entity_of:
+        tables.add("loom.entity_summaries")
+    if set(keys) - entity_of.keys():
+        tables.add("loom.memory")
+    return tables
 
 
 class RunKeys(NamedTuple):

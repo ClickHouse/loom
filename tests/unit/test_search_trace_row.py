@@ -145,10 +145,10 @@ def _current_state(key: str, namespace: str, identity: tuple[str, str, str]) -> 
 async def test_a_current_state_hit_names_the_row_it_quotes_before_the_insert(monkeypatch):
     """Fails when a current-state hit's `returned_rows` entry names no id: the leg reads
     `loom.memory_embeddings`, which holds none, so every read of the trace would judge the
-    hit as naming no row, and a labelled reader would lose it. The heads of every such hit
-    of the search are read by identity in one statement after the answer, before the
-    insert; a hit whose head is not found stays unnamed, and so does every hit when the
-    read fails."""
+    hit as naming no row, and a labelled reader would lose it. The ids of the live heads of
+    every such hit of the search are read by identity in one statement after the answer,
+    before the insert; a hit whose head is not found stays unnamed, and so does every hit
+    when the read fails."""
     import asyncio
 
     from server.memory.app.search import telemetry
@@ -165,11 +165,11 @@ async def test_a_current_state_hit_names_the_row_it_quotes_before_the_insert(mon
     asked: list[list[tuple[str, ...]]] = []
     fail = False
 
-    async def judged_heads(keys):
+    async def live_ids(keys):
         asked.append(list(keys))
         if fail:
             raise RuntimeError("down")
-        return {("o", "ns~derived", "a", "u1", "-", "city"): {"memory_id": "id-city"}}
+        return {("o", "ns~derived", "a", "u1", "-", "city"): "id-city"}
 
     inserted: list[dict] = []
 
@@ -177,7 +177,7 @@ async def test_a_current_state_hit_names_the_row_it_quotes_before_the_insert(mon
         async def insert(self, table, rows, **_kw):
             inserted.extend(rows)
 
-    monkeypatch.setattr(reads, "judged_heads", judged_heads)
+    monkeypatch.setattr(reads, "live_ids_by_identity_keys", live_ids)
     monkeypatch.setattr(telemetry, "get_client", lambda: _CH())
     monkeypatch.setattr(settings, "search_trace_log_enabled", True)
     monkeypatch.setattr(settings, "memory_query_nodes_enabled", False)
