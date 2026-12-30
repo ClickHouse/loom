@@ -210,8 +210,8 @@ async def _link_apart(
     write stored, under its label, are retired (`evidence.unlink_moved`): the turns were
     stored under that label, and a later version under another may admit other readers (a
     declassification's). A failed write or recheck retires the call's links of those rows
-    as far as it can (`_retire_own`), since a recheck that did not run leaves no link
-    known to stand, and is recorded for the repair loop (`BELIEF_SOURCES_APART`) under
+    up to the first retirement that fails (`_retire_own`), since a recheck that did not
+    run leaves no link known to stand, and is recorded for the repair loop (`BELIEF_SOURCES_APART`) under
     that shadow and under each user the rows are stored under, naming their ids and what
     the write stored of each, the version and its label columns: a retry links those rows
     alone, not another user's row of the same key, and only while each stands for that
@@ -262,14 +262,15 @@ async def _retire_own(
     stored: Mapping[str, tuple[str, int, LabelIds | None]],
     evidence_ids: list[str],
 ) -> None:
-    """Retire the call's links (`evidence_ids`) of each row it stored apart in `shadow`, as
-    far as it can: a row whose retirement fails keeps them until the repair the call
-    records reads the row again (`projection_failures._retry_apart_links`)."""
-    for memory_id, (key, _, _) in sorted(stored.items()):
-        try:
+    """Retire the call's links (`evidence_ids`) of each row it stored apart in `shadow`, up
+    to the first retirement that fails: the repair the call records next names every row,
+    reads each again and retires those links of a row that no longer stands
+    (`projection_failures._retry_apart_links`)."""
+    try:
+        for memory_id, (key, _, _) in sorted(stored.items()):
             await apart_turns.retire_links(org, shadow, key, memory_id, only=evidence_ids, ch=ch)
-        except Exception as e:  # noqa: BLE001 — the repair recorded next retires them
-            log.warning("retirement of a capture's unchecked links failed (repaired): %s", e)
+    except Exception as e:  # noqa: BLE001 — the repair recorded next retires them
+        log.warning("retirement of a capture's unchecked links failed (repaired): %s", e)
 
 
 def _stored_entry(version: int, label: LabelIds | None) -> dict[str, Any]:

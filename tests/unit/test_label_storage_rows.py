@@ -893,7 +893,11 @@ async def test_a_set_whose_step_after_its_insert_fails_still_retires_again(
     """A labelled write over Alice's deleted kept head whose hypothesis status step fails
     once the row is in, or whose insert is sent and lands but its answer is lost: the
     write fails, and the id's links are retired again whatever it failed at. Fails when
-    the second retirement is skipped with the step, or waits for an insert answered."""
+    the second retirement is skipped with the step, or waits for an insert answered; or
+    when the insert not confirmed in records no `memory_belief_sources_retire` failure,
+    whose repair covers a row that lands after the retirement."""
+    from server.memory.app import projection_failures as pf
+
     store, events = stored
     memory_id = await _deleted_kept_head(store)
     retired: list[str] = []
@@ -901,7 +905,15 @@ async def test_a_set_whose_step_after_its_insert_fails_still_retires_again(
     async def retire(org: str, shadow: str, key: str, mid: str, **kw: Any) -> None:
         retired.append(mid)
 
+    recorded: list[dict[str, Any]] = []
+
+    async def record(**kw: Any) -> str:
+        recorded.append(kw)
+        return "f1"
+
     monkeypatch.setattr(apart_turns, "retire_links", retire)
+    monkeypatch.setattr(pf, "record_projection_failure", record)
+    monkeypatch.setattr(labels, "naive_utc_now", lambda: NOW)
     if failing == "after_set":
         monkeypatch.setattr(memory_write.kind_status, "after_set", _unavailable)
     else:
@@ -917,8 +929,19 @@ async def test_a_set_whose_step_after_its_insert_fails_still_retires_again(
         await memory_write.handle_memory_set(
             _body(LABELLED, user_id="alice", value="w", per_item_outcome="labelled", classify=False)
         )
-    assert str(_shadow_head(store)["memory_id"]) == memory_id
+    row = _shadow_head(store)
+    assert (str(row["memory_id"]), row["tombstoned_at"]) == (memory_id, None)
+    assert row["label_set_id"] == LABELLED.label_set_id
     assert retired == [memory_id] * 2
+    if failing == "after_set":
+        assert recorded == []
+    else:
+        (failure,) = recorded
+        assert (failure["projection"], failure["error"], failure["payload"]) == (
+            pf.LINKS_RETIRE,
+            labels.UNCONFIRMED,
+            {"memory_ids": [memory_id], "through": NOW.isoformat()},
+        )
 
 
 async def _unavailable(*a: Any, **kw: Any) -> None:
@@ -951,6 +974,7 @@ async def test_a_set_whose_second_retirement_fails_answers_and_records_it(
 
     monkeypatch.setattr(apart_turns, "retire_links", second_fails)
     monkeypatch.setattr(pf, "record_projection_failure", record)
+    monkeypatch.setattr(labels, "naive_utc_now", lambda: NOW)
     out = await memory_write.handle_memory_set(
         _body(LABELLED, user_id="alice", value="w", per_item_outcome="labelled", classify=False)
     )
@@ -965,7 +989,7 @@ async def test_a_set_whose_second_retirement_fails_answers_and_records_it(
         "agent": "a",
         "projection": pf.LINKS_RETIRE,
         "memory_keys": ["k"],
-        "payload": {"memory_ids": [memory_id]},
+        "payload": {"memory_ids": [memory_id], "through": NOW.isoformat()},
         "user_id": "alice",
     }
 

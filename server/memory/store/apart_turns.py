@@ -169,19 +169,19 @@ async def retire_links(
     `memory_key`, that name a turn stored in `shadow`: the turns a capture stored apart
     beside the row, under the label the row had then. A read judges such a turn by the
     label of the memory version whose link it follows, so a write that stores the row's id
-    under a label that admits more readers retires them, before its insert and again after
-    it (`declassify_places`, `labels.retire_kept_links`), and a capture or repair that
-    links the row retires its own links again when the row moved past the version it
-    linked (`evidence.unlink_moved`, those links' evidence ids in `only`). With `through`,
-    a link whose latest version was written after it stays: the repair of a retirement
-    that failed retires the links written before it, not a later capture's of a version
-    that stands (`projection_failures.LINKS_RETIRE`). A link to a turn of the target, which
-    every reader of the shadow reads, stays, and so does a consolidation's link to a
-    source memory, which names no turn. Each tombstone is
-    written above its link's latest version, in a waited insert; a person erasure still
-    finds the turns through them (`linked` reads every version). The reads decide what
-    readers are served, so they read with sequential consistency and the decision
-    settings."""
+    under a label that admits more readers retires them, before its insert and again once
+    the insert is sent (`declassify_places`, `labels.retire_kept_links`), and a capture or
+    repair that links the row retires its own links again when the row's head no longer
+    stands for the version it linked (`evidence.unlink_moved`, `labels.stands_for`, those
+    links' evidence ids in `only`). With `through`, a link whose latest version was
+    written after it stays: the repair of a retirement that failed retires the links
+    written before it, not a later capture's of a version that stands
+    (`projection_failures.LINKS_RETIRE`). A link to a turn of the target, which every
+    reader of the shadow reads, stays, and so does a consolidation's link to a source
+    memory, which names no turn. Each tombstone is written above its link's latest
+    version, in a waited insert; a person erasure still finds the turns through them
+    (`linked` reads every version). The reads decide what readers are served, so they read
+    with sequential consistency and the decision settings."""
     client = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": shadow, "key": memory_key, "mid": memory_id}
     with sequential_reads(), decision_reads():

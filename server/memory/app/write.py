@@ -1521,14 +1521,17 @@ async def _after_stored(w: _SetWrite) -> None:
     row's fields come from (over a hidden one it is a new row): a retry finds the row as
     the head. Last, whatever those did, and whether or not the row was answered as in, the
     links the row reads to turns stored beside a kept version it dropped are retired
-    again, for a capture's link written since the retirement before the insert; a failure
-    is recorded for repair, never answered (`labels.retire_kept_links`, `landed`)."""
+    again, for a capture's link written since the retirement before the insert; a failure,
+    or a write not confirmed in, is recorded for repair, never answered
+    (`labels.retire_kept_links`, `landed`)."""
     try:
         if w.inserted:
             await _supersede_other_name(w)
             await kind_status.after_set([w.memory_row], [w.existing])
     finally:
-        await labels.retire_kept_links(w.memory_row, w.existing, w.head, landed=True)
+        await labels.retire_kept_links(
+            w.memory_row, w.existing, w.head, landed=True, confirmed=w.inserted
+        )
 
 
 async def _review_outcome(w: _SetWrite, ch: Any) -> str:

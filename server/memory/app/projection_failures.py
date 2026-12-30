@@ -154,10 +154,11 @@ EXPIRY_MIRROR = "memory_expiry_mirror"
 # keys, another user's row of the same key included.
 BELIEF_SOURCES_APART = "memory_belief_sources_apart"
 # A write's second retirement of a row's links in the derived shadow to turns stored there,
-# run once the row landed under a label admitting more readers, that failed
-# (`labels.retire_landed`): payload memory_ids, aligned with memory_keys. The retry retires
-# the links each row holds then (`apart_turns.retire_links`), so a link a later capture
-# wrote of a newer version goes too: that row loses the evidence, never serves it wider.
+# run once its write was sent under a label admitting more readers, that failed or ran
+# before a row not confirmed in (`labels.retire_landed`): payload memory_ids, aligned with
+# memory_keys, and through, the writer's clock when it recorded the failure. The retry
+# retires the links each row holds that were written by then plus `declassify.LANDED_S`
+# (`apart_turns.retire_links`), so a later capture's link of a version that stands stays.
 LINKS_RETIRE = "memory_belief_sources_retire"
 # The raw-turn chunks of a capture that stores its turns apart for their label, under the
 # derived shadow and the user its evidence rows are stored under: payload the label columns
@@ -856,7 +857,7 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
         if failure.projection in ("memory_belief_sources", BELIEF_SOURCES_APART):
             reason = await _retry_belief_sources(failure, ch=ch)
         elif failure.projection == LINKS_RETIRE:
-            await _retry_links_retire(failure, ch=ch)
+            reason = await _retry_links_retire(failure, ch=ch)
         elif failure.projection in _CHUNKS:
             await _retry_memory_chunks(failure, ch=ch)
         elif failure.projection == "memory_chunk_sources":
@@ -1161,25 +1162,32 @@ async def _retry_apart_links(
     return ""
 
 
-async def _retry_links_retire(failure: ProjectionFailureRow, *, ch: Any) -> None:
+async def _retry_links_retire(failure: ProjectionFailureRow, *, ch: Any) -> str:
     """A `LINKS_RETIRE` failure: the links of each row it names in the shadow to turns
-    stored there, retired again, those written before the failure was recorded: a link a
-    capture wrote since, of a version that stands, is not the failed retirement's to take.
-    The bound allows a stamp from another replica's clock to run ahead of this one's
-    (`declassify.LANDED_S`); a failure with no time recorded bounds nothing. One that names
-    no row, or not a key for each, raises and stays open."""
+    stored there, retired again, those written by the time its writer recorded it
+    (`through`): a link a capture wrote since, of a version that stands, is not the
+    failed retirement's to take. The bound allows a stamp from another replica's clock to
+    run ahead of the writer's (`declassify.LANDED_S`). It rides the payload, which a
+    claimed job carries whole, since a job's failure has no creation time (`_claimed`).
+    One with no bound is given up with nothing retired (`malformed_payload`): every build
+    that records this projection records one. One that names no row, or not a key for
+    each, raises and stays open."""
     from server.memory.app.declassify import LANDED_S
     from server.memory.store import apart_turns
 
     rows = _named_rows(failure)
     if not rows:
         raise ValueError("a links retirement names no memory")
-    at = failure.created_at
-    through = to_naive_utc(at) + timedelta(seconds=LANDED_S) if at is not None else None
+    try:
+        through = to_naive_utc(datetime.fromisoformat(failure.payload["through"]))
+    except (KeyError, TypeError, ValueError):
+        return "malformed_payload"
+    bound = through + timedelta(seconds=LANDED_S)
     for memory_id, key in rows:
         await apart_turns.retire_links(
-            failure.org, failure.namespace, key, memory_id, through=through, ch=ch
+            failure.org, failure.namespace, key, memory_id, through=bound, ch=ch
         )
+    return ""
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:

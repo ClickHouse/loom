@@ -3157,17 +3157,20 @@ whether it was answered or its answer was lost and whatever the steps after it d
 (`write._after_stored`, `_land_revision`), for a capture's link written between the two.
 The row may stand by then, so a failure of that second retirement is recorded for the
 projection repair (`memory_belief_sources_retire`, `labels.retire_landed`), never
-answered; the repair retires the links the row holds that were written before the failure
-was recorded, allowing the stamp of another replica's clock to run ahead of its own
+answered, and so is a write sent and not confirmed in, whose row may land after the
+retirement that followed it. The failure carries its writer's clock as its bound
+(`through`), and the repair retires the links the row holds that were written by then,
+allowing the stamp of another replica's clock to run ahead of the writer's
 (`declassify.LANDED_S`), so a link a later capture wrote of a version that stands keeps
-its evidence. A deleted head keeps its label columns (`build_memory_version_row`), so a
-write served a version under the other name that lands on a kept version deleted under the
-same id is judged by that version's kept entry. Retired over that head alone, a version
-the request may not be served, the retirement runs as private work under the op's name
-(`op_named`): the request's counted work and ledger row do not tell the version is there,
-and `system.query_log` still groups its statements under the op. A kept row is its
-person's, as every row whose label carries a person's entry is: a write that names another
-`user_id` is refused 422 `person_entry_user` ([person entries](#person-entries)).
+its evidence; a failure with no bound is given up with nothing retired. A deleted head
+keeps its label columns (`build_memory_version_row`), so a write served a version under
+the other name that lands on a kept version deleted under the same id is judged by that
+version's kept entry. Retired over that head alone, a version the request may not be
+served, the retirement runs as private work under the op's name (`op_named`): the
+request's counted work and ledger row do not tell the version is there, and
+`system.query_log` still groups its statements under the op. A kept row is its person's,
+as every row whose label carries a person's entry is: a write that names another `user_id`
+is refused 422 `person_entry_user` ([person entries](#person-entries)).
 
 A `derived_from` item carries per-item entries too: a mirrored copy it cites carries the
 copy as an item, and a row it cites carries the items its label set holds, so the write is
@@ -3287,8 +3290,8 @@ waited, so of a link and a write that race, the one that lands second sees the o
 writer's second retirement finds a link the capture's recheck read too early to judge, and
 the recheck finds a version the writer's retirements came too early to see. The rechecks
 read with sequential consistency whatever `LOOM_CH_READ_YOUR_WRITES` says. A recheck that
-fails leaves no link known to stand, so the call retires its own links of those rows as
-far as it can, then records them for the repair as a failed link is
+fails leaves no link known to stand, so the call retires its own links of those rows up
+to the first retirement that fails, then records them for the repair as a failed link is
 (`extract.evidence._retire_own`). Which of a memory's links name a turn stored in the
 shadow is read by the turns' ids alone, since a link carries neither the user nor the
 session its turn is stored under, through the `evidence_id_bloom` skip index of
@@ -4357,17 +4360,17 @@ under another label, such as a write that reads another namespace revising the r
 moved. A link to a turn of the target stays, and a person erasure still finds the turns
 through the retired links. A retirement that fails stops the confirm with the row
 unwritten; a row whose write is then refused because its head moved keeps no link to those
-turns. The second retirement runs once the write is sent, whatever the insert answered
-and the steps after it did, and one that fails is recorded for the projection repair, as
-[outcomes](#outcomes) describes. A disclosure of a labelled row, rewritten by the same
-writer, retires them too, and so does
-any row stored in the shadow that drops a kept entry of a version it is written over
-there, a share and a kept row's copy into the shadow included ([outcomes](#outcomes),
+turns. The second retirement runs once the write is sent, whatever the insert answered and
+the steps after it did, and one that fails, or follows an insert not confirmed in, is
+recorded for the projection repair, as [outcomes](#outcomes) describes. A disclosure of a
+labelled row, rewritten by the same writer, retires them too, and so does any row stored
+in the shadow that drops a kept entry of a version it is written over there, a share and a
+kept row's copy into the shadow included ([outcomes](#outcomes),
 [kept versions and sharing](#kept-versions-and-sharing)). A capture that links the row, or
 the repair of its failed link, reads the row again once its links are in and retires them
 when the row no longer stands for the version it linked, so a link written while the
-confirm rewrites the row does not outlive it ([outcomes](#outcomes)). A document
-that stays is stored again with its chunks relabelled, and the links, facet values and
+confirm rewrites the row does not outlive it ([outcomes](#outcomes)). A document that
+stays is stored again with its chunks relabelled, and the links, facet values and
 derivation record it owns are written again under its new label; one that moves goes as
 `knowledge.move` moves it, and a document a source sync owns refuses. The confirm lowers
 each dropped removal entry's `est_rows` by the rows rewritten that carried it, and never

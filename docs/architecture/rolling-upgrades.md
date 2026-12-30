@@ -28083,14 +28083,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.evidence`, `memory.ask`'s deep pass and search's source passages no longer
       open those turns through the row's new version or a later version of its id stored
       in the shadow again. A kept row's copy into the target retires nothing. A failure of
-      the second retirement is recorded as a `memory_belief_sources_retire` projection
-      failure, whose repair on N retires the row's links written before the failure was
-      recorded, and which N-1 leaves active as `unsupported_projection` (rule 17). N-1
-      writes no tombstone, so a row it declassifies, discloses or revises so keeps those
-      links live, and every reader of its new label is served those turns, as before. Both
-      builds read a tombstoned link as gone and a person erasure reads every version of a
-      link, so a link N retired stays retired on N-1 and its turns are still erased. A
-      rollback needs no step and no operator step is needed.
+      the second retirement, or a write sent and not confirmed in, is recorded as a
+      `memory_belief_sources_retire` projection failure with its writer's clock as its
+      bound (`through`). Its repair on N retires the row's links written by then, plus
+      `declassify.LANDED_S`, and gives up one with no bound with nothing retired; N-1
+      leaves it active as `unsupported_projection` (rule 17). N-1 writes no tombstone, so
+      a row it declassifies, discloses or revises so keeps those links live, and every
+      reader of its new label is served those turns, as before. Both builds read a
+      tombstoned link as gone and a person erasure reads every version of a link, so a
+      link N retired stays retired on N-1 and its turns are still erased. A rollback needs
+      no step and no operator step is needed.
       `tests/unit/test_declassified_evidence_links.py` and
       `tests/unit/test_label_storage_rows.py` check N's side; the mixed-version gate does
       not check this rule.
@@ -28109,15 +28111,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       label columns is linked at that version alone. Once N's capture or retry has written
       its links, it reads each row again the same way and retires its own links of a row
       whose head no longer stands for that version (`evidence.unlink_moved`); a capture
-      whose recheck fails retires its own links of those rows as far as it can before it
-      records them. A failure N-1 recorded names no version, so N links nothing for it and
-      gives it up (`version_unrecorded`): its turns stay stored in the shadow under the
-      call's user, linked by no fact, where a user, session or namespace erasure reaches
-      them. N-1 ignores `versions`, links by the ids alone and reads no row again, so a
-      link N-1 writes, from a capture or a failure N recorded, can name the turns under
-      the row's later version, a declassified one included, until every replica runs N,
-      unless the second retirement of a write N makes runs after it lands. A rollback
-      needs no step and no operator step is needed.
+      whose recheck fails retires its own links of those rows, up to the first retirement
+      that fails, before it records them. A failure N-1 recorded names no version, so N
+      links nothing for it and gives it up (`version_unrecorded`): its turns stay stored
+      in the shadow under the call's user, linked by no fact, where a user, session or
+      namespace erasure reaches them. N-1 ignores `versions`, links by the ids alone and
+      reads no row again, so a link N-1 writes, from a capture or a failure N recorded,
+      can name the turns under the row's later version, a declassified one included, until
+      every replica runs N, unless the second retirement of a write N makes runs after it
+      lands. A rollback needs no step and no operator step is needed.
       `tests/unit/test_declassified_evidence_links.py` and
       `tests/unit/test_extraction_stored_apart.py` check N's side; the mixed-version gate
       does not check this rule.

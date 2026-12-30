@@ -89,6 +89,7 @@ from server.core import (
 )
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import op_named
+from server.core.datetimes import naive_utc_now
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -1779,6 +1780,7 @@ async def retire_kept_links(
     head: Any = None,
     *,
     landed: bool = False,
+    confirmed: bool = False,
     op: str = "memory.set",
 ) -> None:
     """Retire the links `row`, a version a write stores in the derived shadow, would read
@@ -1789,9 +1791,10 @@ async def retire_kept_links(
     the kept label, and a read judges them by the label of the version whose link it
     follows. A row stored in the target reads no link of the shadow, so a kept version it
     leaves live keeps its links. Called right before the row is written, where a
-    retirement that fails raises with the row unwritten, and again once it may be in
-    (`landed`, `retire_landed`, which records a failure for repair under `op`), for a
-    capture's link written between the two (`evidence.unlink_moved`). Retired over the
+    retirement that fails raises with the row unwritten, and again once its write was sent
+    (`landed`, `retire_landed`, which records a failure for repair under `op`, and does so
+    too when the write is not `confirmed` in), for a capture's link written between the two
+    (`evidence.unlink_moved`). Retired over the
     head alone, a version the request may not be served, it runs as private work under
     the op's name (`op_named`), so the request's counted work and ledger row do not tell
     that the version is there; its log lines follow the block."""
@@ -1813,34 +1816,49 @@ async def retire_kept_links(
         return
     with private_work(logs_after=True) if hidden else nullcontext(), op_named():
         if landed:
-            await retire_landed(row, op=op)
+            await retire_landed(row, op=op, confirmed=confirmed)
         else:
             await apart_turns.retire_links(
                 str(row["org"]), shadow, str(row["memory_key"]), memory_id
             )
 
 
-async def retire_landed(row: Mapping[str, Any], *, op: str, ch: Any = None) -> None:
-    """The second retirement of a write that stored `row`, a memory version, in the derived
+# The failure recorded for a write sent and not confirmed in: its row may land after the
+# retirement that followed it.
+UNCONFIRMED = "the write was sent and not confirmed in"
+
+
+async def retire_landed(
+    row: Mapping[str, Any], *, op: str, confirmed: bool, ch: Any = None
+) -> None:
+    """The second retirement of a write that stores `row`, a memory version, in the derived
     shadow under a label admitting more readers (`apart_turns.retire_links`): run once the
-    row is in, whatever the steps after it did, for a capture's link written since the
-    retirement before the insert. The row stands, so a retirement that fails does not fail
-    the write: it is recorded for the repair loop (`projection_failures.LINKS_RETIRE`, under
-    `op`), which retires the row's links again."""
+    write was sent, answered or not, whatever the steps after it did, for a capture's link
+    written since the retirement before the insert. The row may be in, so a retirement
+    that fails does not fail the write: it is recorded for the repair loop
+    (`projection_failures.LINKS_RETIRE`, under `op`), which retires the row's links again.
+    A write not `confirmed` in is recorded too, after a retirement that ran: its row may
+    land later, past a capture's recheck, and the repair retires the links written until
+    the bound the failure records."""
     org, shadow = str(row["org"]), str(row["namespace"])
     key, memory_id = str(row["memory_key"]), str(row["memory_id"])
     try:
         await apart_turns.retire_links(org, shadow, key, memory_id, ch=ch)
-    except Exception as e:  # noqa: BLE001 — the row is stored; the repair retires its links
-        log.warning("retirement of links once a row landed failed (repaired): %s", e)
+    except Exception as e:  # noqa: BLE001 — the row may be in; the repair retires its links
+        log.warning("retirement of links once a write was sent failed (repaired): %s", e)
         await _record_unretired(row, op=op, error=e, ch=ch)
+        return
+    if not confirmed:
+        await _record_unretired(row, op=op, error=UNCONFIRMED, ch=ch)
 
 
 async def _record_unretired(
-    row: Mapping[str, Any], *, op: str, error: BaseException, ch: Any
+    row: Mapping[str, Any], *, op: str, error: BaseException | str, ch: Any
 ) -> None:
-    """The `LINKS_RETIRE` failure of a retirement `retire_landed` could not run, under the
-    shadow and the row's identity, naming its key and id."""
+    """The `LINKS_RETIRE` failure of a retirement `retire_landed` could not run, or ran
+    before its row may land, under the shadow and the row's identity, naming its key and
+    id, and its bound: this clock's time, by which the links its repair retires were
+    written (`through`)."""
     from server.memory.app.projection_failures import LINKS_RETIRE, record_projection_failure
 
     memory_id = str(row["memory_id"])
@@ -1854,7 +1872,7 @@ async def _record_unretired(
             source_resource_id=memory_id,
             memory_keys=[str(row["memory_key"])],
             error=error,
-            payload={"memory_ids": [memory_id]},
+            payload={"memory_ids": [memory_id], "through": naive_utc_now().isoformat()},
             user_id=str(row.get("user_id") or ""),
             ch=ch,
         )

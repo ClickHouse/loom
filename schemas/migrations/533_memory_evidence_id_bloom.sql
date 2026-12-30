@@ -11,7 +11,8 @@
 -- about a third of the namespace's granules.
 --
 -- Metadata only, with no MATERIALIZE INDEX, which would be a mutation over every part:
--- inserts and merges write the index into every new part, and a part written before this
--- file is read whole by that statement until a merge rewrites it.
+-- inserts and merges write the index into every new part, and in a part written before
+-- this file that statement reads every granule of the (org, namespace) range until a
+-- merge rewrites the part.
 ALTER TABLE loom.memory_evidence
     ADD INDEX IF NOT EXISTS evidence_id_bloom evidence_id TYPE bloom_filter(0.001) GRANULARITY 4;

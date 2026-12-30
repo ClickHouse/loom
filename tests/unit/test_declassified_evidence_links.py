@@ -15,11 +15,14 @@ to those turns (`apart_turns.retire_links`), before its insert and again after i
   such a revision; a copy into the target, or one refused, leaves the kept row's links.
 
 A capture or a repair that links a row stored apart reads the row again once its links
-are in and retires them when the row moved past the version it linked
-(`evidence.unlink_moved`), and the repair links only the version the capture stored
-(`projection_failures._retry_apart_links`). A link to a turn of the target, a person
-erasure's read of the links, the tombstones' columns and every failure to retire are
-checked too. The cases that run statements run them on clickhouse-local."""
+are in and retires them when the row's head no longer stands for the version it linked:
+that version, or a later one under the same label, which keeps the links
+(`evidence.unlink_moved`, `labels.stands_for`). The repair links a row only while its
+head stands for the version the capture stored, a later version under the same label
+included (`projection_failures._retry_apart_links`). A link to a turn of the target, a
+person erasure's read of the links, the tombstones' columns and every failure to retire,
+with the bound its repair retires by, are checked too. The cases that run statements run
+them on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -29,12 +32,12 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
 from server.core import ch as ch_module
-from server.core import label_scope
+from server.core import jobs, label_scope
 from server.core.errors import PreconditionFailedError
 from server.core.label_scope import ItemRef, LabelScope
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
@@ -85,6 +88,8 @@ KEPT_ENTRIES = ["hr#0", "user:alice#kept"]
 # The clock the tombstones are written at, after every link but the one dated ahead of it.
 NOW = datetime(2024, 10, 5, 8, 0, 0)
 LINKED_AT = datetime(2024, 10, 2, 8, 0, 0)
+# The writer's clock when it records a links retirement for repair: that failure's bound.
+RECORDED_AT = datetime(2024, 10, 2, 8, 0, 30)
 
 
 def _memory(namespace: str, version: int, label: int = 0, *, tombstoned: bool = False) -> str:
@@ -138,6 +143,7 @@ def _world(path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(apart_turns, "naive_utc_now_seconds", lambda: NOW)
     monkeypatch.setattr(evidence, "naive_utc_now", lambda: LINKED_AT)
+    monkeypatch.setattr(declassify_places.labels, "naive_utc_now", lambda: RECORDED_AT)
     return ch
 
 
@@ -337,10 +343,12 @@ async def test_a_writer_whose_step_after_the_write_fails_still_retires_again(
     """A capture links the fact while the writer writes, and the relabel of the row's
     vectors after the write fails, or the insert itself fails once sent, when the row may
     be in. Fails when the second retirement is skipped with it: the link stays live under
-    `hr`."""
+    `hr`; or when an insert not confirmed in records no `memory_belief_sources_retire`
+    failure, whose repair covers a row that lands after the retirement."""
     ch = _world(tmp_path, monkeypatch)
     late = _link(TURN_LATE, "2024-10-02 08:00:00")
     _writer(monkeypatch, ch, [], meanwhile=late)
+    recorded = _recorder(monkeypatch)
     if failing == "relabel":
         monkeypatch.setattr(declassify_places.labels, "relabel_in_place", _refused)
     else:
@@ -355,6 +363,37 @@ async def test_a_writer_whose_step_after_the_write_fails_still_retires_again(
     await ch.execute(_memory(SHADOW, 2, HR_ONLY))
     _reads(monkeypatch, HR_ONLY)
     assert await _served(monkeypatch, ch) == _KEPT
+    assert recorded == ([] if failing == "relabel" else [_unconfirmed("governance.declassify")])
+
+
+def _recorder(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The projection failures recorded from here on, in place of their store."""
+    recorded: list[dict[str, Any]] = []
+
+    async def record(**kw: Any) -> str:
+        recorded.append(kw)
+        return "f1"
+
+    monkeypatch.setattr(pf, "record_projection_failure", record)
+    return recorded
+
+
+def _unconfirmed(op: str, *, agent: str = "a", user_id: str = "alice") -> dict[str, Any]:
+    """The `memory_belief_sources_retire` failure a write sent and not confirmed in records
+    for the fact once its second retirement ran, under the identity its row names."""
+    return {
+        "org": "o",
+        "namespace": SHADOW,
+        "agent": agent,
+        "projection": pf.LINKS_RETIRE,
+        "source_operation": op,
+        "source_resource_id": FACT,
+        "memory_keys": ["fact"],
+        "error": declassify_places.labels.UNCONFIRMED,
+        "payload": {"memory_ids": [FACT], "through": RECORDED_AT.isoformat()},
+        "user_id": user_id,
+        "ch": ANY,
+    }
 
 
 @needs_ch
@@ -376,14 +415,8 @@ async def test_a_second_retirement_that_fails_is_recorded_and_repaired(
             raise RuntimeError("the backend is unavailable")
         await retire(*a, **kw)
 
-    recorded: list[dict[str, Any]] = []
-
-    async def record(**kw: Any) -> str:
-        recorded.append(kw)
-        return "f1"
-
     monkeypatch.setattr(apart_turns, "retire_links", second_fails)
-    monkeypatch.setattr(pf, "record_projection_failure", record)
+    recorded = _recorder(monkeypatch)
     landed = await declassify_places.place("o", NS, _selected(), _label("hr#0"), lambda: None)
     assert landed is None and calls == ["retire", "retire"]
     (failure,) = recorded
@@ -394,7 +427,10 @@ async def test_a_second_retirement_that_fails_is_recorded_and_repaired(
         "projection": pf.LINKS_RETIRE,
         "user_id": "alice",
     }
-    assert (failure["memory_keys"], failure["payload"]) == (["fact"], {"memory_ids": [FACT]})
+    assert (failure["memory_keys"], failure["payload"]) == (
+        ["fact"],
+        {"memory_ids": [FACT], "through": RECORDED_AT.isoformat()},
+    )
     await ch.execute(_memory(SHADOW, 2, HR_ONLY))
     assert TURN_LATE in await _linked(ch)
     monkeypatch.setattr(apart_turns, "retire_links", retire)
@@ -409,7 +445,7 @@ async def test_a_second_retirement_that_fails_is_recorded_and_repaired(
         memory_keys=["fact"],
         error_type="RuntimeError",
         error_message="the backend is unavailable",
-        payload={"memory_ids": [FACT]},
+        payload=failure["payload"],
     )
     result = await _retried(monkeypatch, ch, repair)
     assert (result.retried, result.resolved, result.abandoned) == (True, True, False)
@@ -418,17 +454,26 @@ async def test_a_second_retirement_that_fails_is_recorded_and_repaired(
 
 
 @needs_ch
+@pytest.mark.parametrize(
+    "late_at",
+    [
+        "2024-10-02 08:00:00",  # before the writer recorded the failure
+        "2024-10-02 08:01:00",  # after it, within another replica's clock skew
+        "2024-10-02 08:01:30",  # at the bound, `declassify.LANDED_S` after it
+    ],
+)
 async def test_a_failed_retirements_repair_retires_only_the_links_written_before_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_at: str
 ) -> None:
-    """A `memory_belief_sources_retire` failure recorded once the row landed is repaired
-    after a later capture linked a version that stands to its own turn. Fails when the
-    repair retires that link too, which loses evidence no wider label ever read, or leaves
-    the link written before the failure live."""
+    """A `memory_belief_sources_retire` failure its writer recorded at `RECORDED_AT` is
+    repaired after a later capture linked a version that stands to its own turn, a second
+    past the bound. Fails when the repair retires that link too, which loses evidence no
+    wider label ever read, or leaves live a link written by the bound, a stamp from a clock
+    ahead of the writer's included."""
     ch = _world(tmp_path, monkeypatch)
     await ch.execute(_turn(SHADOW, TURN_NEXT, "the next capture turn"))
-    await ch.execute(_link(TURN_LATE, "2024-10-02 08:00:00"))
-    await ch.execute(_link(TURN_NEXT, "2024-10-02 08:05:00"))
+    await ch.execute(_link(TURN_LATE, late_at))
+    await ch.execute(_link(TURN_NEXT, "2024-10-02 08:01:31"))
     repair = pf.ProjectionFailureRow(
         failure_id="00000000-0000-0000-0000-0000000000c3",
         org="o",
@@ -440,12 +485,66 @@ async def test_a_failed_retirements_repair_retires_only_the_links_written_before
         memory_keys=["fact"],
         error_type="RuntimeError",
         error_message="the backend is unavailable",
-        payload={"memory_ids": [FACT]},
-        created_at=datetime(2024, 10, 2, 8, 0, 30),
+        payload={"memory_ids": [FACT], "through": RECORDED_AT.isoformat()},
     )
     result = await _retried(monkeypatch, ch, repair)
     assert (result.retried, result.resolved, result.abandoned) == (True, True, False)
     assert await _linked(ch) == sorted([TURN_HOME, SOURCE, TURN_NEXT])
+
+
+@needs_ch
+@pytest.mark.parametrize("bounded", [True, False])
+async def test_a_claimed_retirements_repair_retires_by_the_bound_its_payload_carries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bounded: bool
+) -> None:
+    """Under the Postgres authority the repair runs a claimed job, whose failure has no
+    creation time (`_claimed`). Fails when the repair, with no time to bound it, retires
+    the link a later capture wrote of a version that stands; or when a failure that
+    records no bound retires anything rather than being given up."""
+    ch = _world(tmp_path, monkeypatch)
+    await ch.execute(_turn(SHADOW, TURN_NEXT, "the next capture turn"))
+    await ch.execute(_link(TURN_LATE, "2024-10-02 08:00:00"))
+    await ch.execute(_link(TURN_NEXT, "2024-10-02 08:05:00"))
+    payload: dict[str, Any] = {"memory_ids": [FACT]}
+    if bounded:
+        payload["through"] = RECORDED_AT.isoformat()
+    row = pf.projection_failure_row(
+        org="o",
+        namespace=SHADOW,
+        agent="a",
+        projection=pf.LINKS_RETIRE,
+        source_operation="governance.declassify",
+        source_resource_id=FACT,
+        memory_keys=["fact"],
+        error="the backend is unavailable",
+        payload=payload,
+        user_id="alice",
+    )
+    new = pf._new_job(row, intent=False)
+    job = jobs.Job(
+        org=new.org,
+        id=new.id,
+        kind=new.kind,
+        namespace=new.namespace,
+        payload=dict(new.payload),
+        attempts=1,
+        token=1,
+        created_at=NOW,
+        deadline=0.0,
+        agent=new.agent,
+        user_id=new.user_id,
+        session_id=new.session_id,
+        summary=dict(new.summary),
+    )
+    claimed = pf._claimed(job)
+    assert claimed.created_at is None and claimed.job is job
+    result = await _retried(monkeypatch, ch, claimed)
+    if bounded:
+        assert (result.retried, result.resolved, result.abandoned) == (True, True, False)
+        assert await _linked(ch) == sorted([TURN_HOME, SOURCE, TURN_NEXT])
+    else:
+        assert (result.abandoned, result.reason) == (True, "malformed_payload")
+        assert await _linked(ch) == sorted([TURN_APART, TURN_HOME, SOURCE, TURN_LATE, TURN_NEXT])
 
 
 async def test_a_repair_whose_ids_are_not_aligned_with_its_keys_stays_open() -> None:
@@ -749,8 +848,10 @@ async def test_a_share_whose_landing_fails_once_its_row_is_in_still_retires_agai
 ) -> None:
     """The share's row is in, a capture linked the row while it landed, and its search
     document's insert then fails, which the landing raises. Fails when the second
-    retirement is skipped with it: the link stays live under `hr`."""
+    retirement is skipped with it: the link stays live under `hr`; or when the revision,
+    not confirmed in, records no `memory_belief_sources_retire` failure."""
     ch = _world(tmp_path, monkeypatch)
+    recorded = _recorder(monkeypatch)
 
     async def land(existing: Any, row: dict[str, Any], *a: Any, **kw: Any) -> None:
         await ch.execute(_link(TURN_LATE, "2024-10-02 08:00:00"))
@@ -778,6 +879,8 @@ async def test_a_share_whose_landing_fails_once_its_row_is_in_still_retires_agai
         )
     _reads(monkeypatch, HR_ONLY)
     assert await _served(monkeypatch, ch) == _KEPT
+    # The revision's row as its writer built it names no agent or user.
+    assert recorded == [_unconfirmed("memory.update_by_id", agent="", user_id="")]
 
 
 @pytest.mark.parametrize("commit", ["answered", "lost"])
@@ -1153,13 +1256,13 @@ async def test_a_captures_link_of_a_row_that_moved_is_retired(
 async def test_a_capture_whose_recheck_fails_records_its_links_for_repair(
     monkeypatch: pytest.MonkeyPatch, retired: bool
 ) -> None:
-    """A recheck that cannot read the row leaves no link known to stand: the capture
-    retires its own links of the row, as far as it can, then records them for the repair,
-    which links only while the row stands for the version stored and reads it again, as
-    for a failed link. A retirement that fails too leaves them to that repair. A key
+    """A recheck that cannot read the rows leaves no link known to stand: the capture
+    retires its own links of each row, then records them for the repair, which links only
+    while a row stands for the version stored and reads it again, as for a failed link. A
+    retirement that fails too stops there and leaves every row to that repair. A key
     written twice is recorded once, with its newer version and that version's label
-    columns. Fails when the links stay live until the repair runs, or a failed retirement
-    keeps the failure unrecorded."""
+    columns. Fails when the links stay live until the repair runs, a failed retirement
+    keeps the failure unrecorded, or the rows after it are still tried."""
     done: list[Any] = []
 
     async def linked(*a: Any, **kw: Any) -> int:
@@ -1177,16 +1280,27 @@ async def test_a_capture_whose_recheck_fails_records_its_links_for_repair(
     monkeypatch.setattr(evidence, "unlink_moved", _refused)
     monkeypatch.setattr(apart_turns, "retire_links", retire)
     monkeypatch.setattr(extract_evidence, "record_input_projection_failure", record)
-    apart = [("fact", FACT, "alice", 1, (CAPTURED, ())), ("fact", FACT, "alice", 0, None)]
+    apart = [
+        ("fact", FACT, "alice", 1, (CAPTURED, ())),
+        ("fact", FACT, "alice", 0, None),
+        ("note", SOURCE, "alice", 3, (CAPTURED, ())),
+    ]
     n = await extract_evidence._link_apart(object(), _capture(), apart, [TURN_LATE], _UNSCOPED)
     assert n == 0
-    assert done[0] == ("retire", SHADOW, "fact", FACT, [TURN_LATE])
-    failures = done[1:]
+    tried = [("retire", SHADOW, "fact", FACT, [TURN_LATE])]
+    if retired:
+        tried.append(("retire", SHADOW, "note", SOURCE, [TURN_LATE]))
+    assert [d for d in done if isinstance(d, tuple)] == tried
+    failures = done[len(tried) :]
     assert [(f["projection"], f["namespace"], f["payload"]) for f in failures] == [
         (
             pf.BELIEF_SOURCES_APART,
             SHADOW,
-            {"evidence_ids": [TURN_LATE], "memory_ids": [FACT], "versions": {FACT: _at(1)}},
+            {
+                "evidence_ids": [TURN_LATE],
+                "memory_ids": [FACT, SOURCE],
+                "versions": {FACT: _at(1), SOURCE: _at(3)},
+            },
         )
     ]
 

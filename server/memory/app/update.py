@@ -1285,7 +1285,7 @@ async def _land_revision(
     the shadow (`labels.retire_kept_links`) before it lands, where a retirement that fails
     raises with nothing written, and again once its row may be in, its insert or commit
     sent, whatever followed, for a capture's link written between the two; that one
-    records a failure for repair."""
+    records a failure for repair when it fails or the revision is not confirmed in."""
     from server.memory.app import publish_requests
 
     await labels.retire_kept_links(memory_row, existing)
@@ -1296,6 +1296,7 @@ async def _land_revision(
         sent = True
 
     pending = None
+    confirmed = False
     try:
         if pg.enabled():
             pending = await _land_committed(
@@ -1321,10 +1322,13 @@ async def _land_revision(
                 record=record,
                 on_sent=on_sent,
             )
+        confirmed = True
         await publish_requests.withdraw_on_revision(memory_row["org"], existing, memory_row)
     finally:
         if sent:
-            await labels.retire_kept_links(memory_row, existing, landed=True, op=op)
+            await labels.retire_kept_links(
+                memory_row, existing, landed=True, confirmed=confirmed, op=op
+            )
     return pending
 
 
