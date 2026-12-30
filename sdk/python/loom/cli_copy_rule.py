@@ -470,7 +470,7 @@ def render(answer: Mapping[str, Any]) -> str:
     if withheld:
         out = [
             head + "source counts withheld",
-            f"applied {answer.get('applied', 0)}, failed {answer.get('failed', 0)}" + pending,
+            f"applied {answer.get('applied', 0)}" + pending,
         ]
     else:
         out = [
@@ -870,9 +870,9 @@ def _past_line(row: object) -> str:
     if wrote:
         kind = {"schedule": "scheduled run", "request": "requested run"}.get(str(trigger), "run")
     withheld = subject.get("source_counts") == "withheld"
-    names: tuple[str, ...] = ("applied", "failed") if wrote else ()
+    names: tuple[str, ...] = ("applied",) if wrote else ()
     if not withheld:
-        names += ("noop", "refused") if wrote else ("would_apply", "noop", "refused")
+        names += ("failed", "noop", "refused") if wrote else ("would_apply", "noop", "refused")
     counts = [f"{name} {subject[name] if _whole(subject.get(name)) else '-'}" for name in names]
     if withheld:
         counts.append("source counts withheld")

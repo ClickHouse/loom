@@ -32,7 +32,7 @@ from server.core.errors import (
 )
 from server.core.label_scope import Primitives, Removal
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
+from server.memory.api.models_copy_rules import MemoryCopyRuleListInput, MemoryCopyRuleRunInput
 from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
 from server.memory.app import copy_ops, copy_rule_standing, copy_rule_unattended, copy_rules
 from server.memory.app.copy_rule_standing import OwnerStanding
@@ -43,6 +43,7 @@ from server.memory.domain.copy_rules import (
     MAX_PENDING,
     RUN_SUBJECT_KEPT,
     RUN_SUBJECT_WITHHELD,
+    scoped_run_subject,
 )
 from server.memory.domain.labels import LabelSet
 from server.memory.store.copy_rules import candidates as read_candidates
@@ -888,9 +889,9 @@ async def test_a_requester_who_does_not_read_the_source_gets_applied_rows_only(w
     )
     out = await requested()
     answer = out.model_dump(mode="json")
-    assert {name: answer[name] for name in RUN_SUBJECT_WITHHELD} == dict.fromkeys(
-        RUN_SUBJECT_WITHHELD
-    )
+    # The counts over the source are null, but `failed`, a count, which is 0.
+    nulled = [name for name in RUN_SUBJECT_WITHHELD if name != "failed"]
+    assert {name: answer[name] for name in nulled} == dict.fromkeys(nulled)
     assert (answer["source_counts"], answer["reason"], answer["outcome"]) == (
         "withheld",
         None,
@@ -953,29 +954,109 @@ async def test_a_requester_who_does_not_read_the_source_is_named_no_labelled_pro
     assert (whole.applied, [r.memory_key for r in whole.rows]) == (2, ["a", "b"])
 
 
-async def test_a_requester_who_does_not_read_the_source_is_counted_no_failed_write(
+# A viewer of the destination that does not read the source and asks for no run.
+VIEWER = principal(
+    "viewer", subject="viewer@example.com", namespaces=(TEAM,), service_account=False
+)
+# A source memory that carries a removal entry, which a reader of the source may not read.
+REMOVED = {"reach_removed": ("r9:0:default_label",)}
+
+
+async def last_run(world: Any, monkeypatch: pytest.MonkeyPatch, auth: Any) -> Any:
+    """The rule's last run as `memory.copy_rule.list` answers `auth`, from the run rows
+    `world.runs` holds."""
+
+    async def for_namespace(org: str, namespace: str, ids: Any) -> list[dict[str, Any]]:
+        mine = [r for r in world.runs if r["rule_id"] in ids]
+        return [max(mine, key=lambda r: r["version"])] if mine else []
+
+    monkeypatch.setattr(copy_rules.run_repo, "for_namespace", for_namespace)
+    with acting_as(auth):
+        out = await copy_rules.handle_copy_rule_list(
+            MemoryCopyRuleListInput(org=ORG, namespace=TEAM, rule_id="runbooks")
+        )
+    [rule] = out.rules
+    return rule.last_run
+
+
+def kept_subject(out: Any) -> dict[str, Any]:
+    """The audit subject this request kept for the run that answered `out`."""
+    sent = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False)
+    return op.audit_subject(sent, out.model_dump(mode="json"))
+
+
+async def test_a_failed_write_is_counted_only_to_a_reader_of_the_source(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The run writes `a`'s copy for every reader of the destination, and `b`'s write
-    fails. A failed write stored no copy, so the account that asked, which does not read
-    the source, is not known to read one: its answer counts no failed write, as it counts
-    no labelled proposal. Fails when the answer counts `b`."""
+    """The run writes `a`'s copy for every reader of the destination, and the writes of
+    `b` and of `c`, which carries a removal entry, fail. A failed write left no row in the
+    destination, so `failed` counts source memories: the run record counts only `b`, which
+    every reader of the source reads, and the account that asked, which does not read the
+    source, is answered `failed` 0 by the run, by the rule list and by its audit row's
+    projection, as is a viewer of the destination. Fails when a caller outside the source
+    is told of a failed write, or the record counts `c`."""
 
     async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
-        if row.memory_key == "b":
+        if row.memory_key in ("b", "c"):
             raise BackendUnavailableError("the write did not answer")
         return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"), everyone=True)
 
     monkeypatch.setattr(copy_rules, "copy_one", copy_one)
-    world.read = [_memory("a"), _memory("b")]
+    world.read = [_memory("a"), _memory("b"), _memory("c", **REMOVED)]
     out = await requested()
     assert (out.source_counts, out.applied, out.failed) == ("withheld", 1, 0)
     assert [r.memory_key for r in out.rows] == ["a"] and mid("b") not in out.model_dump_json()
-    # A reader of the source is answered the failed write.
+    assert world.runs[-1]["failed"] == 1
+    # The stored audit row counts both failures and carries `c`'s label; a caller that
+    # does not read the source is not told of them.
+    subject = kept_subject(out)
+    assert subject["failed"] == 2
+    assert {"namespace": SOURCE, "input_namespaces": [], "label_set_id": 0} | {
+        "reach_removed": list(REMOVED["reach_removed"])
+    } in subject["row_labels"]
+    assert "failed" not in scoped_run_subject(subject)
+    for auth, failed in ((SCHEDULER, 0), (VIEWER, 0), (READER, 1)):
+        assert (await last_run(world, monkeypatch, auth)).failed == failed, auth.subject
+    # A reader of the source is answered the failed writes.
     world.runs.clear()
     world.rules["runbooks"] = _scheduled(schedule_consented_at=NOW)
     whole = await requested(READER)
-    assert (whole.applied, whole.failed, whole.reasons) == (1, 1, {"backend_unavailable": 1})
+    assert (whole.applied, whole.failed, whole.reasons) == (1, 2, {"backend_unavailable": 2})
+    assert kept_subject(whole)["failed"] == 2
+
+
+async def test_waiting_is_decided_by_and_told_to_readers_of_the_source(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule holds its bound of undecided proposals, so the run defers every match.
+    A deferred match that carries a removal entry does not make the run `waiting`, so the
+    outcome depends on no memory a reader of the source may not read. One that carries
+    none does, and `waiting` says the bound deferred a source memory: a caller that does not
+    read the source is answered `ran` by the run and by the rule list, and its audit row's
+    projection holds no reason or outcome. Fails when the outcome is decided by `c` or told
+    to a caller outside the source."""
+    world.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
+    world.read = [_memory("c", **REMOVED)]
+    out = await requested(READER)
+    assert (out.outcome, out.reason, out.reasons) == ("ran", "", {"deferred": 1})
+    assert (world.runs[-1]["outcome"], world.runs[-1]["reason"]) == ("ran", "")
+
+    world.runs.clear()
+    world.rules["runbooks"] = _scheduled(schedule_consented_at=NOW)
+    world.read = [_memory("a"), _memory("c", **REMOVED)]
+    out = await requested()
+    assert (out.source_counts, out.outcome, out.reason) == ("withheld", "ran", None)
+    assert (world.runs[-1]["outcome"], world.runs[-1]["reason"]) == ("waiting", "deferred")
+    subject = kept_subject(out)
+    assert subject["reasons"] == {"deferred": 2}
+    assert not {"outcome", "reason", "reasons"} & set(scoped_run_subject(subject))
+    for auth, said in (
+        (READER, ("waiting", "deferred")),
+        (SCHEDULER, ("ran", None)),
+        (VIEWER, ("ran", None)),
+    ):
+        seen = await last_run(world, monkeypatch, auth)
+        assert (seen.outcome, seen.reason) == said, auth.subject
 
 
 async def test_a_requester_who_reads_the_source_gets_the_answer_whole(world: Any) -> None:
@@ -1200,10 +1281,11 @@ async def test_a_run_that_wrote_only_labelled_proposals_is_recorded_ran_with_non
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The rule has room for one more proposal: a scheduled run writes `a`'s copy under a
-    label set and defers `b`. The outcome is decided on every proposal written, as the
-    bound is, so the run is `ran`, not `waiting`, and the record every viewer reads counts
-    no proposal: as a run that matched nothing new does. Fails when the outcome follows
-    the record's count, or the record counts the labelled proposal."""
+    label set and defers `b`. The outcome is decided on every proposal written of a memory
+    every reader of the source reads, as `a` is, so the run is `ran`, not `waiting`, and the
+    record every viewer reads counts no proposal: as a run that matched nothing new does.
+    Fails when the outcome follows the record's count, or the record counts the labelled
+    proposal."""
 
     async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
         return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"))
@@ -1439,6 +1521,33 @@ async def test_a_requested_run_whose_label_scope_of_the_source_is_removals_unver
     since no read of receipts failed. Fails when such a run is recorded `ran`, or under
     another reason."""
     _requester_unverified(monkeypatch)
+    if conditions is not None:
+        labels.rules["runbooks"] = _scheduled(conditions=conditions)
+        _readers(labels, monkeypatch, {("a", H1): frozenset({"bob", "carol"})})
+    labels.read = [_memory("a", actor="human:alice")]
+    out = await requested()
+    assert (out.outcome, labels.written) == ("failed", [])
+    assert [_recorded(r)[:2] for r in labels.runs] == [("failed", "standing_unverified")]
+
+
+@pytest.mark.parametrize("conditions", [None, SERVED], ids=["plain", "served_to"])
+async def test_a_requested_run_whose_label_state_went_unread_fails_standing_unverified(
+    labels: Any, monkeypatch: pytest.MonkeyPatch, conditions: str | None
+) -> None:
+    """The destination carries a removal entry too, and the label state the requester's
+    scope of the destination reads under it (`primitives`) went unread: the label-state
+    loader raises `LabelStateUnavailable`, not the evaluation's check of the source scope.
+    What the run reads could not be checked, so it is recorded `failed`,
+    `standing_unverified`, a rule that holds `served_to` too. Fails when such a run is
+    recorded `error` or `usage_unavailable`."""
+    labels.removals = (LAPSED, STANDING, Removal(TEAM, "r9", 0, "default_label"))
+
+    async def primitives(org: str, names: Any) -> Primitives:
+        if TEAM in set(names):
+            raise namespace_labels.LabelStateUnavailable()
+        return Primitives(default_label={SOURCE: ("q",)})
+
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
     if conditions is not None:
         labels.rules["runbooks"] = _scheduled(conditions=conditions)
         _readers(labels, monkeypatch, {("a", H1): frozenset({"bob", "carol"})})

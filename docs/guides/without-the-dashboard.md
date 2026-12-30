@@ -1805,7 +1805,8 @@ tagged `runbook` in the source:
 A `null` count is a count the caller may not read, never zero: a script tests
 `source_counts` before it reads `matched`, `would_apply`, `noop`, `refused`,
 `already_copied`, `truncated` or `reasons`. `rows` then holds the proposals the run wrote
-and no other row.
+and no other row, `failed` is 0 and `waiting` reads `ran`: a failed write and a deferred
+match are the source's.
 
 The same preview and run through the TypeScript SDK, with the request and the answer
 typed (`sdk/typescript/examples/copy-rule-preview-and-run/index.ts`):
@@ -1881,7 +1882,7 @@ the rule. The job needs no revision and no person signed in:
 ```console
 $ loom copy-rule run runbooks --namespace team --apply
 copy rule runbooks revision 3, from withheld: run, source counts withheld
-applied 1, failed 0; 2 undecided before this call
+applied 1; 2 undecided before this call
 outcome: ran
   applied: runbook/deploy
 ```
@@ -1908,7 +1909,8 @@ A run that was made answers 200 and is recorded, and the job reads its `outcome`
 
 - `ran`: the rule was evaluated and `applied` proposals were written; exit 0.
 - `waiting`: the rule holds 25 undecided proposals and nothing was proposed; exit 0.
-  The reviewers of the namespace decide some.
+  The reviewers of the namespace decide some. An account that does not read the source
+  reads `ran`.
 - `refused`: the owner lost a grant or was revoked, the source or the destination became
   restricted, the rule became too wide, or this server cannot evaluate its conditions;
   exit 1. The owner or an administrator changes that state.

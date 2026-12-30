@@ -129,12 +129,12 @@ def test_cli_prints_withheld_not_zero(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "copy rule runbooks revision 3, from alice-notes: run, source counts withheld",
-        "applied 1, failed 0; 1 undecided before this call",
+        "applied 1; 1 undecided before this call",
         "outcome: ran",
         "  runbook/deploy: proposed",
         "",
     ]
-    for word in ("matched", "would_apply", "noop", "refused", "already_copied", "None"):
+    for word in ("matched", "would_apply", "failed", "noop", "refused", "already_copied", "None"):
         assert word not in out
 
 
@@ -1010,7 +1010,7 @@ def test_runs_reads_the_audit_log_as_the_dashboard_does(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     ran = {**SUBJECT, "dry_run": False, "would_apply": 0, "applied": 2, "authorized_by": "alice"}
-    kept = {name: ran[name] for name in ("rule_id", "revision", "dry_run", "failed")}
+    kept = {name: ran[name] for name in ("rule_id", "revision", "dry_run")}
     hidden = {"source_counts": "withheld"}
     withheld = {**kept, **hidden, "applied": 1, "authorized_by": "alice"}
     rows = [
@@ -1036,7 +1036,7 @@ def test_runs_reads_the_audit_log_as_the_dashboard_does(
     counts = "applied 2, failed 0, noop 1, refused 0"
     assert out.split("\n") == [
         f"2030-01-03T03:04:05.000  runbooks revision 3  scheduled run: {counts}; by alice",
-        "2030-01-03T02:00:00.000  runbooks revision 3  requested run: applied 1, failed 0, "
+        "2030-01-03T02:00:00.000  runbooks revision 3  requested run: applied 1, "
         "source counts withheld; by alice, requested by ci-bot",
         f"2030-01-03T01:00:00.000  runbooks revision 3  requested run: {counts}; "
         "by alice, requested by ci-bot",

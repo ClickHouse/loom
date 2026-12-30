@@ -86,18 +86,18 @@ RUN_SUBJECT_KEPT = (
     "from_namespace",
     "dry_run",
     "applied",
-    "failed",
     "pending",
     "applied_rows",
     "trigger",
     "executed_as",
     "authorized_by",
 )
-# The fields that count the source namespace's memories: read only by a caller who
-# reads the source.
+# The fields that count the source namespace's memories, `failed` among them, a write
+# that left no row in the destination: read only by a caller who reads the source.
 RUN_SUBJECT_WITHHELD = (
     "matched",
     "would_apply",
+    "failed",
     "noop",
     "refused",
     "already_copied",
@@ -232,9 +232,9 @@ UNATTENDED_TRIGGERS = ("schedule", "request")
 RUN_TRIGGERS = (*UNATTENDED_TRIGGERS, "manual")
 # The outcomes of a run and the reason codes each one takes: the closed set
 # `loom.memory_copy_rule_runs` stores. `ran` evaluated the rule and proposed what its
-# bound allowed; `waiting` proposed nothing, the rule holding its bound of undecided
-# proposals; `refused` is a state the owner or an administrator changes; `failed` is
-# the server's, and is tried again.
+# bound allowed; `waiting` proposed no candidate every reader of the source reads, the
+# rule holding its bound of undecided proposals over one; `refused` is a state the owner
+# or an administrator changes; `failed` is the server's, and is tried again.
 RUN_REASONS: dict[str, tuple[str, ...]] = {
     "ran": ("",),
     "waiting": ("deferred",),
@@ -255,8 +255,8 @@ RUN_REASONS: dict[str, tuple[str, ...]] = {
         "conditions_unreadable",
     ),
     "failed": (
-        # The owner's access, or a label scope the run reads the source in, could not be
-        # read.
+        # The owner's access could not be read, or a label scope or label state the run
+        # reads is unverified.
         "standing_unverified",
         # The read of recorded reads failed.
         "usage_unavailable",

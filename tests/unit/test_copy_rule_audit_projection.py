@@ -62,7 +62,6 @@ DESTINATION_FIELDS = {
     "from_namespace": "",
     "dry_run": False,
     "applied": 1,
-    "failed": 2,
     "pending": 4,
     "applied_rows": APPLIED,
     "source_counts": "withheld",
