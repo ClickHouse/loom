@@ -104,6 +104,21 @@ async def test_preparation_precedes_budget_and_checked_loader_supplies_counts(wo
     assert world.plan.check.await_count == 5
 
 
+async def test_the_checked_loader_is_given_each_named_address_once(world):
+    """A marked read of a call that names an address again, around another one: the
+    checked loader is given each address once, in the order first named, as the
+    ordinary read reads them. Fails when the loader is given the addresses as named: it
+    reads each address where it stands, so the chunks of the repeated one would stand
+    twice in the windows."""
+    await app.handle_knowledge_synthesize(
+        KnowledgeSynthesizeInput(
+            org="acme", namespace="team", source_uris=[URI, "other", URI, "other"], task="Read"
+        )
+    )
+    world.loader.assert_awaited_once()
+    assert world.loader.call_args.args[:3] == (world.plan, "team", [URI, "other"])
+
+
 async def test_preparation_also_precedes_a_budget_abstention(world, monkeypatch):
     budget = AsyncMock(return_value=True)
     monkeypatch.setattr("server.observability.budget.namespace_over_cap", budget)

@@ -1385,8 +1385,14 @@ async def evidence_turn_rows(
     )
 
 
-async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[str, Any]]:
-    """`columns` of each key's head in ClickHouse, the identity tuple first."""
+async def _head_columns(
+    keys: Sequence[IdentityKey],
+    columns: str,
+    where: str = "",
+    params: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """`columns` of each key's head in ClickHouse, the identity tuple first; with `where`,
+    a condition bound in `params`, only a head it keeps, tested after the merge."""
     return await query_all_sliced(
         _default_client(),
         f"""
@@ -1395,22 +1401,31 @@ async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[
         FROM loom.memory FINAL
         PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
                  IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+        {f"WHERE {where}" if where else ""}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
-        {"keys": sorted(set(keys))},
+        {**(params or {}), "keys": sorted(set(keys))},
         "keys",
     )
 
 
-async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+async def guidance_heads(
+    keys: Sequence[IdentityKey], *, label: LabelScope | None = None
+) -> dict[IdentityKey, dict[str, Any]]:
     """Current guidance metadata. The heads Postgres serves also carry the procedure
     lifecycle fields; from ClickHouse a reader that decides a procedure's guidance reads
-    them apart (`procedure_fields`)."""
+    them apart (`procedure_fields`). With `label`, the request's label scope, a head it
+    leaves out is not read: a reader that found its rows under that scope reads their heads
+    under it too, so a version written since under a set the request lacks lends nothing."""
     if not keys:
         return {}
     if pg.enabled():
-        return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
-    rows = await _head_columns(keys, ", ".join(_GUIDANCE_COLUMNS))
+        if label is None:
+            return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
+        return await pg_memory.guidance_heads_in(keys, _GUIDANCE_COLUMNS, label)
+    params: dict[str, Any] = {}
+    where = "" if label is None else label_scope.namespaces_sql(label, params)
+    rows = await _head_columns(keys, ", ".join(_GUIDANCE_COLUMNS), where, params)
     return {identity_key(r): r for r in rows}
 
 
@@ -2628,7 +2643,7 @@ _KEY_LABELS_SQL = """
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
-          AND memory_key IN {keys:Array(String)}
+          AND memory_key IN {keys:Array(String)}/*scope*/
         GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces,
                  row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
@@ -2646,6 +2661,7 @@ _WRITER_LABELS_SQL = """
         WHERE org = {org:String}
           AND /*label*/
           AND (agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}
+          /*scope*/
         GROUP BY agent, uid, memory_key, namespace, label_set_id, reach_removed,
                  input_namespaces, row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
@@ -2698,7 +2714,15 @@ async def hidden_keys(
         return HiddenKeys(set(), set())
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     judged = await _judged(
-        org, namespace, _KEY_LABELS_SQL, params, "keys", _key, ch=ch, step="hidden_keys"
+        org,
+        namespace,
+        _KEY_LABELS_SQL,
+        params,
+        "keys",
+        _key,
+        ch=ch,
+        step="hidden_keys",
+        scope=WHOLE_NAMESPACE,
     )
     read = {
         k: [r for r, admitted in zip(j.rows, j.admitted, strict=True) if admitted]
@@ -2706,6 +2730,37 @@ async def hidden_keys(
         if any(j.admitted)
     }
     return HiddenKeys(judged.keys() - read.keys(), {k for k, j in judged.items() if j.live}, read)
+
+
+async def keys_held_in_scope(
+    org: str,
+    namespace: str,
+    keys: Collection[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of `keys`, those a live row inside the read `scope` holds, whatever its status, in
+    the namespace or its derived shadow, that the request's label scope admits: a key
+    `hidden_keys` reads as live, under the read scope. The label judge reads every writer's
+    rows, so a read that serves links to a request bound below the namespace keeps the ends
+    this holds. Reads as `_judged`: ClickHouse's copy under the Postgres authority too, so a
+    row it has not received yet holds no key."""
+    if not keys:
+        return set()
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    judged = await _judged(
+        org,
+        namespace,
+        _KEY_LABELS_SQL,
+        params,
+        "keys",
+        _key,
+        ch=ch,
+        step="keys_held_in_scope",
+        scope=scope,
+    )
+    return {k for k, j in judged.items() if j.live and any(j.admitted)}
 
 
 async def withheld_writer_keys(
@@ -2734,6 +2789,7 @@ async def withheld_writer_keys(
         _writer_key,
         ch=ch,
         step="withheld_writer_keys",
+        scope=WHOLE_NAMESPACE,
     )
     return {w for w, j in judged.items() if not all(j.admitted)}
 
@@ -2756,6 +2812,7 @@ async def _judged[K](
     *,
     ch: _CHClient | None,
     step: str,
+    scope: ReadFilters,
 ) -> dict[K, _Judged]:
     """Each key, or writer's key, of the label sets `sql` answers (`_KEY_LABELS_SQL`,
     `_WRITER_LABELS_SQL`), as `group` names it, with `params[sliced]` bound a slice at a
@@ -2763,16 +2820,18 @@ async def _judged[K](
     (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
     reads every row of the namespace and its derived shadow under the plain filter, a
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
-    authority, as memory.keys does. The request's read scope is not tested: both callers,
-    memory.export_evidence and memory.backlinks, refuse a request bound below the
-    namespace, as the transports do first. Each row is judged under the rows the request
-    serves (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's
-    own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
+    authority, as memory.keys does. It reads only the rows inside the read `scope` its
+    caller names: `hidden_keys` and `withheld_writer_keys` name the whole namespace, since
+    memory.export_evidence and memory.backlinks refuse a request bound below it, as the
+    transports do first, and memory.provenance keeps for one only the link ends a live row
+    inside its read scope holds (`keys_held_in_scope`). Each row is judged under the rows
+    the request serves (`per_item_scope.rows_served`), by its writer too, so `own` admits
+    the caller's own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
     label = await label_scope.scope(org, [namespace])
     # `admits` compares a shadow row's writer with the scope's alone.
     params.update(suffix=SHADOW_SUFFIX, own_actor=label.own_actor)
     every = label_scope.every_row(namespace, shadow_of(namespace))
-    sql = label_scope.fill(sql, every, params)
+    sql = label_scope.fill(sql, every, params).replace("/*scope*/", scope_and(scope, params))
     with query_step_tag(step), decision_reads():
         rows = await query_all_sliced(
             ch or _default_client(), sql, params, sliced, ceiling=_KEY_LABELS_MAX
@@ -2838,8 +2897,8 @@ async def find_related_by_entities(
     min_overlap: int = 1,
     groups: Callable[[list[str]], Awaitable[list[list[str]]]] | None = None,
     ch: _CHClient | None = None,
-) -> tuple[list[str], list[dict[str, Any]], str]:
-    """Return (source_entities, related_rows, source_class) for `memory.related`.
+) -> tuple[list[str], list[dict[str, Any]], dict[str, Any]]:
+    """Return (source_entities, related_rows, source) for `memory.related`.
 
     Two-step query: first fetch the source row's entities, then scan the namespace for
     the rows that intersect them, ranked by overlap count desc. The scan leaves out what
@@ -2854,14 +2913,26 @@ async def find_related_by_entities(
       - source_entities: the entity list on the source row (may be []
         if the extractor hasn't processed it or is disabled).
       - related_rows: list of {memory_id, memory_key, memory_type, version, agent,
-        user_id, session_id, source_class, content_excerpt, overlap_count,
-        shared_entities} for matches. Self is excluded.
-      - source_class: the source row's class as stored ('' when it is missing).
+        user_id, session_id, namespace, label_set_id, reach_removed, source_class,
+        content_excerpt, overlap_count, shared_entities} for matches. Self is excluded.
+      - source: the source row's entities, sensitivity, class, namespace and label
+        columns as stored; {} when it is missing, past its `expires_at` or `high`.
 
     If source_entities is empty, related_rows is also empty (no query).
     Both statements stay inside `scope`. The scan and the excerpt fetch are not one
     snapshot: a match whose scanned version is gone before the fetch is left out. A row
-    the request may not read (`label_scope`) is neither the source nor a match.
+    the request may not read (`label_scope`) is neither the source nor a match. The source
+    and each match carry the namespace they are stored under, a derived shadow's included,
+    and their label columns, which the run's record takes (`note_served_row`). Of a key
+    the target and its shadow both hold, the source is the row a keyed read that hides
+    expired rows answers (`get_by_key` with `include_expired=False`, `WILDCARD_KEY_ORDER`),
+    under the same label condition: that of `loom.memory`, which reads the sets the caller
+    reads on its own rows alone and the versions a publication request lets in. The scan
+    and the head read for trust fields (`guidance_heads(label=)`) test `LabelScope.shadows`
+    alone, and the excerpt fetch names only the shadows those sets reach (`key_sql`), so a
+    row the caller reads only on its own rows or through a publication request is no
+    match; the three change together, since a match the scan let in that the fetch does
+    not name gets no excerpt and drops.
     """
     ch = ch or _default_client()
     label = await label_scope.scope(identity.org, [identity.namespace])
@@ -2875,30 +2946,32 @@ async def find_related_by_entities(
     source_scope = scope_and(scope, source_params)
     source = await ch.query_one(
         f"""
-        SELECT entities, sensitivity, source_class
+        SELECT entities, sensitivity, source_class, namespace, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {label_scope.namespaces_sql(label, source_params)}
+          AND {label_scope.namespaces_sql(label, source_params, table="loom.memory")}
           AND agent = {{agent:String}}
           AND user_id = {{uid:String}}
           AND session_id = {{sid:String}}
           AND memory_key = {{key:String}}
           AND tombstoned_at IS NULL
+          AND (expires_at IS NULL OR expires_at > now())
           {source_scope}
+        -- a key the target and its shadow both hold: the row a keyed read answers
+        ORDER BY {WILDCARD_KEY_ORDER}
         LIMIT 1
         """,
         params=source_params,
     )
     # A row labelled high after the extractor ran keeps entities mined from its value.
     if source is None or source.get("sensitivity") == "high":
-        return ([], [], "")
+        return ([], [], {})
     source_entities: list[str] = list(source.get("entities") or [])
-    source_class = str(source.get("source_class") or "")
     if not source_entities:
-        return ([], [], source_class)
+        return ([], [], source)
     shared = await groups(source_entities) if groups else [[e] for e in source_entities]
     if not shared:
-        return (source_entities, [], source_class)
+        return (source_entities, [], source)
 
     # Rank on the columns that rank. The namespace scan reads `entities` (and
     # the key columns) for every candidate (about 1.4 MB), and the excerpts of
@@ -2924,6 +2997,9 @@ async def find_related_by_entities(
             agent,
             user_id,
             session_id,
+            namespace,
+            label_set_id,
+            reach_removed,
             source_class,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
             arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
@@ -2945,7 +3021,7 @@ async def find_related_by_entities(
         params=related_params,
     )
     if not rows:
-        return (source_entities, rows, source_class)
+        return (source_entities, rows, source)
     # The scanned versions passed the whole condition; their excerpts need the names alone.
     excerpt_params: dict[str, Any] = {
         "org": identity.org,
@@ -2974,7 +3050,7 @@ async def find_related_by_entities(
         pair = (str(r["memory_id"]), int(r["version"]))
         if pair in by_pair:
             hits.append({**r, "content_excerpt": by_pair[pair]})
-    return (source_entities, hits, source_class)
+    return (source_entities, hits, source)
 
 
 # OFFSET pages need a total order: created_at is whole-second (a bulk write
