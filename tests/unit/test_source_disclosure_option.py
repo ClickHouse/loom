@@ -365,6 +365,18 @@ def test_allowing_disclosure_over_a_row_that_does_not_decode_is_refused(
     assert steps == [FLEET] and inserted == []
 
 
+# Fails when `off` over a row of another source id, left by a removed source of the name,
+# is refused or carries that row into the source's own: the source stores no controls, so
+# the option is written over the defaults, whatever the other row holds.
+def test_off_over_a_row_of_another_source_id_is_written_over_the_defaults(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = {"source_id": "a-removed-source", "recording_links": 7, "disclosure": "everyone"}
+    inserted = _stored_row(fake, monkeypatch, left)
+    _send(disclosure="off")
+    assert steps == [FLEET, ("journal", "restrictive"), ("write", "off")] and inserted == []
+
+
 # Fails when a read of a mirrored source answers the field's default for an option its
 # controls store as `off` (a mirrored source has no governance view to fill the field
 # from), when the read names a source that is not mirrored, or when an inspect, which can
