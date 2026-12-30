@@ -2,19 +2,23 @@
 misses them fills: an org's vector index state (`index_state._state`,
 `index_state.verified_states`), the fleet's lowest schema version
 (`instances.fleet_state_cached`) and its other gates (`egress.egress_state`,
-`decision_review.review_fleet_ready`), the replicas' starts (`warm.replicas`), the relink
-worker's cursor (`graph_support.applies`), which of an org's shadows a search reads through
-their copy (`shadow_copy._readable`), the serving state of an org's extractors
+`decision_review.review_fleet_ready`, `run_reads.unrecorded_until`), the replicas' starts
+(`warm.replicas`), the relink worker's cursor (`graph_support.applies`), the patch parts of
+the memory copy (`patch_parts.patch_free`), which of an org's shadows a search reads
+through their copy (`shadow_copy._readable`), the serving state of an org's extractors
 (`link_audits.read_index`), the key kinds an org's source profiles declare
 (`key_outputs._declaring`), the namespaces of an org's entity kinds
 (`namespace_ontology.kind_namespaces`, `person_kinds`), an org's namespace kinds
-(`namespace_kinds`, and its Postgres snapshot, `registry_snapshots.OrgSnapshots`), an
-org's code repository groups (`groups.org_groups`), the code workers' passes
-(`index_status._worker_passes_from_ledger`) and the registries of every org's tracker
-sources, tracker bindings and code repositories. A fill reads every namespace of the org,
-every org, or every process or replica sharing the store, so it is the request's private
-work: what a request counts is the same whether the cache was cold or warm and whatever
-other namespaces hold.
+(`namespace_kinds`, and its Postgres snapshot, `registry_snapshots.OrgSnapshots`), the
+people who left an org's directory (`decision_owners.inactive_keys`), every org's
+blacklist patterns (`blacklist_guard`), an org's code repository groups
+(`groups.org_groups`), the code workers' passes
+(`index_status._worker_passes_from_ledger`), the content shards
+(`content_directory.registry`) and the registries of every org's tracker sources, tracker
+bindings and code repositories. A fill reads every namespace of the org, every org, or
+every process or replica sharing the store, so it is the request's private work: what a
+request counts is the same whether the cache was cold or warm, whether another request's
+fill was under way, and whatever other namespaces hold.
 
 A defect these fail on: a fill whose statements count on the request that missed the
 cache, in its ledger figures or its `Server-Timing`, or carry its request id in
@@ -25,22 +29,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
+import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.auth import machines
+from server.auth import machines, scim
 from server.code.app import groups, index_status
 from server.code.app import reads as code_reads
 from server.code.app.index import repo_registry
 from server.code.store import index as code_store
 from server.code.store import repo_groups
 from server.core import ch as ch_module
-from server.core import instances, pg, pg_registry, request_work
+from server.core import content_directory, instances, pg, pg_generations, pg_registry, request_work
 from server.core.schema import vector_index_ddl
 from server.core.ttl_cache import clear_all
+from server.core.vectors import patch_parts
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index import warm as replica_warm
@@ -50,11 +58,21 @@ from server.knowledge.app import key_outputs, link_audits, shadow_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
-from server.memory.app import decision_review, graph_support
+from server.memory.app import (
+    blacklist_guard,
+    decision_owners,
+    decision_review,
+    graph_support,
+    person_identity,
+    run_reads,
+)
+from server.memory.domain.person_identity import PersonIdentity
 from server.memory.domain.vector_index import MEMORY_INDEX
-from server.observability import egress
+from server.observability import degradations, egress
 from server.settings import settings
 from server.tracker.app import binding, registry_sources
+from server.tracker.domain import sources as tracker_sources
+from server.tracker.store.source import qa_intel
 from server.transport.http import server_timing_header
 from server.workers import status_store
 
@@ -120,6 +138,8 @@ class _Store:
             ]
         if "FROM loom.namespaces FINAL" in sql:
             return [{"namespace": ns, "kind": "memory", "active": 1} for ns in self.namespaces]
+        if sql == patch_parts.PATCH_PARTS_SQL:
+            return [{"patch_parts": 0}]
         assert "argMax(schema_version, heartbeat_at)" in sql, sql
         return [{"instance_id": "i", "schema_version": MEMORY_INDEX.scopes_migration}]
 
@@ -158,10 +178,55 @@ class _Store:
         self.read()
         return {key: {} for key in keys}
 
-    async def pg_select(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+    def pg_read(self) -> None:
         self.reads += 1
         request_work.note_pg_statement(1.0)
+
+    async def pg_select(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        self.pg_read()
         return [{"namespace": ns, "kind": "memory", "active": True} for ns in self.namespaces]
+
+    # The blacklist: a pattern of each namespace, team-b's stored under another org.
+    async def version_watermark(self, **_: Any) -> tuple[int, int]:
+        self.read()
+        return len(self.namespaces), 1
+
+    async def active_patterns(self, **_: Any) -> list[dict[str, Any]]:
+        self.read()
+        return [
+            {
+                "pattern_id": f"p-{ns}",
+                "org": ORG if ns == "team-a" else "beta",
+                "namespace": ns,
+                "pattern": "forbidden",
+                "pattern_type": "substring",
+                "scope": "namespace",
+                "reason": "r",
+            }
+            for ns in self.namespaces
+        ]
+
+    async def generations(self, *_: Any, **__: Any) -> dict[str, int]:
+        self.pg_read()
+        return {ORG: 3, **({"beta": 2} if len(self.namespaces) > 1 else {})}
+
+    # The directory: a person of each namespace who left, and their person keys.
+    async def departed(self, *_: Any) -> list[tuple[str, datetime]]:
+        self.read()
+        return [(f"{ns}@example.com", datetime(2026, 1, 1, tzinfo=UTC)) for ns in self.namespaces]
+
+    async def principals(self, _org: str, emails: Any, **_: Any) -> dict[str, PersonIdentity]:
+        self.read()
+        return {email: PersonIdentity(keys=(f"person:{email}",)) for email in emails}
+
+    # The content shards: the deployment's registry row, and the check that it is current.
+    async def registry_row(self, *_: Any) -> dict[str, Any]:
+        self.pg_read()
+        return {"g": 1, "shards": [], "warehouses": []}
+
+    async def current(self, *_: Any) -> float:
+        self.pg_read()
+        return time.monotonic()
 
 
 class _Read:
@@ -187,6 +252,44 @@ def _postgres(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
     monkeypatch.setattr(pg_registry, "select", store.pg_select)
 
 
+def _blacklist(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
+    monkeypatch.setattr(blacklist_guard, "_repo", store)
+    monkeypatch.setattr(blacklist_guard, "get_client", lambda: store)
+    monkeypatch.setattr(pg_generations, "kind_rows", store.generations)
+
+
+def _blacklist_postgres(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
+    _blacklist(monkeypatch, store)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+
+def _blacklist_checked(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
+    """A whole load that is current: the check that comes next reads the watermark, or
+    under Postgres the generations and then the orgs that moved."""
+    monkeypatch.setattr(blacklist_guard, "_dirty", False)
+    monkeypatch.setattr(blacklist_guard, "_loaded_at", time.monotonic())
+
+
+def _blacklist_watermark(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
+    _blacklist(monkeypatch, store)
+    _blacklist_checked(monkeypatch, store)
+
+
+def _blacklist_orgs(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
+    _blacklist_postgres(monkeypatch, store)
+    _blacklist_checked(monkeypatch, store)
+
+
+def _directory(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
+    monkeypatch.setattr(scim, "inactive", store.departed)
+    monkeypatch.setattr(person_identity, "identify_principals", store.principals)
+
+
+def _content(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
+    monkeypatch.setattr(pg, "fetchrow", store.registry_row)
+    monkeypatch.setattr(content_directory, "current", store.current)
+
+
 def _enforced(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
     monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
 
@@ -194,8 +297,8 @@ def _enforced(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
 def _tracker(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
     monkeypatch.setattr(registry_sources, "_read_rows", store.nothing)
-    monkeypatch.setattr(registry_sources.sources, "set_registered", lambda _read: None)
-    monkeypatch.setattr(registry_sources.qa_intel, "close_removed", lambda: None)
+    monkeypatch.setattr(tracker_sources, "set_registered", lambda _read: None)
+    monkeypatch.setattr(qa_intel, "close_removed", lambda: None)
     for name in ("_BEGUN", "_HELD_FORCED", "_FORCED_NEWEST", "_UNOPENED"):
         monkeypatch.setattr(registry_sources, name, getattr(registry_sources, name))
 
@@ -253,7 +356,9 @@ READS: dict[str, _Read] = {
         "knowledge.extractor_serving",
     ),
     "declared_key_kinds": _Read(
-        "knowledge.search", lambda: key_outputs.declared_key_kinds(ORG, [])
+        "knowledge.search",
+        lambda: key_outputs.declared_key_kinds(ORG, []),
+        "knowledge.source.key_kinds",
     ),
     "graph_support": _Read("facts.traverse", lambda: graph_support.applies(ORG, "team-a")),
     "kind_namespaces": _Read(
@@ -277,7 +382,31 @@ READS: dict[str, _Read] = {
     "tracker_sources": _Read(
         "tracker.source.list", lambda: registry_sources.refresh_db_sources(), setup=_tracker
     ),
+    # team-b's patterns are another org's, which the whole load reads too.
+    "blacklist": _Read("memory.set", lambda: _blacklist_check(), setup=_blacklist),
+    "blacklist_watermark": _Read(
+        "memory.set", lambda: _blacklist_check(), setup=_blacklist_watermark
+    ),
+    "blacklist_postgres": _Read(
+        "memory.set", lambda: _blacklist_check(), setup=_blacklist_postgres
+    ),
+    "blacklist_postgres_orgs": _Read(
+        "memory.set", lambda: _blacklist_check(), setup=_blacklist_orgs
+    ),
+    "departed_owners": _Read(
+        "memory.search", lambda: decision_owners.inactive_keys(ORG), setup=_directory
+    ),
+    "run_reads_gate": _Read("memory.record.query", lambda: run_reads.unrecorded_until()),
+    "patch_parts": _Read("memory.search", lambda: patch_parts.patch_free(ch_module.get_client())),
+    # The registry checks its generation on each call once the listener is stale.
+    "content_registry": _Read(
+        "knowledge.get", lambda: content_directory.registry(), setup=_content, cached=False
+    ),
 }
+
+
+async def _blacklist_check() -> None:
+    assert await blacklist_guard.find_match(org=ORG, namespace="team-a", value="x") is None
 
 
 def _cold(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -286,13 +415,68 @@ def _cold(monkeypatch: pytest.MonkeyPatch) -> None:
     index_state.reset_cache()
     namespace_kinds.reset_cache()
     graph_support.forget()
+    patch_parts.reset()
     for module, name, value in (
         (decision_review, "_ready_until", 0.0),
         (binding, "_OVERRIDES_AT", -math.inf),
         (registry_sources, "_LOADED_AT", 0.0),
         (repo_registry, "_LOADED_AT", -1e12),
+        (run_reads, "_unrecorded", None),
+        (blacklist_guard, "_cache", {}),
+        (blacklist_guard, "_dirty", True),
+        (blacklist_guard, "_cached_version", (-1, -1)),
+        (blacklist_guard, "_last_version_check", 0.0),
+        (blacklist_guard, "_read_again_at", 0.0),
+        (blacklist_guard, "_loaded_at", 0.0),
+        (blacklist_guard, "_installed", -1),
+        (blacklist_guard, "_changed", {}),
+        (blacklist_guard, "_pool_generations", {}),
+        (blacklist_guard, "_covered", {}),
     ):
         monkeypatch.setattr(module, name, value)
+
+
+def _stores(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
+    """Every read of the stores goes to `store`, under the ClickHouse authority."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(index_state, "_default_client", lambda: store)
+    monkeypatch.setattr(replica_warm, "_default_client", lambda: store)
+    monkeypatch.setattr(replica_warm, "on_every_replica", store.replicas)
+    monkeypatch.setattr(ch_module, "get_client", lambda: store)
+    monkeypatch.setattr(instances, "get_client", lambda: store)
+    monkeypatch.setattr(shadow_copy, "get_client", lambda: store)
+    monkeypatch.setattr(run_reads, "get_client", lambda: store)
+    monkeypatch.setattr(machines, "fleet_at", store.fleet_at)
+    monkeypatch.setattr(sources_store, "index_sources_of", store.nothing)
+    monkeypatch.setattr(source_rules, "declared_key_kinds", store.declared_key_kinds)
+    monkeypatch.setattr(status_store, "read_resume_cursors", store.nothing)
+    monkeypatch.setattr(status_store, "pass_summaries", store.nothing)
+    monkeypatch.setattr(ontology_store, "entity_kind_namespaces", store.kind_namespaces)
+    monkeypatch.setattr(ontology_store, "person_kind_specs", store.person_kind_specs)
+    monkeypatch.setattr(repo_groups, "groups_of_org", store.nothing)
+
+
+async def _one_request(
+    store: _Store, op: str, read: Callable[[], Awaitable[Any]]
+) -> tuple[tuple[int, int, int, int], str, list[str]]:
+    """One HTTP request of team-a's that reads its own rows and then makes `read`: its
+    counted work, its `Server-Timing` and its degradation notes."""
+    bag = request_work.RequestWork()
+    with (
+        request_work.http_owner({}),
+        request_work.bind(bag),
+        ch_module.query_tag(f"{op} {REQUEST_ID}"),
+    ):
+        degradations.begin()
+        store.noted(OWN_ROWS)
+        await read()
+        timing = server_timing_header(5, narrowed=False)
+        notes = degradations.current()
+    work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, bag.pg_statements)
+    return work, timing, notes
+
+
+OWN_WORK = (1, OWN_ROWS, 100 * OWN_ROWS, 0)
 
 
 async def _request(
@@ -304,38 +488,15 @@ async def _request(
     With `others`, team-b holds rows of every store too."""
     store = _Store(["team-a", "team-b"] if others else ["team-a"])
     read = READS[name]
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(index_state, "_default_client", lambda: store)
-    monkeypatch.setattr(replica_warm, "_default_client", lambda: store)
-    monkeypatch.setattr(replica_warm, "on_every_replica", store.replicas)
-    monkeypatch.setattr(ch_module, "get_client", lambda: store)
-    monkeypatch.setattr(instances, "get_client", lambda: store)
-    monkeypatch.setattr(shadow_copy, "get_client", lambda: store)
-    monkeypatch.setattr(machines, "fleet_at", store.fleet_at)
-    monkeypatch.setattr(sources_store, "index_sources_of", store.nothing)
-    monkeypatch.setattr(source_rules, "declared_key_kinds", store.declared_key_kinds)
-    monkeypatch.setattr(status_store, "read_resume_cursors", store.nothing)
-    monkeypatch.setattr(status_store, "pass_summaries", store.nothing)
-    monkeypatch.setattr(ontology_store, "entity_kind_namespaces", store.kind_namespaces)
-    monkeypatch.setattr(ontology_store, "person_kind_specs", store.person_kind_specs)
-    monkeypatch.setattr(repo_groups, "groups_of_org", store.nothing)
-    read.setup(monkeypatch, store)
+    _stores(monkeypatch, store)
     _cold(monkeypatch)
+    read.setup(monkeypatch, store)
     if warm:
         await read.read()
         store.comments.clear()
         store.reads = 0
-    bag = request_work.RequestWork()
-    with (
-        request_work.http_owner({}),
-        request_work.bind(bag),
-        ch_module.query_tag(f"{read.op} {REQUEST_ID}"),
-    ):
-        store.noted(OWN_ROWS)
-        await read.read()
-        timing = server_timing_header(5, narrowed=False)
+    work, timing, _notes = await _one_request(store, read.op, read.read)
     _cold(monkeypatch)
-    work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, bag.pg_statements)
     return work, timing, store.comments, store.reads
 
 
@@ -360,9 +521,88 @@ def test_a_cache_fill_counts_nothing_on_the_request_that_missed_it(
     work, timing, comments, reads = cold
     # The cold request filled the cache, and the warm one read nothing.
     assert reads > 0 and (warm[3] == 0 or not READS[name].cached)
-    assert work == alone[0] == warm[0] == (1, OWN_ROWS, 100 * OWN_ROWS, 0)
+    assert work == alone[0] == warm[0] == OWN_WORK
     assert timing == alone[1] == warm[1]
     assert timing.endswith('ch;dur=1.0;desc="1 statement, 3 kB"'), timing
     own, *fill = comments
     assert own == f"{READS[name].op} {REQUEST_ID}"
     assert set(fill) <= {READS[name].comment}
+
+
+def test_a_request_that_joins_a_fill_under_way_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two requests miss the org's departed people together: the second joins the read the
+    first started (`decision_owners.inactive_keys` reads once at a time), and neither
+    counts it."""
+    store = _Store(["team-a", "team-b"])
+    _stores(monkeypatch, store)
+    _cold(monkeypatch)
+    _directory(monkeypatch, store)
+    started, release = asyncio.Event(), asyncio.Event()
+    departed = store.departed
+
+    async def held(*args: Any) -> list[tuple[str, datetime]]:
+        started.set()
+        await release.wait()
+        return await departed(*args)
+
+    monkeypatch.setattr(scim, "inactive", held)
+
+    async def both() -> list[tuple[tuple[int, int, int, int], str, list[str]]]:
+        def read() -> Awaitable[Any]:
+            return decision_owners.inactive_keys(ORG)
+
+        first = asyncio.create_task(_one_request(store, "memory.search", read))
+        await started.wait()
+        second = asyncio.create_task(_one_request(store, "memory.list", read))
+        for _ in range(5):  # the second request reaches the read under way, and waits on it
+            await asyncio.sleep(0)
+        assert decision_owners._reading.running(ORG) is not None
+        release.set()
+        return list(await asyncio.gather(first, second))
+
+    (first, _, _), (second, _, _) = asyncio.run(both())
+    _cold(monkeypatch)
+    # One read of the directory and one of the keys, which the first request's fill made.
+    assert store.reads == 2
+    assert first == second == OWN_WORK
+    # The fill runs as the first request's, with its op alone in `log_comment`.
+    assert store.comments == [
+        "memory.search req-1",
+        "memory.list req-1",
+        "memory.search",
+        "memory.search",
+    ]
+
+
+class _Unreadable(_Store):
+    """A store whose state rows cannot be read: its client logs the failure and raises."""
+
+    async def state_values_for_keys(self, keys: list[str]) -> dict[str, dict[Any, Any]]:
+        self.read()
+        logging.getLogger("server.core.ch").warning("state rows unread: timeout")
+        raise TimeoutError("timeout")
+
+
+def test_a_failed_fill_leaves_its_note_and_its_logs_on_the_request(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A fill that fails counts nothing either, but the request still says it degraded, and
+    what the fill logged inside its private work is logged once that work ends."""
+    store = _Unreadable(["team-a", "team-b"])
+    _stores(monkeypatch, store)
+    _cold(monkeypatch)
+    _bindings(monkeypatch, store)
+    caplog.set_level(logging.WARNING)
+    work, timing, notes = asyncio.run(
+        _one_request(store, "tracker.duplicate_check", lambda: binding.refresh_overrides())
+    )
+    _cold(monkeypatch)
+    assert store.reads == 1
+    assert work == OWN_WORK
+    assert timing.endswith('ch;dur=1.0;desc="1 statement, 3 kB"'), timing
+    assert notes == ["tracker: binding_overrides_unread (TimeoutError)"]
+    logged = [r.getMessage() for r in caplog.records]
+    assert "state rows unread: timeout" in logged
+    assert any(m.startswith("qa bindings: override refresh failed") for m in logged)

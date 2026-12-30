@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from server.core.ch import query_step_tag, uncounted_in_request
+from server.core.ch import query_tag, uncounted_in_request
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.app import item_links_write, source_profile
 from server.knowledge.domain import extraction, hidden_text, item_keys, reference_rules
@@ -343,7 +343,7 @@ async def _declaring(org: str) -> _Declaring:
     if found is not MISS:
         return found
     generation, started = _DECLARED.generation, time.monotonic()
-    with uncounted_in_request(), query_step_tag("knowledge.source.key_kinds"):
+    with uncounted_in_request(), query_tag("knowledge.source.key_kinds"):
         rows = await source_rules.declared_key_kinds(org)
     found = {(ns, name): (source_id, frozenset(kinds)) for ns, name, source_id, kinds in rows}
     _DECLARED.put(org, found, generation=generation, started=started)

@@ -40,7 +40,7 @@ from fastapi import HTTPException
 
 from server.core import governance_journal, naming
 from server.core.caller_regex import compile_caller_regex
-from server.core.ch import get_client, sequential_reads, shared_context
+from server.core.ch import get_client, sequential_reads, shared_context, uncounted_in_request
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
 from server.core.single_flight import SingleFlight
@@ -246,7 +246,9 @@ def _generation_org(org: str) -> str:
 
 
 async def _current_version() -> tuple[int, int]:
-    with sequential_reads():  # a bump another replica just wrote
+    """The deployment's watermark, read as the request's private work
+    (`ch.uncounted_in_request`), as every read of the shared cache is."""
+    with uncounted_in_request(), sequential_reads():  # a bump another replica just wrote
         return await _repo.version_watermark(ch=get_client())
 
 
@@ -395,7 +397,9 @@ def _by_org(patterns: Iterable[BlacklistPattern], ticket: int = -1) -> dict[str,
 
 
 async def _refresh_cache() -> None:
-    """Load every non-tombstoned blacklist row into the in-process cache (a whole load)."""
+    """Load every non-tombstoned blacklist row into the in-process cache (a whole load). It
+    reads every org's rows, so it is the request's private work (`ch.uncounted_in_request`),
+    in the single flight's task too."""
     global _cache, _dirty, _cached_version, _last_version_check, _loaded_at, _installed
     global _changed, _pool_generations
     from server.core import pg
@@ -407,7 +411,7 @@ async def _refresh_cache() -> None:
     # sequential consistency: on a lagging replica the rows could otherwise predate the
     # watermark they follow.
     began = time.monotonic()
-    with sequential_reads():
+    with uncounted_in_request(), sequential_reads():
         if pg.enabled():
             seeds, new_version = await _generations(), None
         else:
@@ -434,9 +438,10 @@ async def _refresh_cache() -> None:
 
 async def _refresh_orgs(seeds: Mapping[str, int]) -> None:
     """Under the Postgres authority, read again the patterns stored under the orgs of
-    `seeds` alone, each installed at the generation its caller took before this read."""
+    `seeds` alone, each installed at the generation its caller took before this read: the
+    global ones beside the caller's org, read as the request's private work."""
     ticket = next(_tickets)
-    with sequential_reads():
+    with uncounted_in_request(), sequential_reads():
         rows = await _repo.active_patterns(orgs=sorted(seeds), ch=get_client())
     fresh = _by_org(_compiled(rows), ticket)
     with _lock:
@@ -471,10 +476,11 @@ async def _load_orgs(due: Mapping[str, int]) -> None:
 
 async def _read_pool_generations() -> None:
     """Read every org's `blacklist` generation on the pool, for a process without a fresh
-    listener."""
+    listener, as the request's private work."""
     global _last_version_check, _pool_generations
     now = time.monotonic()
-    read = await _generations()
+    with uncounted_in_request():
+        read = await _generations()
     with _lock:
         _pool_generations = read
         _last_version_check = now
