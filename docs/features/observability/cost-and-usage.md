@@ -837,21 +837,33 @@ no retrieval ranks on it and `usage_fold` never reads it.
 
 A read lands on the newest live row of the key inside the reading request's scope: for a
 namespace-wide reader, whichever user or session wrote it; for a token narrowed to one user
-or session, a row of its own. Under the Postgres authority the row is picked through an
-index of the live heads, so a namespace-wide read costs one head per asked key, not the
-namespace ([storage authority](../../architecture/storage-authority.md#search)).
-`memory.get` with `include_recall_breakdown` reads the key's live rows inside the same
-scope and answers `served_count` and `last_served_at` (never below `recall_count`, which a
-bulk import can seed with no reads behind it); the inspector's **Last served** shows
-them. `memory.health` counts a row as served, not silent, on its own recall credit or a
-served row on any live copy of its key within `silent_after_days`. `namespace.worklist`
-orders the memories that wait for a decision by their key's served reads ([the
+or session, a row of its own. A read with a caller picks among the rows its labels admit,
+so a read of a labelled copy never lands on a copy only other readers' labels admit; a
+reader that holds the label sets of several copies of the key in one namespace may have its
+read land on any of them. A recall credit, a `memory.ask` citation's credit and its
+`contradicted` mark land on the newest live row of the key in the namespace the returned
+row is stored in (a labelled row's derived shadow), and for a request with a caller among
+the rows its labels admit, so none of them counts on a copy the caller cannot read.
+Neither a read nor a credit lands on a version that only an open publication request lets
+the caller read, which `memory.health` does not count either. Under the Postgres authority
+the row is picked through an index of the live heads, so a namespace-wide read costs one
+head per asked key, not the namespace ([storage
+authority](../../architecture/storage-authority.md#search)). `memory.get` with
+`include_recall_breakdown` reads the key's live rows inside the same scope, those the
+caller's labels admit, a copy in the derived shadow included ([reading labelled
+rows](../../architecture/labels.md#reading-labelled-rows)), and answers `served_count` and
+`last_served_at` (never below `recall_count`, which a bulk import can seed with no reads
+behind it); the inspector's **Last served** shows them. `memory.health` counts a row as
+served, not silent, on its own recall credit or a served row within `silent_after_days` on
+any live copy of its key the caller's labels admit, and leaves out a version that only an
+open publication request lets the caller read. `namespace.worklist` orders the memories
+that wait for a decision by their key's served reads ([the
 worklist](../namespaces-and-sharing.md#the-worklist)). Two records are behind an item
 there: the served rows answer its `served_count` and the answer's `served_total`, and the
-[read receipts](../../architecture/read-receipts.md#reading-the-table) answer the runs
-its key was served to. They can differ: a served row is written for a retrieval read by
-a named agent or consumer, a receipt for every read of a receipted operation, a key
-lookup included, and only a receipt under a run label counts as a run.
+[read receipts](../../architecture/read-receipts.md#reading-the-table) answer the runs its
+key was served to. They can differ: a served row is written for a retrieval read by a named
+agent or consumer, a receipt for every read of a receipted operation, a key lookup
+included, and only a receipt under a run label counts as a run.
 
 **A team on the coding plugins** sees `recall_count` stay at 0 unless its tokens name a
 consumer. The session primer and prompt recall are `context.pack` calls, whose memory

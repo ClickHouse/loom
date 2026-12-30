@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple, cast
 
 import server.memory.store as memory_repo
+from server.core import naming
 from server.core.ch import plain_reads, sequential_reads, statement_timeout
 from server.core.datetimes import as_aware_utc
 from server.identity.app.request_scope import request_scope
@@ -112,6 +113,14 @@ class RowRef(NamedTuple):
     session_id: str
     memory_key: str
 
+    def under_target(self) -> RowRef:
+        """The row under its namespace's target, as the upstream rule and the marks of a
+        replaced decision read it. A labelled row is stored in its target's derived shadow:
+        a read of the target reads a key under both names and judges each version by the
+        request's label scope, while a scope whose target is the shadow holds none of its
+        label sets and reads every row of it. The row's edges are stored under the target."""
+        return self._replace(namespace=naming.target_of(self.namespace))
+
 
 @dataclass(frozen=True, slots=True)
 class RowNotes:
@@ -147,18 +156,24 @@ async def notes_for_rows(
     op: str = "memory.search",
 ) -> dict[RowRef, RowNotes]:
     """Each row's notes, for the rows with a watched edge; a row with none is absent.
-    Rows may span namespaces; each namespace is read for its own rows only. `with_others`
+    Rows may span namespaces; each namespace is read for its own rows only, a row stored in
+    a derived shadow under the shadow's target (`RowRef.under_target`). `with_others`
     also counts other writers' rows at the same keys (`RowNotes.others`). A namespace
     whose rows answered unknown for a Postgres head ClickHouse lacked is read again once
-    its writes are published, waited for up to LOOM_PG_PROJECTION_WAIT_MS. Never raises."""
-    by_ns: dict[str, list[RowRef]] = {}
+    the writes of the namespace and its derived shadow, where a labelled head is owed, are
+    published, waited for up to LOOM_PG_PROJECTION_WAIT_MS. Never raises."""
+    # Each row under its target, and the rows as the caller named them it answers for.
+    served_as: dict[RowRef, list[RowRef]] = {}
     for ref in dict.fromkeys(rows):
+        served_as.setdefault(ref.under_target(), []).append(ref)
+    by_ns: dict[str, list[RowRef]] = {}
+    for ref in served_as:
         by_ns.setdefault(ref.namespace, []).append(ref)
     if not by_ns:
         return {}
     out, progress, failure = await _read_notes(org, by_ns, scope, slice_s, with_others)
     behind = [ns for ns, p in progress.items() if p.unknown_reason == "projection_lag"]
-    if behind and not failure and await _published(org, behind):
+    if behind and not failure and await _published(org, naming.every_key_name(behind)):
         again, read_again, failure = await _read_notes(
             org, {ns: by_ns[ns] for ns in behind}, scope, slice_s, with_others, sequential=True
         )
@@ -166,7 +181,7 @@ async def notes_for_rows(
         out.update(again)
         progress.update(read_again)
     _note_unknown(op, progress.values(), failure)
-    return out
+    return {ref: notes for target, notes in out.items() for ref in served_as[target]}
 
 
 async def _read_notes(
@@ -934,12 +949,13 @@ class RowUpstream(NamedTuple):
 
 async def upstream_changes(org: str, row: MemoryRow, *, scope: ReadFilters, op: str) -> RowUpstream:
     """The upstream changes `memory.get` lists for the row it serves, how many more there
-    are, and the row's state; none for a row with no watched edge."""
+    are, and the row's state; none for a row with no watched edge. The keep calls name the
+    row's target, which holds its edges."""
     ref = RowRef(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
     found = await notes_for_rows(org, [ref], scope=scope, with_others=True, op=op)
     notes = found.get(ref)
     return (
-        RowUpstream(*change_entries(notes, row.namespace), notes.state)
+        RowUpstream(*change_entries(notes, ref.under_target().namespace), notes.state)
         if notes
         else RowUpstream([], 0)
     )
