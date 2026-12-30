@@ -19,7 +19,7 @@ pins on PyPI. From a checkout `loom lite` needs a chdb-core at or above that rel
 installed. `LOOM_STORAGE=chdb` selects the engine, and `LOOM_CHDB_PATH` (`~/.loom/lite`
 by default) names the directory that holds its data.
 
-`npx @clickhouse/loom-lite` starts the same supervisor. The launcher in
+`@clickhouse/loom-lite` is not on npm yet. Once it is published, `npx @clickhouse/loom-lite` starts the same supervisor. The launcher in
 `lite/npm` verifies the platform's uv archive against a pinned SHA-256 digest,
 then uses uv to install Python 3.13 and the Lite wheel at the npm package's
 version. It keeps the executable under `~/.loom/runtimes/<platform>/<version>`

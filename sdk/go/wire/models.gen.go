@@ -904,13 +904,15 @@ type AuditListInput struct {
 
 // AuditListOutput is the response from audit.list.
 type AuditListOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	Rows            []AuditListRow     `json:"rows"`
-	NextCursor      Optional[string]   `json:"next_cursor,omitempty"`
-	DocumentSha256S Optional[[]string] `json:"document_sha256s,omitempty"`
+	IgnoredArgs      *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                       `json:"mirrored,omitempty"`
+	Degraded         *[]string                   `json:"degraded,omitempty"`
+	Rows             []AuditListRow              `json:"rows"`
+	NextCursor       Optional[string]            `json:"next_cursor,omitempty"`
+	DocumentHmacs    Optional[[]string]          `json:"document_hmacs,omitempty"`
+	DocumentSha256S  Optional[[]string]          `json:"document_sha256s,omitempty"`
+	DocumentSHA256Of Optional[map[string]string] `json:"document_sha256_of,omitempty"`
 }
 
 // AuditListRow is a model used by Loom operations.
@@ -939,6 +941,7 @@ type AuditMirrorPurgesInput struct {
 	Limit           *int64             `json:"limit,omitempty"`
 	Cursor          Optional[string]   `json:"cursor,omitempty"`
 	Fields          Optional[[]string] `json:"fields,omitempty"`
+	Document        Optional[string]   `json:"document,omitempty"`
 }
 
 // AuditMirrorPurgesOutput is the response from audit.mirror_purges.

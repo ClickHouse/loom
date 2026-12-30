@@ -35,6 +35,7 @@ from __future__ import annotations
 import itertools
 from typing import Any
 
+from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import (
@@ -43,7 +44,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import legal_holds, mirrors, source_retirements, source_rules
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256, audit_requester
+from server.knowledge.app.removal_audit import address_hmac, audit_requester
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
@@ -259,6 +260,15 @@ async def handle_knowledge_source_exclude(
             await legal_holds.assert_not_held(
                 src.org, item.home, retired, verb="delete", named=named
             )
+        # The audit row keys only the entries let back in that the list held: a remove of
+        # an address it never held names no document, and keying one would hash a guess.
+        request_work.note_audit(
+            released_hmacs=sorted(
+                address_hmac(input.org, input.namespace, a)
+                for a in set(input.remove)
+                if domain.stored_uri(src, a) in listed
+            )
+        )
         if listed.intersection(remove):
             # Before the list is written: a call that fails between the two writes is
             # sent again, and only a list that still holds the entries asks for the
@@ -282,9 +292,10 @@ async def handle_knowledge_source_exclude(
 
 def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> dict[str, Any]:
     """Which source's list was changed, why, by how much and who asked: counts, the reason,
-    the requester sent (`audit_requester`), and the sha256 of each address excluded or let
-    back in (what a document check matches), never an address, an upstream id or a title.
-    The caller is the row's actor."""
+    the requester sent (`audit_requester`), and the keyed hash (`address_hmac`) of each
+    address excluded and of each the handler noted it let back in from the list (what a
+    document check matches), never an address, an unkeyed hash of one, an upstream id or
+    a title. The caller is the row's actor."""
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -295,8 +306,10 @@ def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> 
         "remove": len(set(input.remove)),
         "excluded": response["excluded"],
         "retired": len(response["retired"]),
-        "address_sha256s": sorted(map(address_sha256, set(input.add))),
-        "released_sha256s": sorted(map(address_sha256, set(input.remove))),
+        "address_hmacs": sorted(
+            address_hmac(input.org, input.namespace, a) for a in set(input.add)
+        ),
+        "released_hmacs": list(request_work.audit_notes().get("released_hmacs", ())),
     }
 
 
