@@ -49,6 +49,11 @@ function AssistNote({
 }) {
   return (
     <div className="mt-2 space-y-2 rounded-md border border-border p-3 text-sm" data-testid="curator-assist">
+      <p className="m-0">
+        Assist needs <code>LOOM_CURATOR_ENABLED=true</code>. If the deployment allows only findings, choosing Assist
+        stops scheduled reviews for this namespace until the operator enables Assist or you switch back to Findings
+        only.
+      </p>
       <p className="m-0">{MODEL_SCOPE}:</p>
       <ul className="m-0 list-disc space-y-0.5 pl-5">
         <li>the namespace's guide;</li>
@@ -120,7 +125,7 @@ export function NamespaceCuratorControl({ org, namespace, locked, save }: Props)
         .then((r) => live() && setNeeds(r))
         .catch(() => live() && setNeeds("failed"));
     },
-    [org, namespace.namespace, shown, reads],
+    [org, namespace.namespace, shown, stored, reads],
   );
   // A stored mode this dashboard does not set is listed by its name, so the control shows
   // what is stored. No save sends the mode unless a pick here changes it.

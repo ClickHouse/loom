@@ -343,7 +343,7 @@ async def test_a_write_whose_checked_scopes_hold_nothing_sends_only_the_policy_r
     assert not await refusals._matches_postgres(
         conn, key, [inspect(note)], erasure_only=erasure_only
     )
-    args = ("o", "ns", ["u1"], 11, ANCHOR, refusals._ERASURE_ROWS)
+    args = ("o", "ns", ["u1"], 11, ANCHOR, refusals._ERASURE_ROWS, "ns")
     assert conn.sent == [(refusals._PG_POLICY, args)]
     assert refusals._PG_SIZES in refusals._PG_POLICY
 

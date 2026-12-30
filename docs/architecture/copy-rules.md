@@ -162,6 +162,8 @@ Then it reads memory three times: the candidates, the destination's rows at thei
 
 ### Candidates
 
+The source query checks the team and rule of a project lesson before it counts candidates. A lesson for another team takes no slot, even when the topic matches. The copy checks the route again on the current source row.
+
 One statement reads the source: the live memories of `from_namespace` that meet every condition, are filed under no user and lie inside the caller's read scope and label scope, ordered by key, agent and session. A memory of the source whose removal lapsed for the caller is no candidate, as for a missing memory, so no answer names it. A memory of the source's derived shadow is never one: a rule never copies it, and the worker's scheduled run, which has no caller, reads none, so every run counts the same memories ([labels](labels.md#columns)). At most 1,000 are evaluated. When more match, the answer says `truncated: true` and covers the first 1,000. Under the Postgres memory authority each row read is replaced by the authority's head, and a head that no longer meets the conditions is dropped.
 
 A memory filed under a user (`user_id` other than `-`) is never a candidate: its copy would be filed under no user, outside that user's erasure.
