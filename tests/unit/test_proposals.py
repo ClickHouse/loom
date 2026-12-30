@@ -705,6 +705,7 @@ async def test_listing_decodes_the_native_fixed_string_hash(monkeypatch):
                         "session_id": "-",
                         "memory_key": "p",
                         "mid": "m",
+                        "namespace": "n",
                         "version": 1,
                         "content_sha256": _HASH.encode(),
                     }
@@ -982,7 +983,7 @@ async def test_usage_counts_fall_back_when_the_totals_read_fails(monkeypatch):
         proposals_ops.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
     )
     with pytest.raises(RuntimeError, match="unreadable"):
-        await usage.usage_totals_of("o", [("n", "m1", False)], ch=Down())
+        await usage.usage_totals_of("o", [("n", "m1")], ch=Down())
     # Unread, which is not the same answer as no counter.
     page = [{"mid": "m1", "namespace": "n"}]
     assert await proposals_ops._usage_counts(Down(), "o", "n", page) is None

@@ -240,7 +240,6 @@ async def test_a_merge_states_its_relations_without_reconciling_the_row(monkeypa
 
     mine = SimpleNamespace(
         memory_id="m1",
-        namespace="n",
         memory_key="home",
         value="I live in Rome",
         agent="a",

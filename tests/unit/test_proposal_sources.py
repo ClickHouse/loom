@@ -428,6 +428,7 @@ async def _advice(
         {
             "memory_key": f"k{i}",
             "mid": _candidate(i),
+            "namespace": "n",
             "version": 1,
             "content_sha256": "ab" * 32,
             "created": "2026-01-01 00:00:00",

@@ -288,7 +288,6 @@ async def test_a_labelled_write_that_merges_into_a_target_row_adds_nothing_to_it
 
     mine = SimpleNamespace(
         memory_id="m1",
-        namespace="c",
         memory_key="k",
         value="v",
         agent="a",

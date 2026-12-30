@@ -264,16 +264,7 @@ async def _raise_to_usage_totals(
 ) -> None:
     """Raise the counters of the rows a section serves to their own usage totals."""
     totals = await memory_repo.usage_totals_of_rows(
-        input.org,
-        [
-            (
-                str(r["namespace"]),
-                str(r["memory_id"]),
-                label_scope.holds_kept(r.get("input_namespaces") or ()),
-            )
-            for r in rows
-        ],
-        ch=ch,
+        input.org, [(str(r["namespace"]), str(r["memory_id"])) for r in rows], ch=ch
     )
     for r in rows:
         r.update(usage_counters.raised(r, totals.get((str(r["namespace"]), str(r["memory_id"])))))
@@ -302,7 +293,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
                status, pinned, source_class, requires_review, verified_by, verified_sha256,
                verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
                conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
-               version, redacted_at, label_set_id, reach_removed, input_namespaces
+               version, redacted_at, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {label_where}
@@ -449,7 +440,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
                status, pinned, source_class, requires_review, verified_by, verified_sha256,
                verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
                conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
-               version, redacted_at, label_set_id, reach_removed, input_namespaces
+               version, redacted_at, label_set_id, reach_removed
         FROM loom.memory FINAL
         {where}
           AND has(picked, (namespace, memory_key))

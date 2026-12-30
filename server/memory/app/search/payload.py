@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, NamedTuple
 
-from server.core import label_scope, pg, usage_counters
+from server.core import label_scope, pg
 from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
 from server.core.hashing import hash_text
@@ -102,12 +102,11 @@ def _usage_scope(input: Any) -> dict[str, Any]:
 # `include_usage`: the served fact keys' newest live row per key (the row recall credit
 # lands on), its pin and write-time counters, and every live row id of the key so the
 # ledger sums cover the session copies too — the copies the read may see: a user- or
-# session-scoped read sums only its own user's (session's) rows. `kept_mids` are the ids
-# of those that are a person's kept version (`label_scope.is_kept_entry`), and `writers`
-# the (agent, user_id) of each, the identities whose folded rows the key may take. Under Postgres
-# the same rows come from the heads (`pg_memory.usage_rows`). `names` is the namespace
-# condition the request reads the namespaces under (`label_scope.where`), with no version
-# an open publication request lets in: no search serves one.
+# session-scoped read sums only its own user's (session's) rows, and `writers` holds the
+# (agent, user_id) of each, the identities whose folded rows the key may take. Under
+# Postgres the same rows come from the heads (`pg_memory.usage_rows`). `names` is the
+# namespace condition the request reads the namespaces under (`label_scope.where`), with no
+# version an open publication request lets in: no search serves one.
 def _usage_rows_sql(scope_params: dict[str, Any], names: str) -> str:
     scope = ""
     if "uid" in scope_params:
@@ -118,9 +117,6 @@ def _usage_rows_sql(scope_params: dict[str, Any], names: str) -> str:
     SELECT namespace, memory_key,
            groupArray(toString(memory_id)) AS mids,
            groupUniqArray((agent, user_id)) AS writers,
-           groupArrayIf(toString(memory_id), arrayExists(
-               e -> startsWith(e, {{person:String}}) AND endsWith(e, {{kept:String}}),
-               input_namespaces)) AS kept_mids,
            max(pinned) AS pinned,
            max(evidence_count) AS evidence_count,
            max(reinforcement_count) AS reinforcement_base
@@ -136,13 +132,7 @@ async def _usage_rows(
 ) -> list[dict[str, Any]]:
     """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`, none of them a version
     only an open publication request lets the reader read (`label_scope.without_requested`)."""
-    params: dict[str, Any] = {
-        "org": org,
-        "keys": keys,
-        "person": label_scope.PERSON_ENTRY_PREFIX,
-        "kept": label_scope.KEPT_SUFFIX,
-        **scope_params,
-    }
+    params: dict[str, Any] = {"org": org, "keys": keys, **scope_params}
     names = await label_scope.where(
         params, org=org, targets=nss, table="loom.memory", requested=False
     )
@@ -189,17 +179,15 @@ def _credit_owners(
     rows_by_key: dict[tuple[str, str], dict[str, Any]],
 ) -> dict[tuple[str, str], tuple[str, str]]:
     """The (namespace, memory_key) of the served row each ledger credit counts for, by the
-    (namespace, memory id) the credit was recorded under (`usage_counters.credit_owners`).
-    Every writer records a credit under the name its row is stored in. A credit under a
-    namespace's name also counts for a row of its derived shadow only for what a build
-    before that recorded there, which the ledger keeps: never for a kept version
-    (`kept_mids`), which keeps the shared row's id, so a reader who is not served the
-    shared row is served none of its credits."""
-    return usage_counters.credit_owners(
-        (ns, str(mid), str(mid) in {str(m) for m in r.get("kept_mids") or ()}, (ns, key))
+    (namespace, memory id) the credit was recorded under: every writer records a credit
+    under the name its row is stored in, and one id can be live under a target and in its
+    shadow, a kept version keeping the shared row's id, so a credit counts for the row of
+    its id under its name alone."""
+    return {
+        (ns, str(mid)): (ns, key)
         for (ns, key), r in rows_by_key.items()
         for mid in r.get("mids") or ()
-    )
+    }
 
 
 async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | None = None) -> int:
@@ -210,9 +198,9 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     `used_cited_count` (memory.ask's own credit), `harm_count`, `evidence_count`,
     `acted_count` and `pinned`. Three keyed statements over the served fact keys only; chunk /
     digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
-    in (`hit_row`), a labelled row's shadow, where the hit names its target. Each credit
-    counts for the row of its id the read served under the name the credit was recorded
-    under (`_credit_owners`), so a hit shows only its own copy's credits. Off (the default)
+    in (`hit_row`), a labelled row's shadow, where the hit names its target. A credit counts
+    for the row of its id stored under the name the credit was recorded under
+    (`_credit_owners`), so a hit shows only its own copy's credits. Off (the default)
     this touches nothing, so a client that never asked sees its payload unchanged.
     Fail-open: a failed read leaves zeros rather than failing the search."""
     if not bool(getattr(input, "include_usage", False)) or not hits:
@@ -256,7 +244,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 _USAGE_COUNTS_SQL,
                 {
                     "org": input.org,
-                    "nss": sorted(set(nss) | {ns for ns, _k in rows_by_key}),
+                    "nss": sorted({ns for ns, _m in key_of_mid}),
                     "ids": sorted({m for _ns, m in key_of_mid}),
                     **usage_window_params(),
                 },

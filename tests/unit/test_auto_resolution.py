@@ -602,6 +602,7 @@ async def _restatement_reinforces(monkeypatch, state: Any, verdict: Any) -> list
 
     monkeypatch.setattr(usage, "record_usage_event", record)
     row = {
+        "namespace": "ns",
         "memory_key": "k",
         "memory_id": _row_id(state, "k"),
         "session_id": "s",
@@ -667,7 +668,7 @@ async def test_a_restatement_of_a_stored_value_reinforces_the_stored_row(monkeyp
     monkeypatch.setattr(usage, "record_usage_event", record)
     state = _BulkWriteState()
     state.existing_ids = {"live": "e1"}
-    state.restated_ids = ["e1"]
+    state.restated = [("ns", "e1")]
     await bulk_set._bulk_settle_verdicts(None, _Input(), state, BulkVerdictPlan())
     assert reinforced == ["e1"]
 

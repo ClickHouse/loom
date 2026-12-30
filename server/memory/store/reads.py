@@ -675,6 +675,7 @@ async def live_heads(
     strong: bool,
     ch: _CHClient | None = None,
     own_actor: str = "",
+    label: LabelScope | None = None,
 ) -> list[IdHead]:
     """The head of each key of `org` whose newest row carries one of `ids`, deleted,
     rejected and redacted heads included: a namespace that holds an id under two keys
@@ -684,9 +685,11 @@ async def live_heads(
     A head the request's label scope leaves out is absent, unless `own_actor`, a write's
     writer, wrote it in a derived shadow (`label_scope.OWN_ACTOR_COLUMNS`):
     - `namespaces` given: the heads in these and their readable shadows, the same names
-      under either authority, judged by the request's scope of them; an empty list reads
-      none. On ClickHouse the namespaces go a form field a statement, and each head is
-      judged after its version is resolved (`label_scope.admits`).
+      under either authority, judged by the request's scope of them, or by `label`, a
+      scope of them no wider than the request's, when given; an empty list reads none. On
+      ClickHouse the namespaces go a form field a statement, and each head is judged
+      after its version is resolved (`label_scope.admits`); Postgres binds the scope in
+      its statement (`label_scope.pg_namespaces`), and its heads carry no label column.
     - None: the heads of every namespace of `org` under the request's org-wide scope.
       While that scope leaves rows out, the heads carry their label columns and each is
       judged by its own namespace's scope (`_readable`). An org-wide read serves no shadow
@@ -702,7 +705,8 @@ async def live_heads(
             continue
     if not wanted or (namespaces is not None and not namespaces):
         return []
-    label = await label_scope.scope(org, namespaces)
+    if label is None:
+        label = await label_scope.scope(org, namespaces)
     if pg.enabled():
         heads = await pg_memory.live_heads(org, sorted(wanted), label, own_actor=own_actor)
         if label.targets is not None:
@@ -973,6 +977,47 @@ async def heads_by_ids(
     served = {given: head for given, head in heads.items() if label_scope.admits(head, label)}
     for head in served.values():
         audit_label.note(head)
+    return served
+
+
+async def served_heads_by_ids(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    label: LabelScope,
+    *,
+    strong: bool,
+    ch: _CHClient | None = None,
+) -> dict[str, MemoryRow]:
+    """The live head of each of `memory_ids` (dashed UUIDs, at most `LIVE_HEADS_IDS_MAX`)
+    under `namespace` or its derived shadow that `label`, a scope of `namespace` no wider
+    than the request's, admits, keyed by the id: the newest of an id held under both names,
+    each under the name it is stored in, where a write settles it. `strong` reads with
+    sequential consistency, for a write that acts on the heads.
+
+    The heads are found in one statement under `label` (`live_heads`), and only those it
+    admits are read whole, under their names (`heads_by_ids_for_write`), so a head the
+    caller may not read costs no statement of its own: the statements depend on the heads
+    served alone. Each head served is noted for the request's audit rows that name it
+    (`audit_label.note`). An id held under two keys of one name answers with that name's
+    newest head of it, as a write by id lands on it: a newer one `label` leaves out leaves
+    the id out."""
+    heads = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch, label=label)
+    by_name: dict[str, set[str]] = {}
+    for head in heads:
+        if head.tombstoned_at is None:
+            by_name.setdefault(head.namespace, set()).add(head.memory_id)
+    served: dict[str, MemoryRow] = {}
+    for name, ids in sorted(by_name.items()):
+        rows = await heads_by_ids_for_write(org, name, sorted(ids), ch=ch, strong=strong)
+        for mid, row in rows.items():
+            # Judged again: the head may have moved since it was found.
+            if label_scope.admits(row, label, table="loom.memory") and (
+                mid not in served or row.version > served[mid].version
+            ):
+                served[mid] = row
+    for row in served.values():
+        audit_label.note(row)
     return served
 
 
@@ -1679,9 +1724,11 @@ def _current(r: dict[str, Any], now: datetime) -> bool:
     )
 
 
-def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
+def _kind_head(r: dict[str, Any]) -> record_kinds.KindHead:
+    """A row read at a namespace's keys, under the namespace it is stored in, a derived
+    shadow's with its label set: a read that serves it notes both for its run's record."""
     return record_kinds.KindHead(
-        namespace=namespace,
+        namespace=str(r["namespace"]),
         agent=str(r["agent"]),
         user_id=str(r["user_id"]),
         session_id=str(r["session_id"]),
@@ -1697,6 +1744,7 @@ def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
         text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
         reach_removed=tuple(r.get("reach_removed") or ()),
         source_class=str(r["source_class"]),
+        label_set_id=int(r.get("label_set_id") or 0),
     )
 
 
@@ -1712,9 +1760,10 @@ async def kind_heads(
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
     tags, writer, creation time, removal entries, class and the first 400 characters of
-    their value. With `held`, every row there that holds its value instead (`VALUE_STATUSES`: a
-    duplicate or a proposal too), expired or past its validity or not, as a worklist
-    ranking lists them.
+    their value, each under the namespace it is stored in, a derived shadow's row with its
+    label set, which a read that serves it notes for its run's record. With `held`, every
+    row there that holds its value instead (`VALUE_STATUSES`: a duplicate or a proposal
+    too), expired or past its validity or not, as a worklist ranking lists them.
     At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
     the identity `first` names leads its key, so the cut never drops it. A row the
     namespace's label scope leaves out is not read; a write that derives what it sets from
@@ -1819,7 +1868,7 @@ async def _kind_heads(
     if served:
         for r in rows:
             audit_label.note({**r, "org": org})
-    return [_kind_head(namespace, r) for r in rows]
+    return [_kind_head(r) for r in rows]
 
 
 # not settings: a user's experiment keys read in one namespace, and the namespaces read
@@ -2316,6 +2365,74 @@ async def label_heads_by_keys(
             columns=", ".join(_LABEL_HEAD_COLUMNS),
         )
         return await _located(ch or _default_client(), body, params, memory_keys, strong=True)
+
+
+# The key, version and label columns of each head of the cited keys in a derived shadow,
+# under every identity the request reads and under any label.
+_CITED_ROWS_SQL = """
+        SELECT DISTINCT namespace, memory_key, version, label_set_id, input_namespaces,
+               reach_removed
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND namespace = {shadow:String}
+          AND memory_key IN {keys:Array(String)}
+          AND tombstoned_at IS NULL
+          AND label_set_id != 0
+          /*scope*/
+        LIMIT {lim:UInt32}
+    """
+# The cited heads' rows one write's label reads in one shadow. More raise: a row left out
+# could be a head whose label the write must carry.
+_CITED_ROWS_MAX = 20_000  # not a setting: a scale bound
+
+
+async def label_rows_by_keys(
+    org: str,
+    shadow: str,
+    memory_keys: list[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The distinct key, version and label columns (`namespace`, `memory_key`, `version`,
+    `label_set_id`, `input_namespaces`, `reach_removed`) of the heads of `memory_keys` in
+    the derived shadow `shadow`, under any identity `scope` reads and under any label: the
+    cited heads whose sets a write's label checks, and whose removals decide whether it
+    reads them (`namespace_labels.citing`), and by key and version whether a head was
+    stored since. Located with sequential consistency in a decision statement, as
+    `label_heads_by_keys` locates the heads; under the Postgres authority from the
+    authority's heads. Raises `RuntimeError` past `_CITED_ROWS_MAX` rows, which the write
+    refuses as unread."""
+    if not memory_keys:
+        return []
+    with query_step_tag("cited_label_rows"), decision_reads():
+        if pg.enabled():
+            return await pg_memory.cited_label_rows(
+                org, shadow, memory_keys, scope=scope, cap=_CITED_ROWS_MAX
+            )
+        params: dict[str, Any] = {
+            "org": org,
+            "shadow": shadow,
+            "keys": memory_keys,
+            "lim": _CITED_ROWS_MAX + 1,
+        }
+        sql = _CITED_ROWS_SQL.replace("/*scope*/", scope_and(scope, params))
+        if read_your_writes_enabled():
+            sql = _sequential(sql)
+        rows = await (ch or _default_client()).query_all(sql, params=params)
+    if len(rows) > _CITED_ROWS_MAX:
+        raise RuntimeError(f"the cited keys hold more than {_CITED_ROWS_MAX} heads in a shadow")
+    return [
+        {
+            "namespace": str(r["namespace"]),
+            "memory_key": str(r["memory_key"]),
+            "version": int(r["version"]),
+            "label_set_id": int(r["label_set_id"]),
+            "input_namespaces": [str(e) for e in r["input_namespaces"] or ()],
+            "reach_removed": [str(e) for e in r["reach_removed"] or ()],
+        }
+        for r in rows
+    ]
 
 
 def _keys_locate(
@@ -3761,13 +3878,11 @@ async def overlay_usage_totals_many(
     rows: list[MemoryRow], *, ch: _CHClient | None = None
 ) -> list[MemoryRow]:
     """`_overlay_usage_totals` for rows of one org, in one statement: each row's own
-    credits (`usage_counters.credit_owners`)."""
+    credits, those of its id under the name it is stored in."""
     if not rows:
         return rows
     totals = await usage_totals_of_rows(
-        rows[0].org,
-        [(r.namespace, str(r.memory_id), label_scope.holds_kept(r.input_namespaces)) for r in rows],
-        ch=ch,
+        rows[0].org, [(r.namespace, str(r.memory_id)) for r in rows], ch=ch
     )
     return [
         r.model_copy(
@@ -3778,28 +3893,26 @@ async def overlay_usage_totals_many(
 
 
 async def usage_totals_of_rows(
-    org: str, rows: Sequence[tuple[str, str, bool]], *, ch: _CHClient | None = None
+    org: str, rows: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """The summed usage totals of `rows`, each given as (stored namespace, memory id,
-    whether it is a kept version), by (namespace, memory id), as `usage_counters.raised`
-    takes them: the credits that count for each row (`usage_counters.credit_owners`). None
-    when the read fails (noted as `memory: usage_totals_unread`)."""
+    """The summed usage totals of `rows`, each given as (stored namespace, memory id), by
+    that pair, as `usage_counters.raised` takes them: the credits recorded under the pair.
+    Empty when the read fails (noted as `memory: usage_totals_unread`)."""
     if not rows:
         return {}
-    owners = usage_counters.credit_owners((ns, mid, kept, (ns, mid)) for ns, mid, kept in rows)
     try:
         totals = await (ch or _default_client()).query_all(
             usage_counters.TOTALS_BY_NAME,
             params={
                 "org": org,
-                "nss": usage_counters.credit_names(ns for ns, _m, _k in rows),
-                "ids": sorted({mid for _ns, mid, _k in rows}),
+                "nss": sorted({ns for ns, _mid in rows}),
+                "ids": sorted({mid for _ns, mid in rows}),
             },
         )
     except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the rows
         degradations.partial("memory", "usage_totals_unread", e)
         return {}
-    return usage_counters.owned_totals(totals, owners)
+    return usage_counters.owned_totals(totals, {(ns, mid): (ns, mid) for ns, mid in rows})
 
 
 # The memory rows the inventory counts: not tombstoned and in a served status

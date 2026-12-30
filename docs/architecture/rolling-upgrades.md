@@ -27941,44 +27941,109 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_temporal_diff.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1095. **A usage credit is recorded under the name its row is stored in** (no migration,
+1095. **A write that cites a document stored under a label takes that label** (no
+      migration, no setting, no wire field; `document_reads.readable_heads`). A write's
+      label reads each `knowledge:` document its `derived_from` cites. N reads it under
+      the cited namespace and the namespace's derived shadow, which holds the documents
+      stored under a label, and takes the newest head the writer's label scope admits. N-1
+      reads the namespace's own documents and its mirrors' copies alone. So a write that
+      cites such a document carries its label and is stored in the target's derived shadow
+      on N, while on N-1 it carries none of it and is stored in the target, read by every
+      reader of the target, until N-1 stops serving. A writer whose scope does not admit
+      the document is labelled alike on both builds, as for a missing document. N reads a
+      cited memory or document under a scope that checks the items of the label sets the
+      cited heads carry alone, and reads by id a cited set the shadow's loaded sets lack,
+      one stored since they were cached or past a capped shadow's read. N-1 reads a cited
+      memory under the request's own scope, whose bounds on every set of the shadow may
+      leave out a set a read of the writer's own rows served, and which leaves out a set
+      its loaded copy lacks: such a memory labels the write on N and adds nothing on N-1.
+      N refuses a write that cites a memory or a document 503 `derivation_pending` when
+      that scope may leave out a cited row (its label sets, a grant one names, an item's
+      check or load, the removals or the gate check that holds a lapsed removal unread) or
+      when a cited memory's head was stored again as the write read it or the cited
+      memories hold more than 20,000 heads in one shadow, and 503
+      `label_state_unavailable` when the cited sets whose entries the writer holds that
+      carry items pass a bound of one read (1,000 sets in one shadow or 20,000 item rows),
+      where N-1 labels the write without the item the scope leaves out. A cited set the
+      writer lacks refuses nothing on either build. Both builds store and read labelled
+      rows, so a rollback leaves N's rows readable as stored and needs no step. No pass
+      labels again a row written before the rollout or by N-1.
+      `tests/unit/test_readable_heads_mirrors.py`, `tests/unit/test_label_for_write.py`,
+      `tests/unit/test_namespace_labels_items.py` and `tests/unit/test_request_scope.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1096. **A `user_id` erasure deletes the cached responses of `memory.ask` and the
+      precedents that list a row it deletes under the row's own key, and those that list a
+      current-state observation of one of the user's keys** (no migration, no wire field,
+      no stored form; the statements of seven steps of `USER_STEPS`): both builds delete
+      from `loom.llm_response_cache` and `loom.memory_ask_precedents` with their own
+      statements over columns of the baseline schema (`window_keys`, `cited_keys`), by key
+      within the org. On N `shared.tombstone`, `memory_chunks.tombstone`,
+      `summaries.tombstone` and `records.tombstone` read the key a window lists each of
+      their rows under (`predicates.USER_HIT_KEYS`; a copy's own key) and delete the rows
+      of the two tables that list one, before their own rows and again after, and
+      `memory.retire` does so around the copies and chunks it deletes again;
+      `llm_response_cache.delete` and `ask_precedents.delete` bind, beside each key of the
+      user's memories and of the summaries built from them, `observation:<key>`
+      (`predicates.USER_LISTED_KEY_LIST`), and N's census counts the two tables by that
+      list. Rule 1080 says which keys a row lists on each build; a row either build stored
+      lists each hit under the hit's own key, which N's steps match. So those rows are
+      deleted by a step build N runs. One of the four row steps or an answer step that
+      either build recorded as completed is run again only when the saga's last census
+      counted a row of a table it owns in the user scope; a copy the census counted runs
+      `memory.retire` again, which owns `loom.shared` there. No operator step: a `user_id`
+      erasure requested once every replica runs N deletes by every key. A rollback
+      restores N-1's statements, and nothing is left behind.
+      `tests/unit/test_erasure_cache_key_axis.py`, `tests/unit/test_erasure_step_order.py`
+      and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1097. **A usage credit is recorded under the name its row is stored in** (no migration,
       setting or wire field; a `loom.memory_usage_events` row of a labelled memory names
       another namespace by build). N records each credit of `memory.outcome`,
-      `run.complete`, a merge's, a restatement's and a capture's evidence and
-      `memory.ask`'s citation and contradiction marks under the name of the row it credits,
-      a labelled row's under its namespace's derived shadow, as both builds record the
-      recall touch and the usage fold's `acted` (`memory.outcome_run` credits the
-      namespace's own rows alone, on both builds). N-1 records those credits under
-      the namespace's name, and `memory.ask`'s mark of a labelled hit on the namespace's
-      row of the key, where N marks the labelled row. N counts a credit under the
-      namespace's name for a row of the shadow of its id unless that row is a kept version,
-      whose id is the shared row's, so on N a kept version's credit that N-1 recorded
-      counts for the shared row and not for its person. N-1's reads of a credit N recorded
-      under the shadow: a search hit's counters (`include_usage`) take it, as N-1 takes the
-      recall and `acted` credits there, also on the hit of the namespace's row of the same
-      id; `memory.get` and the usage fold take it for the labelled row, and
-      `memory.bulk_get` and `memory.list` for a page whose first row is in the shadow; the
-      stack, `memory.list` by score, `memory.outcome`'s answer, `memory.proposals`, the
-      namespace worklist and team promotion read the namespace's name, so N-1 shows no
+      `run.complete`, a batch's merge and restatement and a capture's dropped restatement
+      under the name of the row it credits, a labelled row's under its namespace's derived
+      shadow, as both builds record the recall touch and the usage fold's `acted`;
+      `memory.set`'s merge and `memory.outcome_run` record under the namespace's name on
+      both builds, since the rows they credit are stored there. N-1 records those credits
+      under the namespace's name. N counts a credit for the row of its id stored under the
+      name it was recorded under and for no other, so on N a
+      credit N-1 recorded for a labelled row counts for the namespace's row of its id: for
+      a kept version, whose id is the shared row's, the shared row, as N-1 counts it, and
+      for any other labelled row no row, an undercount while N-1 serves and no leak.
+      N-1's reads of a credit N recorded under the shadow: a search hit's counters
+      (`include_usage`) take it on the labelled row's hit and on the hit of the
+      namespace's row of the same id, as N-1 takes the recall and `acted` credits there;
+      `memory.get` and the usage fold take it for the labelled row, and `memory.bulk_get`
+      and `memory.list` for a page whose first row is in the shadow; the stack,
+      `memory.list` by score, `memory.outcome`'s answer, `memory.proposals`, the namespace
+      worklist, team promotion and the curator read the namespace's name, so N-1 shows no
       count of it on the labelled row (team promotion can promote a labelled row whose
       harm N recorded); `memory.health` and the owner report match a row's totals by its
-      name and id on both builds, so both show it on the labelled row alone, and N also
-      shows there what N-1 recorded under the namespace's name for a labelled row that is
-      no kept version. N-1's `run.retract_credit` reads the namespace's name alone: it
-      leaves N's labels of labelled rows standing, and a retraction on N, which reads both
-      names and writes each compensation under its label's name, cancels them. A report N
-      labelled and N-1 takes again labels a labelled memory a second time under the
-      namespace's name, which counts for the row on N and which N's retraction of the run
-      cancels with the rest. N-1's quarantine counts no rejection N recorded
-      under the shadow, so it rejects a labelled memory later than N, and an OKF import
-      served by N-1 can add one evidence event to a labelled peer N already reinforced; the
-      curator misses N's credits of labelled rows on N-1, and a session's served-memory
-      steps can. Every count differs by build only in which rows it names, and no reader is
-      served a count of a row it cannot read that N-1 alone would not serve. A rollback
-      keeps the credits N recorded: N-1 then reads them as above, and a later N reads them
-      as its own. No operator step is needed.
+      name and id on both builds, so both show it on the labelled row alone. N-1's
+      `run.retract_credit` reads the namespace's name alone: it leaves N's labels of
+      labelled rows standing, and a retraction on N, which reads both names and writes each
+      compensation under its label's name, cancels them. A report sent again labels a
+      memory once more only across builds: N reads a row's labels under its stored name
+      and a kept version's under the namespace's name too, so a report N-1 labelled is not
+      labelled again on N for a kept version and is labelled once under the shadow for any
+      other labelled row; N-1 reads the namespace's name alone, so a report N labelled is
+      labelled again on N-1 under the namespace's name, which counts on N as any credit
+      N-1 recorded, and N's retraction of the run cancels both. N-1's quarantine counts
+      the rejections recorded under the namespace's name and rejects the namespace's rows
+      of the reported row's identity and key, so a report of a labelled row it serves can
+      quarantine the namespace's row of that key and never the labelled row; N counts the
+      served row's rejections under its stored name and, in a shadow, rejects that row
+      alone, by its id and label set, so it counts none N-1 recorded for a labelled row.
+      An OKF import's check for an evidence event it already recorded reads the
+      namespace's name on N-1 and the row's stored name on N, so a batch served by the
+      other build can add one event to a row of the shadow it merged into or restated.
+      Every count differs by build only in which rows it names, and no reader is served a
+      count of a row it cannot read that N-1 alone would not serve. A rollback keeps the
+      credits N recorded: N-1 then reads them as above, and a later N reads them as its
+      own. No operator step is needed.
       `tests/unit/test_usage_credit_stored_names.py`,
-      `tests/unit/test_search_usage_copies.py` and `tests/unit/test_ask_cited_used.py`
+      `tests/unit/test_search_usage_copies.py` and `tests/unit/test_negative_escalation.py`
       check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them

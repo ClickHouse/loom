@@ -44,9 +44,7 @@ def env(monkeypatch):
         events.append(kw)
 
     async def get_by_id(memory_id, **kw):
-        return SimpleNamespace(
-            memory_id=memory_id, namespace="n", evidence_count=1, input_namespaces=[]
-        )
+        return SimpleNamespace(memory_id=memory_id, namespace="n", evidence_count=1)
 
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
@@ -164,7 +162,6 @@ def test_an_outcome_names_a_memory_carrying_a_removal_only_to_its_readers(env, m
                 org="o",
                 namespace="n",
                 evidence_count=1,
-                input_namespaces=[],
                 reach_removed=removal,
             )
 

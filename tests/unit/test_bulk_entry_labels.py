@@ -572,7 +572,6 @@ async def test_a_merge_reinforces_the_row_merged_into_only_when_asked(
 
     stored = SimpleNamespace(
         memory_id="m0",
-        namespace="n",
         memory_key="k",
         value="v",
         agent="a",

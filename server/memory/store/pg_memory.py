@@ -3486,6 +3486,42 @@ async def heads_for_identity(
     return {r["memory_key"]: _counted(r) for r in rows}
 
 
+async def cited_label_rows(
+    org: str, shadow: str, memory_keys: Sequence[str], *, scope: Any, cap: int
+) -> list[dict[str, Any]]:
+    """The distinct key, version and label columns of the live heads of `memory_keys` in
+    the derived shadow `shadow`, under any identity `scope` reads and under any label
+    (`reads.label_rows_by_keys`). Raises `RuntimeError` past `cap` rows."""
+    memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
+    if not memory_keys or pg.unstorable(org) or pg.unstorable(shadow):
+        return []  # Postgres holds no such text, so no such key
+    args: list[Any] = [org, shadow, memory_keys]
+    where = pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
+    args.append(cap + 1)
+    rows = await pg.fetch(
+        "SELECT DISTINCT namespace, memory_key, version, "
+        "(row->>'label_set_id')::numeric AS label_set_id, "
+        "row->'input_namespaces' AS input_namespaces, row->'reach_removed' AS reach_removed "
+        "FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+        "AND memory_key = ANY($3::text[]) AND (row->>'label_set_id')::numeric <> 0"
+        f"{where} LIMIT ${len(args)}",
+        *args,
+    )
+    if len(rows) > cap:
+        raise RuntimeError(f"the cited keys hold more than {cap} heads in a shadow")
+    return [
+        {
+            "namespace": str(r["namespace"]),
+            "memory_key": str(r["memory_key"]),
+            "version": int(r["version"]),
+            "label_set_id": int(r["label_set_id"]),
+            "input_namespaces": [str(e) for e in r["input_namespaces"] or ()],
+            "reach_removed": [str(e) for e in r["reach_removed"] or ()],
+        }
+        for r in rows
+    ]
+
+
 async def head_versions(keys: Sequence[IdentityKey]) -> dict[IdentityKey, int]:
     """The head version of each exact key, a deleted head's too; a key with none (erased)
     is absent."""
@@ -4946,12 +4982,10 @@ async def usage_rows(
 ) -> list[dict[str, Any]]:
     """`memory.search`'s `include_usage` rows from the heads, by (org, namespace,
     memory_key): for each (namespace, memory_key) with a live head, every live head's
-    memory_id (`mids`), those of the heads that are a person's kept version (`kept_mids`,
-    `label_scope.is_kept_entry`), each head's (agent, user_id) (`writers`) and the greatest
-    `pinned`, `evidence_count` (a head's
-    counter row's when greater) and `reinforcement_count` (`reinforcement_base`) over them.
-    Only the
-    heads of `user_id` and `session_id` count when given, inside the request's label scope
+    memory_id (`mids`), each head's (agent, user_id) (`writers`) and the greatest
+    `pinned`, `evidence_count` (a head's counter row's when greater) and
+    `reinforcement_count` (`reinforcement_base`) over them. Only the heads of `user_id`
+    and `session_id` count when given, inside the request's label scope
     with no version an open publication request lets in, which no search serves
     (`label_scope.without_requested`): the copies the reader may see. None of those fields
     is sealed, so the rows are not opened."""
@@ -4971,18 +5005,12 @@ async def usage_rows(
         if value is not None:
             args.append(value)
             where += f" AND c.{column} = ${len(args)}"
-    args += [label_scope.PERSON_ENTRY_PREFIX, label_scope.KEPT_SUFFIX, len(label_scope.KEPT_SUFFIX)]
-    person, kept, width = len(args) - 2, len(args) - 1, len(args)
     # A field a row leaves out is at its default (`SPARSE_DEFAULTS`): 1 for evidence_count
     # and reinforcement_count, 0 for pinned. `pinned` is cast to boolean because writers
     # store it as 1 or as true.
     sql = f"""
 SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
        array_agg(c.agent) AS agents, array_agg(c.user_id) AS users,
-       coalesce(array_agg(c.memory_id::text) FILTER (WHERE EXISTS (
-         SELECT 1 FROM jsonb_array_elements_text(c.row->'input_namespaces') AS e(entry)
-         WHERE starts_with(e.entry, ${person}) AND right(e.entry, ${width}) = ${kept})),
-         '{{}}') AS kept_mids,
        coalesce(bool_or((c.row->>'pinned')::boolean), false)::int AS pinned,
        max(greatest(coalesce((c.row->>'evidence_count')::bigint, 1), uc.folded_evidence))
          AS evidence_count,

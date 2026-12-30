@@ -34,11 +34,10 @@ async def test_queries_are_owner_scoped_and_namespace_bounded() -> None:
     assert "ARRAY JOIN e.returned_keys AS k" in reads[0]
     assert reads[0].count("namespace IN {lk_n:Array(String)}") == 1
     assert "loom.memory_usage_totals" in usage[0]
-    # The totals take the names alone, and join a row by its id and each name its credits
-    # are recorded under (`usage_counters.EARLIER_NAME`).
+    # The totals take the names alone, and join a row by its name and id together.
     totals = usage[0].split("INNER JOIN", 1)[0]
     assert "org = {org:String}" in totals and "namespace IN {lk_n:Array(String)}" in totals
-    assert "ON u.namespace = m.credit_name AND u.memory_id = m.memory_id" in usage[0]
+    assert "ON u.namespace = m.namespace AND u.memory_id = m.memory_id" in usage[0]
     assert params == {
         "org": "acme",
         "uid": "u1",

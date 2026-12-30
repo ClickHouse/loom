@@ -135,8 +135,9 @@ class ConflictResult:
     verdict: str
     peers: list[ConflictPeer]
     existing_memory_id: str | None = None  # set when verdict=='merge'
-    # verdict=='merge': the name that row is stored in (`ConflictPeer.namespace`), where
-    # its evidence bump is recorded; '' when the peer's read did not carry it.
+    # verdict=='merge': the name that row is stored in (`ConflictPeer.namespace`), the
+    # write's namespace or, beside a labelled entry, its derived shadow: a batch records
+    # the merge's evidence bump there (`bulk_verdicts.BulkVerdictPlan.reinforced`).
     existing_namespace: str = ""
     pinned_blocker_id: str | None = None  # set when verdict=='rejected'
     duplicate_of_id: str | None = None  # set when verdict=='duplicate'

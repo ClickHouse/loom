@@ -15,8 +15,8 @@ instead, one fold pass behind. A statement takes the rule as SQL (`COUNTERS` wit
 
 The ledger keys a credit by the name it was recorded under. Every writer records a row's
 credit under the name the row is stored in, a labelled row's under its target's derived
-shadow. A build before that recorded a labelled row's credits under the target's name, and
-the ledger keeps them: `credit_owners` says which row each credit counts for.
+shadow, and every read counts a credit for the row of its id stored under its name alone:
+one id can be live under a target and in its shadow, under labels a reader does not hold.
 
 `loom.memory_usage_totals` is keyed by memory_id, so one writer's memories spread over
 every granule of the namespace's totals. A statement that orders one writer's rows by
@@ -38,8 +38,6 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
 from server.core.datetimes import to_naive_utc
-from server.core.label_scope import holds_kept_sql
-from server.core.naming import is_shadow, shadow_name_sql, target_of, target_sql
 
 _EPOCH = "toDateTime(0)"
 
@@ -128,7 +126,8 @@ SCOPE_TOTALS = """
     GROUP BY memory_id
 """
 # The same for some memories, by the name each credit was recorded under, a primary-key
-# read: what `owned_totals` takes for rows read without the join.
+# read: what `owned_totals` takes for rows read without the join. The two lists match
+# every pairing of a name and an id; `owned_totals` keeps the pairs a row holds.
 TOTALS_BY_NAME = """
     SELECT namespace, toString(memory_id) AS mid,
            sum(evidence_count) AS evidence_count,
@@ -141,54 +140,13 @@ TOTALS_BY_NAME = """
 """
 
 
-def credit_names(namespaces: Iterable[str]) -> list[str]:
-    """The names the credits of rows stored under `namespaces` are recorded under, each
-    once and sorted: each name and, for a derived shadow, its target (`credit_owners`)."""
-    return sorted({name for ns in namespaces for name in (ns, target_of(ns))})
-
-
-def row_credit_names(namespace: str, *, kept: bool) -> list[str]:
-    """The names the credits of one row stored under `namespace` are recorded under
-    (`credit_owners`): its own and, for a derived shadow's row that is no kept version, its
-    target's."""
-    return [namespace] if kept or not is_shadow(namespace) else [namespace, target_of(namespace)]
-
-
-def credit_owners[O](rows: Iterable[tuple[str, str, bool, O]]) -> dict[tuple[str, str], O]:
-    """The row each ledger credit counts for, by the (namespace, memory id) the credit was
-    recorded under, over `rows` given as (stored namespace, memory id, kept, owner). A
-    credit counts for the row of its id stored under its name. A build before every writer
-    recorded a row's credit under the name the row is stored in recorded a labelled row's
-    under its target's name, so a credit under a target's name also counts for a row of
-    the target's derived shadow when no row of `rows` under the target holds that id,
-    unless the shadow row is a kept version (`kept`, `label_scope.holds_kept`): stored
-    under the identity of the shared row, it keeps the shared row's id, so such a credit is
-    the shared row's, and a reader who does not read that row is served none of it."""
-    listed = list(rows)
-    owners = {(ns, mid): owner for ns, mid, _kept, owner in listed}
-    for ns, mid, kept, owner in listed:
-        if is_shadow(ns) and not kept:
-            owners.setdefault((target_of(ns), mid), owner)
-    return owners
-
-
-# `credit_owners` over the live rows a statement lists, as a ClickHouse expression for its
-# select list over `loom.memory`: the name an earlier build's credits of the row are under,
-# its target's, for a derived shadow's row that is no kept version and whose id no listed
-# row under that target holds, else '', which no credit names. The window spans the rows
-# the statement's WHERE keeps.
-EARLIER_NAME = (
-    f"if({shadow_name_sql()} AND NOT {holds_kept_sql()}"
-    f" AND countIf(NOT {shadow_name_sql()}) OVER (PARTITION BY memory_id, {target_sql()}) = 0,"
-    f" {target_sql()}, '')"
-)
-
-
 def owned_totals[O](
     totals: Iterable[Mapping[str, Any]], owners: Mapping[tuple[str, str], O]
 ) -> dict[O, dict[str, Any]]:
-    """`TOTALS_BY_NAME`'s rows summed for the row each counts for (`credit_owners`), as
-    `raised` takes them: the counts added, the later last recall."""
+    """`TOTALS_BY_NAME`'s rows summed for the row each counts for, as `raised` takes them:
+    the counts added, the later last recall. `owners` maps a row's (stored namespace,
+    memory id) to the key the sums come back under; a credit whose pair no row holds
+    counts for none."""
     summed: dict[O, dict[str, Any]] = {}
     for t in totals:
         owner = owners.get((str(t["namespace"]), str(t["mid"])))

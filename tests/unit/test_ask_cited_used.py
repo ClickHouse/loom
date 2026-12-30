@@ -332,19 +332,3 @@ async def test_an_ask_whose_knowledge_read_is_marked_writes_no_used_cited_or_con
     await _drain()
     assert sorted(c["event_type"] for c in credit_spy) == written
     assert judged == ([] if marked else ["ran"])
-
-
-@pytest.mark.asyncio
-async def test_a_labelled_hit_is_credited_under_the_name_its_row_is_stored_in(
-    credit_spy: list[dict[str, Any]],
-) -> None:
-    """A labelled row's hit names its target and carries the derived shadow it is stored
-    in. Fails when the credit takes the target's name: the funnel would credit the
-    namespace's row of the key, not the row the answer cited."""
-    hit = SimpleNamespace(memory_key="m1", namespace="ns", row_namespace="ns~derived")
-    res = SimpleNamespace(answer="Blue [m1].", source="synthesized", abstain=False, results=[hit])
-    ask_mod._schedule_cited_used(_input(), res)
-    await _drain()
-    assert credit_spy == [
-        {"org": "o", "ns_keys": {"ns~derived": ["m1"]}, "event_type": "used_cited", "agent": "bot"}
-    ]

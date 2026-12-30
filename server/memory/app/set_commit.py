@@ -1456,13 +1456,7 @@ async def _set_merge(
     # Auto-reinforce: bump evidence_count on the existing row when the
     # namespace policy is "auto_reinforce", unless the caller asked for none. Fire-and-forget.
     if merged_into_id and not apart and input._reinforce:  # never a row outside the read scope
-        await _cf.auto_reinforce_peer(
-            input,
-            merged_into_id,
-            peer_namespace=existing.namespace if existing is not None else "",
-            ch=ch,
-            cfg=_cfg,
-        )
+        await _cf.auto_reinforce_peer(input, merged_into_id, ch=ch, cfg=_cfg)
     stated: list[Awaitable[None]] = []
     if input.relations and own_row is not None and not apart:
         # The row keeps its value, so it dropped no fact: nothing to reconcile.

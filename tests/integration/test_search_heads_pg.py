@@ -176,6 +176,7 @@ async def test_usage_rows_answer_as_the_clickhouse_statement(
         return {
             (r["namespace"], r["memory_key"]): (
                 sorted(str(m) for m in r["mids"]),
+                sorted({(str(agent), str(user)) for agent, user in r["writers"]}),
                 int(r["pinned"]),
                 int(r["evidence_count"]),
                 int(r["reinforcement_base"]),
