@@ -734,6 +734,30 @@ async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
     [(row, _, _)] = one.inserts
     assert (out.status, row["namespace"]) == ("applied", shadow_of(TEAM))
     assert tombstoned == [([one.other], labels.SUPERSEDED_TRACE, "memory.copy_rule.run", True)]
+    # Not every reader of the destination reads it, so the run record counts it for none.
+    assert one.proposed.everyone is False
+
+
+async def test_a_copy_that_carries_a_removal_is_not_counted_for_every_reader(
+    one: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy whose label names no entry but carries a removal is stored under the
+    destination's own name, and a reader the removal names does not read it. Fails when
+    such a proposal is counted as one every reader of the destination reads."""
+
+    async def record_write(*args: Any, **named: Any) -> None:
+        return None
+
+    monkeypatch.setattr(labels, "record_write", record_write)
+    one.label = LabelSet((), ("n#0:everyone",), "person", "person")
+    out = await one.copy()
+    [(row, _, _)] = one.inserts
+    assert (out.status, row["namespace"], row["reach_removed"]) == (
+        "applied",
+        TEAM,
+        ["n#0:everyone"],
+    )
+    assert one.proposed.everyone is False
 
 
 async def test_a_single_user_servers_copy_lands_in_the_destination_unlabelled(
@@ -749,6 +773,8 @@ async def test_a_single_user_servers_copy_lands_in_the_destination_unlabelled(
     [(row, _, _)] = one.inserts
     assert (out.status, row["namespace"]) == ("applied", TEAM)
     assert (row["input_namespaces"], row["label_set_id"], row["reach_removed"]) == ([], 0, [])
+    # Every reader of the destination reads it, so the run record counts it.
+    assert one.proposed.everyone is True
 
 
 async def test_a_locked_head_is_not_replaced(one: Any) -> None:
@@ -984,22 +1010,26 @@ def _hidden_copy(key: str, **over: Any) -> dict[str, Any]:
 async def test_a_run_names_a_copy_the_caller_does_not_read_only_for_what_it_wrote(
     writes: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Three sources were edited over removed copies the caller does not read, and the
-    rule has room for two more proposals: the run writes the first, on its copy, and the
-    answer names that copy; the second's write finds the copy changed and writes nothing,
-    which answers as a collision; the third is deferred and names no id. The audit row
-    keeps the answer. Fails when a row or the audit row names a hidden copy or its state,
-    or the proposal written loses its id."""
+    """Three sources were edited while their undecided copies, which the caller does not
+    read, waited, and the rule has room for two more proposals. The run writes the first
+    again over its copy, which keeps its id, and the answer names that copy, a proposal
+    written. The second's write finds its copy holding the new text by now and writes
+    nothing, which answers as a collision. The third is deferred and names no id. The
+    audit row keeps the answer. Fails when a row or the audit row names a hidden copy the
+    run did not write or its state, or the proposal written loses its id."""
     writes.read = [_memory(key, content_sha256=H2) for key in ("a", "b", "c")]
-    writes.held = [_hidden_copy(key) for key in ("a", "b", "c")]
+    undecided = {"status": "proposed", "tombstoned_at": None}
+    writes.held = [_hidden_copy(key, **undecided) for key in ("a", "b", "c")]
     writes.copies.update(undecided=MAX_PENDING - 2)
 
     async def onto_the_copy(row: Any, **named: Any) -> Proposed:
         writes.written.append((row.memory_key, named["namespace"], named["origin"]))
         if row.memory_key == "b":
-            # The write judged the key again: the hidden copy holds the text by now.
-            return Proposed(Outcome("noop", "diverged", "hidden-b"), _hidden_copy("b"))
-        return Proposed(Outcome("applied", "", ""))
+            # The write judged the key again: the hidden copy holds the new text by now.
+            now = _hidden_copy("b", **undecided, content_sha256=H2)
+            return Proposed(Outcome("noop", "pending", "hidden-b"), now)
+        # A write over an undecided copy keeps its id.
+        return Proposed(Outcome("applied", "", f"hidden-{row.memory_key}"))
 
     monkeypatch.setattr(copy_rules, "copy_one", onto_the_copy)
     out = await real()
@@ -1009,7 +1039,7 @@ async def test_a_run_names_a_copy_the_caller_does_not_read_only_for_what_it_wrot
         ("c", "noop", "deferred", ""),
     ]
     assert out.reasons == {"collision": 1, "deferred": 1}
-    for hidden in ("hidden-b", "hidden-c", "diverged"):
+    for hidden in ("hidden-b", "hidden-c"):
         assert hidden not in out.model_dump_json()
     subject = copy_rules.run_audit_subject(
         MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False),

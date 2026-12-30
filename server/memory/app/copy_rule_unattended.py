@@ -10,8 +10,8 @@ what the rule selects at the consented revision and nothing a caller names.
 The function reads no token. A requested run reads the request's label scope, of the
 source for its candidates and of the destination for what it answers; a scheduled run has
 no request and reads the plain filter. Whoever asks, the bound counts every undecided copy
-of the rule, and the run record counts the undecided copies every reader reads and the
-proposals the run wrote, a proposal written over one of those once. What is left of the
+of the rule, and the run record counts the undecided copies and the proposals written that
+every reader reads, a proposal written over one of those once. What is left of the
 owner's authority is checked at every run (`copy_rule_standing.standing`), and a run that
 is not allowed is recorded and proposes nothing. Each run that was made leaves one row in
 `loom.memory_copy_rule_runs`, written under the rule's run claim when the run ends.

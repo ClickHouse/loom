@@ -221,10 +221,11 @@ async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
 
 
 class Proposed(NamedTuple):
-    """What `copy_one` did: its outcome, and, when the write judged the key again and wrote
-    nothing, the source's copy it judged beside (`deciding_copy`), or the locked copy it
-    would replace, with the name it is stored under and its label columns, which decided
-    the outcome unless it is a collision; None for any other outcome or with no copy.
+    """What a copy rule's call did with one candidate, an evaluation or a write
+    (`copy_one`): its outcome, and the source's copy it was judged beside
+    (`deciding_copy`), or the locked copy a write would replace, with the name it is
+    stored under and its label columns, which decided the outcome unless it is a
+    collision; None for an outcome no copy decided, a proposal written included.
     `everyone` holds when the proposal written is stored under the destination's own name
     with no label set and no removal entry, so every reader of the destination reads it."""
 

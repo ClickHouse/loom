@@ -1112,6 +1112,34 @@ async def test_a_labelled_proposal_is_in_neither_count_of_the_record_every_viewe
     assert (rule.last_run.applied, rule.last_run.pending) == (1, 1)
 
 
+async def test_a_run_that_wrote_only_labelled_proposals_is_recorded_ran_with_none_applied(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule has room for one more proposal: a scheduled run writes `a`'s copy under a
+    label set and defers `b`. The outcome is decided on every proposal written, as the
+    bound is, so the run is `ran`, not `waiting`, and the record every viewer reads counts
+    no proposal: as a run that matched nothing new does. Fails when the outcome follows
+    the record's count, or the record counts the labelled proposal."""
+
+    async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
+        return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"))
+
+    async def emit(event: str, **named: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(copy_rules, "copy_one", copy_one)
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    world.read = [_memory("a"), _memory("b")]
+    world.copies.update(undecided=MAX_PENDING - 1, pending=0, shared=0)
+    done = await run_unattended(
+        world.rules["runbooks"], trigger="schedule", requester="process:x", now=NOW
+    )
+    assert done.output is not None
+    assert (done.output.applied, done.output.reasons) == (1, {"deferred": 1})
+    (row,) = world.runs
+    assert (row["outcome"], row["reason"], row["applied"], row["pending"]) == ("ran", "", 0, 0)
+
+
 async def test_the_owners_run_of_a_scheduled_rule_is_its_last_run(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
