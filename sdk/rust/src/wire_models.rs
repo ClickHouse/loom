@@ -3273,6 +3273,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("working_for", ""),
         ],
     ),
+    (
+        "conflicts.list",
+        &[
+            ("row_cursor", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
     ("conversation.append", &[("per_item_outcome", "")]),
     ("conversation.import", &[("per_item_outcome", "")]),
     ("conversation.save_message", &[("per_item_outcome", "")]),
@@ -4371,10 +4379,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "conflicts.allowlist_list",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
-    (
-        "conflicts.list",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     (

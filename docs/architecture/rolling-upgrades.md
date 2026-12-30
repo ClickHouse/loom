@@ -37540,12 +37540,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1, and the rows of that version past the page boundary are not listed on that hop.
       N-1 does not know `row_cursor`: it names the field in `ignored_args` and starts the
       page below `before_version`, so a page N cut inside a version goes on past the rest
-      of that version, as on N-1 alone. Neither build refuses the other's cursor or lists
-      a row twice. The cursor holds a row's position as base64 of its JSON, and nothing
-      about it is stored, so a replica of either build reads it and a rollback needs no
-      step: N-1 ignores the field again. `tests/unit/test_conflicts_stored_rows.py`,
-      `tests/unit/test_conflicts_list.py` and `tests/unit/test_conflicts_repo.py` check N's
-      side, and the mixed-version gate does not check this rule.
+      of that version, as on N-1 alone. `server/operations/applied_fields.py` lists
+      `row_cursor` for `conflicts.list`, so an SDK raises its not-applied error on that
+      answer, and the call sent again is likely served by N. Neither build refuses the
+      other's cursor or lists a row twice. The row cursor is a `cursor_envelope` bound to
+      the namespace and the version it goes with, naming the row's stored name only as
+      the namespace's own or its shadow; nothing about it is stored, so a replica of either
+      build reads it and a rollback needs no step: N-1 ignores the field again.
+      `tests/unit/test_conflicts_stored_rows.py`, `tests/unit/test_conflicts_list.py` and
+      `tests/unit/test_conflicts_repo.py` check N's side, and the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

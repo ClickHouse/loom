@@ -272,7 +272,8 @@ async def test_the_cursor_is_the_last_located_version_whichever_rows_are_served(
     assert out.next_before_version == 20
     assert out.next_version_cursor == "20"
     assert out.next_row_cursor is not None
-    assert conflict_page.row_position(out.next_row_cursor) == ("n", "bot", "-", "-", "decision/20")
+    position = conflict_page.row_position(out.next_row_cursor, "n", 20)
+    assert position == ("n", "bot", "-", "-", "decision/20")
 
 
 @pytest.mark.asyncio
@@ -280,8 +281,9 @@ async def test_a_row_cursor_reaches_the_store_as_its_position_beside_its_version
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The next page is asked with the version and the row cursor a page answered: the
-    store reads both. A version sent alone, as a build that answers no row cursor pages,
-    reaches it with no position."""
+    store reads both, the row's name rebuilt from the request's namespace. A version sent
+    alone, as a build that answers no row cursor pages, reaches it with no position. The
+    cursor of a row stored in the shadow does not name the shadow."""
     monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
     asked: list[tuple[int | None, tuple[str, ...] | None]] = []
 
@@ -290,8 +292,9 @@ async def test_a_row_cursor_reaches_the_store_as_its_position_beside_its_version
         return []
 
     monkeypatch.setattr(conflicts_repo, "list_conflicted", list_conflicted)
-    position = {"namespace": "n~derived", "agent": "bot", "user_id": "u", "session_id": "s"}
-    cursor = conflict_page.row_cursor({**position, "memory_key": "décision/1"})
+    row = {"namespace": "n~derived", "agent": "bot", "user_id": "u", "session_id": "s"}
+    cursor = conflict_page.row_cursor({**row, "memory_key": "décision/1", "version": 20}, "n")
+    assert "derived" not in base64.urlsafe_b64decode(cursor + "==").decode()
     for sent in ({"before_version": "20", "row_cursor": cursor}, {"before_version": 20}):
         await conflicts_ops.handle_conflicts_list(
             ConflictsListInput.model_validate({"org": "o", "namespace": "n", **sent})
@@ -299,35 +302,77 @@ async def test_a_row_cursor_reaches_the_store_as_its_position_beside_its_version
     assert asked == [(20, ("n~derived", "bot", "u", "s", "décision/1")), (20, None)]
 
 
+def _envelope(fields: dict[str, Any]) -> str:
+    """`fields` as a cursor's envelope holds them, unchecked."""
+    return base64.urlsafe_b64encode(json.dumps(fields).encode()).decode()
+
+
+_ROW = {"namespace": "n", "agent": "a", "user_id": "u", "session_id": "s", "memory_key": "k"}
+# The cursor of `_ROW` at version 20 in a listing of `n`, and its envelope's fields.
+_MADE = conflict_page.row_cursor({**_ROW, "version": 20}, "n")
+_FIELDS = json.loads(base64.urlsafe_b64decode(_MADE + "=="))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "sent",
+    ("sent", "refusal"),
     [
-        {"row_cursor": conflict_page.row_cursor(dict.fromkeys(conflict_page.ROW_ORDER, "x"))},
-        {"before_version": 20, "row_cursor": "not base64!"},
-        {"before_version": 20, "row_cursor": base64.urlsafe_b64encode(b"{}").decode()},
-        {"before_version": 20, "row_cursor": base64.urlsafe_b64encode(b'["n", "a"]').decode()},
-        {
-            "before_version": 20,
-            "row_cursor": base64.urlsafe_b64encode(b'["n", "a", "u", "s", 1]').decode(),
-        },
+        ({"row_cursor": _MADE}, "CURSOR_INVALID"),  # without its version
+        ({"before_version": 20, "row_cursor": "not base64!"}, "CURSOR_INVALID"),
+        ({"before_version": 20, "row_cursor": _envelope({})}, "CURSOR_INVALID"),
+        (
+            {"before_version": 20, "row_cursor": _envelope({**_FIELDS, "memory_key": 1})},
+            "CURSOR_INVALID",
+        ),
+        (
+            {"before_version": 20, "row_cursor": _envelope({**_FIELDS, "shadow": 2})},
+            "CURSOR_INVALID",
+        ),
+        (
+            {"before_version": 20, "row_cursor": _envelope({**_FIELDS, "namespace": "n~derived"})},
+            "CURSOR_INVALID",
+        ),
+        (
+            {"before_version": 20, "row_cursor": _envelope({**_FIELDS, "v": 2})},
+            "CURSOR_VERSION_UNKNOWN",
+        ),
+        ({"before_version": 19, "row_cursor": _MADE}, "CURSOR_FILTERS_CHANGED"),  # other version
+        (
+            {
+                "before_version": 20,
+                "row_cursor": conflict_page.row_cursor({**_ROW, "version": 20}, "m"),
+            },
+            "CURSOR_FILTERS_CHANGED",  # made for another namespace
+        ),
+        # JSON nested deeper than the decoder recurses, within the bound.
+        (
+            {"before_version": 20, "row_cursor": base64.urlsafe_b64encode(b"[" * 12000).decode()},
+            "CURSOR_INVALID",
+        ),
+        (
+            {"before_version": 20, "row_cursor": "A" * (conflict_page.ROW_CURSOR_MAX_CHARS + 1)},
+            "CURSOR_INVALID",
+        ),
     ],
 )
-async def test_a_row_cursor_without_its_version_or_not_one_answered_is_refused(
-    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any]
+async def test_a_row_cursor_that_does_not_decode_to_a_row_position_is_a_422(
+    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any], refusal: str
 ) -> None:
-    """A row cursor sent without the version it goes with, or one no page answered, is
-    the caller's error (422) and reads nothing."""
+    """A row cursor sent without the version it goes with, one that does not decode to a
+    row position (nested past the decoder's depth or longer than the bound among them), or
+    one made for another version, is the caller's error (422) and reads nothing. Fails
+    with a 500 when a nested one escapes the decoder."""
     monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
 
     async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         raise AssertionError("read with a refused cursor")
 
     monkeypatch.setattr(conflicts_repo, "list_conflicted", list_conflicted)
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as refused:
         await conflicts_ops.handle_conflicts_list(
             ConflictsListInput.model_validate({"org": "o", "namespace": "n", **sent})
         )
+    assert (refused.value.status_code, refused.value.code) == (422, refusal)
 
 
 @pytest.mark.asyncio
