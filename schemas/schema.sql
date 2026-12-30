@@ -3026,8 +3026,7 @@ CREATE TABLE IF NOT EXISTS loom.derived_facts
     `session_id` String DEFAULT '',
     `confidence` Float32 DEFAULT 1.,
     `created_at` DateTime DEFAULT now(),
-    `memory_id` UUID DEFAULT '00000000-0000-0000-0000-000000000000',
-    `version` UInt64 DEFAULT 0
+    `content_sha256` String DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(created_at)
