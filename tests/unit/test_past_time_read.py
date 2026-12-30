@@ -1908,6 +1908,45 @@ async def test_under_the_postgres_authority_the_heads_are_read_inside_the_caller
     assert heads == {ids[0]: Head(7, NOW, None, NOW - timedelta(days=1))}
 
 
+async def test_under_the_postgres_authority_the_heads_read_no_requested_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The version an open publication request lets its holder read is no head of a read
+    at another time: the ClickHouse heads leg renders the history's table, which reads none,
+    so the Postgres authority's heads are read with none either. Fails when the request's
+    requested rows reach `pg_memory.served_key_heads`, where a holder's read by key, or
+    `memory.history`, would answer `pending` for a key ClickHouse drops."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope, RequestedRow
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    asked = RequestedRow("00000000-0000-0000-0000-00000000000b", 9, "c" * 64, "ns")
+    requesting = LabelScope(targets=("ns",), org="o", requested={naming.shadow_of("ns"): (asked,)})
+
+    async def _load(org: str, targets: Any) -> LabelScope:
+        return requesting
+
+    labels: list[LabelScope] = []
+
+    async def _served(
+        org: str, ids: Any, *, label: LabelScope, scope: Any, include_tombstoned: bool
+    ) -> dict[Any, Any]:
+        labels.append(label)
+        return {}
+
+    async def _no_bounds(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(label_scope, "_loader", _load)
+    monkeypatch.setattr(store.pg, "enabled", lambda: True)
+    monkeypatch.setattr(store.pg_memory, "served_key_heads", _served)
+    monkeypatch.setattr(store, "_bounds", _no_bounds)
+    ids = [("a", "-", "-", "k")]
+    await store.bounds_and_heads("o", "ns", ids, 8, scope=WHOLE_NAMESPACE)
+    assert [label.requested for label in labels] == [{}]
+
+
 # ------------------------------------------------------------------ a list at another time
 
 

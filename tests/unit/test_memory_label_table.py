@@ -24,12 +24,13 @@ out or as a module constant: a read of `loom.memory` and of a table that names n
 renders each one's condition for its own table. Or the function is listed in `NO_TABLE`, or
 the helper in `PASSED` with that function among its callers when the caller names the
 table, so a new caller of a listed helper fails. An entry no longer found naming no table
-fails the census, so the lists only shrink. A function that renders the condition of a
-statement another function runs, or judges rows another read fetched (`admits`), is listed
-in `HANDED` with the table it renders for, and each of its calls names that table. The
-census does not see any other such function, a helper called as a method (`self._x()`,
-which `label_reads.callees` never resolves), nor a render that names another table the
-function reads than the one its statement reads.
+fails the census, so the lists only shrink; an entry whose statement `label_reads` does not
+resolve is listed in `UNRESOLVED` too, and checked by its own calls. A function that
+renders the condition of a statement another function runs, or judges rows another read
+fetched (`admits`), is listed in `HANDED` with the table it renders for, and each of its
+calls names that table. The census does not see any other such function, a helper called as
+a method (`self._x()`, which `label_reads.callees` never resolves), nor a render that names
+another table the function reads than the one its statement reads.
 """
 
 from __future__ import annotations
@@ -71,12 +72,16 @@ TABLES = frozenset(
 ) | {"memory_current"}
 
 # Statement builders a caller hands the condition it renders (`label_reads.analyse`): the
-# conflict check's pinned peers, over the memory rows and their vectors, and its nearest
-# vectors.
+# conflict check's pinned peers, over the memory rows and their vectors, its nearest
+# vectors, and the review queue's keys, over the decision rows and their records, with the
+# parts of it that name those tables.
 BUILDERS = frozenset(
     {
         "server.memory.store.conflict_candidates:pinned_peers_sql",
         "server.memory.store.conflict_candidates:_peer_candidates_sql",
+        "server.memory.store.review_queue:queue_keys_sql",
+        "server.memory.store.review_queue:_other_ctes",
+        "server.memory.store.review_queue:_unconfirmed_ctes",
     }
 )
 
@@ -89,6 +94,24 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.app.conflicts:check_against_shared",
         "server.memory.store.past_time_search:shared_stored_vectors",
         "server.memory.store.past_time_search:shared_vector_leg",
+        # One condition for the memory rows and a table that names no writer, which would
+        # fail on the own-row term's column, so it is rendered for neither: the review
+        # queue's decision rows and their records (`loom.memory_records`), and the heads of
+        # the items a labelled output cites, memories and documents (`declassify.heads`).
+        "server.memory.store.review_queue:queue_keys",
+        "server.memory.app.labelled_list:_derived",
+        # The consolidation candidates are read under per-item `none` (`Rows.NONE`), which
+        # reads no set on the reader's own rows, so no table renders an own-row term.
+        "server.memory.app.consolidate:candidates",
+    }
+)
+
+# The entries of NO_TABLE whose statement `label_reads` does not resolve (built with a
+# call, or of a table picked by kind): each is checked by its own calls alone (`_own_calls`).
+UNRESOLVED = frozenset(
+    {
+        "server.memory.app.labelled_list:_derived",
+        "server.memory.app.consolidate:candidates",
     }
 )
 
@@ -299,6 +322,25 @@ def handed(modules: Iterable[Module]) -> dict[str, list[tuple[str, bool]]]:
     return out
 
 
+def _own_calls(keys: Collection[str]) -> dict[str, list[tuple[str, bool]]]:
+    """Each function of `keys` found among the server's modules, by key: each call of
+    `RENDERS` in its own body, its place and whether it names a labelled table at all."""
+    modules = label_reads.server_modules(ROOT)
+    index = label_reads.analyse(modules)
+    tables = {t.removeprefix("loom.") for t in label_scope.OWN_ACTOR_COLUMNS} | {
+        t.removeprefix("loom.") for t in label_scope.OWN_ACTOR_KEYS
+    }
+    return {
+        fn.key: sorted(
+            (f"{m.path}:{call.lineno}", _names_table(call, m, index, tables))
+            for call in _renders(fn, m)
+        )
+        for m in index.values()
+        for fn in m.functions
+        if fn.key in keys
+    }
+
+
 def _unnamed(reads: dict[str, list[tuple[str, bool]]], listed: Iterable[str] = LISTED) -> list[str]:
     """The calls of `reads` that name no table, under keys `listed` does not hold."""
     exempt = set(listed)
@@ -450,7 +492,10 @@ def test_every_listed_read_still_names_no_table(
     renders a condition naming no table: a converted, renamed or deleted function, or a
     caller that no longer calls the helper, leaves the list."""
     unnamed = {key for key, calls in memory_reads.items() if not all(n for _, n in calls)}
+    unresolved = _own_calls(UNRESOLVED)
+    unnamed |= {key for key, calls in unresolved.items() if not all(n for _, n in calls)}
     assert sorted(LISTED - unnamed) == []
+    assert not UNRESOLVED & set(memory_reads), "the census resolves it: drop it from UNRESOLVED"
 
 
 def test_the_census_sees_the_reads_that_name_the_table(

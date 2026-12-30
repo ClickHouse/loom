@@ -1134,22 +1134,54 @@ async def test_an_update_by_key_reads_its_candidates_under_the_condition(
     assert "namespace = $" not in sql.replace("namespace = ANY", "")
 
 
+# A reader of `NS` that reads set 8 of its shadow on its own rows alone.
+OWN_ROWS = LabelScope(
+    targets=(NS,), own_only={naming.shadow_of(NS): frozenset({8})}, own_actor="sa:x"
+)
+
+
 async def test_a_plain_scope_selects_no_label_column() -> None:
-    """Fails when a read that resolves versions with argMax selects the label columns, and
-    the newest version's writer, for a scope that tests none of them, or leaves them out
-    for one that does."""
-    for label, selected in ((LabelScope(targets=(NS,)), False), (HIDING, True)):
+    """Fails when a read that resolves versions with argMax selects the label columns for a
+    scope that tests none of them, or leaves them out for one that does, or selects the
+    newest version's writer for a scope whose condition tests no writer, or leaves it out
+    for one whose own-row term tests it."""
+    for label, labels, writer in (
+        (LabelScope(targets=(NS,)), False, False),
+        (HIDING, True, False),
+        (OWN_ROWS, True, True),
+    ):
         for sql in (
             memory_reads._STATUSES_SQL,
             memory_reads._LIVE_VERSIONS_SQL,
         ):
             rendered = label_scope.fill(sql, label, {}, table="loom.memory")
-            assert ("argMax(reach_removed" in rendered) is selected
-            assert ("argMax(actor, version) AS actor" in rendered) is selected
+            assert ("argMax(reach_removed" in rendered) is labels
+            assert ("argMax(actor, version) AS actor" in rendered) is writer
+            assert ("actor = {ls_o:String}" in rendered) is writer
             assert "/*newest_label*/" not in rendered and "/*key*/" not in rendered
         for scope in (label, replace(label, targets=None)):
             rendered = memory_reads._live_heads_sql(scope, {})
-            assert ("argMax(reach_removed" in rendered) is selected
+            assert ("argMax(reach_removed" in rendered) is labels
+
+
+def test_a_grouped_read_on_a_table_that_names_its_writer_selects_the_writer() -> None:
+    """Fails when `fill` renders an argMax read whose HAVING tests the condition on a table
+    that names its writer and selects no `/*newest_writer*/`: its own-row term would test a
+    column the group does not hold. A read of a table that names no writer, or one that
+    tests the condition on each row, needs none."""
+    grouped = (
+        "SELECT memory_key/*newest_label*/ FROM loom.memory WHERE /*key*/"
+        " GROUP BY namespace, memory_key HAVING count() > 0 AND /*label*/"
+    )
+    for table in ("loom.memory", "loom.memory_versions"):
+        with pytest.raises(ValueError, match="newest_writer"):
+            label_scope.fill(grouped, OWN_ROWS, {}, table=table)
+    label_scope.fill(grouped, OWN_ROWS, {}, table="loom.memory_records")
+    label_scope.fill(
+        grouped.replace("/*newest_label*/", "/*newest_writer*/"), OWN_ROWS, {}, table="loom.memory"
+    )
+    row_wise = "SELECT 1 FROM (SELECT 1 FROM t GROUP BY x HAVING count() > 0) WHERE /*label*/"
+    label_scope.fill(row_wise, OWN_ROWS, {}, table="loom.memory")
 
 
 async def test_with_nothing_left_out_a_key_read_is_the_plain_filter() -> None:

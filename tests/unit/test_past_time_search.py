@@ -451,23 +451,16 @@ _SHADOW = naming.shadow_of("n")
 _SHADOWED = LabelScope(targets=("n",), unheld={"n": ("gone",)}, shadows={_SHADOW: (7,)})
 
 
-def test_a_search_at_another_time_reads_the_readers_own_rows() -> None:
-    """Fails when a search at another time leaves out the rows the caller wrote under a set
-    it reads on its own rows alone, which a read of the key at that time serves: the as-of
-    set reads the shadow by its name, the vector leg and the stored vectors let a document
-    in by the writer of its memory row, as today's fact leg does, and the words leg tests
-    the writer of each version."""
-    own = LabelScope(targets=("n",), own_only={_SHADOW: frozenset({8})}, own_actor="sa:x")
-    as_of = _as_of(label=own)
-    assert _SHADOW in as_of.params["lk_n"]
-    sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60, label=own)
+# A reader of `n` in `o` that reads set 8 of its shadow on its own rows alone, as `sa:x`.
+_OWN = LabelScope(targets=("n",), org="o", own_only={_SHADOW: frozenset({8})}, own_actor="sa:x")
+
+
+def test_the_vector_leg_reads_the_readers_own_rows_by_their_memory_row() -> None:
+    """Fails when the vector leg of a search at another time leaves out the documents of
+    the rows the caller wrote under a set it reads on its own rows alone: it lets one in by
+    the writer of its memory row (`label_scope.OWN_ACTOR_KEYS`), as today's fact leg does."""
+    sql, params = store.vector_leg(_as_of(label=_OWN), "o", "n", "m", [0.1, 0.2], 60, label=_OWN)
     assert "FROM loom.memory FINAL" in sql and params["ls_o"] == "sa:x"
-    words, params = store.words_leg(as_of, "1", 10, label=own)
-    assert "actor = {ls_o:String}" in words and params["ls_o"] == "sa:x"
-    held = [(("a", "-", "-", "k"), "s1")]
-    stored, params = store.stored_vectors("o", "m", [0.1], held, label=own)
-    assert "FROM loom.memory FINAL" in stored and params["ls_o"] == "sa:x"
-    # Today's fact leg lets the same rows in, by their memory row.
     today = SearchQuery(
         org="o",
         namespace="n",
@@ -476,10 +469,66 @@ def test_a_search_at_another_time_reads_the_readers_own_rows() -> None:
         embedding_model="m",
         query_vec=[0.1],
         top_k=10,
-        label=own,
+        label=_OWN,
     )
     where, _ = _build_where(today)
     assert any("FROM loom.memory FINAL" in term for term in where)
+
+
+def _own_and_theirs(table: str) -> list[str]:
+    """Two rows of set 8 in the shadow, under two identities: `mine`, which `sa:x` wrote,
+    and `theirs`, which another writer wrote, as rows of `table`."""
+    return [
+        f"INSERT INTO {table} (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, memory_type, value, status, content_sha256, version, actor, label_set_id,"
+        f" created_at) SELECT 'o', '{_SHADOW}', '{agent}', '-', '-', '{key}', generateUUIDv4(),"
+        f" 'semantic', 'v', 'active', 's1', 1, '{actor}', 8, toDateTime(0)"
+        for key, agent, actor in (("mine", "a", "sa:x"), ("theirs", "b", "other"))
+    ]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_words_leg_at_another_time_reads_the_readers_own_version() -> None:
+    """On clickhouse-local: the as-of set and the words leg read the shadow's versions of
+    a set the reader reads on its own rows alone, and the leg returns the version the
+    reader wrote and not the other writer's. Fails when either renders its condition for
+    no table, where such a set reads as none."""
+    sql, params = store.words_leg(_as_of(label=_OWN), "1", 10, label=_OWN)
+    setup = [
+        clickhouse_local.ddl("memory_versions"),
+        clickhouse_local.ddl("erasure_requests"),
+        *_own_and_theirs("loom.memory_versions"),
+    ]
+    rows = clickhouse_local.run(setup, sql, params)
+    assert [(r["memory_key"], r["agent"]) for r in rows] == [("mine", "a")]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_stored_vectors_read_answers_the_readers_own_document() -> None:
+    """On clickhouse-local: of two documents of the shadow, of a set the reader reads on its
+    own rows alone, the stored vectors read answers the one whose memory row the reader
+    wrote. Fails when it renders its condition for no table, or judges the document by
+    another writer's row."""
+    documents = [
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+        " embedding_model, embedding_dim, version, valid_at, created_at, last_reinforced_at,"
+        f" content_sha256, label_set_id) SELECT 'o', '{_SHADOW}', '{agent}', '-', '-', '{key}',"
+        " 'semantic', 'private', 'text', arrayWithConstant(3072, toFloat32(0.1)),"
+        " arrayWithConstant(3072, toFloat32(0.1)), 'm', 3072, 1, toDateTime(0), toDateTime(0),"
+        " toDateTime(0), 's1', 8"
+        for key, agent in (("mine", "a"), ("theirs", "b"))
+    ]
+    setup = [
+        *clickhouse_local.EMBEDDINGS,
+        clickhouse_local.ddl("memory"),
+        *documents,
+        *_own_and_theirs("loom.memory"),
+    ]
+    held = [(("a", "-", "-", "mine"), "s1"), (("b", "-", "-", "theirs"), "s1")]
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_OWN)
+    rows = clickhouse_local.run(setup, sql, params)
+    assert [r["memory_key"] for r in rows] == ["mine"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

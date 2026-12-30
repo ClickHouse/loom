@@ -356,7 +356,7 @@ async def _resolve_operand_event_date(
         "model": embedding_model,
     }
     names = await label_scope.where(
-        params, org=org, targets=[namespace], table="loom.memory_embeddings", requested=False
+        params, org=org, targets=[namespace], table="loom.memory_embeddings"
     )
     bounds_sql = " AND ".join(_row_bounds(user_id, session_id, session_ids, params))
     # Under a run, the date seed comes from the run's own facts; under the search's hard
@@ -477,7 +477,7 @@ async def fetch_current_state_observation(
     where = [
         "org = {org:String}",
         await label_scope.where(
-            params, org=org, targets=[namespace], table="loom.memory_embeddings", requested=False
+            params, org=org, targets=[namespace], table="loom.memory_embeddings"
         ),
         *_row_bounds(user_id, session_id, session_ids, params),
         "embedding_model = {model:String}",

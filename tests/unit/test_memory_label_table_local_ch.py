@@ -263,13 +263,16 @@ async def _versions(kept: KeptCH, *rows: dict[str, str]) -> None:
 
 
 async def _statuses(kept: KeptCH) -> Any:
-    found = await reads.statuses_by_ids(ORG, TARGET, [MINE, THEIRS], scope=WHOLE_NAMESPACE, ch=kept)
+    ids = [MINE, THEIRS, ASKED]
+    found = await reads.statuses_by_ids(ORG, TARGET, ids, scope=WHOLE_NAMESPACE, ch=kept)
     return sorted(r["memory_id"] for r in found)
 
 
 async def _newest_versions(kept: KeptCH) -> Any:
     return sorted(
-        await reads.versions_by_ids(ORG, TARGET, [MINE, THEIRS], scope=WHOLE_NAMESPACE, ch=kept)
+        await reads.versions_by_ids(
+            ORG, TARGET, [MINE, THEIRS, ASKED], scope=WHOLE_NAMESPACE, ch=kept
+        )
     )
 
 
@@ -319,8 +322,17 @@ async def _holder(kept: KeptCH) -> Any:
     )
 
 
-async def _key_of_mine(kept: KeptCH) -> Any:
-    return await past_time.key_of_id(ORG, TARGET, MINE, scope=WHOLE_NAMESPACE, ch=kept)
+async def _keys_of_ids(kept: KeptCH) -> Any:
+    found = [
+        await past_time.key_of_id(ORG, TARGET, memory_id, scope=WHOLE_NAMESPACE, ch=kept)
+        for memory_id in (MINE, ASKED)
+    ]
+    return [key for key in found if key is not None]
+
+
+async def _key_versions(kept: KeptCH) -> Any:
+    rows = await history.key_versions(ORG, TARGET, "k", limit=10, ch=kept)
+    return [int(r["version"]) for r in rows]
 
 
 async def _changes(kept: KeptCH) -> Any:
@@ -338,21 +350,23 @@ async def _changes(kept: KeptCH) -> Any:
 
 
 # Reads of the namespace's memory rows or their history, each with what it answers when it
-# serves the reader's own row of the set and not the other writer's.
-OWN_ROW_READS: dict[str, tuple[Callable[[KeptCH], Awaitable[Any]], Any]] = {
-    "statuses_by_ids": (_statuses, [MINE]),
-    "versions_by_ids": (_newest_versions, [MINE]),
-    "heads_at_keys": (_heads, [MINE]),
-    "served_heads_holding": (_served_heads, [MINE]),
-    "live_tally": (_tally, 1),
-    "identity_tally": (_writers, [("a", 1)]),
-    "live_row_count": (_live_rows, 1),
-    "actors_by_key": (_actors, [WRITER]),
-    "key_holds_established_fact": (_fact_guard, True),
-    "list_history": (_history, [MINE]),
-    "holders_at": (_holder, {"k": ("a", "-", "-", "k")}),
-    "key_of_id": (_key_of_mine, ("a", "-", "-", "k")),
-    "change_counts": (_changes, {"added": 1}),
+# serves the reader's own row of the set and not the other writer's, and when it serves no
+# row.
+OWN_ROW_READS: dict[str, tuple[Callable[[KeptCH], Awaitable[Any]], Any, Any]] = {
+    "statuses_by_ids": (_statuses, [MINE], []),
+    "versions_by_ids": (_newest_versions, [MINE], []),
+    "heads_at_keys": (_heads, [MINE], []),
+    "served_heads_holding": (_served_heads, [MINE], []),
+    "live_tally": (_tally, 1, 0),
+    "identity_tally": (_writers, [("a", 1)], []),
+    "live_row_count": (_live_rows, 1, 0),
+    "actors_by_key": (_actors, [WRITER], []),
+    "key_holds_established_fact": (_fact_guard, True, False),
+    "list_history": (_history, [MINE], []),
+    "key_versions": (_key_versions, [1], []),
+    "holders_at": (_holder, {"k": ("a", "-", "-", "k")}, {}),
+    "key_of_id": (_keys_of_ids, [("a", "-", "-", "k")], []),
+    "change_counts": (_changes, {"added": 1}, {}),
 }
 
 
@@ -371,9 +385,55 @@ async def test_a_read_of_the_rows_serves_the_readers_own_row_of_the_set(
     await _versions(kept, mine, theirs)
     reader, block = own_reader(own)
     _install(monkeypatch, reader)
-    run, expected = OWN_ROW_READS[read]
+    run, expected, _ = OWN_ROW_READS[read]
     with block:
         assert await run(kept) == expected
+
+
+@pytest.mark.parametrize("read", sorted(OWN_ROW_READS))
+async def test_a_read_of_the_rows_serves_no_requested_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """The key's one row is the shadow's version an open publication request names the
+    reader as a holder of: each read answers as for no row, as only a point read of the
+    live heads serves that version. Fails when a read renders the requested version's term
+    on the heads, or reads the shadow's name for it."""
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
+    asked = _row(ASKED, actor="other", agent="a", label_set=REQUESTED_SET)
+    await _insert(kept, asked)
+    await _versions(kept, asked)
+    _install(monkeypatch, _requesting())
+    run, _, none = OWN_ROW_READS[read]
+    assert await run(kept) == none
+
+
+@pytest.mark.parametrize("mine_first", [True, False])
+async def test_a_history_read_judges_each_version_by_its_own_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mine_first: bool
+) -> None:
+    """One identity holds two versions of the key in the shadow, of a set the reader reads
+    on its own rows alone, one the reader wrote and one another writer wrote: the history
+    reads serve the reader's version alone, and a read that judges the identity by its
+    newest version (`holders_at`) names it only when that version is the reader's. Fails
+    when a version is judged by another version's writer."""
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
+    writers = (WRITER, "other") if mine_first else ("other", WRITER)
+    versions = [
+        _row(MINE, actor=actor, agent="a", version=version)
+        | {"value": f"'{text}'", "content_sha256": f"'{text * 64}'"}
+        for version, actor, text in zip((1, 2), writers, "de", strict=True)
+    ]
+    await _versions(kept, *versions)
+    await _insert(kept, versions[-1])
+    reader, _ = own_reader("own_only")
+    _install(monkeypatch, reader)
+    mine = 1 if mine_first else 2
+    every = Identity(org=ORG, namespace=TARGET, agent="*")
+    listed = await history.list_history(every, "k", scope=WHOLE_NAMESPACE, ch=kept)
+    assert [(v.version, v.actor) for v in listed] == [(mine, WRITER)]
+    assert await _key_versions(kept) == [mine]
+    held = await _holder(kept)
+    assert held == ({} if mine_first else {"k": ("a", "-", "-", "k")})
 
 
 # The label set of the reader's person's kept version of the key.

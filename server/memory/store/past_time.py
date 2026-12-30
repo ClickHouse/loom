@@ -521,8 +521,9 @@ async def _authority_heads(
 ) -> dict[KeyId, Head]:
     """The Postgres authority's heads: of each key's heads in the namespace and the
     shadows the request reads, inside `scope`, the one a read by key serves, as the heads
-    leg keeps it (`_HEAD_BY_KEY`)."""
-    label = await label_scope.scope(org, [namespace])
+    leg keeps it (`_HEAD_BY_KEY`), with no version a publication request lets in, as the
+    heads leg reads none."""
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     found = await pg_memory.served_key_heads(
         org, ids, label=label, scope=scope, include_tombstoned=True
     )

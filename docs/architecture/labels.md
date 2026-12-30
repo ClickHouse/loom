@@ -2857,23 +2857,26 @@ under the key's own session, matches by its agent, user and key alone. Every oth
 leaves its rows out, and its read of the names alone (`key_sql`, `read_names`) without the
 table prunes a shadow that only those rows, or a requested version, are read in; an
 `argMax` read that tests the condition after its grouping selects the newest version's
-writer (`/*newest_writer*/`) beside its label columns. A read of one of those tables that
-names none reads fewer rows than the caller may read, never more. The history
-(`loom.memory_versions`) names each version's writer as the heads do, so its reads render
-the own term too and judge each version by its own writer: `memory.history`, the reads at
-another time and `memory.changes`, the upstream ladder, and a search at another time,
-whose as-of set, words leg and vector legs read the reader's own rows as today's legs do.
-`tests/unit/test_memory_label_table.py` checks each condition rendered in the function that
-holds the read's `FROM`, or in a helper of it that reads no labelled table itself. It
-lists as naming no table only the reads of the promoted copies (`loom.shared`) and their
-vectors, which carry no label and no writer, and each helper that renders for another
-table than its caller's read with each read that calls it, so a new caller is checked. A
-function that renders a condition another function's statement runs, or judges rows
-another read fetched (`admits`), is listed with the table it renders for. It does not
-see any other such function, nor a helper called as a method (`self._x()`), which its
-call graph does not resolve. Two reads render one condition for the memory rows and a
-table that names no writer, and so for neither: the heads of the items a labelled output
-cites, and the review queue's decision rows and records. An answer
+writer (`/*newest_writer*/`) beside its label columns while its own term tests the writer,
+and `fill` refuses such a read on a table that names its writer without that place. A
+read of one of those tables that names none reads fewer rows than the caller may read,
+never more. The history (`loom.memory_versions`) names each version's writer as the heads
+do, so its reads render the own term too and judge each version by its own writer:
+`memory.history`, the reads at another time and `memory.changes`, the upstream ladder, and
+a search at another time, whose as-of set, words leg and vector legs read the reader's own
+rows as today's legs do. `tests/unit/test_memory_label_table.py` checks each condition
+rendered in the function that holds the read's `FROM`, or in a helper of it that reads no
+labelled table itself. It lists as naming no table the reads of the promoted copies
+(`loom.shared`) and their vectors, which carry no label and no writer; the two reads that
+render one condition for the memory rows and a table that names no writer, and so for
+neither: the review queue's decision rows and records, and the heads of the items a
+labelled output cites; and the consolidation candidates, read under per-item `none`,
+where no own term renders. It lists each helper that renders for another table than its
+caller's read with each read that calls it, so a new caller is checked, and a function
+that renders a condition another function's statement runs, or judges rows another read
+fetched (`admits`), with the table it renders for. It does not see any other such
+function, nor a helper called as a method (`self._x()`), which its call graph does not
+resolve. An answer
 that could not be verified, a check that fails and a process with no check installed admit
 nothing, and an unverified answer marks the reply the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
@@ -3906,9 +3909,8 @@ tombstoned one included.
   when nothing is served.
 - **Own writer.** `memory.update_by_id`, `memory.delete` and `memory.unpin` also admit the
   caller's own versions (`label_scope.OWN_ACTOR_COLUMNS`: the `actor` column of
-  `loom.memory` and of its history), so the writer of a row its reach no longer admits
-  may revise or delete it. Reads never take this clause: the writer still cannot read the
-  row.
+  `loom.memory`), so the writer of a row its reach no longer admits may revise or delete
+  it. Reads never take this clause: the writer still cannot read the row.
 - **Ids.** `namespace_for_id` maps each stored namespace to its target, authorizes the
   target and returns it, so an id held under both names resolves to one namespace; the
   fetch then applies the label condition.
