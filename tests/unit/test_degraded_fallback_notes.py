@@ -87,7 +87,7 @@ async def _inspect_heads(mp: pytest.MonkeyPatch) -> Any:
 
     mp.setattr(inspect.pg, "enabled", lambda: True)
     mp.setattr(inspect.documents_repo, "get_many_by_uris", _boom)
-    return await _inspect().served([{"source_uri": "u", "version": 1}])
+    return await _inspect().served([{"namespace": "n", "source_uri": "u", "version": 1}])
 
 
 async def _rerank(mp: pytest.MonkeyPatch) -> Any:

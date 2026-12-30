@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz, reach
 from server.auth.authz import Role
-from server.core import cursor_envelope
+from server.core import cursor_envelope, naming
 from server.core.background import gather_or_cancel
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
@@ -240,7 +240,8 @@ async def document_discussion(
     admin = (
         bool(tm.emails())
         and not reach.narrowed()
-        and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
+        # a labelled document's row is stored in its target's shadow, which no grant names
+        and bool(await authz.row_reach(org, naming.target_of(row.namespace), Role.ADMIN))
     )
     keyed = [i for i, p in enumerate(tm.participants) if p.person_keys] if persons else []
     if keyed:

@@ -410,7 +410,9 @@ async def test_explain_counts_a_withheld_copy_for_no_reader(
     _left(ch_client, org, "notes", "ok", TWO_DAYS)
     withheld = {"reads": False, "codes": ["namespace_grant", "copy_withheld"]}
     assert await within_cache_life(lambda: explained() == withheld)
-    assert item not in _listed(control_plane_url, _reader(mint_test_token, org), org)
+    reader = _reader(mint_test_token, org)
+    # The list may reach a process that still holds the stamp it read before.
+    assert await within_cache_life(lambda: item not in _listed(control_plane_url, reader, org))
 
 
 @pytest.mark.asyncio

@@ -13,9 +13,10 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
-from typing import Any, NamedTuple, TypedDict, cast
+from typing import Any, Final, NamedTuple, TypedDict, cast
 
 from server.code.domain.index.repo_documents import address_prefix
+from server.core import label_scope
 from server.core.background import gather_or_cancel
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain import marks
@@ -711,6 +712,13 @@ class StaleKey(NamedTuple):
 # Where a stale list's first page starts: before every document.
 STALE_START: tuple[bool, datetime, str, str] = (False, datetime(1970, 1, 1), "", "")
 
+# A document's marks past a stale list's cursor, by its keyset, in a grouped read of the
+# marks with no alias over the columns.
+_PAST_CURSOR: Final = (
+    "(min(sorts_last), min(ifNull(oldest_alarm_at, opened_at)), namespace, source_uri)"
+    " > ({c_last:UInt8}, {c_since:DateTime64(3)}, {c_ns:String}, {c_uri:String})"
+)
+
 
 async def stale_page(
     org: str,
@@ -728,25 +736,43 @@ async def stale_page(
     """The documents of `namespaces` with an open mark (in `repo_id` when set, of `cause`
     when set), after the keyset `after` (sorts last, since, namespace, source_uri), in
     that order, at most `limit`. `uri_prefixes` and `documents_term` (a term over the two
-    key columns, its values set in the parameters) narrow the documents."""
+    key columns that reads `loom.documents` under the request's label condition, its
+    values set in the parameters) narrow the documents. The marks are read under every
+    name the request's label scope reads documents under, a readable shadow included
+    (`label_scope.key_sql`), and, since a mark holds no label column, for a scope that
+    leaves rows out only those of the documents it admits: no page, cursor or count
+    depends on a document the caller cannot read. `documents_term` keeps only such
+    documents already; with none, the label condition is read over the documents that
+    hold an open mark the page keeps, past `after`, whose addresses bound its read of
+    `loom.documents`."""
+    scope = await label_scope.scope(org, namespaces)
     params: dict[str, Any] = {
         "org": org,
-        "ns": list(namespaces),
         "c_last": int(after[0]),
         "c_since": _naive(after[1]),
         "c_ns": after[2],
         "c_uri": after[3],
         "lim": int(limit),
     }
-    where = _repo_term(params, repo_id) + _cause_term(params, cause)
-    where += prefixes_sql(params, uri_prefixes, contains=uri_contains)
-    where += excluded_sql(params, documents_term)
+    marked = _repo_term(params, repo_id) + _cause_term(params, cause)
+    marked += prefixes_sql(params, uri_prefixes, contains=uri_contains)
+    where = marked + excluded_sql(params, documents_term)
+    names = label_scope.key_sql(scope, params)
+    if not scope.plain and documents_term is None:
+        admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
+        where += (
+            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+            f" FINAL WHERE org = {{org:String}} AND {admitted} AND (namespace, source_uri) IN"
+            f" (SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
+            f" AND {names} AND tombstoned_at IS NULL{marked}"
+            f" GROUP BY namespace, source_uri HAVING {_PAST_CURSOR}))"
+        )
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT namespace, source_uri, min(ifNull(oldest_alarm_at, opened_at)) AS since,
                max(demotes) AS demotes, min(sorts_last) AS sorts_last, count() AS marks
         FROM {OPEN} FINAL
-        WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
+        WHERE org = {{org:String}} AND {names}
           AND tombstoned_at IS NULL{where}
         GROUP BY namespace, source_uri
         HAVING (sorts_last, since, namespace, source_uri)
@@ -770,14 +796,16 @@ async def stale_page(
 
 
 def open_documents_term(
-    org: str, namespaces: Sequence[str], repo_id: str, cause: str = ""
+    org: str, names: Sequence[str], repo_id: str, cause: str = ""
 ) -> Callable[[dict[str, Any]], str]:
     """A term over `namespace` and `source_uri` (a list's `exclude`) that keeps the
-    documents of `namespaces` with an open mark, in `repo_id` when set, of `cause` when
-    set."""
+    documents of `names` with an open mark, in `repo_id` when set, of `cause` when set.
+    `names`: every name the list reads documents under, a readable shadow included
+    (`label_scope.read_names`), since a labelled document's marks are stored under the
+    shadow; the list's own condition decides which documents it serves."""
 
     def term(params: dict[str, Any]) -> str:
-        params["om_org"], params["om_ns"] = org, list(namespaces)
+        params["om_org"], params["om_ns"] = org, list(names)
         narrowed = _repo_term(params, repo_id, prefix="om_")
         narrowed += _cause_term(params, cause, prefix="om_")
         return (

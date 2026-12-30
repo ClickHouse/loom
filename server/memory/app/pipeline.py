@@ -1900,7 +1900,8 @@ async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> 
     entry carries the types its fact gave its entities (`_BulkSetEntry._types`). A call
     that per-item reads attribute settles each entry by the per-item step, which stores
     it labelled with its items, kept in its person's own scope or withheld
-    (`bulk_labels.write_extracted`); `state.apart` names the rows stored apart."""
+    (`bulk_labels.write_extracted`); `state.apart` names the rows stored apart. Of a batch
+    committed but not yet published, `state.unpublished` holds the refusal to answer."""
     from server.core.ch import get_client
     from server.memory.app.bulk_labels import write_extracted
 
@@ -1924,7 +1925,9 @@ async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> 
         bulk_input._propose = state.propose
         bulk_input._replaces = replaces
         bulk_input._states_scope = bulk_input._extracted = True
-        bulk_out, state.apart = await write_extracted(bulk_input, attributed=state.attributed)
+        bulk_out, state.apart, state.unpublished = await write_extracted(
+            bulk_input, attributed=state.attributed
+        )
         _record_bulk_out(state, bulk_out)
         _note_stored(state, entries, bulk_out.written)
         _note_rejected_before(state)
