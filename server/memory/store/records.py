@@ -145,7 +145,8 @@ _TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
 def _live_writer_record(writers: str) -> str:
     """The newest active record whose writer is among `writers` under the key."""
     return f"""
-SELECT identity_agent, user_id, session_id, record_json, created_at, source_class
+SELECT identity_agent, user_id, session_id, record_json, created_at, source_class,
+       toString(record_id) AS rid, version
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND memory_key IN {{keys:Array(String)}}
@@ -550,6 +551,8 @@ class WriterRecord(NamedTuple):
     # The class the record stores, by which a version written over it is stored
     # (`decision.kept_class`); '' for a record that stores none.
     source_class: str
+    record_id: str
+    version: int
 
 
 class RecordHistory(NamedTuple):
@@ -1341,6 +1344,8 @@ async def live_writer_record(
         row["record_json"],
         row["created_at"],
         str(row["source_class"]),
+        str(row["rid"]),
+        int(row["version"]),
     )
 
 

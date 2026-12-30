@@ -24,6 +24,7 @@ import pytest
 from server.core.errors import (
     AuthInsufficientError,
     DerivedFromMirrorError,
+    NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -107,6 +108,8 @@ class _People:
                 json.dumps(people.record),
                 T0,
                 people.record_class,
+                people.record_id,
+                people.version,
             )
 
         async def restamp_records(org, ns, schema, key, changes, **kw):
@@ -253,6 +256,58 @@ async def test_a_record_change_without_a_new_statement_stops_a_review(
     assert people.record["owner"] == "Bob" and not people.rewrites and not people.restamps
     assert not op.world.records
     assert write.served_sha256(op.head) == sha
+
+
+@pytest.mark.parametrize("action", ["correct", "preview", "accept"])
+@pytest.mark.parametrize("visible", ["older", "other_id", "absent"])
+@pytest.mark.parametrize("guarded", [True, False])
+async def test_a_review_never_rewrites_a_record_the_reviewer_cannot_read(
+    people: _People,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    visible: str,
+    guarded: bool,
+) -> None:
+    """A change to the due date alone would copy the hidden reasoning. The
+    proposal must also be checked against the record it would replace."""
+    head = people.m.op.head
+    # An absent base already makes a proposal stale.
+    shown = DecisionRecord(
+        head.memory_key,
+        json.dumps(people.record),
+        T0,
+        False,
+        people.record_id if visible != "other_id" else "rec-visible",
+        (head.agent, head.user_id, head.session_id),
+        version=people.version - int(visible == "older"),
+    )
+    people.record["reasoning"] = "private reason"
+    people.record["owner"] = "Hidden owner"
+
+    async def readable(*a: Any, **kw: Any) -> list[DecisionRecord]:
+        return [] if visible == "absent" else [shown]
+
+    monkeypatch.setattr(dr, "active_decision_records", readable)
+    stamp = "absent" if visible == "absent" else str(shown.version)
+    versions = {"if_version": str(head.version), "if_record_version": stamp} if guarded else {}
+    people.propose(base=shown.record_id)
+    error = PreconditionFailedError if action == "accept" and visible == "absent" else NotFoundError
+    with pytest.raises(error) as refused:
+        if action == "accept":
+            await _decide(BEN, action, **versions)
+        else:
+            await _review(
+                BEN,
+                "correct",
+                if_match_sha256=SHA,
+                fields=CorrectFields(due=date(2027, 1, 15)),
+                dry_run=action == "preview",
+                **versions,
+            )
+    assert "private reason" not in str(refused.value)
+    assert "Hidden owner" not in str(refused.value)
+    assert not people.rewrites and not people.restamps and not people.m.op.world.records
+    assert not people.pinned and not people.states
 
 
 async def test_a_record_version_alone_checks_under_the_record_lease(
@@ -738,6 +793,7 @@ async def test_a_participant_decides_a_per_item_revision_under_the_collection_an
     reader take a writer's action."""
     people.m.op.writers.clear()
     people.m.op.facts = _facts()  # the quoted item records nobody: only the governing item counts
+    people.record_id, people.version = "r1", 1  # the governing item's active record
     per_item.participants = {GOVERNING: (frozenset({"ana@acme.com"}), frozenset())}
     for pid, action in (("p1", "accept"), ("p2", "decline")):
         people.propose(proposal_id=pid, base="r1")  # over the active record `per_item` holds

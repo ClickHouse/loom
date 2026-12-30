@@ -2145,6 +2145,7 @@
 3ef21e8f63a4	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 3ef83c208251	SELECT toString(candidate_id) AS candidate_id, proposed_value, proposed_at FROM loom.learnings_queue FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_kind = {kind:String} AND stat
 3ef866fb71ee	SELECT (SELECT count() FROM ( SELECT org, namespace, agent, user_id, session_id, memory_key, embedding_model, length(embedding) AS vector_len FROM loom.memory_embeddings FINAL WHERE tombstoned_at IS N
+3f03da2d420c	SELECT identity_agent, user_id, session_id, record_json, created_at, source_class, toString(record_id) AS rid, version FROM loom.memory_records FINAL WHERE org = {org:String} AND namespace = {ns:Strin
 3f0fc5d81b7e	SELECT count() AS n FROM loom.document_parses WHERE org = {org:String} AND user_id = {uid:String} AND NOT ((namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom.documents FINAL ARRAY JOI
 3f22071c678a	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
 3f228a87b933	SELECT count() AS n FROM loom.live_handles WHERE org = {org:String} AND namespace = {ns:String}
@@ -5770,7 +5771,6 @@ aa0e43fed3b8	SELECT src, dst, relation, direction, pair_co_occur, provenance, va
 aa1c19c46b86	SELECT DISTINCT source_trace FROM ( SELECT source_trace FROM loom.memory_versions WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {u:String} AND session_i
 aa1c3c567b1c	SELECT count() AS n FROM loom.events WHERE org = {org:String} AND user_id = {uid:String}
 aa305ba21b52	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, content_excerpt, created_at, valid_at, version, status, source_class, verified, label_set_id, reach_removed FROM ( SELECT namespa
-aa30eb57ecaf	SELECT identity_agent, user_id, session_id, record_json, created_at, source_class FROM loom.memory_records FINAL WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
 aa36715a42f0	SELECT DISTINCT toString(record_id) AS rec FROM loom.memory_records WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND schema_name = {schema:String} AND record_id IN {recs:Array(UUID)}
 aa36dbec2bbb	SELECT max(c) AS upto, count() AS n FROM (SELECT name AS c FROM loom.categories WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND ? ORDER BY c LIMIT {n:UInt
 aa378e4852fe	SELECT target_kind, event, at, steward, review_every_days, toString(result) AS result, sha256, target_version, actor, target_revision FROM loom.stewardship_events WHERE org = {org:String} AND namespac

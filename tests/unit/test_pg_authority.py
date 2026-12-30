@@ -7170,10 +7170,12 @@ async def test_a_writers_record_is_live_only_by_the_heads_the_authority_holds(
             "record_json": "{}",
             "created_at": datetime(2026, 1, 1, tzinfo=UTC),
             "source_class": "asserted",
+            "rid": "rec-1",
+            "version": 17,
         }
     )
     head = await records.live_writer_record("o", "n", "k", ch=ch)
-    assert head is not None and head.agent == "a"
+    assert head is not None and (head.agent, head.record_id, head.version) == ("a", "rec-1", 17)
     assert head.created_at == datetime(2026, 1, 1)  # naive UTC, as ClickHouse answers it
     sql, args = sent[-1]
     assert args == ("o", "n", "decision", "k")
@@ -7200,6 +7202,8 @@ async def test_a_writers_record_under_postgres_carries_the_class_it_stores(
             "record_json": "{}",
             "created_at": datetime(2026, 1, 1, tzinfo=UTC),
             "source_class": stored,
+            "rid": "rec-1",
+            "version": 17,
         }
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

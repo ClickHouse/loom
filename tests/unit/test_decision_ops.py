@@ -156,7 +156,7 @@ class _CH:
         self.queries.append(sql)
         if "FROM loom.agent_runs" in sql:
             return {"memories_used": list(self.run_used)}
-        if "AS rid" in sql:  # the key's newest active record
+        if "AS rid" in sql and "AS mid" in sql:  # the key's newest active record
             key = (params or {}).get("key")
             if key not in self.records:
                 return None
@@ -180,6 +180,8 @@ class _CH:
                 "record_json": json.dumps(rec),
                 "created_at": datetime(2026, 1, 1),
                 "source_class": self.classes.get(key, ""),
+                "rid": f"rec-{key}",
+                "version": 10,
             }
         return None
 

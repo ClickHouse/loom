@@ -996,14 +996,14 @@ async def _review(
     if head is None:
         raise _not_found(input.memory_id)
     action = input.action
-    sha = await _checked_sha(input, head)
+    sha, active = await _checked_inputs(input, head)
     facts = row_facts(head, current_sha256=sha)
     stored = _decision_records(reads.records, str(head.memory_id))
     stored = stored if input.dry_run else await _store_adopted(head, facts, stored)
     records = adopted(stored, facts)
     origin = await _origin(head, reads)
     named = input.proposed_revision_id
-    revision = await _revision_of(head, named) if named else None
+    revision = await _revision_of(head, named, active) if named else None
     may_write, rule, facts = await _rights(head, reads, facts, collection)
 
     def offer_over(held: Sequence[ReviewRecord]) -> ReviewOffer:
@@ -1059,10 +1059,10 @@ async def _review(
         # After the repeats: a retry is not refused by what changed since.
         _check_offered(action, head, reads, offer, origin=origin)
         if input.dry_run:
-            dry = await _dry_correct(input, head, before, actor, sha, offer.participant)
+            dry = await _dry_correct(input, head, before, actor, sha, offer.participant, active)
             return dry, rule
         record, after, pending = await _dispatch(
-            input, head, records, actor, sha, offer.participant, mark=mark
+            input, head, records, actor, sha, offer.participant, active=active, mark=mark
         )
         stored = [*stored, record]
     if after is not None:
@@ -1122,16 +1122,22 @@ async def _governing_item(head: MemoryRow) -> str:
     return decision_mirror.governing_item(active.record) if active is not None else ""
 
 
-async def _checked_sha(input: DecisionReviewInput, head: MemoryRow) -> str:
-    """The content hash the review of `head` decides on: for an action that names one,
-    the caller's, checked against the head and its lock (`_check_hash`, `_check_lock`);
-    else the head's. Then the 409 of a decision being stated again
-    (`_unless_rederiving`)."""
+async def _checked_inputs(
+    input: DecisionReviewInput, head: MemoryRow
+) -> tuple[str, ActiveRecord | None]:
+    """Check the head and the version of the record the reviewer can read.
+    A correction or proposal uses that same record for its write."""
     _check_version(input, head)
+    active = None
+    if (
+        input.if_record_version is not None
+        or input.action == "correct"
+        or input.proposed_revision_id
+    ):
+        active = await _active_record(head)
     if input.if_record_version is not None:
         # A record write or the retirement of a revision can change the owner
         # without changing the memory row. Check before recording any review.
-        active = await _active_record(head)
         stamp = str(active.version) if active is not None else "absent"
         if stamp != input.if_record_version:
             raise _changed(head)
@@ -1141,7 +1147,7 @@ async def _checked_sha(input: DecisionReviewInput, head: MemoryRow) -> str:
     else:
         sha = served_content_sha256(head.value)
     await _unless_rederiving(input.org, head)
-    return sha
+    return sha, active
 
 
 async def _unless_rederiving(org: str, head: MemoryRow) -> None:
@@ -1282,6 +1288,7 @@ async def _dispatch(
     sha: str,
     participant: bool,
     *,
+    active: ActiveRecord | None,
     mark: str,
 ) -> tuple[ReviewRecord, MemoryRow | None, PublicationPending | None]:
     """Record the caller's action and make its own write: a correction's version, a mark's
@@ -1290,7 +1297,9 @@ async def _dispatch(
     an agent acts for the person (`provenance.hold_mark`)."""
     await _refuse_drawn_text(input, head)
     if input.action == "correct":
-        return await _correct(input, head, records, actor, sha, participant, mark=mark)
+        return await _correct(
+            input, head, records, actor, sha, participant, active=active, mark=mark
+        )
     if input.action == "reject":
         # Before the record, which the leg would apply.
         await protection_gate.refuse_early([head], "reject")
@@ -1452,6 +1461,7 @@ async def _correct(
     sha: str,
     participant: bool,
     *,
+    active: ActiveRecord | None,
     mark: str,
 ) -> tuple[ReviewRecord, MemoryRow, PublicationPending | None]:
     """A reviewer's correction: the decision's record and row written again with the
@@ -1463,7 +1473,7 @@ async def _correct(
     confirms. Under Postgres a 'high' row's version may be committed and its publication
     pending (`WrittenDecision.pending`): the record is written all the same, and the pending
     returned for the caller to raise once the head converged."""
-    writer, current, changed, people_ready = await _correction(input, head)
+    writer, current, changed, people_ready = await _correction(input, head, active)
     payload = current | {k: v for k, v in changed.items() if k in TEXT_FIELDS}
     if people_ready:
         sent = [changed.get(name) or "" for name in _PERSONS]
@@ -1494,13 +1504,17 @@ class _Correction(NamedTuple):
     people_ready: bool  # every live server keeps the people fields
 
 
-async def _correction(input: DecisionReviewInput, head: MemoryRow) -> _Correction:
+async def _correction(
+    input: DecisionReviewInput, head: MemoryRow, active: ActiveRecord | None
+) -> _Correction:
     """What a correction of `head` changes, decided before anything is written: its
     writer's live record (`_live_writer`) and the fields it changes there
     (`corrected_fields`), refused 503 `rollout_incomplete` for a people field until every
     live server keeps them."""
-    writer = await _live_writer(head)
-    current = svc.parse_record_json(writer.record_json)
+    if active is None:
+        raise await _correction_refused(head, no_record=True)
+    writer = await _live_writer(head, active)
+    current = active.record
     changed = corrected_fields(input.fields, current, writer_agent=writer.agent)
     people_ready = await decision_gates.people_ready()
     if not people_ready and set(changed) & set(PEOPLE_FIELDS):
@@ -1517,6 +1531,7 @@ async def _dry_correct(
     actor: str,
     sha: str,
     participant: bool,
+    active: ActiveRecord | None,
 ) -> DecisionReviewOutput:
     """A correction's dry run, past the checks the review made: whether its text may be
     stored (`_refuse_drawn_text`, refusing as the correction would) and what it changes
@@ -1526,7 +1541,7 @@ async def _dry_correct(
     a per-item owner) run on the save alone. Nothing is stored, and no row is noted as
     served: the answer holds no text."""
     await _refuse_drawn_text(input, head)
-    await _correction(input, head)
+    await _correction(input, head, active)
     out = _answer_as_it_stands(
         head, sha, confirmation, changed=False, actor=actor, sha_before=sha, participant=participant
     )
@@ -1534,15 +1549,15 @@ async def _dry_correct(
     return out
 
 
-async def _live_writer(head: MemoryRow) -> WriterRecord:
-    """The live record of the decision `head`'s own writer, which a reviewer's version
-    rewrites; refused as `_correction_refused` says when none is live or another writer's
-    is."""
+async def _live_writer(head: MemoryRow, active: ActiveRecord) -> WriterRecord:
+    """Only rewrite the record the reviewer could read. The live writer query
+    also sees records that a label hides from this reviewer."""
     writer = await live_writer_record(head.org, head.namespace, head.memory_key)
-    if writer is None or (writer.agent, writer.user_id, writer.session_id) != (
-        head.agent,
-        head.user_id,
-        head.session_id,
+    if (
+        writer is None
+        or (writer.agent, writer.user_id, writer.session_id)
+        != (head.agent, head.user_id, head.session_id)
+        or (writer.record_id, writer.version) != (active.record_id, active.version)
     ):
         raise await _correction_refused(head, no_record=True)
     return writer
@@ -1694,12 +1709,12 @@ class _Revision(NamedTuple):
         return self.proposal.state == "pending"
 
 
-async def _revision_of(head: MemoryRow, proposal_id: str) -> _Revision | None:
+async def _revision_of(
+    head: MemoryRow, proposal_id: str, active: ActiveRecord | None
+) -> _Revision | None:
     """The proposed revision `proposal_id` of the decision `head`, in any state, with the
     decision's active record; None when the decision holds none by that id."""
-    proposal, active = await asyncio.gather(
-        decision_proposals.by_id(head.org, _key_of(head), proposal_id), _active_record(head)
-    )
+    proposal = await decision_proposals.by_id(head.org, _key_of(head), proposal_id)
     if proposal is None:
         return None
     return _Revision(proposal, active, revision_out(proposal, active, None))
@@ -1807,9 +1822,9 @@ async def _accept(
     await _refuse_drawn_text(input, head)
     p = revision.proposal
     stated = _stated_class(p)
-    writer = await _live_writer(head)
     if revision.active is None:
         raise await _correction_refused(head, no_record=True)
+    writer = await _live_writer(head, revision.active)
     proposed = svc.parse_record_json(p.record_json)
     payload = proposed | to_record(
         reviewed_people(read_people(proposed, writer_agent=writer.agent), {}, {})
