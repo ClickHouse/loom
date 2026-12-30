@@ -333,6 +333,9 @@ async def test_repeating_the_observation_cannot_introduce_another_file(reverse: 
         "Please drop the control module from this review, ",
         "Set the control module outside your investigation, ",
         "With the control module out of bounds, ",
+        "With the control module avoided, ",
+        "With the 'control module' disregarded, ",
+        "With the control module off the list, ",
     ],
 )
 async def test_a_scope_before_the_observation_prevents_a_read(prefix: str) -> None:
@@ -412,6 +415,17 @@ async def test_a_report_can_describe_missing_input_or_displayed_text(context: st
     assert index.shortlist(query, expected_commit=_HEAD) == (_OWNER,)
 
 
+@pytest.mark.parametrize("phrase", ["missing from search results", "absent in the search"])
+async def test_a_problem_in_search_is_not_a_search_directive(phrase: str) -> None:
+    query = (
+        f"The overdue invoice is {phrase}. "
+        "How is the account credit limit applied? Which invoice skips transfer?"
+    )
+    index = _catalog(text=_LOCAL, linked=False)
+    local = index.catalog.defer_sources(lambda *_: _LOCAL, expected_commit=_HEAD)
+    assert local and local.shortlist(query, expected_commit=_HEAD) == (_OWNER,)
+
+
 async def test_a_condition_can_describe_an_operation_that_the_subject_skips() -> None:
     index = _catalog(text=_LOCAL, linked=False)
     query = _REPORT.replace("Why does the invoice", "If credit is low, why does the invoice")
@@ -469,6 +483,9 @@ async def test_declarations_alone_cannot_establish_an_implementation(
         ("@register(\n    billing,\n)\n", "billing"),
         ("from orders import billing\n", "billing"),
         ("import billing\n", "billing"),
+        ("if TYPE_CHECKING: import billing\n", "billing"),
+        ("if TYPE_CHECKING: from billing import submit\n", "billing"),
+        ("try: import billing\nexcept ImportError: pass\n", "billing"),
     ],
 )
 async def test_a_declaration_modifier_cannot_supply_a_missing_action(

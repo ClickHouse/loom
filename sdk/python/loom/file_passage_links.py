@@ -136,7 +136,7 @@ def _python(text: str, regions: _Regions) -> Iterator[tuple[int, str, str, str]]
             start, literal = tok, 0 if statement else 2
         if tok.type == tokenize.STRING:
             regions.exclude(tok, 0 if statement else 2)
-        if tok.type == tokenize.NEWLINE or tok.string == ";":
+        if tok.type == tokenize.NEWLINE or tok.string == ";" or (not depth and tok.string == ":"):
             statement = True
         elif tok.type not in (tokenize.INDENT, tokenize.DEDENT, tokenize.NL):
             statement = False

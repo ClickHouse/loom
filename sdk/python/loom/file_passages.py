@@ -229,21 +229,23 @@ def _omits_scope(query: str) -> bool:
     )
 
 
-# A restriction can use any verb. Look for the search it modifies or a
-# qualification on a source location. A missing result alone is a symptom.
+# A missing search result is a symptom. A restriction names the reader's
+# search or qualifies a specific location.
 _REPORT_TARGET = re.compile(
-    r"\b(?:(?:of|from|during|in|for|to|within|outside|your|this) (?:[\w-]+ ){0,3}"
+    r"\b(?:(?:your|this) (?:[\w-]+ ){0,3}"
     r"(?:search(?:es)?|lookups?|reviews?|investigations?|inspections?|analysis|consideration)|"
     r"your (?:answers?|results?|recommendations?|suggestions?|responses?)|"
-    r"out of (?:bounds|scope))\b",
+    r"out of (?:bounds|scope|consideration))\b",
     re.I,
 )
 _SOURCE_LOCATION = re.compile(
-    r"\b(?:modules?|packages?|files?|folders?|directories|directory|sources?|paths?|code)\b",
+    r"\b(?:modules?|packages?|files?|folders?|directories|directory|sources?|paths?|code|"
+    r"search(?:es)?|reviews?|investigations?|inspections?|analysis)\b",
     re.I,
 )
 _QUALIFIED_SOURCE = re.compile(
-    r"\b(?:left (?:out|aside)|set aside|ruled out|omitted|ignored|removed|skipped)\b",
+    r"\b(?:left (?:out|aside)|set aside|ruled out|omitted|ignored|removed|skipped|avoided|"
+    r"disregarded|off the list)\b|^(?:with|remove|drop) ",
     re.I,
 )
 _PROGRESSIVE_SKIP = re.compile(
@@ -256,8 +258,9 @@ def _limited_questions(query: str) -> bool:
     if _REPORT_TARGET.search(query):
         return True
     for clause in re.split(r"[?!;]|\.\s", query):
+        clause = clause.strip()
         if _SOURCE_LOCATION.search(clause) and (
-            _QUALIFIED_SOURCE.search(clause) or _REQUEST_PREFIX.match(clause.strip())
+            _QUALIFIED_SOURCE.search(clause) or _REQUEST_PREFIX.match(clause)
         ):
             return True
     # "Why is the importer skipping a row?" describes the program's action.
