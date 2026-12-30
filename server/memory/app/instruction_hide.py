@@ -4,9 +4,12 @@ carries, and the per-replica caches of the refs that decide it.
 A request names its repository with `X-Loom-Repo` and its client with `X-Loom-Client`
 (`server.memory.domain.request_repo`). A memory is hidden from it while a `present` or
 `kept` ref of that repository holds the memory at its current hash, in a file the
-request's client loads (the ref's `loaded_by`). A request with no `X-Loom-Client` hides
-only what both clients load; a request with no `X-Loom-Repo` hides nothing. A failed read
-of the refs serves every memory. Hiding is a serving decision: no memory is written.
+request's client loads (the ref's `loaded_by`). A ref names its key under its namespace:
+it stays under the name the key was synced in, and a write moves the key between the
+namespace and its derived shadow, so it hides the key's row under either name. A request
+with no `X-Loom-Client` hides only what both clients load; a request with no `X-Loom-Repo`
+hides nothing. A failed read of the refs serves every memory. Hiding is a serving
+decision: no memory is written.
 
 `org_has_refs_cached` answers whether an org holds any ref, so an org that never synced
 reads nothing. One cached read per (org, repository) serves both clients. A sync calls
@@ -21,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.core.ttl_cache import TtlCache
 from server.memory.domain.request_repo import current_request_client, current_request_repo
 from server.memory.domain.trust import hash_is_set, row_content_sha256
@@ -28,8 +32,9 @@ from server.memory.store import instructions as store
 from server.observability import degradations
 from server.observability.metrics import record_memory_drop
 
-# A memory as the hide matches a served hit: namespace, agent, user, session, key and the
-# hash prefix its marker carries.
+# A memory as the hide matches a served hit: the namespace a row of its key is stored
+# under or its derived shadow's, by the target (`naming.target_of`), agent, user, session,
+# key and the hash prefix its marker carries.
 StatedKey = tuple[str, str, str, str, str, str]
 
 # (org, repo_id) → the present and kept refs of the repository, each with the bits of the
@@ -94,7 +99,7 @@ async def _present_masks(org: str, repo_id: str) -> dict[StatedKey, int]:
             bits = client_mask(ref.loaded_by)
             if ref.state in ("present", "kept") and bits:
                 key = (
-                    ref.namespace,
+                    target_of(ref.namespace),
                     ref.agent,
                     ref.user_id,
                     ref.session_id,
@@ -140,7 +145,14 @@ def stated_key(home_ns: str, hit: Any) -> StatedKey | None:
     # A hit of the request's own namespace may leave `namespace` empty.
     namespace = getattr(hit, "namespace", "") or (row.namespace if row is not None else "")
     agent, user_id, session_id = who
-    return (namespace or home_ns, agent, user_id, session_id, str(hit.memory_key), sha[:8])
+    return (
+        target_of(namespace or home_ns),
+        agent,
+        user_id,
+        session_id,
+        str(hit.memory_key),
+        sha[:8],
+    )
 
 
 async def drop_stated(org: str, home_ns: str, hits: list[Any], *, op: str, surface: str) -> int:
@@ -179,7 +191,7 @@ def _row_stated_key(row: Mapping[str, Any]) -> StatedKey | None:
     if not hash_is_set(sha):
         return None
     return (
-        str(row["namespace"]),
+        target_of(str(row["namespace"])),
         str(row["agent"]),
         str(row["user_id"]),
         str(row["session_id"]),

@@ -3582,6 +3582,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker added step": _speaker_added_step,
     "person export per-item added rows": _person_export_per_item_added,
     "hold release residue": _hold_release_residue,
+    # The rows a person's removal erases, and the grants it revokes under each spelling in
+    # any case (`person.remove`).
+    "rows a person owns": lambda c: namespaces_repo.owned_by(
+        "acme",
+        ["ada", "ada@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "grant spellings of a person": lambda c: grants_store.grant_spellings_in_org(
+        "acme",
+        ["ada", "ada@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
     "grants a spelling folds onto": lambda c: grants_store.covering(

@@ -1337,7 +1337,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,657 | 74.7 | 18,664 |
-| `assistant`, `standard` | 39 | 73,608 | 73.6 | 18,402 |
+| `assistant`, `standard` | 39 | 73,639 | 73.6 | 18,409 |
 | `all`, `standard` | 89 | 154,113 | 154.1 | 38,528 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
@@ -1351,7 +1351,7 @@ Other combinations of the selectors:
 | `tasks`, `compact` | 16 | 14,421 | 14.4 | 3,605 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,613 | 57.6 | 14,403 |
-| `assistant`, `compact` | 39 | 58,746 | 58.7 | 14,686 |
+| `assistant`, `compact` | 39 | 58,777 | 58.8 | 14,694 |
 | `all`, `compact` | 89 | 114,211 | 114.2 | 28,552 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |

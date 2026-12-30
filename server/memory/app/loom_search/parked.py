@@ -79,6 +79,7 @@ from server.code.api.models_history import (
     CodeBisectCandidatesInput,
     CodeBisectCandidatesOutput,
 )
+from server.core import naming
 from server.core.ch import get_client, query_step_tag
 from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, LoomServerError, error_code
@@ -1297,11 +1298,13 @@ def _unread_leg(op: str, section: str, error: Exception) -> LegCoverage:
 def _namespaces(asked: Asked, refs: Sequence[ParkedRef]) -> dict[str, list[str]]:
     """The namespaces a page of `refs` reads, by org: the one the search addressed and
     each a ref or a document hit's alternate was served in, in the request's org; a
-    tracker record's in the org it was read in."""
+    tracker record's in the org it was read in. A labelled document's ref names the
+    derived shadow that stores it, which holds no consent of its own: it is read as its
+    target, as the search it continues read it."""
     named: dict[str, set[str]] = {asked.org: {asked.namespace}}
     for one in (each for ref in refs for each in (ref, *(ref.get("alternates") or ()))):
-        namespace = one.get("ns") or (one.get("row") or {}).get("namespace") or ""
-        named.setdefault(str(one.get("org") or asked.org), set()).add(str(namespace))
+        stored = str(one.get("ns") or (one.get("row") or {}).get("namespace") or "")
+        named.setdefault(str(one.get("org") or asked.org), set()).add(naming.target_of(stored))
     return {at: sorted(namespaces - {""}) for at, namespaces in named.items()}
 
 
