@@ -130,10 +130,9 @@ export const SHOW_UNADMITTED = "Show decisions whose owner lost access";
 /** The label of a decision no person its item's list admits may review: every review is
  *  refused `no_reviewer`. */
 export const NO_REVIEWER_LABEL = "No eligible reviewer";
-export const ACTIONS_UNREAD =
-  "Couldn't check which reviews you may make on some of these decisions. Reload to try again.";
+export const ACTIONS_UNREAD = "Loom couldn't check which decisions you can review. Choose Retry checks to try again.";
 const ROLES_UNREAD = "decision_trust: roles_unread";
-const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", ROLES_UNREAD];
+const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", "decision_trust: rederiving_unread", ROLES_UNREAD];
 
 function actionsUnread(notes: string[] | undefined) {
   return notes?.some((n) => ACTIONS_UNREAD_NOTES.some((note) => n.startsWith(note)));
@@ -143,9 +142,11 @@ const ACCESS_WARNING = "Some ownership and access checks are unavailable.";
 
 // A failed identity lookup can omit a decision even when the caller has a matching person key.
 function queueWarning(notes: string[] | undefined) {
-  if (decisionCheckFailed(notes) || actionsUnread(notes)) return ACCESS_WARNING;
   if (notes?.some((note) => note.startsWith("decision_people: person_unread")))
     return "Loom couldn't check some names or contact details. Your list may be incomplete.";
+  if (notes?.some((note) => note.startsWith("decision_trust: owners_unread")))
+    return "Loom couldn't check whether some decision owners still belong to this namespace.";
+  if (decisionCheckFailed(notes) || actionsUnread(notes)) return ACCESS_WARNING;
   return "";
 }
 
@@ -475,6 +476,11 @@ export function DiscussionReviewPanel({
       if (mode === "count") {
         const count = await listReviewQueue(identity, { limit: 1 }, { signal });
         if (signal.aborted) return;
+        // Without the admin role check the server can return zero for a count it skipped.
+        if (count.degraded?.some((note) => note.startsWith(ROLES_UNREAD))) {
+          onReviewed?.(count);
+          return;
+        }
         setListed({
           ...listed,
           noReviewer: count.no_reviewer_count ?? 0,

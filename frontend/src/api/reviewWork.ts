@@ -95,6 +95,11 @@ interface Answer {
 export function decisionCheckFailed(notes: string[] | undefined, kind?: string): boolean {
   return !!notes?.some(
     (note) =>
+      (note.startsWith("decision_people: person_unread") &&
+        (!kind ||
+          kind === "decision_owner_inactive" ||
+          kind === "decision_owner_unadmitted" ||
+          kind === "discussion_decision")) ||
       (note.startsWith("decision_people: owners_unjudged") && (!kind || kind === "decision_owner_unadmitted")) ||
       (note.startsWith("decision_trust: reviewers_unread") && (!kind || kind === "discussion_decision")),
   );
@@ -125,32 +130,28 @@ export async function readReviewWork(
   kinds: readonly string[] = REVIEW_KINDS,
 ): Promise<ReviewWork> {
   const reads: Promise<Answer>[] = [];
-  for (let at = 0; at < kinds.length; at += KINDS_PER_READ)
+  const failures: unknown[] = [];
+  for (let at = 0; at < kinds.length; at += KINDS_PER_READ) {
+    const part = kinds.slice(at, at + KINDS_PER_READ);
     reads.push(
       post<Answer>("/v1/namespace.worklist", {
         org: id.org,
         namespace: id.namespace,
-        kinds: kinds.slice(at, at + KINDS_PER_READ),
+        kinds: part,
         count_only: true,
         fresh: opts.fresh || undefined,
+      }).catch((error: unknown) => {
+        // Refuse immediately even if a different part is still pending or already failed.
+        if (accessRefused(error)) throw error;
+        failures.push(error);
+        return { unknown_kinds: part };
       }),
     );
-  const answers = await Promise.all(reads).catch(async (error: unknown) => {
-    // A network failure in one call must not mask a refusal in another.
-    if (accessRefused(error)) throw error;
-    const visible: Answer[] = [];
-    for (const [index, part] of (await Promise.allSettled(reads)).entries()) {
-      if (part.status === "fulfilled") visible.push(part.value);
-      else {
-        if (accessRefused(part.reason)) throw part.reason;
-        visible.push({ unknown_kinds: kinds.slice(index * KINDS_PER_READ, (index + 1) * KINDS_PER_READ) });
-      }
-    }
-    const partial = worklistCounts(visible);
-    if (partial.hidden.length || Object.keys(partial.counts).length) throw new PartialWorklist(partial, error);
-    throw error;
-  });
-  return worklistCounts(answers);
+  }
+  const work = worklistCounts(await Promise.all(reads));
+  if (!failures.length) return work;
+  if (work.hidden.length || Object.keys(work.counts).length) throw new PartialWorklist(work, failures[0]);
+  throw failures[0];
 }
 
 function worklistCounts(answers: Answer[]): ReviewWork {

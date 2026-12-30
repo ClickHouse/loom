@@ -45,6 +45,15 @@ async function serverKindsBound(): Promise<number> {
 }
 
 describe("listDecisionEntries", () => {
+  it("reports the missing identity check on a worklist with no owners", async () => {
+    answer({
+      kinds: [{ kind: "decision_owner_inactive", total: 0 }],
+      degraded: ["decision_people: person_unread (TimeoutError)"],
+    });
+    const result = await listDecisionEntries({ org: "acme", namespace: "eng" });
+    expect(result.unavailable).toBe(true);
+  });
+
   it("reports a partial owner check even when the worklist returned zero", async () => {
     answer({
       kinds: [{ kind: "decision_owner_unadmitted", total: 0 }],
@@ -81,6 +90,18 @@ describe("listDecisionEntries", () => {
 });
 
 describe("readReviewWork", () => {
+  it("limits a missing identity check to counts that depend on participation", async () => {
+    const affected = ["discussion_decision", "decision_owner_inactive", "decision_owner_unadmitted"];
+    const kinds = [...affected, "decision_orphaned", "conflict"];
+    answer({
+      kinds: kinds.map((kind) => ({ kind, total: 0 })),
+      degraded: ["decision_people: person_unread (TimeoutError)"],
+    });
+    const work = await readReviewWork({ org: "acme", namespace: "eng" }, {}, kinds);
+    expect(work.unknown).toEqual(affected);
+    expect(Object.keys(work.counts)).toEqual(["decision_orphaned", "conflict"]);
+  });
+
   it.each([
     ["decision_owner_unadmitted", "decision_people: owners_unjudged (TimeoutError)"],
     ["discussion_decision", "decision_trust: reviewers_unread"],
@@ -138,6 +159,18 @@ describe("readReviewWork", () => {
       });
     },
   );
+  it("refuses immediately when another worklist call is still pending", async () => {
+    const refused = new Response(JSON.stringify({ detail: { message: "Read failed" } }), { status: 403 });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockReturnValueOnce(new Promise(() => {}))
+        .mockResolvedValueOnce(refused),
+    );
+    await expect(readReviewWork({ org: "acme", namespace: "team" })).rejects.toMatchObject({ status: 403 });
+  });
+
   it.each([
     [502, 403],
     [401, 502],

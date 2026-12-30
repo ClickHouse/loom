@@ -411,10 +411,23 @@ describe("DiscussionReviewPanel", () => {
     expect(await screen.findByText("No meeting decision is marked wrong.", {}, WAIT)).toBeInTheDocument();
   });
 
-  it("says when the actions went unread", async () => {
-    answered({ rows: [row({ review_actions: [] })], degraded: ["decision_trust: roles_unread"] });
+  it.each(["roles_unread", "rederiving_unread"])("says when the actions went unread after %s", async (reason) => {
+    answered({ rows: [row({ review_actions: [] })], degraded: [`decision_trust: ${reason}`] });
     show();
     expect(await screen.findByText(ACTIONS_UNREAD, {}, WAIT)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry checks" })).toBeInTheDocument();
+  });
+
+  it("can retry a missing owner check while keeping a readable decision", async () => {
+    answered({ rows: [row()], degraded: ["decision_trust: owners_unread (TimeoutError)"] });
+    show();
+    await screen.findByText(row().outcome, {}, WAIT);
+    const retry = screen.getByRole("button", { name: "Retry checks" });
+    expect(screen.queryByText(ACTIONS_UNREAD)).toBeNull();
+    answered({ rows: [row()] });
+    await userEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull(), WAIT);
+    expect(screen.getByText(row().outcome)).toBeInTheDocument();
   });
 
   it("names an item by what it is when its title cannot be read, for every origin", () => {
@@ -1305,38 +1318,41 @@ describe("DiscussionReviewTab", () => {
     expect(vi.mocked(listReviewQueue).mock.calls.filter(([, f]) => f.limit !== 1)).toHaveLength(1);
   });
 
-  it("refreshes just the missing reviewer count from page one without replacing either loaded page", async () => {
-    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
-    vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
-    const later = row({ memory_id: "m-2", outcome: "Ship on Friday" });
-    const note = "decision_trust: reviewer_count_unread (RuntimeError)";
-    vi.mocked(listReviewQueue)
-      .mockResolvedValueOnce(PAGE)
-      .mockResolvedValueOnce({ ...PAGE, rows: [row()], next_cursor: "more", degraded: [note] })
-      .mockResolvedValueOnce({ ...PAGE, rows: [later], next_cursor: "last" })
-      .mockResolvedValueOnce({ ...PAGE, degraded: [note] })
-      .mockResolvedValueOnce({ ...PAGE, no_reviewer_count: 3 })
-      .mockResolvedValue(PAGE);
-    const refresh = vi.fn();
-    render(<DiscussionReviewTab onReviewed={refresh} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Load more" }, WAIT));
-    await screen.findByText(later.outcome, {}, WAIT);
-    await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
-    await waitFor(() => expect(listReviewQueue).toHaveBeenCalledTimes(4));
-    expect(sent()).toEqual({ limit: 1 });
-    expect(screen.queryByText(noReviewerLine(3))).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
-    await screen.findByText(noReviewerLine(3), {}, WAIT);
-    expect(refresh).toHaveBeenCalledTimes(2);
-    expect(sent()).toEqual({ limit: 1 });
-    expect(listReviewQueue).toHaveBeenCalledTimes(5);
-    expect(listDecisionEntries).toHaveBeenCalledTimes(1);
-    expect(screen.getByText(row().outcome)).toBeInTheDocument();
-    expect(screen.getByText(later.outcome)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Retry checks" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(sent().cursor).toBe("last");
-  });
+  it.each(["reviewer_count_unread", "roles_unread"])(
+    "refreshes just the missing reviewer count after %s without replacing either loaded page",
+    async (failure) => {
+      window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
+      vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
+      const later = row({ memory_id: "m-2", outcome: "Ship on Friday" });
+      const note = "decision_trust: reviewer_count_unread (RuntimeError)";
+      vi.mocked(listReviewQueue)
+        .mockResolvedValueOnce(PAGE)
+        .mockResolvedValueOnce({ ...PAGE, rows: [row()], next_cursor: "more", degraded: [note] })
+        .mockResolvedValueOnce({ ...PAGE, rows: [later], next_cursor: "last" })
+        .mockResolvedValueOnce({ ...PAGE, degraded: [`decision_trust: ${failure} (RuntimeError)`] })
+        .mockResolvedValueOnce({ ...PAGE, no_reviewer_count: 3 })
+        .mockResolvedValue(PAGE);
+      const refresh = vi.fn();
+      render(<DiscussionReviewTab onReviewed={refresh} />);
+      await userEvent.click(await screen.findByRole("button", { name: "Load more" }, WAIT));
+      await screen.findByText(later.outcome, {}, WAIT);
+      await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
+      await waitFor(() => expect(listReviewQueue).toHaveBeenCalledTimes(4));
+      expect(sent()).toEqual({ limit: 1 });
+      expect(screen.queryByText(noReviewerLine(3))).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Retry checks" }));
+      await screen.findByText(noReviewerLine(3), {}, WAIT);
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(sent()).toEqual({ limit: 1 });
+      expect(listReviewQueue).toHaveBeenCalledTimes(5);
+      expect(listDecisionEntries).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(row().outcome)).toBeInTheDocument();
+      expect(screen.getByText(later.outcome)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry checks" })).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+      expect(sent().cursor).toBe("last");
+    },
+  );
 
   it("retries a failed count without rereading healthy pages", async () => {
     window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");

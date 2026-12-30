@@ -318,9 +318,14 @@ ACTIONS_UNREAD = (
     "Couldn't check which reviews you may make on some of these decisions; run it again."
 )
 # The `degraded` notes of a queue page whose rows were served without their actions.
-_ACTIONS_UNREAD_NOTES = ("decision_trust: item_facts_unread", "decision_trust: roles_unread")
+_ACTIONS_UNREAD_NOTES = (
+    "decision_trust: item_facts_unread",
+    "decision_trust: roles_unread",
+    "decision_trust: rederiving_unread",
+)
 _ACCESS_UNREAD_NOTES = (
     "decision_people: owners_unjudged",
+    "decision_trust: owners_unread",
     "decision_trust: reviewers_unread",
     "decision_trust: reviewer_count_unread",
     *_ACTIONS_UNREAD_NOTES,

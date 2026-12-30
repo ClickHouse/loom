@@ -1052,14 +1052,28 @@ def test_list_points_to_the_older_decisions(
     )
 
 
+@pytest.mark.parametrize("reason", ["roles_unread", "rederiving_unread"])
 def test_list_says_when_the_actions_went_unread(
-    server: _Server, capsys: pytest.CaptureFixture[str]
+    server: _Server, capsys: pytest.CaptureFixture[str], reason: str
 ) -> None:
-    server.queue.append(_page(_queue_row(), degraded=["decision_trust: roles_unread"]))
+    server.queue.append(_page(_queue_row(), degraded=[f"decision_trust: {reason}"]))
     assert _list_cmd() == 0
     captured = capsys.readouterr()
     assert captured.out.splitlines()[-1] == cli_review.ACTIONS_UNREAD
-    assert "degraded: decision_trust: roles_unread" in captured.err
+    assert f"degraded: decision_trust: {reason}" in captured.err
+    assert "Run the command again." in captured.err
+
+
+def test_list_warns_of_a_missing_owner_check_without_hiding_the_decision(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.queue.append(
+        _page(_queue_row(), degraded=["decision_trust: owners_unread (TimeoutError)"])
+    )
+    assert _list_cmd() == 0
+    captured = capsys.readouterr()
+    assert "Run the command again." in captured.err
+    assert captured.out.strip() and cli_review.ACTIONS_UNREAD not in captured.out
 
 
 def _owner_left(label: str, open_count: int) -> dict[str, Any]:

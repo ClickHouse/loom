@@ -324,76 +324,88 @@ test("Retry checks follows the new cursor to the last page the participant read"
   expect(cursors).toEqual(["", "part-1", "", "part-2"]);
 });
 
-test("a failed reviewer count leaves both decision pages available on a phone", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await installApi(page);
-  let counts = 0;
-  const cursors: string[] = [];
-  await page.route("**/v1/namespace.worklist", (r) =>
-    r.fulfill({
-      json: { kinds: (posted(r).kinds as string[]).map((kind) => ({ kind, total: 0, settle_role: "writer" })) },
-    }),
-  );
-  await page.route("**/v1/decision.review_queue", (r) => {
-    const read = posted(r);
-    const first = queueRow("decision-rollout");
-    if (read.limit === 1) {
-      counts++;
-      return r.fulfill({ json: { ...queuePage([first]), no_reviewer_count: counts > 1 ? 2 : 0 } });
+for (const interrupted of [false, true]) {
+  test(`a failed reviewer count leaves both decision pages available on a phone${interrupted ? " after a role failure" : ""}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await installApi(page);
+    let counts = 0;
+    const cursors: string[] = [];
+    await page.route("**/v1/namespace.worklist", (r) =>
+      r.fulfill({
+        json: { kinds: (posted(r).kinds as string[]).map((kind) => ({ kind, total: 0, settle_role: "writer" })) },
+      }),
+    );
+    await page.route("**/v1/decision.review_queue", (r) => {
+      const read = posted(r);
+      const first = queueRow("decision-rollout");
+      if (read.limit === 1) {
+        counts++;
+        if (interrupted && counts === 2)
+          return r.fulfill({ json: { ...queuePage([first]), degraded: ["decision_trust: roles_unread"] } });
+        return r.fulfill({ json: { ...queuePage([first]), no_reviewer_count: counts > 1 ? 2 : 0 } });
+      }
+      cursors.push(String(read.cursor ?? ""));
+      if (read.cursor === "second")
+        return r.fulfill({ json: queuePage([queueRow("decision-staffing", { outcome: "Hire two engineers" })]) });
+      return r.fulfill({
+        json: { ...queuePage([first]), next_cursor: "second", degraded: ["decision_trust: reviewer_count_unread"] },
+      });
+    });
+    await page.goto("/admin/review_queue?tab=meetings_chat");
+    await page.getByRole("button", { name: "Load more", exact: true }).click();
+    await expect(page.getByText("Hire two engineers", { exact: true })).toBeVisible();
+    const retry = page.getByRole("button", { name: "Retry checks" });
+    await expect(retry).toBeVisible();
+    await retry.click();
+    if (interrupted) {
+      await expect(retry).toBeEnabled();
+      await retry.click();
     }
-    cursors.push(String(read.cursor ?? ""));
-    if (read.cursor === "second")
-      return r.fulfill({ json: queuePage([queueRow("decision-staffing", { outcome: "Hire two engineers" })]) });
-    return r.fulfill({
-      json: { ...queuePage([first]), next_cursor: "second", degraded: ["decision_trust: reviewer_count_unread"] },
-    });
+    await expect(page.getByText(/2 private decisions have no eligible reviewer/)).toBeVisible();
+    await expect(page.getByText("Hire two engineers", { exact: true })).toBeVisible();
+    await expect(page.getByText("Roll out payments in Rusk at 18%", { exact: true })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    expect(cursors).toEqual(["", "second"]);
+    expect(counts).toBe(interrupted ? 3 : 2);
   });
-  await page.goto("/admin/review_queue?tab=meetings_chat");
-  await page.getByRole("button", { name: "Load more", exact: true }).click();
-  await expect(page.getByText("Hire two engineers", { exact: true })).toBeVisible();
-  const retry = page.getByRole("button", { name: "Retry checks" });
-  await expect(retry).toBeVisible();
-  await retry.click();
-  await expect(page.getByText(/2 private decisions have no eligible reviewer/)).toBeVisible();
-  await expect(page.getByText("Hire two engineers", { exact: true })).toBeVisible();
-  await expect(page.getByText("Roll out payments in Rusk at 18%", { exact: true })).toBeVisible();
-  await expect(retry).toHaveCount(0);
-  expect(cursors).toEqual(["", "second"]);
-  expect(counts).toBe(2);
-});
+}
 
-test("retrying an incomplete owner check keeps the decision list open", async ({ page }) => {
-  await installApi(page);
-  let checked = false;
-  let pages = 0;
-  await page.route("**/v1/namespace.worklist", (r) => {
-    const read = posted(r);
-    if (read.fresh && !read.count_only) checked = true;
-    return r.fulfill({
-      json: {
-        kinds: (read.kinds as string[]).map((kind) => ({ kind, total: 0, settle_role: "writer" })),
-        degraded: checked ? [] : ["decision_people: owners_unjudged (TimeoutError)"],
-      },
+for (const note of ["owners_unjudged", "person_unread"]) {
+  test(`retrying an incomplete owner check keeps the decision list open (${note})`, async ({ page }) => {
+    await installApi(page);
+    let checked = false;
+    let pages = 0;
+    await page.route("**/v1/namespace.worklist", (r) => {
+      const read = posted(r);
+      if (read.fresh && !read.count_only) checked = true;
+      return r.fulfill({
+        json: {
+          kinds: (read.kinds as string[]).map((kind) => ({ kind, total: 0, settle_role: "writer" })),
+          degraded: checked ? [] : [`decision_people: ${note} (TimeoutError)`],
+        },
+      });
     });
+    await page.route("**/v1/decision.review_queue", (r) => {
+      if (posted(r).limit !== 1) pages++;
+      return r.fulfill({ json: queuePage([]) });
+    });
+    await page.goto("/admin/review_queue?tab=meetings_chat");
+    const retry = page.getByRole("button", { name: "Retry checks" });
+    await expect(retry).toBeVisible();
+    const empty = page.getByText("No decisions wait for review.", { exact: true });
+    await expect(empty).toHaveCount(0);
+    const unknown = page.getByText(/Counts unavailable for .*Decisions/);
+    await expect(unknown).toBeVisible();
+    await retry.click();
+    await expect(empty).toBeVisible();
+    await expect(unknown).toHaveCount(0);
+    expect(pages).toBe(1);
+    await expect(retry).toHaveCount(0);
+    expect(checked).toBe(true);
   });
-  await page.route("**/v1/decision.review_queue", (r) => {
-    if (posted(r).limit !== 1) pages++;
-    return r.fulfill({ json: queuePage([]) });
-  });
-  await page.goto("/admin/review_queue?tab=meetings_chat");
-  const retry = page.getByRole("button", { name: "Retry checks" });
-  await expect(retry).toBeVisible();
-  const empty = page.getByText("No decisions wait for review.", { exact: true });
-  await expect(empty).toHaveCount(0);
-  const unknown = page.getByText(/Counts unavailable for .*Decisions/);
-  await expect(unknown).toBeVisible();
-  await retry.click();
-  await expect(empty).toBeVisible();
-  await expect(unknown).toHaveCount(0);
-  expect(pages).toBe(1);
-  await expect(retry).toHaveCount(0);
-  expect(checked).toBe(true);
-});
+}
 
 test("Browse explains why a private decision cannot be reviewed and still opens earlier marks", async ({ page }) => {
   await installApi(page);
