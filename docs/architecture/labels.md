@@ -4366,13 +4366,12 @@ that leaves per-item rows out serves it. A read that reports on a namespace's ro
 beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
 lessons, the memory heads a hit's code links and the out-of-date marks are read from,
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
-(`label_scope.without_requested`). The worklist's stale verifications and duplicates and
-`memory.dedup_list` report on the namespace's rows too, and list none. The triples are
-read once per request (`namespace_labels.requested_rows`), and each open request is
-checked again against the holder's grants, lists and sources before it admits anyone
-(`publish_requests.
-still_holds`), so a holder who loses one of them stops reading the row while the request
-stays open. A caller named in no request issues no statement for them: the org's open
+(`label_scope.without_requested`). The worklist's stale verifications and duplicates,
+and `memory.dedup_list`, report on the namespace's rows too, and list no requested
+version. The triples are read once per request (`namespace_labels.requested_rows`), and
+each open request is checked again against the holder's grants, lists and sources before
+it admits anyone (`publish_requests.still_holds`), so a holder who loses one of them stops
+reading the row while the request stays open. A caller named in no request issues no statement for them: the org's open
 requests by holder are one value of the grant cache (`grant_cache.PUBLICATION_REQUESTS`),
 which opening or closing a request drops in its process and moves the watermark of for every
 other, with no grant map dropped and no policy moved. `memory.get_by_id` and the disclosure

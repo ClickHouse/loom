@@ -4,11 +4,11 @@ rows name back is one conflict with each, and a conflicted row that no conflicte
 the read scope names back is one conflict on its own. The row count stays beside it.
 
 Under a scope that reads a set of the derived shadow on the caller's own rows alone and
-lets in a requested version, the reads beside that count take the same rows: the
-worklist's ranking (`worklist.ranked`) counts what the Review queue counts and sums the
-served reads of the copies it lists alone, its stale-verification and duplicate kinds
-list no requested version, and the duplicate clusters (`dedup.find_duplicate_clusters`)
-hold the duplicates the worklist lists."""
+lets in a requested version, the reads beside that count take the caller's own rows of
+that set too: the worklist's ranking (`worklist.ranked`) counts what the Review queue
+counts and sums the served reads of the copies it lists alone, its stale-verification and
+duplicate kinds list no requested version, and the duplicate clusters
+(`dedup.find_duplicate_clusters`) hold the duplicates the worklist lists."""
 
 from __future__ import annotations
 

@@ -46,12 +46,11 @@ KIND_SQL: dict[str, str] = {
     DUPLICATE: DUPLICATE_SQL,
 }
 
-# The kinds that report on the namespace's rows, a verification gone stale and a stored
-# duplicate: as a read that reports on a namespace's rows does (`namespace.validate`'s
-# checks), their rows take the namespace condition without the versions open publication
-# requests let in (`label_scope.without_requested`), as `memory.dedup_list` lists its
-# clusters. The conflict and proposal kinds count what the Review queue counts, a
-# requested proposal among them.
+# A verification gone stale and a stored duplicate are read as `namespace.validate`'s
+# checks and `memory.dedup_list` read them, with no version an open publication request
+# lets in (`label_scope.without_requested`): a holder acts on such a version through its
+# `publication_requested` entry. The conflict and proposal kinds count what the Review
+# queue counts, a requested proposal among them.
 UNREQUESTED_KINDS = ("stale_verification", DUPLICATE)
 
 
