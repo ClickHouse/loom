@@ -741,7 +741,7 @@ async def _write_hits(pattern_id: str, n: int) -> None:
                 ),
                 fields=("hit_count", "last_hit_at"),
             )
-    except Exception:  # noqa: BLE001 — hit counting must not block the refusal
+    except Exception:  # noqa: BLE001 — a failed hit write is dropped: it fails neither its task nor the shutdown flush
         pass
 
 
@@ -749,6 +749,8 @@ async def flush_hits() -> int:
     """Write every coalesced hit count now (shutdown), once the hit writes still running
     landed (at most 5 s). Returns the patterns written."""
     if running := [t for t in _hit_writes if not t.done()]:
+        # not a setting: one shutdown step, inside the drains' budget
+        # (instances.SHUTDOWN_DRAIN_BUDGET_S)
         await asyncio.wait(running, timeout=5.0)
     with _lock:
         pending = dict(_pending_hits)

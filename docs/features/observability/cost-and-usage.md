@@ -286,8 +286,9 @@ What the measures leave out:
   or the first word of the query tag for work under `ch.op_named` (the op for an audit
   page's reads, a summary's measure, source-name and grouped `idp_group` reads, a derived
   shadow's document heads read by address inside a request, a write's reads of the
-  memories it cites, a refusal's write of its pattern's hit count and the reads that fill
-  a process cache, `labels.sets_by_id` for a label set read by id); the [query
+  memories it cites and a refusal's write of its pattern's hit count; the op, or the fill's
+  own tag such as `vector.replicas`, for the reads that fill a process cache;
+  `labels.sets_by_id` for a label set read by id); the [query
   attribution](../../architecture/clickhouse.md#query-attribution) list names them) and
   statements already rotated out of `system.query_log` count nothing. A request id a
   caller chose (`X-Request-Id`) and reused for calls of the same operation in the org
