@@ -124,6 +124,9 @@ test.describe("phone header", () => {
     await page.goto("/documents");
     const row = page.locator("main [data-doc-row]").first();
     await expect(row.getByText(/Source date/)).toBeVisible();
+    const preview = row.getByRole("button", { name: "Preview Team handbook" });
+    await expect(preview).toHaveAccessibleDescription("6 chunks");
+    await expect(preview).not.toContainText("Guide for the team");
     const file = row.getByText("guide.md", { exact: true });
     const fits = () =>
       file.evaluate((el) => el.getBoundingClientRect().right <= el.parentElement!.getBoundingClientRect().right);
@@ -134,6 +137,9 @@ test.describe("phone header", () => {
     await expect(row.getByText("6 chunks", { exact: true })).toBeVisible();
     expect(await fits()).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await expect(preview).toContainText("guide.md · Guide for the team");
+    await expect(preview).toHaveAccessibleDescription("6 chunks");
   });
 
   for (const width of [320, 375, 430]) {
