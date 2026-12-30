@@ -35,6 +35,7 @@ from loom_source_worker.sync_types import Listed, Page, SyncDocument
 from server.knowledge.domain.assigned_source import PUSH_PROFILE_DIGEST
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+from tests.integration._sources import assign_acknowledged
 from tests.integration.test_assigned_source_turn import (
     _MAPPING,
     NAME,
@@ -102,7 +103,7 @@ def _assign(base: str, host: str, org: str, name: str) -> None:
         "items": [{"id": "page-1"}, {"id": "page-2"}],
         **CLASSES[name],
     }
-    made = _post(base, host, "knowledge.source.worker_assign", body)
+    made = assign_acknowledged(base, host, body)
     assert made.status_code == 200, made.text[:300]
 
 

@@ -767,7 +767,8 @@ async def test_a_refused_move_changes_nothing(team: _Team) -> None:
     )
     assert (await team.head(HOME)).tombstoned_at is None
     after = await team.held()
-    rules = ("blacklist", "audit_log", "agent_events", "governance_outbox")
+    # What the rule writes, and the write mark the server stores every few seconds.
+    rules = ("blacklist", "audit_log", "agent_events", "governance_outbox", "namespace_write_marks")
     assert {t: n for t, n in after.items() if t not in rules} == {
         t: n for t, n in before.items() if t not in rules
     }

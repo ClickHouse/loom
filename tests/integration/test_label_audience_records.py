@@ -63,8 +63,10 @@ async def world(served: tuple[Any, httpx.AsyncClient], mint_test_token: Any) -> 
     w = {"client": client, "org": org, "t": t, "r": r, "mint": mint_test_token, **people}
     # The set before any write: a read of `t` keeps its shadow's label sets in this process.
     await label_sets.insert_set(org, shadow_of(t), LABEL_SET, [f"{r}#0"], actor="sa:ops", held=None)
-    admin = mint_test_token(org=org, namespaces=[t, scratch], roles=["admin"], subject="sa:ops")
     for ns, key in ((t, "a"), (scratch, "b")):
+        # A bot of its own for each: one that also read the other namespace would have to
+        # name it as an input.
+        admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject=f"sa:{key}")
         await _ok(w, admin, "memory_schema.register", {"namespace": ns, **SCHEMA})
         record = {"namespace": ns, "agent": "desk", "memory_key": key, "schema_name": "plan_owner"}
         # A bot's record from outside Loom, which its write declares.
@@ -151,14 +153,14 @@ async def test_a_labelled_record_is_served_only_to_a_caller_who_reads_its_label(
 
 
 @pytest.mark.parametrize(
-    "who, audience, served, label",
+    "who, audience, keys, label",
     [("ada", "dee", {"a", "b"}, 0), ("ada", "cy", {"a"}, 1), ("cy", "dee", {"a"}, 0)],
     ids=["audience-reads-the-label", "audience-withholds-it", "caller-does-not-read-it"],
 )
 async def test_a_record_query_for_an_audience_serves_what_both_read_and_counts_the_rest(
-    world: dict[str, Any], who: str, audience: str, served: set[str], label: int
+    world: dict[str, Any], who: str, audience: str, keys: set[str], label: int
 ) -> None:
-    assert _served(await _query(world, who, audience)) == (served, _coverage(len(served), label))
+    assert _served(await _query(world, who, audience)) == (keys, _coverage(len(keys), label))
 
 
 async def test_a_record_history_for_an_audience_serves_no_version_it_withheld(

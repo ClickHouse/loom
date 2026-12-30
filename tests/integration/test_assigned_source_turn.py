@@ -40,6 +40,7 @@ from loom_source_worker.sync_types import (
 
 from tests.integration._eventually import within_cache_life
 from tests.integration._resources import require_mirrored_sources, unique_org
+from tests.integration._sources import assign_acknowledged
 from tests.integration.test_assigned_source_ch import _aged
 from tests.integration.test_knowledge_source_expiry import _pass_over
 from tests.integration.test_source_worker_turn_ch import HOME, HOST, WORKER, _post, _shown
@@ -227,10 +228,9 @@ def _assigned(
     )
     if access == "mirrored":
         require_mirrored_sources(base, administrator)
-    made = _post(
+    made = assign_acknowledged(
         base,
         administrator,
-        "knowledge.source.worker_assign",
         {
             "org": org,
             "namespace": HOME,

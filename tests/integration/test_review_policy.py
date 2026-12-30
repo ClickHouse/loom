@@ -2465,9 +2465,11 @@ async def _apply_merge(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     preview: the summary is text no person accepted. The preview's hash is keyed, so
     the summary cannot carry `MARK`; the answer and the members are read instead."""
     freeze = [f"facts/freeze-{n}" for n in range(2)]
-    for n, key in enumerate(freeze):
-        text = f"Deploys freeze on Friday afternoons, note {n}"
-        assert space.set(key, text, "alice", wait_for_verdict=True).status_code == 200
+    # Near each other, and neither contradicts the other: a conflicted fact is not merged.
+    for key, where in zip(freeze, ("the payments service", "every regional gateway"), strict=True):
+        text = f"Deploys freeze on Friday afternoons in {where}"
+        said = {"entities": ["deploy freeze"], "wait_for_verdict": True}
+        assert space.set(key, text, "alice", **said).status_code == 200
         await asyncio.to_thread(space.serves, key, text)
     merge = {"agent": AGENT, "min_age_seconds": 0, "similarity_threshold": 0.5}
 

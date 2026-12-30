@@ -555,8 +555,8 @@ def test_a_mirrored_thread_is_stored_only_with_the_list_its_mailboxs_report_name
     assert _kept(base, worker, org, turn) == ["conv-1"]
     rows = ch_client.query(
         "SELECT access_json FROM loom.documents FINAL WHERE org = {org:String}"
-        " AND JSONExtractString(metadata, 'mailbox') = {box:String} AND superseded_at IS NULL",
-        parameters={"org": org, "box": shared},
+        " AND JSONExtractString(metadata, 'thread_key') != '' AND superseded_at IS NULL",
+        parameters={"org": org},
     ).result_rows
     assert [json.loads(row[0])["emails"] for row in rows] == [list(members)]
     _end(base, worker, org, turn)
@@ -739,7 +739,10 @@ def _documents_under(base: str, token: str, org: str, prefix: str) -> list[str]:
 
 
 def _ended(base: str, token: str, org: str, asked: httpx.Response) -> dict[str, Any]:
-    """The status of the ingestion `asked` queued, once it stops running."""
+    """The status of the ingestion `asked` queued, once it stops running. The ingest
+    worker's pass runs here, a due job each: the server under test runs no worker."""
+    from server.knowledge.workers import ingest
+
     assert asked.status_code == 200, asked.text[:400]
     job = asked.json()["ingestion_id"]
     status: dict[str, Any] = {}
@@ -754,6 +757,7 @@ def _ended(base: str, token: str, org: str, asked: httpx.Response) -> dict[str, 
         status = polled.json()
         if status["state"] not in ("pending", "processing"):
             break
+        _in_process.run(ingest.run_pass)
         time.sleep(0.5)
     return status
 
