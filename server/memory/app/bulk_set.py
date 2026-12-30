@@ -219,7 +219,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     key under its other name too: one whose place there a memory a person stands behind
     holds (`protection.held_apart`) is skipped as one held here is. An append reads each
     key under both names, the target's and its derived shadow's, since a head under either
-    refuses it (`_require_whole_append`)."""
+    refuses it (`_require_whole_append`). The pinned rows are the target's alone, those of
+    an unlabelled row (`conflict_candidates.pinned_key_holders`): the batch stores no
+    labelled row, which `bulk_labels.write_labelled` writes alone as memory.set does."""
     import server.memory.store as memory_repo
 
     writer = identity_of(input)

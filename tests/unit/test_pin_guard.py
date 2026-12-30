@@ -22,8 +22,10 @@ from server.identity.domain.read_scope import (
     bind_request_read_filters,
 )
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
-from server.memory.api.models_crud import MemorySetInput
-from server.memory.app import blacklist_guard, bulk_set, pin_guard, write
+from server.memory.api.models_crud import MemorySetInput, MemoryUpdateByIdInput
+from server.memory.app import blacklist_guard, bulk_labels, bulk_set, labels, pin_guard, write
+from server.memory.app import handlers as mem
+from server.memory.app import update as update_mod
 from server.memory.app.bulk_rows import (
     _bulk_build_rows,
     _bulk_skip_gate,
@@ -34,7 +36,7 @@ from server.memory.app.bulk_set import _apply_verdicts
 from server.memory.app.write import _guard_existing_row
 from server.memory.domain import fact_scope, review_policy
 from server.memory.domain.conflicts import ConflictResult, pinned_peer_text
-from server.memory.domain.labels import Pair
+from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.protection import PEOPLE, MemoryProtectedError
 from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import MemoryRow, conflict_candidates, pg_memory
@@ -46,6 +48,7 @@ from server.memory.store.rows import (
     identity_key,
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 _KEY = "release-cut"
 _PINNED = "release branches are cut on Tuesdays"
@@ -327,7 +330,7 @@ async def test_an_agents_own_pin_takes_no_new_text_or_scope_beside_a_persons_row
     persons = _holder(held_by="pin", scope_id=scope_id)
 
     async def holders(
-        _ch: Any, _writer: Any, _keys: Any, scope_ids: Any, *, others: bool
+        _ch: Any, _writer: Any, _keys: Any, scope_ids: Any, *, others: bool, **_: Any
     ) -> dict[tuple[str, str], PinnedHolder]:
         """The writer's own pinned row before the person's, but once it expired."""
         found = [persons]
@@ -361,7 +364,7 @@ async def test_a_pinning_write_asks_for_another_identitys_row(
     """The writer's own pinned row would come first and hide it."""
     asked: list[bool] = []
 
-    async def holders(*_: Any, others: bool) -> dict[tuple[str, str], PinnedHolder]:
+    async def holders(*_: Any, others: bool, **__: Any) -> dict[tuple[str, str], PinnedHolder]:
         asked.append(others)
         return {}
 
@@ -424,7 +427,7 @@ async def test_under_postgres_the_policy_is_captured_before_the_guard_asks_for_t
     async def fetched(*_: Any) -> tuple[None, None, None, Pair[Any], None, None]:
         return None, None, None, Pair(served=None, hidden=(), live=()), None, None
 
-    async def guard(*_: Any) -> tuple[bool, None]:
+    async def guard(*_: Any, **__: Any) -> tuple[bool, None]:
         order.append("guard")
         raise LookupError
 
@@ -444,7 +447,7 @@ async def test_a_new_text_under_an_agents_own_pin_asks_who_else_holds_the_key(
 ) -> None:
     asked: list[bool] = []
 
-    async def holders(*_: Any, others: bool) -> dict[tuple[str, str], PinnedHolder]:
+    async def holders(*_: Any, others: bool, **__: Any) -> dict[tuple[str, str], PinnedHolder]:
         asked.append(others)
         return {(_KEY, "everywhere"): _holder(held_by="pin")}
 
@@ -611,15 +614,18 @@ def store(request: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     over the Postgres heads."""
     if request.param == "postgres":
 
-        async def heads(_org: str, _ns: str, keys: Any, *, pinned: bool, **_: Any) -> list[Any]:
+        async def heads(_org: str, label: LabelScope, keys: Any) -> list[Any]:
             return [
                 r
                 for r in _rows()
-                if r["memory_key"] in keys and r["pinned"] >= pinned and not r["tombstoned_at"]
+                if r["memory_key"] in keys
+                and r["pinned"]
+                and not r["tombstoned_at"]
+                and label_scope.admits(r, label)
             ]
 
         monkeypatch.setattr(conflict_candidates.pg, "enabled", lambda: True)
-        monkeypatch.setattr(pg_memory, "live_key_heads", heads)
+        monkeypatch.setattr(pg_memory, "pinned_key_heads", heads)
         return None
     if CLICKHOUSE is None:
         pytest.skip("clickhouse binary not installed")
@@ -667,7 +673,7 @@ async def test_a_row_a_person_stands_behind_is_named_before_an_agents_newer_pin(
         async def heads(*_: Any, **__: Any) -> list[Any]:
             return rows
 
-        monkeypatch.setattr(pg_memory, "live_key_heads", heads)
+        monkeypatch.setattr(pg_memory, "pinned_key_heads", heads)
     else:
         await store.insert("loom.memory", rows)
     (holder,) = (await pinned_key_holders(store, _WRITER, [_KEY], ["everywhere"])).values()
@@ -717,22 +723,23 @@ def _pinned_in(namespace: str, n: int, **fields: Any) -> dict[str, Any]:
 @pytest.fixture(params=["clickhouse", "postgres"])
 def pins(request: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     """Where the pinned rows are read: the ClickHouse statement on clickhouse-local (`ch`),
-    or the Postgres heads of the namespace named, over `rows`."""
+    or the Postgres heads of the names the guard's scope reads, over `rows`."""
     rows: list[dict[str, Any]] = []
     monkeypatch.setattr(label_scope, "_loader", _reads_held_set)
     if request.param == "postgres":
 
-        async def heads(org: str, ns: str, keys: Any, *, pinned: bool, **_: Any) -> list[Any]:
+        async def heads(org: str, label: LabelScope, keys: Any) -> list[Any]:
             return [
                 r
                 for r in rows
-                if (r["org"], r["namespace"]) == (org, ns)
+                if r["org"] == org
                 and r["memory_key"] in keys
-                and r["pinned"] >= pinned
+                and r["pinned"]
+                and label_scope.admits(r, label)
             ]
 
         monkeypatch.setattr(conflict_candidates.pg, "enabled", lambda: True)
-        monkeypatch.setattr(pg_memory, "live_key_heads", heads)
+        monkeypatch.setattr(pg_memory, "pinned_key_heads", heads)
         return SimpleNamespace(ch=None, rows=rows)
     if CLICKHOUSE is None:
         pytest.skip("clickhouse binary not installed")
@@ -786,3 +793,254 @@ async def test_a_labelled_row_meets_the_pin_of_its_target_as_its_memory_set_does
         await _revise(_labelled_head(), how, pins.ch)
     assert refused.value.status_code == 409
     assert refused.value.detail["pinned_blocker_id"] == "00000000-0000-0000-0000-000000000002"
+
+
+_PIN_OF_HELD_SET = "00000000-0000-0000-0000-000000000003"
+_READ_SET = 9  # a set of the shadow the caller reads beside `_HELD_SET`
+
+
+def _pin_of(label_set_id: int, n: int = 3) -> dict[str, Any]:
+    """Another identity's pinned row of the key in the shadow, of the label set
+    `label_set_id`: an agent of its own for each `n`, since one identity holds one row of
+    a key under one name."""
+    return _pinned_in(
+        _SHADOW, n, agent=f"pinner-{n}", label_set_id=label_set_id, input_namespaces=[f"s{n}"]
+    )
+
+
+def _reading(*sets: int, unread: bool = False) -> Any:
+    """A loader whose scope reads `sets` of a target's shadow; with `unread`, one whose
+    label sets could not be read, as the loader answers then (`shadows_unread`)."""
+
+    async def loader(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        named = [t for t in targets or () if not naming.is_reserved_name(t)]
+        if unread:
+            return LabelScope(targets=targets, shadows_unread=True)
+        return LabelScope(targets=targets, shadows={naming.shadow_of(t): sets for t in named})
+
+    return loader
+
+
+@pytest.mark.pinned_holders
+async def test_a_labelled_write_is_held_by_the_pins_of_its_own_label_set_alone(
+    pins: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the holders of a labelled write are read in its target alone: another
+    identity's pinned row of the write's own label set, read by every reader of the write,
+    lets a different text stand beside it; or when a row of another set, or a shadow row
+    at all for an unlabelled write, holds the key, whose readers are not the write's."""
+    monkeypatch.setattr(label_scope, "_loader", _reading(_HELD_SET, _READ_SET))
+    await _hold(pins, _pin_of(_HELD_SET), _pin_of(_READ_SET, 4), _pin_of(_UNREAD_SET, 5))
+
+    async def held(label_set_id: int) -> dict[str, tuple[bool, bool]]:
+        found = await pinned_key_holders(
+            pins.ch, _WRITER, [_KEY], ["everywhere"], label_set_id=label_set_id
+        )
+        return {h.memory_id[-1]: (h.own, h.hidden) for h in found.values()}
+
+    assert await held(_HELD_SET) == {"3": (False, False)}
+    assert await held(_READ_SET) == {"4": (False, False)}
+    assert await held(0) == {}
+    assert await held(_UNREAD_SET) == {}
+    # Of the target's pin and one of the write's set, the newer holds the key, as of any two.
+    await _hold(pins, _pinned_in("n", 6, version=9))
+    assert await held(_HELD_SET) == {"6": (False, False)}
+
+
+@pytest.mark.pinned_holders
+async def test_unread_label_state_holds_a_labelled_write_to_its_own_sets_pin_unnamed(
+    pins: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when label sets that could not be read let a labelled write stand beside a
+    pinned row of its own set: the guard fails open. The row is named by nothing, since
+    the scope cannot say the caller reads it; an unlabelled write still reads no shadow
+    row."""
+    monkeypatch.setattr(label_scope, "_loader", _reading(unread=True))
+    await _hold(pins, _pin_of(_HELD_SET))
+    found = await pinned_key_holders(
+        pins.ch, _WRITER, [_KEY], ["everywhere"], label_set_id=_HELD_SET
+    )
+    assert [(h.memory_id, h.hidden) for h in found.values()] == [(_PIN_OF_HELD_SET, True)]
+    assert await pinned_key_holders(pins.ch, _WRITER, [_KEY], ["everywhere"]) == {}
+    with pytest.raises(HTTPException) as refused:
+        await _revise(_labelled_head(), "update", pins.ch)
+    assert (refused.value.detail["pinned_blocker_id"], refused.value.detail["peer_ids"]) == (
+        "",
+        [],
+    )
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("how", ["update", "restore"])
+async def test_a_labelled_row_meets_the_pin_of_its_own_label_set(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when the guard of an update or a restore of a labelled row reads its target
+    alone: another identity's pinned row of the row's own label set lets the new text
+    stand beside it. The caller reads that row, so the refusal names it, as it names a
+    pinned row of the target; a pin of another set the caller reads refuses nothing."""
+    monkeypatch.setattr(label_scope, "_loader", _reading(_HELD_SET, _READ_SET))
+    await _hold(pins, _pin_of(_READ_SET, 4))
+    await _revise(_labelled_head(), how, pins.ch)
+    await _hold(pins, _pin_of(_HELD_SET))
+    with pytest.raises(HTTPException) as refused:
+        await _revise(_labelled_head(), how, pins.ch)
+    assert refused.value.status_code == 409
+    detail = refused.value.detail
+    assert (detail["pinned_blocker_id"], detail["peer_ids"]) == (
+        _PIN_OF_HELD_SET,
+        [_PIN_OF_HELD_SET],
+    )
+
+
+# ---- memory.set, its revisions and a bulk entry, beside a pin of a label set ----------
+
+_S = LabelSet(("r1#0",), (), "bot", "agent")
+_T = LabelSet(("r2#0",), (), "bot", "agent")
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
+    """memory.set and its revisions over the in-process loom.memory
+    (`tests.unit.memory_store`), under a label scope that reads the shadow's sets `_S` and
+    `_T`, the pinned rows that hold a key read by the server's statement on clickhouse-local
+    (`pins`), where another identity's pins are held."""
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    store = MemoryStore()
+    wire_memory_store(monkeypatch, store)
+
+    async def stored(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()
+
+    monkeypatch.setattr(write.labels, "record_write", stored)
+    monkeypatch.setattr(write.labels, "items_of_set", no_items)
+    monkeypatch.setattr(label_scope, "_loader", _reading(_S.label_set_id, _T.label_set_id))
+    kept = KeptCH(tmp_path, ddl("memory"))
+
+    async def holders(_ch: Any, *args: Any, **kwargs: Any) -> Any:
+        return await pinned_key_holders(kept, *args, **kwargs)
+
+    monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+    return SimpleNamespace(store=store, pins=kept)
+
+
+def _labelled_set(value: str, label: LabelSet | None) -> MemorySetInput:
+    """The caller's memory.set of `value` under `label` (None: a write that computed none)."""
+    body = _set(value, classify=False)
+    body._label = label
+    return body
+
+
+async def _pin_held(written: SimpleNamespace, label: LabelSet) -> None:
+    """Another identity pins the key with `_PINNED` under `label`."""
+    pin = _pin_of(label.label_set_id)
+    await written.pins.insert("loom.memory", [pin | {"input_namespaces": list(label.entries)}])
+
+
+def _live_rows(written: SimpleNamespace) -> list[tuple[str, int]]:
+    """Each live row of the key the caller's writes stored: its name and label set."""
+    return [
+        (r["namespace"], r["label_set_id"])
+        for r in written.store.final().values()
+        if r["memory_key"] == _KEY and r["tombstoned_at"] is None
+    ]
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize(
+    ("label", "landed"),
+    [(None, ("n", 0)), (_T, (_SHADOW, _T.label_set_id)), (_S, None)],
+    ids=["unlabelled", "another-set", "own-set"],
+)
+async def test_memory_set_meets_the_pin_of_its_own_label_set_alone(
+    written: SimpleNamespace, label: LabelSet | None, landed: tuple[str, int] | None
+) -> None:
+    """Fails when memory.set reads the pins of its target alone: another identity's pinned
+    row of the write's own label set lets a different text stand beside it, where every
+    reader of the write reads the pin; or when that row refuses an unlabelled write, or
+    one of another set the caller reads, whose readers are not the pin's."""
+    await _pin_held(written, _S)
+    body = _labelled_set(_OTHER, label)
+    if landed is not None:
+        await mem.handle_memory_set(body)
+        assert _live_rows(written) == [landed]
+        return
+    with pytest.raises(HTTPException) as refused:
+        await mem.handle_memory_set(body)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["pinned_blocker_id"] == _PIN_OF_HELD_SET
+    assert _live_rows(written) == []
+
+
+@pytest.mark.pinned_holders
+async def test_a_write_that_keeps_the_label_it_replaces_meets_the_pin_of_that_set(
+    written: SimpleNamespace,
+) -> None:
+    """Fails when the guard reads the pins of the label the write computed rather than
+    the one its row stores: a write that computed none over the caller's labelled row
+    stores that row's label, so the pins of that set hold its key too."""
+    await mem.handle_memory_set(_labelled_set(_THIRD, _S))
+    await _pin_held(written, _S)
+    with pytest.raises(HTTPException) as refused:
+        await mem.handle_memory_set(_labelled_set(_OTHER, None))
+    assert refused.value.detail["pinned_blocker_id"] == _PIN_OF_HELD_SET
+    assert _live_rows(written) == [(_SHADOW, _S.label_set_id)]
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("held", [_T, _S], ids=["another-set", "own-set"])
+async def test_update_by_id_meets_the_pin_of_its_rows_label_set_alone(
+    written: SimpleNamespace, held: LabelSet
+) -> None:
+    """Fails when memory.update_by_id of a labelled row reads the pins of its target alone,
+    or reads one of another set the caller reads."""
+    out = await mem.handle_memory_set(_labelled_set(_THIRD, _S))
+    await _pin_held(written, held)
+    update = MemoryUpdateByIdInput(org="o", memory_id=out.memory_id, value=_OTHER)
+    if held is _T:
+        assert (await update_mod.handle_memory_update_by_id(update)).updated
+        return
+    with pytest.raises(HTTPException) as refused:
+        await update_mod.handle_memory_update_by_id(update)
+    assert refused.value.detail["pinned_blocker_id"] == _PIN_OF_HELD_SET
+
+
+@pytest.mark.pinned_holders
+async def test_a_bulk_entry_meets_the_pin_of_its_own_label_set_alone(
+    written: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a labelled entry of memory.bulk_set, written alone as memory.set writes
+    it, stands beside another identity's pinned row of its own label set, or is refused
+    by one of another set."""
+
+    async def no_versions(*_: Any) -> dict[str, Pair[Any]]:
+        return {}
+
+    async def entry_label(_ctx: Any, declared: labels.Declared, **_: Any) -> LabelSet:
+        return {("r1",): _S, ("r2",): _T}[tuple(declared.labels or ())]
+
+    async def no_person(*_: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(labels, "key_pairs", no_versions)
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    monkeypatch.setattr(labels, "person_user", no_person)
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a, **kw: None))
+    await _pin_held(written, _S)
+    batch = MemoryBulkSetInput(
+        **_WRITER.model_dump(),
+        entries=[
+            {"memory_key": _KEY, "value": _OTHER, "labels": ["r1"]},
+            {"memory_key": _KEY, "value": _OTHER, "labels": ["r2"]},
+        ],
+    )
+    out, _ = await bulk_labels.write_labelled(batch, op="memory.bulk_set")
+    refused, landed = out.written
+    assert (refused.conflict_verdict, refused.pinned_blocker_id) == ("pinned", _PIN_OF_HELD_SET)
+    assert out.skipped_pinned == [_KEY]
+    assert landed.version > 0
+    assert _live_rows(written) == [(_SHADOW, _T.label_set_id)]

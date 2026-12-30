@@ -71,7 +71,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    retype the row; the response names `retyped_from`.
 2. **Fetch the live row** (`_set_fetch_existing`), beside it the pinned row that holds the
    key and scope under any agent or session (`conflict_candidates.pinned_key_holders`),
-   and the namespace's write configuration. A write whose label names a namespace
+   among the target's rows and, for a labelled row, those of its own label set in the
+   shadow, read again once the label the row stores names another set, and the
+   namespace's write configuration. A write whose label names a namespace
    (`_write_label`) continues its key in the target's derived shadow, where its row lands
    (`_stored_in`): the live row is read there, and a pin or a conditional write holds the
    key lock there, a conditional write the target's key lock too. Its label set and

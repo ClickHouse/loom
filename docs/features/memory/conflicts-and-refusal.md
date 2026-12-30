@@ -439,7 +439,12 @@ A pin is a write-time rule, not a ranking hint:
   the same 409. The row can be the writer's own, the same user's under another agent or
   session, or a shared one. Another user's own pinned row refuses nothing and is never
   named. A pinned row of another agent or session that the caller may not read refuses,
-  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. Another
+  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. A write whose
+  row is labelled ([labels](../../architecture/labels.md#storing-a-labelled-write)) is
+  guarded by the namespace's pinned rows and by the pinned rows of its own label set, which
+  every reader of the write reads, and their refusal names the row as a namespace's does;
+  a pinned row of another label set, which other readers read, guards nothing against it,
+  and an unlabelled write meets no labelled pin. Another
   agent's or session's write is stored beside the pinned row once that row is past its
   `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a `memory.set`
   by the row's own agent, user and session, which would replace its text, is still refused.

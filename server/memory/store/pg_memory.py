@@ -5394,6 +5394,28 @@ async def live_key_heads(
     return [_counted(r) for r in rows]
 
 
+async def pinned_key_heads(
+    org: str, label: LabelScope, keys: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The live pinned heads of `keys`, of every identity, under the names `label`'s
+    condition reads (`label_scope.pg_namespaces`): what a write's pin guard reads
+    (`conflict_candidates.pinned_key_holders`), current at the commit, in one statement
+    over the target and its shadow."""
+    wanted = sorted({k for k in keys if not pg.unstorable(k)})
+    if not wanted or pg.unstorable((org, *(label.targets or ()))):
+        return []  # no head holds what Postgres cannot store
+    args: list[Any] = [org, wanted]
+    names = label_scope.pg_namespaces(label, label_scope.binder(args))
+    rows = await pg.fetch(
+        f"SELECT {HEAD_COLUMNS} FROM loom.memory_current c "
+        "WHERE org = $1 AND memory_key = ANY($2::text[]) "
+        "AND coalesce((row->>'pinned')::boolean, false) AND row->>'tombstoned_at' IS NULL "
+        f"AND {names}",
+        *args,
+    )
+    return [decode_head(r) for r in rows]
+
+
 async def newest_version(org: str, namespace: str) -> int:
     """`reads.namespace_version` as of the last commit; 0 for a namespace with no memory."""
     newest = await pg.fetchval(

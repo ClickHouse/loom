@@ -15,7 +15,9 @@ columns in every place a statement puts them. A read under a scope an open publi
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`).
+shadow's rows under the scope (`label.list_watermark`). The pinned rows that hold a write's
+key are read in the target and, for a labelled write, among the shadow rows of its own set
+(`label.pinned_key_holders`).
 """
 
 from __future__ import annotations
@@ -390,6 +392,31 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
 
 
+async def _pinned_key_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The pinned rows that hold a write's key, under a scope that reads one set of the
+    target's shadow: an unlabelled write's in the target alone, a labelled one's beside
+    them the rows of its own set (`label_scope.beside_write`), and the same where the
+    shadow's sets could not be read (`shadows_unread`)."""
+    from server.memory.store import conflict_candidates
+    from server.memory.store.rows import Identity
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        if c["set"] == "unread":
+            return LabelScope(targets=key, shadows_unread=True)
+        return LabelScope(targets=key, shadows={naming.shadow_of(t): (3,) for t in key or (NS,)})
+
+    writer = Identity(org=ORG, namespace=NS, agent="bot", user_id="alice", session_id="s1")
+    previous = label_scope._loader
+    label_scope.install(load)
+    try:
+        await conflict_candidates.pinned_key_holders(
+            ch, writer, ["k1"], ["everywhere"], label_set_id=0 if c["set"] == "none" else 3
+        )
+    finally:
+        label_scope._loader = previous
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -435,6 +462,14 @@ def cases() -> list[Case]:
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
+    out.append(
+        Case(
+            "label.pinned_key_holders",
+            "server.memory.store.conflict_candidates",
+            _pinned_key_holders,
+            {"set": ("none", "own", "unread")},
+        )
+    )
     for name in _OWN_BASES:
         base = by_name[name]
         out.append(

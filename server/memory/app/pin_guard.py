@@ -1,6 +1,7 @@
 """A pinned memory guards its key, whatever agent or session writes it: a memory.set or
 memory.bulk_set that does not pin, an update, a copy and a restore are refused beside a
-pinned row of the same key and scope (`fact_scope.scope_id`), the user's own or a shared one."""
+pinned row of the same key and scope (`fact_scope.scope_id`), the user's own or a shared one,
+among the rows a write of its label set is judged beside (`label_scope.beside_write`)."""
 
 from __future__ import annotations
 
@@ -147,10 +148,9 @@ async def refuse_beside_pin(
     passes, and so does one that keeps the text of `head`, unless it brings that text back
     to reads: none of them asks, but for a new text under an agent's own pin, which may
     stand beside no protected row (423, `pin_refusal`). `value`: the new text, where `row`
-    does not hold it yet. The holders are read in the target, as memory.set reads them,
-    whichever name `row` is stored under: a label scope with a shadow as its target holds
-    none of that shadow's label sets, so it would read a row of any of them as one the
-    writer may read."""
+    does not hold it yet. The holders are those memory.set reads for a row of its label
+    set, whichever name `row` is stored under (`conflict_candidates.pinned_key_holders`):
+    the target's, and for a labelled row the pinned rows of its own set in the shadow."""
     sha, scope_id = str(row["content_sha256"]), fact_scope.scope_id(row["tags"], row["session_id"])
     pins = bool(row["pinned"])
     if pins and not (row["pinned_by"] == AGENT and protection_gate.judges()):
@@ -163,7 +163,12 @@ async def refuse_beside_pin(
         **{field: row[field] for field in Identity.model_fields} | {"namespace": target}
     )
     holders = await conflict_candidates.pinned_key_holders(
-        ch, writer, [key], [scope_id], others=pins
+        ch,
+        writer,
+        [key],
+        [scope_id],
+        others=pins,
+        label_set_id=int(row.get("label_set_id") or 0),
     )
     holder = holders.get((key, scope_id))
     text = served_row_value(row) if value is None else value

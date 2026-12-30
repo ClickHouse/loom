@@ -444,11 +444,14 @@ async def test_a_labelled_copy_beside_a_pinned_row_of_the_target_is_refused(
 ) -> None:
     """Fails when a copy stored in the shadow is judged against the shadow's pinned rows
     alone: a pinned row of another identity in the target holds the key, as it does for
-    the caller's `memory.set` of the same text."""
-    looked_in: list[str] = []
+    the caller's `memory.set` of the same text; or when the pins of the copy's own label
+    set in the shadow are not asked for beside the target's."""
+    looked_in: list[tuple[str, int]] = []
 
-    async def holders(ch: Any, writer: Any, keys: Any, scope_ids: Any, **_: Any) -> Any:
-        looked_in.append(writer.namespace)
+    async def holders(
+        ch: Any, writer: Any, keys: Any, scope_ids: Any, *, label_set_id: int = 0, **_: Any
+    ) -> Any:
+        looked_in.append((writer.namespace, label_set_id))
         if writer.namespace != "u":
             return {}
         [key], [scope_id] = keys, scope_ids
@@ -468,7 +471,8 @@ async def test_a_labelled_copy_beside_a_pinned_row_of_the_target_is_refused(
     src = _every_column_row().model_copy(update={"valid_to": None})
     with pytest.raises(HTTPException) as refused:
         await copy_ops._shared_row(src, _LABELLED, "-", **_fields(src))
-    assert refused.value.status_code == 409 and looked_in == ["u"]
+    assert refused.value.status_code == 409
+    assert looked_in == [("u", _LABELLED.label_set_id)]
     assert stored["recorded"] == []
 
 

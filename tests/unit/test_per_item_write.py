@@ -1190,7 +1190,7 @@ def key_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         read_under.append(identity.user_id)
         return []
 
-    async def key_holder(*a: Any) -> None:
+    async def key_holder(*a: Any, **kw: Any) -> None:
         return None
 
     monkeypatch.setattr(conflicts, "start_write_config", lambda *a: None)

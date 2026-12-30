@@ -194,40 +194,65 @@ def _writer(input: MemorySetInput) -> Identity:
     return identity_of(input)
 
 
+def _set_id(label: LabelSet | None) -> int:
+    """The label set a row of `label` is stored with, 0 for an unlabelled one."""
+    return label.label_set_id if label is not None else 0
+
+
 async def _key_holder(
-    input: MemorySetInput, tags: list[str], ch: Any, *, own_pin: bool = False
+    input: MemorySetInput,
+    tags: list[str],
+    ch: Any,
+    *,
+    own_pin: bool = False,
+    label_set_id: int = 0,
 ) -> PinnedHolder | None:
     """The pinned row that holds the write's key in the scope of `tags`, under any identity,
-    or under another one for a write that pins or says its own pinned row again (`own_pin`).
-    A person's write that pins asks for none."""
+    or under another one for a write that pins or says its own pinned row again (`own_pin`),
+    among the rows a row of the label set `label_set_id` is judged beside: the target's,
+    and for a labelled row those of its own set in the shadow
+    (`conflict_candidates.pinned_key_holders`). A person's write that pins asks for none."""
     key, scope_id = input.memory_key, fact_scope.scope_id(tags, input.session_id)
     pins = input.pinned or own_pin
     guarded = [key] if not pins or protection_gate.judges() else []
     holders = await conflict_candidates.pinned_key_holders(
-        ch, _writer(input), guarded, [scope_id], others=pins
+        ch, _writer(input), guarded, [scope_id], others=pins, label_set_id=label_set_id
     )
     return holders.get((key, scope_id))
 
 
 async def _over_note(
-    input: MemorySetInput, existing: MemoryRow | None, holder: PinnedHolder | None, ch: Any
+    input: MemorySetInput,
+    existing: MemoryRow | None,
+    holder: PinnedHolder | None,
+    ch: Any,
+    *,
+    label_set_id: int,
 ) -> tuple[MemorySetInput, PinnedHolder | None]:
     """A write over a private note with the tags its version stores, and the pinned row that
-    holds the key in their scope, which the note's team is part of: `holder` was read for
-    the tags the write names. Over any other row, both as they are."""
+    holds the key in their scope, which the note's team is part of, beside a row of the
+    label set `label_set_id`: `holder` was read for the tags the write names. Over any other
+    row, both as they are."""
     if existing is None or not private_notes.private_to(existing):
         return input, holder
     tags = carry_state(input.tags, existing.tags)
     if tags == input.tags:
         return input, holder
-    return input.model_copy(update={"tags": tags}), await _key_holder(input, tags, ch)
+    held = await _key_holder(input, tags, ch, label_set_id=label_set_id)
+    return input.model_copy(update={"tags": tags}), held
 
 
 async def _guard_existing_row(
-    existing: Any, input: MemorySetInput, retyped_from: str, holder: PinnedHolder | None = None
+    existing: Any,
+    input: MemorySetInput,
+    retyped_from: str,
+    holder: PinnedHolder | None = None,
+    *,
+    label_set_id: int = 0,
 ) -> tuple[bool, MemorySetOutput | None]:
     """What the live row under this key, and the pinned row that holds the key and scope
-    under any identity (`holder`), permit a memory.set to do.
+    under any identity (`holder`), permit a memory.set to do. `label_set_id`: the label set
+    the row is stored with, beside whose rows a holder read again is read (`_key_holder`).
 
     Returns ``(restated, refusal)``. A byte-identical value is a restatement: it passes every
     guard, and a restatement of a pinned row keeps the pin. A changed value meets the lock
@@ -269,7 +294,9 @@ async def _guard_existing_row(
         holder = (
             None
             if own_pin and served_now(existing)
-            else await _key_holder(input, kept, get_client(), own_pin=own_pin)
+            else await _key_holder(
+                input, kept, get_client(), own_pin=own_pin, label_set_id=label_set_id
+            )
         )
     if input.pinned or (own_pin and restated):
         over = None
@@ -613,7 +640,8 @@ class _KeyReads(NamedTuple):
     # The key's head under the name the row lands in, of whichever label set wrote it, a
     # deleted one too: what the row's version and commit are held to.
     head: Any
-    # The pinned row that holds the key and scope under any identity.
+    # The pinned row that holds the key and scope under any identity, beside a row of the
+    # stored label's set (`_key_holder`).
     holder: PinnedHolder | None
     # The key's live versions under its target and the target's derived shadow, split by
     # the request's label scope (`labels.split_key`).
@@ -642,6 +670,11 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     and commit are held to. One a blacklist sweep deleted has the pattern check that
     follows read the patterns again (`blacklist_guard.read_again`). A write that pins asks
     for no pinned row, but for an agent's, which may stand beside no protected one.
+
+    The pinned row is read beside the key's versions for a row of the write's own label
+    set, the target's and, for a labelled row, those of that set in the shadow
+    (`_key_holder`), and read again once the stored label names another set: a write
+    that adds the served version's label, or one that computed none and keeps it.
     """
     # Fetch existing up front to preserve fields that survive an update
     # (created_at, expires_at). The namespace's write config rides the same round trip.
@@ -664,7 +697,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
                 strong=True,
                 include_tombstoned=True,
             ),
-            _key_holder(input, input.tags, ch),
+            _key_holder(input, input.tags, ch, label_set_id=_set_id(input._label)),
         )
     heads, holder = found
     pair = _compared(input, await labels.split_key(identity, _live(heads)))
@@ -677,6 +710,8 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     labels.refuse_over_other_side(pair, head, stored)
     if head is not None and is_sweep_tombstone(head):
         blacklist_guard.read_again()
+    if (stored_set := _set_id(stored)) != _set_id(input._label):
+        holder = await _key_holder(input, input.tags, ch, label_set_id=stored_set)
     return _KeyReads(_cfg_task, head, holder, pair, stored, asked)
 
 
@@ -1411,7 +1446,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder, pair, stored_label, asked = await _set_fetch_existing(input, ch)
     existing = pair.served
-    input, holder = await _over_note(input, existing, holder, ch)
+    stored_set = _set_id(stored_label)
+    input, holder = await _over_note(input, existing, holder, ch, label_set_id=stored_set)
     if existing is None and not input.dry_run:
         # A new live head as the caller sees the key, refused at the org's limit before
         # anything is embedded: a hidden version is never counted.
@@ -1427,7 +1463,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     policy = await pg_memory.policy_generations(input.org) if pg.enabled() else {}
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
-    _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from, holder)
+    _restated, _pin_refusal = await _guard_existing_row(
+        existing, input, retyped_from, holder, label_set_id=stored_set
+    )
     held = _restated and protection_gate.holds(existing)
     if held and existing is not None:
         resolved_memory_type = existing.memory_type  # `_as_held` keeps it
