@@ -1099,6 +1099,7 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     mailbox_evidence: list[KnowledgeSourceWorkerMailboxEvidence] | None = Field(
         None,
         max_length=500,
+        fail_fast=True,
         description="With `done`, of a mail source, to a server that lists `mail_sources`: "
         "the evidence of every mailbox the worker's mapping names, those the claim withheld "
         "included; a mailbox of the source the list leaves out is one the mapping does not "
@@ -1107,6 +1108,7 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     mailbox_members: list[KnowledgeSourceWorkerMailboxMembers] | None = Field(
         None,
         max_length=500,
+        fail_fast=True,
         description="With `done`, of a mail source, to a server that lists `mail_terms`: what "
         "the worker's listing of each mailbox's delegates or members found, in place of the "
         "mailbox's stored report; a mailbox the list leaves out reads as not complete. On a "
