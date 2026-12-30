@@ -1109,7 +1109,11 @@ async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
     unread = [r for r in caplog.records if "keep their chunks unread" in r.getMessage()]
     assert len(unread) == (1 if verdict == "unread" else 0)
     if shared_unlisted:
-        assert servers.listing_reads > 0 and unread[0].getMessage().endswith("ListingMissing")
+        # The refusal's own text, which names the setting to change, not its type alone.
+        logged = unread[0].getMessage()
+        assert servers.listing_reads > 0 and "LOOM_CH_CLUSTER (unset) lists no replica" in logged
+    elif deployment == "too few listed":
+        assert unread[0].getMessage().endswith("the cluster lists 1 of the 2 replicas")
 
 
 @pytest.mark.parametrize("how", ["single", "bulk", "bulk-guarded"])

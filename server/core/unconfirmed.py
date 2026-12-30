@@ -135,9 +135,9 @@ _listing: Listing | None | _Unread = _UNREAD
 async def read_listing(ch: Any) -> Listing | None | _Unread:
     """The listing, from the live tables and `LOOM_CH_CLUSTER`: None on one server (a
     `loom.memory` that is not Replicated or Shared), `_UNREAD` while there is no
-    loom.memory. ListingMissing for a replicated one whose cluster is unset, lists no
-    host, holds more than one shard (a replica of one shard never shows another's rows),
-    or lists fewer hosts than a Replicated loom.memory has replicas."""
+    loom.memory. ListingMissing for a replicated or Shared one whose cluster is unset,
+    lists no host, holds more than one shard (a replica of one shard never shows another's
+    rows), or lists fewer hosts than a Replicated loom.memory has replicas."""
     tables = await ch.query_all(
         "SELECT name, engine, partition_key FROM system.tables "
         "WHERE database = currentDatabase() AND name IN {tables:Array(String)}",

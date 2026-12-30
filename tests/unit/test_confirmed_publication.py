@@ -684,9 +684,10 @@ async def test_a_shared_loom_memory_whose_cluster_lists_no_one_shard_is_refused(
     monkeypatch: pytest.MonkeyPatch, cluster: str, hosts: list[tuple[int, str]], why: str
 ) -> None:
     """Fails when a SharedMergeTree `loom.memory` reads as listed while `LOOM_CH_CLUSTER`
-    lists no host or more than one shard: a failed knowledge write's settle would then wait
-    on the running queries of the one server each statement reaches, miss an insert still
-    running on another replica, and drop the chunks of a document that then lands."""
+    is unset or lists no host: a failed knowledge write's settle would then wait on the
+    running queries of the one server each statement reaches, miss an insert still running
+    on another replica, and drop the chunks of a document that then lands. A cluster of
+    more than one shard is refused too, as the Postgres authority's confirm refuses it."""
     monkeypatch.setattr(settings, "ch_cluster", cluster)
     with pytest.raises(unconfirmed.ListingMissing, match=why) as refused:
         await unconfirmed.read_listing(_Tables("SharedReplacingMergeTree", hosts))
