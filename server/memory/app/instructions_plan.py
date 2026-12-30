@@ -100,7 +100,7 @@ from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, MEDIUM, detect_sensitivity
 from server.memory.domain.trust import hash_is_set, row_content_sha256
 from server.memory.store import instructions as store
-from server.memory.store.curator import served_days_of
+from server.memory.store.curator import served_days_readable
 from server.memory.store.instructions import Located, LocateTooBroad, RefRow
 from server.memory.store.reads import (
     heads_by_ids,
@@ -1324,14 +1324,12 @@ class _Planner:
         own, days = await asyncio.gather(
             # A derived shadow has no directory row: its target is the one a caller owns.
             namespace_is_own(self.org, target_of(ns)),
-            # A day is served under the target's name alone, so a kept version is read
-            # under its target. The days count only while the caller's labels admit the
-            # target's row of that id, a deleted one included: a removed line keeps the
-            # days it was served, and a row the caller does not read counts none.
-            served_days_of(
-                self.org,
-                [(target_of(ns), e.memory_id) for e in entries],
-                window_days=SERVED_WINDOW_DAYS,
+            # A day is served under the name its row is stored in, a labelled row's and a
+            # kept version's the shadow. It counts only while the caller's labels admit
+            # that row, a deleted one included: a removed line keeps the days it was
+            # served, and a row the caller does not read counts none.
+            served_days_readable(
+                self.org, [(ns, e.memory_id) for e in entries], window_days=SERVED_WINDOW_DAYS
             ),
         )
         for entry in entries:

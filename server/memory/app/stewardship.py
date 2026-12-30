@@ -545,11 +545,10 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     """Every item of the namespace as of `now` whose target the caller's label scope
     admits, with the counts over all of them: the one derivation the list and the
     reminder share. An item whose target the scope hides is left out of the items and of
-    every count, and nothing more is read of it. The reminder pass has no caller and
-    reads the plain filter, so it counts what a reader of no label who holds every
-    removal would: it leaves out an item stored in the namespace's derived shadow, which
-    a reader of its label is listed, and counts one whose row carries a removal, which a
-    caller who lacks it is not."""
+    every count, and nothing more is read of it. The reminder pass derives it as the
+    namespace's reader who reads least (`label_scope.every_reader_reads`): it leaves out
+    an item stored in the namespace's derived shadow and one whose row carries an entry
+    whose removal lapsed, since the inbox's readers are not known."""
     with own_write_reads():
         rows = await store.namespace_state(org, namespace, _STATE_CAP)
     if len(rows) >= _STATE_CAP:

@@ -305,12 +305,24 @@ _SERVED_DAYS_SQL = (
 # in, which a served day is recorded under: one id can be live under both names (a
 # person's kept version beside the shared one), and the other copy's days are not this
 # row's. A range of the sort key (org, namespace, memory_id, agent, day) for each pair,
-# with the cutoff `_SERVED_DAYS_SQL` binds. The table holds no label column, so a pair
-# counts only when the request's label condition admits the row's newest version under
-# that name, a deleted one included: a removed line of an instruction file keeps the days
-# its row was served, and a row the caller's labels hide counts none, as a row never
-# written.
-_SERVED_DAYS_OF_SQL = (
+# with the cutoff `_SERVED_DAYS_SQL` binds. The pairs are rows a read under the request's
+# label condition returned (`unpinned_ids`), so the table, which holds no label column, is
+# read by them alone.
+_SERVED_DAYS_OF_SQL = """
+    SELECT toString(memory_id) AS id, uniqExact(day) AS days
+    FROM loom.memory_served_daily
+    WHERE org = {org:String} AND (namespace, memory_id) IN {pairs:Array(Tuple(String, UUID))}
+      AND day > {since:Date}
+    GROUP BY memory_id
+    LIMIT {lim:UInt32}
+"""
+
+# `_SERVED_DAYS_OF_SQL` for pairs no read under the label condition returned, such as the
+# lines of an instruction file: a pair counts only when the request's label condition
+# admits the row's newest version under that name, a deleted one included, so a removed
+# line keeps the days its row was served, and a row the caller's labels hide counts none,
+# as a row never written.
+_SERVED_DAYS_READABLE_SQL = (
     """
     SELECT toString(memory_id) AS id, uniqExact(day) AS days
     FROM loom.memory_served_daily
@@ -754,10 +766,32 @@ async def served_days_of(
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """The days of the last `window_days`, today among them, each of `rows`, the
-    (namespace, memory id) of a row, was served on under that name, by id: an id served on
-    none has no entry, and neither has a row whose newest version, a deleted one included,
-    the request's label condition leaves out. The condition is that of each name's target,
-    the namespace a derived shadow is of (`naming.target_of`)."""
+    (namespace, memory id) of a row the request read (`unpinned_ids`), was served on under
+    that name, by id: an id served on none has no entry."""
+    if not rows:
+        return {}
+    pairs = sorted(set(rows))
+    found = await query_all_sliced(
+        ch or _default_client(),
+        _SERVED_DAYS_OF_SQL,
+        {"org": org, "pairs": pairs, "since": _served_since(window_days), "lim": len(pairs)},
+        "pairs",
+    )
+    return {str(r["id"]): int(r["days"]) for r in found}
+
+
+async def served_days_readable(
+    org: str,
+    rows: Sequence[tuple[str, str]],
+    *,
+    window_days: int,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """`served_days_of` for `rows` no read under the request's label condition returned,
+    each the (namespace, memory id) of a row under the name it is stored in: a row whose
+    newest version, a deleted one included, the condition leaves out has no entry. The
+    condition is that of each name's target, the namespace a derived shadow is of
+    (`naming.target_of`)."""
     if not rows:
         return {}
     pairs = sorted(set(rows))
@@ -768,7 +802,7 @@ async def served_days_of(
         "lim": len(pairs),
     }
     sql = await label_scope.filled(
-        _SERVED_DAYS_OF_SQL,
+        _SERVED_DAYS_READABLE_SQL,
         params,
         org=org,
         targets=sorted({target_of(name) for name, _ in pairs}),

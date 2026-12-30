@@ -138,10 +138,10 @@ document's head is read under the namespace alone and served only when the scope
 its own row, so a document stored in the shadow reads `missing` to a reader of its
 label, under either authority.
 
-The reminder pass has no caller and reads the plain filter, which reads no shadow, so it
-leaves out an item whose memory or document is stored there; each pass over a namespace
-with document items sends the reads of `documents.label_split` described above, under
-either authority.
+The reminder pass reads as the namespace's reader who reads least, which reads no shadow
+([reminders](#reminders)), so it leaves out an item whose memory or document is stored
+there; each pass over a namespace with document items sends the reads of
+`documents.label_split` described above, under either authority.
 
 The audit row of an assign or a review names the target's key or address, so it carries
 the label of each row the target is judged by that the caller's scope admits, and
@@ -416,15 +416,19 @@ for a later pass, and the other namespaces go on.
 **What waits.** Something waits when an item under stewardship has a state other than
 `current`, or has a state and nobody to act on it: no steward that can, and no fallback
 steward that can. The counts come from the derivation `stewardship.list` serves its
-`counts.by_state` and `counts.nobody_to_act` from. The pass has no caller and reads the
-plain filter, so it counts what a reader of no label who holds every removal would be
-listed: it leaves out an item whose memory or document is stored in the namespace's
-derived shadow, which a reader of its label is listed, and counts one whose row carries
-a removal, which a caller who lacks the removal is not. A namespace whose only waiting
-item is stored in the shadow gets no reminder.
+`counts.by_state` and `counts.nobody_to_act` from. The inbox's readers are not known, so
+the pass counts what the namespace's reader who reads least would be listed
+(`label_scope.every_reader_reads`): it leaves out an item whose memory or document is
+stored in the namespace's derived shadow, and one whose row carries an entry whose removal
+lapsed, which a reader the entry's gate no longer admits does not hold. While the
+namespace's removal summary cannot be read, it leaves out every item whose row carries a
+removal. A namespace whose only waiting item is such a row gets no reminder for it.
 
 Work that waits for a decision is counted beside the items, in the brief's `waiting`
-map, zeros included:
+map, zeros included; a count of rows that carry labels counts them as that reader would
+(the pending proposals, the open reports). The pending drafts sit in
+`loom.learnings_queue`, which holds no label column and which the namespace's admins
+alone list, so their number is the same for every reader:
 
 | Key                           | Counts                                                                                                                    | Posts a reminder    |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |

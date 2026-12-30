@@ -2314,10 +2314,42 @@ def readiness_check() -> readiness.CheckResult:
     return readiness.result(installed(), "the label scope loader is not installed")
 
 
+@dataclass(frozen=True, slots=True)
+class _LeastReader:
+    # Each target's entries whose removal lapsed; None when the removal summary was not read.
+    lapsed: Mapping[str, tuple[str, ...]] | None
+
+
+_least_reader: ContextVar[_LeastReader | None] = ContextVar("loom_least_reader", default=None)
+
+
+@contextmanager
+def every_reader_reads(lapsed: Mapping[str, Iterable[str]] | None) -> Iterator[None]:
+    """Inside, `scope` answers the scope of a reader of each target who holds none of
+    `lapsed`, the target's entries whose removal lapsed, and reads none of its derived
+    shadow, whatever the request's caller: every reader of the target reads each row it
+    admits. For a worker's count that reaches readers it cannot name, such as the weekly
+    reminder's. With `lapsed` None the removal summary was not read, and the scope leaves
+    out every row that carries a removal (`summary_unread`)."""
+    held = None if lapsed is None else {t: tuple(sorted(set(e))) for t, e in lapsed.items()}
+    token = _least_reader.set(_LeastReader(held))
+    try:
+        yield
+    finally:
+        _least_reader.reset(token)
+
+
 async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     """The current request's scope over `targets` (None: every namespace of `org`); the
-    plain namespace filter when no loader is installed."""
+    plain namespace filter when no loader is installed. Inside `every_reader_reads`, the
+    scope of the reader of those targets who reads least."""
     key = None if targets is None else tuple(sorted(set(targets)))
+    least = _least_reader.get()
+    if least is not None:
+        if least.lapsed is None:
+            return LabelScope(targets=key, summary_unread=True)
+        unheld = {t: e for t, e in least.lapsed.items() if e and (key is None or t in key)}
+        return LabelScope(targets=key, unheld=unheld)
     if _loader is None:
         return LabelScope(targets=key)
     return await _loader(org, key)

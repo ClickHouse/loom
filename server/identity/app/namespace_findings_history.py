@@ -7,7 +7,9 @@ token narrowed below the namespace is refused before the handler runs: a stored 
 has no user or session to narrow by. The op takes the viewer role and withholds by kind:
 below admin, the count of a worklist kind whose listing role is above the caller's role
 on the namespace, or that counts such a caller only its own, is named in `not_shown` and
-answered nowhere else.
+answered nowhere else. It withholds by label too: the pass counted every row of the
+namespace, so a caller whose label scope leaves out rows of it
+(`label_scope.leaves_out_rows`) has every stored key in `not_shown` and no count.
 """
 
 from __future__ import annotations

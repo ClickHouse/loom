@@ -725,9 +725,10 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     days come from the served-read log and the readers from the read record. A served day
     and a receipt each count for the one row they name, by the name it is stored under and
     its memory id, and only for a row the caller reads: one of a row the caller's labels
-    hide counts for no row, so the section answers, and sends the statements, it would in
-    a namespace without that row. With the read record not counted, the section lists the
-    facts of the day rule alone and says so in `partial`."""
+    hide counts for no row, so below the breadth read's physical bounds the section
+    answers, and sends the statements, it would in a namespace without that row. With the
+    read record not counted, the section lists the facts of the day rule alone and says so
+    in `partial`."""
     cap = store.SCAN_CAP
     served, by_row = await asyncio.gather(
         store.served_days(

@@ -3939,9 +3939,7 @@ async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> 
 @needs_clickhouse
 async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
     ch = LocalCH(
-        ddl("memory"),
         ddl("memory_served_daily"),
-        *[_fact(n, key) for n, key in ((1, "a"), (2, "b"), (3, "c"), (4, "d"))],
         # Two days of the window, one of them under two agent labels, and one before it.
         _served_on(1, 0),
         _served_on(1, 0, agent="other-reader"),
@@ -3949,6 +3947,24 @@ async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
         _served_on(1, 7),
         # Served, and not asked for.
         _served_on(2, 1),
+        # Asked for, and served in another namespace alone.
+        _served_on(3, 0, ns="other"),
+    )
+    rows = [(NS, _id(1)), (NS, _id(3)), (NS, _id(4))]
+    assert await store.served_days_of(ORG, rows, window_days=7, ch=ch) == {_id(1): 2}
+    assert await store.served_days_of(ORG, [], window_days=7, ch=ch) == {}
+
+
+@needs_clickhouse
+async def test_served_days_readable_counts_the_days_of_rows_the_request_reads() -> None:
+    """The days of rows no read under the label condition returned: each counts while the
+    request reads the row under the name it is stored in, a deleted one included."""
+    ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_served_daily"),
+        *[_fact(n, key) for n, key in ((1, "a"), (2, "b"), (3, "c"), (4, "d"))],
+        _served_on(1, 0),
+        _served_on(1, 2),
         # Asked for, and served under another namespace alone, which holds the id too.
         _served_on(3, 0, ns="other"),
         _fact(3, "c", ns="other"),
@@ -3960,8 +3976,11 @@ async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
         _served_on(6, 1),
     )
     rows = [(NS, _id(1)), (NS, _id(3)), (NS, _id(4)), (NS, _id(5)), (NS, _id(6))]
-    assert await store.served_days_of(ORG, rows, window_days=7, ch=ch) == {_id(1): 2, _id(5): 1}
-    assert await store.served_days_of(ORG, [], window_days=7, ch=ch) == {}
+    assert await store.served_days_readable(ORG, rows, window_days=7, ch=ch) == {
+        _id(1): 2,
+        _id(5): 1,
+    }
+    assert await store.served_days_readable(ORG, [], window_days=7, ch=ch) == {}
 
 
 def _receipt(key: str, actor: str, days_ago: int = 0, **kw: Any) -> str:

@@ -18,7 +18,9 @@ from typing import Any
 
 import pytest
 
-from server.core import lease_writes
+from server.auth import namespace_labels
+from server.core import label_scope, lease_writes
+from server.core.label_scope import LabelScope
 from server.core.leases import LeaseBusy
 from server.memory.app import reminders as app
 from server.memory.app.stewardship import Attention
@@ -62,6 +64,12 @@ class Field:
     clock: ManualClock = field(default_factory=ManualClock)
     # Seconds one namespace's derivation takes on the pass's clock.
     turn_seconds: float = 0.0
+    # The entries of each namespace whose removal lapsed; None when the removal summary
+    # cannot be read.
+    lapsed: dict[str, tuple[str, ...]] | None = field(default_factory=dict)
+    # The label scope each read took, by read: `attention`, and the counts' reads that
+    # record theirs.
+    scopes: list[tuple[str, LabelScope]] = field(default_factory=list)
 
     async def add(self, namespace: str, derived: Attention | Exception = OVERDUE) -> None:
         inbox = f"{namespace}-reviews"
@@ -74,8 +82,14 @@ class Field:
         rows = sorted(n for n in self.namespaces if (n[0], n[1]) > after)
         return rows[:limit]
 
+    async def lapses(self, org: str, target: str) -> dict[str, Any]:
+        if self.lapsed is None:
+            raise namespace_labels.LabelStateUnavailable()
+        return dict.fromkeys(self.lapsed.get(target, ()))
+
     async def derive(self, org: str, namespace: str, now: datetime) -> Attention:
         self.log.append(f"attention:{namespace}")
+        self.scopes.append(("attention", await label_scope.scope(org, [namespace])))
         self.clock.advance(self.turn_seconds)
         derived = self.attention[namespace]
         if isinstance(derived, Exception):
@@ -133,6 +147,7 @@ def land(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> Field:  # noqa: F811
     monkeypatch.setattr(app.revocation, "snapshot_age_seconds", age)
     monkeypatch.setattr(app.store, "named_inboxes", held.named_inboxes)
     monkeypatch.setattr(app.stewardship, "attention", held.derive)
+    monkeypatch.setattr(app.namespace_labels, "lapses", held.lapses)
     monkeypatch.setattr(app.curator_gates, "served", held.how_served)
     monkeypatch.setattr(app.restricted_access, "note_worker_access", held.note_worker_access)
     monkeypatch.setattr(app, "cluster_lease", held.lease)

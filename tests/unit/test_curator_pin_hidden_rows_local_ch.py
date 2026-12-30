@@ -60,13 +60,14 @@ def _row(
     namespace: str = NS,
     removed: bool = False,
     label_set: int = 0,
+    status: str = "active",
 ) -> str:
     """One version of the key `k` under the identity `agent`, as a VALUES tuple of
     `_COLUMNS`."""
     reach = f"['{ENTRY}']" if removed else "[]"
     return (
         f"('{ORG}', '{namespace}', '{agent}', '-', '-', 'k', '{memory_id}', 'fact', 'v', "
-        f"'active', '{TEXT}', {version}, {reach}, {label_set})"
+        f"'{status}', '{TEXT}', {version}, {reach}, {label_set})"
     )
 
 
@@ -191,35 +192,45 @@ async def test_a_reader_of_every_row_counts_each_row_by_its_own_receipts(
 
 
 # The rows whose served days an instruction plan reads: a live row, a row deleted since it
-# was served, a row the reader's labels hide and a kept version of a hidden shared row.
-GONE, KEPT = (str(uuid.UUID(int=i)) for i in (3, 4))
+# was served, a row the reader's labels hide, a kept version of a hidden shared row, a
+# labelled row of a set the reader reads and one of a set it does not.
+GONE, KEPT, LABELLED, SEALED = (str(uuid.UUID(int=i)) for i in (3, 4, 5, 6))
+# The label set of `SEALED`, which the narrowed reader does not read.
+SEALED_SET = 8
 
 
 async def _plan_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool) -> _Sent:
-    """`SHOWN` served on two days and `GONE`, deleted since, on one. With `hidden` the
-    namespace also holds `HIDDEN`, which carries a removal the reader does not hold, and
-    the shared row of `KEPT`, which carries it too: each was served on three days. `KEPT`
-    is stored in the shadow either way, under the shared row's identity and memory id."""
+    """Each row's days are recorded under the name it is stored in, as a read records
+    them. `SHOWN` was served on two days and `GONE`, deleted since, on one; in the shadow,
+    `KEPT`, a kept version under the shared row's identity and memory id, on one, and
+    `LABELLED` on two. With `hidden` the namespace also holds `HIDDEN`, which carries a
+    removal the reader does not hold, the shared row of `KEPT`, which carries it too, and
+    in the shadow `SEALED`, of a set the reader does not read: each was served on three
+    days."""
     ch = _Sent(tmp_path, ddl("memory"), ddl("memory_served_daily"))
     rows = [
         _row(SHOWN, agent="a", version=11),
         _row(GONE, agent="g", version=1),
         _row(KEPT, agent="k", version=12, namespace=SHADOW, label_set=LABEL_SET),
+        _row(LABELLED, agent="l", version=13, namespace=SHADOW, label_set=LABEL_SET),
     ]
-    served = [(SHOWN, 0), (SHOWN, 1), (GONE, 2)]
+    served = [(NS, SHOWN, 0), (NS, SHOWN, 1), (NS, GONE, 2), (SHADOW, KEPT, 4)]
+    served += [(SHADOW, LABELLED, 0), (SHADOW, LABELLED, 5)]
     if hidden:
         rows += [
             _row(HIDDEN, agent="b", version=20, removed=True),
             _row(KEPT, agent="k", version=11, removed=True),
+            _row(SEALED, agent="s", version=14, namespace=SHADOW, label_set=SEALED_SET),
         ]
-        served += [(i, d) for i in (HIDDEN, KEPT) for d in range(3)]
+        served += [(NS, i, d) for i in (HIDDEN, KEPT) for d in range(3)]
+        served += [(SHADOW, SEALED, d) for d in range(3)]
     await ch.execute(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {', '.join(rows)}")
     await ch.execute(
         f"INSERT INTO loom.memory ({_COLUMNS}, tombstoned_at) "
         f"VALUES {_row(GONE, agent='g', version=2)[:-1]}, now())"
     )
     values = ", ".join(
-        f"('{ORG}', '{NS}', '{i}', 'agent', today() - {d}, 1, now())" for i, d in served
+        f"('{ORG}', '{name}', '{i}', 'agent', today() - {d}, 1, now())" for name, i, d in served
     )
     await ch.execute(f"INSERT INTO loom.memory_served_daily VALUES {values}")
     monkeypatch.setattr(curator_store, "_default_client", lambda: ch)
@@ -242,9 +253,9 @@ async def _plan_days(
 
     monkeypatch.setattr(instructions_plan, "namespace_is_own", own)
     out = SimpleNamespace(
-        added=[_line(SHOWN, NS)],
+        added=[_line(SHOWN, NS), _line(LABELLED, SHADOW)],
         updated=[],
-        removed=[_line(GONE, NS), _line(HIDDEN, NS)],
+        removed=[_line(GONE, NS), _line(HIDDEN, NS), _line(SEALED, SHADOW)],
         already_stated=[_line(KEPT, SHADOW)],
         close=[],
     )
@@ -258,19 +269,67 @@ async def _plan_days(
 async def test_the_plans_served_days_count_only_rows_the_caller_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a line's served days count a row the caller's labels hide, the shared
-    row of the caller's kept version among them, or when a removed line loses the days
-    its deleted row was served: the plan then differs, and sends other statements, by
-    whether the namespace holds such a row."""
+    """Each line reads the days of its own row, under the name the row is stored in. Fails
+    when a line's days count a row the caller's labels hide, or the shared row of the
+    caller's kept version, or when a labelled row's line loses its own days, or a removed
+    line the days its deleted row was served: the plan then differs, and sends other
+    statements, by whether the namespace holds a hidden row."""
     _reader(
         monkeypatch,
         LabelScope(targets=(NS,), unheld={NS: (ENTRY,)}, shadows={SHADOW: (LABEL_SET,)}),
     )
     with_hidden, sent_with = await _plan_days(tmp_path, monkeypatch, hidden=True)
     without, sent_without = await _plan_days(tmp_path, monkeypatch, hidden=False)
-    assert with_hidden == without == {SHOWN: 2, GONE: 1, HIDDEN: 0, KEPT: 0}
+    expected = {SHOWN: 2, GONE: 1, HIDDEN: 0, KEPT: 1, LABELLED: 2, SEALED: 0}
+    assert with_hidden == without == expected
     assert sent_with == sent_without
-    # A reader of every row reads each row's days, a kept version's under its target.
-    _reader(monkeypatch, LabelScope(targets=(NS,), shadows={SHADOW: (LABEL_SET,)}))
+    # A reader of every row reads each row's own days: the kept version's are not the
+    # shared row's.
+    _reader(monkeypatch, LabelScope(targets=(NS,), shadows={SHADOW: (LABEL_SET, SEALED_SET)}))
     whole, _ = await _plan_days(tmp_path / "whole", monkeypatch, hidden=True)
-    assert whole == {SHOWN: 2, GONE: 1, HIDDEN: 3, KEPT: 3}
+    assert whole == {SHOWN: 2, GONE: 1, HIDDEN: 3, KEPT: 1, LABELLED: 2, SEALED: 3}
+
+
+async def _proposals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool) -> Any:
+    """The pending proposals the weekly reminder counts, as the namespace's reader who
+    reads least would. `SHOWN` is a proposal every reader reads; with `hidden` the
+    namespace also holds `HIDDEN`, a proposal that carries the lapsed entry `ENTRY`, and
+    `SEALED`, one of the derived shadow."""
+    ch = _Sent(tmp_path, ddl("memory"))
+    rows = [_row(SHOWN, agent="a", version=1, status="proposed")]
+    if hidden:
+        rows += [
+            _row(HIDDEN, agent="b", version=1, removed=True, status="proposed"),
+            _row(
+                SEALED,
+                agent="s",
+                version=1,
+                namespace=SHADOW,
+                label_set=LABEL_SET,
+                status="proposed",
+            ),
+        ]
+    await ch.execute(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {', '.join(rows)}")
+    monkeypatch.setattr(curator_store, "_default_client", lambda: ch)
+    return ch
+
+
+@pytest.mark.parametrize("lapsed", [{NS: (ENTRY,)}, None], ids=["lapsed", "unread"])
+async def test_the_reminders_proposal_count_holds_no_row_a_reader_may_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lapsed: dict[str, tuple[str, ...]] | None
+) -> None:
+    """The reminder posts to readers it cannot name. Fails when its proposal count takes a
+    proposal that carries an entry whose removal lapsed, or a removal while the removal
+    summary is unread: the count then differs, and sends another statement, by whether the
+    namespace holds a proposal some reader does not read."""
+    counts = []
+    for hidden in (True, False):
+        ch = await _proposals(tmp_path / str(hidden), monkeypatch, hidden=hidden)
+        with label_scope.every_reader_reads(lapsed):
+            counts.append((await curator_store.proposal_queue(ORG, NS))["pending"])
+        counts.append(sorted(ch.sent))
+    assert counts[0] == counts[2] == 1
+    assert counts[1] == counts[3]
+    # The worker's own filter takes the proposal some reader does not read.
+    await _proposals(tmp_path / "plain", monkeypatch, hidden=True)
+    assert (await curator_store.proposal_queue(ORG, NS))["pending"] == 2

@@ -286,7 +286,8 @@ _RUNS_COST_SQL = (
 # months of its window twice, its live heads under the label condition, and the versions of
 # its history in the granules the receipts' keys pass: a namespace of 500,000 rows with
 # 5,000,000 versions and 1,000,000 receipts in its window reads about 7,500,000 rows in
-# 0.75 s. A read past either is refused.
+# 0.6 to 1.1 s, at its time bound, so such a namespace can answer `breadth_unread`. A read
+# past either is refused.
 # not a setting: the op's p99 budget is 1,500 ms
 BREADTH_MAX_ROWS = 10_000_000
 # not a setting: the op's p99 budget is 1,500 ms, and this read is one part of the answer

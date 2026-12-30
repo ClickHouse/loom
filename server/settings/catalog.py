@@ -12003,7 +12003,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The list's statement over every row of the namespace, one grant read of the
     # repositories its code refs name, and the document rendered in process.
     "namespace.export_ontology": 200,
-    # One FINAL read of the namespace's stored days: at most 91 rows of one key prefix.
+    # The caller's label scope, which the request loads once, and one FINAL read of the
+    # namespace's stored days: at most 91 rows of one key prefix.
     "namespace.findings_history": 300,
     "namespace.get": 30,
     "namespace.guide_get": 40,

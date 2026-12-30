@@ -2718,16 +2718,18 @@ key and the version the answer carried, and counts for the row that version of t
 row's live head: it decides on the head, not on an old version's labels. A day or a
 receipt of a row the caller's labels hide counts for no row: not for the caller's row
 under the same key, and not for a person's kept version, which shares the memory id of the
-shared row. So the section sends the same statements and lists the same facts with the
-same counts as in a namespace without that row, and its caps of 2,000 rows and 2,000 ids
-count only the rows the caller reads. The row and time bounds of the breadth statement are
-physical: they count what the statement reads, a hidden row's receipts and versions
-included, so they follow the namespace's volume ([pin](curator.md#pin)). The days an
-instruction plan's line was served are read under its target's name, where a read records
-them, so a line of a kept version reads those of the shared row of its id: they count
-while the request's label condition admits the target's row of that id at its newest
-version, a deleted one included, so a removed line keeps the days its row was served, and
-a row the caller's labels hide counts none.
+shared row. So below the breadth read's physical bounds, the section sends the same
+statements and lists the same facts with the same counts as in a namespace without that
+row, and its caps of 2,000 rows and 2,000 ids count only the rows the caller reads. The
+row and time bounds of the breadth statement are physical: they count what the statement
+reads, a hidden row's receipts and versions included, so they follow the namespace's
+volume, and a read past one sends neither statement after it ([pin](curator.md#pin)). The
+days an instruction plan's line was served are read under the name its row is stored in,
+where a read records them: a labelled row's and a kept version's under the derived shadow,
+so a kept version's line reads its own days, never the shared row's. They count while the
+request's label condition admits the row's newest version under that name, a deleted one
+included (`curator.served_days_readable`), so a removed line keeps the days its row was
+served, and a row the caller's labels hide counts none.
 
 A scheduled pass reads its namespace as the worker, under the plain filter, so the counts
 its pass row holds, and the finding counts it stores, cover rows that carry a removal a
@@ -2742,8 +2744,13 @@ The choice reads the viewer's scope alone, so a viewer reads the same form wheth
 the namespace holds a row its labels hide. The weekly reminder has no one reader: it sends
 the critical audit findings and the validation errors only while the namespace's removal
 summary holds no lapsed entry and the label state can be read, so that every reader reads
-each row they count, and otherwise says the counts are not shown
-([reminders](stewardship.md#reminders)).
+each row they count, and otherwise says the counts are not shown. It counts the
+stewardship items, the pending proposals and the days the oldest waited, and the open
+reports as the namespace's reader who reads least would
+(`label_scope.every_reader_reads`): no row that carries an entry whose removal lapsed, no
+row of the derived shadow, and while the removal summary cannot be read no row that
+carries a removal. Its pending drafts sit in `loom.learnings_queue`, which holds no label
+column and which the namespace's admins alone list ([reminders](stewardship.md#reminders)).
 
 ### The request ledger of labelled rows
 

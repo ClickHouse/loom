@@ -28397,14 +28397,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       condition admits; its breadth read joins the receipts to those versions and is
       refused past 10,000,000 rows read
       ([the curator's counts](labels.md#the-curators-counts)). N's instructions plan reads
-      a line's served days under its row's target and only while the caller's label
-      condition admits the target's row of that id, a deleted one included. N serves a
+      a line's served days under the name its row is stored in and only while the
+      caller's label condition admits that row, a deleted one included. N serves a
       scheduled pass's counts, model work, opinions, questions and corrections, and the
       stored finding counts, only to a caller whose label scope leaves out no row of the
       namespace; any other caller gets the pass with no count and every section
       `unreadable`, and the stored days with every key in `not_shown`. N's reminder sends
       no audit or validation count while the namespace's removal summary holds a lapsed
-      entry or cannot be read, and sends `findings_withheld: 1` in their place. N-1 counts
+      entry or cannot be read, and sends `findings_withheld: 1` in their place; it counts
+      the reminder's proposals, reports and stewardship attention as the namespace's
+      reader who reads least, one who holds none of the namespace's lapsed entries. N-1 counts
       a key's receipts for the one live row the caller reads under the key, those of a
       row the caller's labels hide included, and for none where the caller reads several;
       its instructions plan reads a line's days under the name its row is stored in with

@@ -23,7 +23,9 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels
+from server.core import label_scope
 from server.core.errors import OverloadedError
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_schema_checks import SchemaCheckListInput
 from server.knowledge.app import copy_freshness, marks_read, schema_checks
 from server.knowledge.app.report_counts import OpenReportCounts
@@ -117,11 +119,13 @@ class Counted:
 
     async def proposal_queue(self, org: str, namespace: str) -> dict[str, int]:
         self._read("proposals", org, namespace)
+        self.land.scopes.append(("proposals", await label_scope.scope(org, [namespace])))
         pending, oldest_days = self.proposals.get(namespace, (0, 0))
         return {"pending": pending, "oldest_days": oldest_days}
 
     async def open_report_counts(self, org: str, namespace: str) -> OpenReportCounts:
         self._read("reports", org, namespace)
+        self.land.scopes.append(("reports", await label_scope.scope(org, [namespace])))
         missing, incorrect, outdated = self.reports.get(namespace, (0, 0, 0))
         return OpenReportCounts(missing, incorrect, outdated, 0, None)
 
@@ -550,6 +554,43 @@ async def test_finding_counts_a_reader_may_not_read_in_full_are_not_sent(
     sent = await app.waiting(ORG, "team", NOW)
     assert (sent["audit_critical"], sent["validate_errors"]) == (1, 2)
     assert "findings_withheld" not in sent
+
+
+# A removal entry of `team` that lapsed: a reader the gate no longer admits to its
+# namespace does not hold it, and does not read the rows that carry it.
+LAPSED = "elsewhere#1:exclude"
+
+
+@pytest.mark.parametrize(
+    ("lapsed", "scope"),
+    [
+        ({"team": (LAPSED,)}, LabelScope(targets=("team",), unheld={"team": (LAPSED,)})),
+        (None, LabelScope(targets=("team",), summary_unread=True)),
+        ({}, LabelScope(targets=("team",))),
+    ],
+    ids=["lapsed", "unread", "none"],
+)
+async def test_the_reminder_counts_as_the_namespaces_reader_who_reads_least(
+    counted: Counted, lapsed: dict[str, tuple[str, ...]] | None, scope: LabelScope
+) -> None:
+    """The inbox's readers are not known. Fails when the stewardship items, the pending
+    proposals or the open reports are counted under the worker's plain filter: they then
+    count a row that carries an entry whose removal lapsed, or a removal while the summary
+    is unread, which some reader of the inbox does not read."""
+    await counted.land.add("team", SETTLED)
+    counted.land.lapsed = lapsed
+    await counted.land.run()
+    assert sorted(counted.land.scopes) == [
+        ("attention", scope),
+        ("proposals", scope),
+        ("reports", scope),
+    ]
+    # The audit numbers stay withheld while the summary is unread or holds the entry.
+    counted.worker_on = True
+    counted.lapsed = None if lapsed is None else frozenset(lapsed)
+    counted.findings["team"] = _stored({"audit.a": 1}, {"audit.a": "critical"})
+    held = await app.waiting(ORG, "team", NOW)
+    assert ("findings_withheld" in held) == (lapsed != {})
 
 
 async def test_a_namespace_that_stores_no_findings_gets_no_findings_key(counted: Counted) -> None:
