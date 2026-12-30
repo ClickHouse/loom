@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from server.core import label_scope
+from server.core.naming import key_names
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain import probation
@@ -1737,7 +1738,7 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
         await change_requests.open_page(ORG, NS, after=first, ch=ch)
     await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     await change_requests.texts(ORG, NS, [(_REF_MID, "a" * 64)], ch=ch)
-    await change_requests.purge_keys(ORG, NS, [("a", "-", "-", "k")], ch=ch)
+    await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
 
 
 # One open change, so the page below it renders.

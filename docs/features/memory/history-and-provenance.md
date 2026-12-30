@@ -1205,24 +1205,39 @@ copied, and every profile version a model built from the memory. It stamps `reda
 and `redaction_reason`, and keeps the rows and their audit entries. Use it for a secret or
 personal detail that leaked into an earlier version.
 
-| Where                                                                 | What happens                                                                                                                                                                                                               |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
-| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
-| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
-| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                            |
-| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
+| Where                                                                 | What happens                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.                                           |
+| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                                                         |
+| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                                               |
+| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                                                         |
+| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a version this or an earlier redaction scrubbed is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
 
 Such a record holds the fields its version's text was built from, so it is deleted with
-the version: `memory.record.history` of that record returns nothing, and
-`records_deleted` counts the records (0 for any other memory, and on a repeat). The
-redacted version row stays as the marker. A record that states the redacted text is
-deleted whichever version of the key it was written with, the live head's aside. The
+the version: `memory.record.history` of that record returns nothing. `records_deleted`
+counts the deleted records the caller's labels admit, as a record read judges them: by
+the removal entries each record carries, and by those of its writer's newest memory row at
+the key. A record they hide is deleted all the same. It is 0 for any other memory. A later
+call, a repeat included, also deletes and counts the records an earlier call kept for the
+live head of that time. The redacted version row stays as the marker. A record and the row
+its record op writes with it are stored in the namespace itself: a write of a decision's
+or another kind's row under a label apart from the namespace is refused
+(`label_too_wide`). A `memory.move`, a copy (`memory.copy_to`, `memory.cross_promote`, a
+copy rule's run) or a server rewrite (a correction plan's `revise`, a curator's rewrite)
+can still store such a row in the derived shadow, where it pairs with no record. A record
+goes with the version it was written with among the key's versions under the target,
+found by its stamp and the text it states, once that version is redacted, by this call or
+an earlier one, and is not of the live head's run of copies. The record of a version no
+redaction scrubbed stays even when it states the redacted text. A record that could be
+either of two versions with its text, an earlier one and a later one, goes only once both
+are redacted. A record whose text no version under the target holds, written beside a
+version stored in the derived shadow, goes only with a redaction of that version. A version stored in the derived shadow keeps no
+record, so the count does not depend on one the caller is not served. The
 key's other records keep every field; a conflict row that named the deleted record goes
 with it, and so does a decision proposal built on it (`loom.decision_proposals`), which
 holds the record with the changes its source stated. A decision's lineage edges stay:
-their quotes are the source document's words, which the decision cascade empties once
-the document is removed for privacy, and so does an erasure of the document's writer or
+their quotes are the source document's words, which the decision cascade empties once the
+document is removed for privacy, and so does an erasure of the document's writer or
 namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
@@ -1266,7 +1281,8 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
 - It refuses the memory's live head (`refused_head=true`): delete or rewrite the key
   first. A scrubbed live profile is left out of renders, packs and profile search until the
   worker rebuilds it.
-- Both lock modes refuse it, on the memory's own key and on any profile key it reaches.
+- Both lock modes refuse it, on the memory's own key, under the target or its derived
+  shadow, and on any profile key it reaches.
 - It deletes cached `memory.ask` and `code.ask` answers and precedents that list the key or
   a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). As the
   [response cache](../../architecture/llm-architecture.md#response-cache) gives them, a
@@ -1286,7 +1302,13 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   (the `memory.ask` answers and precedents asked there and the `code.ask` answers written
   from its memory): a row of another namespace that listed the key is deleted and not
   counted.
-- The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.
+- The namespace is checked after the fetch, at `ADMIN`, the target's for a version stored
+  in its [derived shadow](../../architecture/labels.md#one-current-version-per-key); a
+  refusal answers `redacted=false`, not 403.
+- A version whose label the caller does not read is scrubbed all the same, and answered
+  `redacted=false`, as for a version that does not exist, whatever refuses or fails on
+  the way, a policy that denies `memory.redact` included. Its answer carries no
+  degradation note, and no `memory.redacted` webhook announces it.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.
 - It runs a synchronous `ALTER TABLE … UPDATE` on the two memory tables (and on

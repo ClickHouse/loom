@@ -6055,11 +6055,15 @@ async def _redact_shared(
 
 
 async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:
-    """The journal's versions of `key` under `memory_ids`, each with its content hash:
-    `redaction.key_versions` for the revisions ClickHouse may not hold yet."""
+    """The journal's versions of `key` under `memory_ids`, each with its content hash,
+    whether it deletes the key and whether a redaction scrubbed it (the redaction stamps
+    each revision's payload row): `redaction.key_versions` for the revisions ClickHouse may
+    not hold yet."""
     org, namespace, agent, user_id, session_id, memory_key = key
     rows = await pg.fetch(
-        "SELECT DISTINCT version, content_sha256 FROM loom.memory_journal "
+        "SELECT DISTINCT version, content_sha256, "
+        f"{_PAYLOAD_ROW}->>'tombstoned_at' IS NOT NULL AS tomb, "
+        f"{_PAYLOAD_ROW}->>'redacted_at' IS NOT NULL AS red FROM loom.memory_journal "
         "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3 AND user_id = $4 "
         "AND agent = $5 AND session_id = $6 AND memory_key = $7",
         org,
@@ -6070,7 +6074,15 @@ async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Vers
         session_id,
         memory_key,
     )
-    return [Version(int(r["version"]), r["content_sha256"]) for r in rows]
+    return [
+        Version(
+            int(r["version"]),
+            r["content_sha256"],
+            tombstoned=bool(r["tomb"]),
+            redacted=bool(r["red"]),
+        )
+        for r in rows
+    ]
 
 
 async def held_revisions(
