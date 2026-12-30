@@ -155,7 +155,12 @@ _LIMITED = re.compile(
 
 # A warning can say "Please retry" and a symptom can occur strictly
 # after an event. Require a directive or a location with a modifier.
+_PASSIVE_OMISSION = r"(?:left (?:out|aside)|set aside|ruled out|omitted|ignored|skipped|avoided)"
 _SEARCH_SCOPE = re.compile(
+    rf"\b{_PASSIVE_OMISSION} (?:of|from|during|in|for) (?:\w+ ){{0,3}}"
+    r"(?:search(?:es)?|answers?|results?|reviews?|investigations?|inspections?|analysis)\b|"
+    r"\b(?:modules?|packages?|files?|folders?|directories|directory|sources?|paths?|code)"
+    rf" (?:\w+ ){{0,2}}{_PASSIVE_OMISSION}\b|"
     r"\b(?:(?:keep|limit|restrict|narrow|confine|focus|scope) (?:\w+ ){0,3}"
     r"(?:search(?:es)?|answers?|scope|results?|reviews?|investigations?|files?|code|work)\b|"
     r"(?:stay|look|search|inspect|check|read|consider|use|stick|focus|(?:i|we) (?:want|need))"

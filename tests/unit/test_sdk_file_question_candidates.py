@@ -320,6 +320,12 @@ async def test_repeating_the_observation_cannot_introduce_another_file(reverse: 
         "I need a search that leaves the control module aside, ",
         "Leaving out the control module, ",
         "Leaving out the control module when searching, ",
+        "With the control module left out of your search, ",
+        "With the control module omitted from your search, ",
+        "With the control module ignored during the investigation, ",
+        "With the control module skipped in this review, ",
+        "With the control module left out, ",
+        "With the control module omitted, ",
     ],
 )
 async def test_a_scope_before_the_observation_prevents_a_read(prefix: str) -> None:
@@ -388,6 +394,7 @@ async def test_a_named_actor_cannot_be_replaced_by_an_unrelated_file(actor: str)
         "I need approval when our overdue invoice stops an automatic transfer.",
         "Leaving out a price stops an automatic transfer on our overdue invoice.",
         "Our overdue invoice stops an automatic transfer after leaving out a price.",
+        "Our overdue invoice stops an automatic transfer with a price left out.",
         "Setting a value out of range stops an automatic transfer on our overdue invoice.",
     ],
 )
