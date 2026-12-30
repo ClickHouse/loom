@@ -471,8 +471,7 @@ def _refused(args: argparse.Namespace) -> str | None:
 
 def saver(path: Path) -> Callable[[dict[str, Any]], None]:
     """Results written to `path` whole each time, through a file beside it, so a run that
-    stops leaves the last rows it saved. `path`'s directory is made now, before the run
-    spends anything."""
+    stops leaves the last rows it saved. `path`'s directory is made when the saver is."""
     path.parent.mkdir(parents=True, exist_ok=True)
 
     def save(results: dict[str, Any]) -> None:

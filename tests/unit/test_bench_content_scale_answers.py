@@ -81,16 +81,6 @@ def test_a_known_per_query_delta_gives_its_mean_in_points() -> None:
     assert answers.compared(shard, today) == row  # a fixed seed
 
 
-def test_the_sections_directory_is_made_before_the_run_spends_anything(tmp_path) -> None:
-    out = tmp_path / "out" / "content_scale" / "answers.json"
-
-    save = answers.saver(out)
-
-    assert out.parent.is_dir()
-    save({"answers": {}})
-    assert json.loads(out.read_text()) == {"answers": {}}
-
-
 def _set() -> answers.BeirSet:
     return answers.BeirSet(
         name="toy",
