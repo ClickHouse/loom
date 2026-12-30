@@ -17,15 +17,16 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
 from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, pair_widths
+from server.core.key_range import after_key_params, after_key_sql
 from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.knowledge.domain.document_links import target_key
+from server.knowledge.domain.document_links import REVERSE_IN_ORDER, target_key
 from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 
 FOUND_PAGE: Final = 5_000  # not a setting: edges one read answers, paged until the last
@@ -103,17 +104,28 @@ def parse_key(text: str) -> tuple[str, tuple[str, ...]]:
     return str(parts[0]), tuple(str(p) for p in parts[1:])
 
 
-# In the sort key's order, a page at a time from `after`.
-_DOCUMENTS_FROM = """
+# A page at a time past the cursor, compared column by column so the primary index reads
+# only the range past it. With the kind fixed, the order is the reverse table's own
+# across every key asked, so under `REVERSE_IN_ORDER` a read stops near its LIMIT,
+# whether it binds one key or several.
+_DOCUMENTS_AFTER = after_key_sql(
+    ("target_namespace", "target_key", "namespace", "source_uri"),
+    ("String", "UInt64", "String", "String"),
+)
+_DOCUMENTS_FROM = f"""
     SELECT target_namespace, target_key, namespace, source_uri
     FROM loom.document_link_targets FINAL
-    WHERE org = {org:String} AND kind = 'derived_from' AND tombstoned_at IS NULL
-      AND (target_namespace, target_key) IN {keys:Array(Tuple(String, UInt64))}
-      AND (target_namespace, target_key, namespace, source_uri)
-          > {after:Tuple(String, UInt64, String, String)}
+    WHERE org = {{org:String}} AND kind = 'derived_from' AND tombstoned_at IS NULL
+      AND (target_namespace, target_key) IN {{keys:Array(Tuple(String, UInt64))}}
+      AND {_DOCUMENTS_AFTER}
     ORDER BY target_namespace, target_key, namespace, source_uri
-    LIMIT {lim:UInt32}
+    LIMIT {{lim:UInt32}}{REVERSE_IN_ORDER}
 """
+
+
+def _tuple_after(at: tuple[Any, ...]) -> dict[str, Any]:
+    """The cursor of a statement that compares it as one tuple, `{after:Tuple(...)}`."""
+    return {"after": at}
 
 
 async def _paged(
@@ -124,15 +136,17 @@ async def _paged(
     after: tuple[Any, ...],
     last: Any,
     limit: int,
+    *,
+    bind: Callable[[tuple[Any, ...]], dict[str, Any]] = _tuple_after,
 ) -> list[dict[str, Any]]:
     """Every row of a keyset read, `params[key]` bound a slice at a time and each slice
     read `limit` rows a page from `after`, the next page from `last(row)` of the page's
-    last row: no row is left past a cap."""
+    last row, each cursor bound as `bind` names it: no row is left past a cap."""
     out: list[dict[str, Any]] = []
     for part in chunks(params[key]):
         at = after
         while True:
-            rows = await ch.query_all(sql, params | {key: part, "after": at, "lim": limit})
+            rows = await ch.query_all(sql, params | {key: part, "lim": limit} | bind(at))
             out += rows
             if len(rows) < limit:
                 break
@@ -150,7 +164,9 @@ async def documents_from(
     """Every live `derived_from` edge naming one of `items` ((namespace, address) of the
     person's items), read `limit` a page: each document built from an item, in any
     namespace of the org. An edge whose key matches no item (a collision) names
-    nothing."""
+    nothing. Each read reads the edges it takes and up to four granules of each part
+    around them (`_DOCUMENTS_FROM`), so the reads of an item's edges read them once, plus
+    those granules per read."""
     keyed = {(ns, target_key(org, ns, uri)): (ns, uri) for ns, uri in items}
     if not keyed:
         return []
@@ -167,6 +183,7 @@ async def documents_from(
             str(r["source_uri"]),
         ),
         limit,
+        bind=after_key_params,
     )
     out: list[DocumentLink] = []
     for r in rows:

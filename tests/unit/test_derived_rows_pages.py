@@ -8,23 +8,28 @@ left in one statement, each key bound to the version that ended its judged head.
 A defect these fail on: a read capped at one page (the rows past it never judged or
 scrubbed), a page that restarts from the first row (a loop or a duplicate), a cursor
 taken from a column out of the sort order (a row skipped), a statement per row, a
-decided row read to its end, or a census statement per key or one that loses the pairing
-of a key and its bound."""
+decided row read to its end, a census statement per key or one that loses the pairing
+of a key and its bound, or a read of the documents built from the items whose cursor the
+primary index cannot prune or that runs on past its limit."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
 from server.erasure.store import derived_rows
-from server.knowledge.domain.document_links import target_key
+from server.knowledge.domain.document_links import REVERSE_IN_ORDER, target_key
+from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
+OTHER = ("meetings", "zoom://acme/b")
 
 
 class PagedCH:
-    """Serves a keyset read from `rows`: those whose sort key is past `after`, in order,
-    `lim` at most; records each `after` it was asked from."""
+    """Serves a keyset read from `rows`: those whose sort key is past its cursor, in
+    order, `lim` at most; records each cursor it was asked from, bound as one tuple
+    (`after`) or column by column (`a0`, `a1`, ...)."""
 
     def __init__(self, rows: Sequence[dict[str, Any]], sort: Callable[[dict[str, Any]], Any]):
         self.rows = sorted(rows, key=sort)
@@ -32,7 +37,8 @@ class PagedCH:
         self.afters: list[Any] = []
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        after = params["after"]
+        columns = [params[f"a{i}"] for i in range(len(params)) if f"a{i}" in params]
+        after = params["after"] if "after" in params else tuple(columns)
         self.afters.append(after)
         past = [r for r in self.rows if self.sort(r) > after and self._wanted(r, params)]
         return past[: params["lim"]]
@@ -80,6 +86,34 @@ async def test_every_document_built_from_an_item_is_read_past_the_first_page() -
         (item[0], tk, "wiki", "wiki://acme/notes/01"),
         (item[0], tk, "wiki", "wiki://acme/notes/03"),
     ]
+
+
+async def test_a_documents_read_starts_past_its_cursor_in_key_order_on_one_thread() -> None:
+    """Fails when a read of the documents built from the items compares its cursor as a
+    tuple, which the primary index does not prune, so each read reads every edge of its
+    items before the cursor, or runs without `REVERSE_IN_ORDER`, so it reads every edge
+    past it: either way the reads of E edges, 5,000 a read, read on the order of
+    E² / 10,000 rows together. Its rows come in the reverse table's key order (its kind
+    fixed) across every key it binds, so a read of several items takes the settings as a
+    read of one does."""
+    ch = RecordingCH(strict=False)
+    for items in ([("meetings", "zoom://acme/a")], [("meetings", "zoom://acme/a"), OTHER]):
+        await derived_rows.documents_from(ORG, items, ch=ch)  # type: ignore[arg-type]
+    assert [len(s.params["keys"]) for s in ch.calls] == [1, 2]
+    for s in ch.calls:
+        sql = " ".join(s.sql.split())
+        assert sql.endswith(
+            "ORDER BY target_namespace, target_key, namespace, source_uri LIMIT {lim:UInt32}"
+            + REVERSE_IN_ORDER
+        )
+        assert (
+            "(target_namespace > {a0:String} OR (target_namespace = {a0:String}"
+            " AND (target_key > {a1:UInt64} OR (target_key = {a1:UInt64}"
+            " AND (namespace > {a2:String} OR (namespace = {a2:String}"
+            " AND source_uri > {a3:String}))))))"
+        ) in sql
+        assert not re.search(r"\(target_namespace, target_key, namespace, source_uri\)\s*>", sql)
+        assert [s.params[f"a{i}"] for i in range(4)] == ["", 0, "", ""]
 
 
 async def test_every_memory_edge_into_an_item_is_read_past_the_first_page() -> None:

@@ -2,26 +2,30 @@
 clickhouse-local: the unredacted versions of many memories and the revisions of many
 documents below their bounds, a page at a time (or their numbers alone), the census of
 an erased key bound to the version that ended its judged head, the wait rows of held
-derived documents, counted and named, and the rows whose label set carries one of the
-person's items.
+derived documents, counted and named, the rows whose label set carries one of the
+person's items, and what each read of the documents built from the items reads.
 
 A defect these fail on: a redacted version judged again, a document revision read at or
 past its bound, an older copy of a revision read instead of its newest, a key's bound
 paired with another key, a later write counted as residue, a judged head that is still
 live passing the census, a wait row read through a text alias of its erasure id, a
 labelled row found by a label set id another shadow holds, or found only by its head and
-so lost once a merge folds its older versions, or a document's link into a mirror read
-past its tombstone, from another kind, document, mirror or org, or cut at a page."""
+so lost once a merge folds its older versions, a document's link into a mirror read
+past its tombstone, from another kind, document, mirror or org, or cut at a page, or a
+read of the documents built from the items that reads every edge of them before its
+cursor or past its limit."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from server.erasure.store import derived_rows, hold_waits
+from server.knowledge.domain.document_links import target_key
 from server.memory.domain.lineage import MemoryKey
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, rows_read, run, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -340,3 +344,81 @@ async def test_the_links_of_found_documents_into_a_mirror_are_read_a_page_at_a_t
         (recap, MIRROR, "drive://acme/a"),
     ]
     assert await derived_rows.links_into(ORG, [("wiki", notes)], [], ch=ch) == []  # type: ignore[arg-type]
+
+
+X, Y = ("meetings", "zoom://acme/x"), ("meetings", "zoom://acme/y")
+EDGES, PARTS = 8_000, 2
+
+
+def _edges_part(part: int) -> str:
+    """Part `part` of the reverse table's rows, those whose number is `part` modulo
+    `PARTS`: a live `derived_from` edge naming X and one naming Y from each of `EDGES`
+    documents, 1,000 edges of another kind naming each, and 100 naming each of the 20
+    items whose keys follow each one's."""
+    columns = "org, target_namespace, target_key, kind, namespace, source_uri, edge_id, version"
+    named = "concat('wiki://acme/p', leftPad(toString(number), 5, '0'))"
+    arms = []
+    for item in (X, Y):
+        tk = target_key(ORG, *item)
+        for n, kind, key, uri in (
+            (EDGES, "derived_from", f"{tk}", named),
+            (1_000, "rests_on", f"{tk}", "concat('wiki://acme/r', toString(number))"),
+            (2_000, "derived_from", f"{tk} + 1 + intDiv(number, 100)", "toString(number)"),
+        ):
+            arms.append(
+                f"SELECT '{ORG}', '{item[0]}', {key}, '{kind}', 'wiki', {uri},"
+                f" generateUUIDv4(number), 1 FROM numbers({n}) WHERE number % {PARTS} = {part}"
+            )
+    return f"INSERT INTO loom.document_link_targets ({columns}) " + " UNION ALL ".join(arms)
+
+
+class _Measured:
+    """A client over `path` that keeps, of each read, the rows it took and the rows
+    ClickHouse read to answer it."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.reads: list[tuple[int, int]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows, read = rows_read(sql, params, path=self.path)
+        self.reads.append((len(rows), read))
+        return rows
+
+
+async def test_each_read_of_the_documents_built_from_items_reads_about_the_edges_it_takes(
+    tmp_path: Path,
+) -> None:
+    """X and Y are each named by 8,000 documents, in two parts, beside edges of another
+    kind naming them and edges naming the items whose keys follow theirs: their reads take
+    2,000 edges each, nine reads in all. Fails when a read reads every edge of the items
+    before its cursor (a tuple comparison the primary index does not prune) or past its
+    limit (a FINAL read in key order that merges into blocks of about 65,000 rows): each
+    reads them all, so the reads together read about the square of the edges over 2,000.
+    Each read reads at most the edges it takes and four granules of each part, the one
+    where they start and three past them, counted before the reads: a merge only lowers
+    it."""
+    ch = KeptCH(
+        tmp_path,
+        ddl("document_link_targets"),
+        "ALTER TABLE loom.document_link_targets"
+        " MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
+        *(_edges_part(p) for p in range(PARTS)),
+    )
+    [parts] = run(
+        [],
+        "SELECT count() AS n FROM system.parts"
+        " WHERE database = 'loom' AND table = 'document_link_targets' AND active",
+        path=ch.path,
+    )
+    slack = 4 * 1024 * int(parts["n"])
+    measured = _Measured(ch.path)
+
+    found = await derived_rows.documents_from(ORG, [X, Y], limit=2_000, ch=measured)  # type: ignore[arg-type]
+
+    assert [(d.source_uri, d.item_uri) for d in found] == [
+        (f"wiki://acme/p{i:05}", item[1]) for i in range(EDGES) for item in (X, Y)
+    ]
+    assert [taken for taken, _ in measured.reads] == [2_000] * 8 + [0]
+    over = [(taken, read) for taken, read in measured.reads if read > taken + slack]
+    assert over == [], (measured.reads, slack)
