@@ -1,11 +1,13 @@
 """memory.set over a key whose only live version is under the other name and hidden from its
 caller: a version in the namespace's derived shadow of a label set the caller does not read.
 The write stores its row in the namespace and answers as a write at a new key does, with the
-same statements counted for the request, the same steps in its trace and the same audit
-rows, whichever store holds the memory. The version is tombstoned after the answer, as the
-process's work (`labels.supersede_hidden`): the request does not wait for it, and a tombstone
-that fails is an operator's warning and nothing of the request's. The worlds are those of
-`test_set_over_hidden_head.py`, run inside an HTTP request as the transport runs a call."""
+same statements counted for the request, the same steps in its trace, the same audit rows
+and the same `degraded` notes, whichever store holds the memory. The version is tombstoned
+after the answer, as the process's work (`labels.supersede_hidden`): the request does not
+wait for it, a tombstone that fails is an operator's warning and nothing of the request's,
+one over a version written since stays out, and past the process's bound a version is left
+live. The worlds are those of `test_set_over_hidden_head.py`, run inside an HTTP request as
+the transport runs a call, on a clock that moves only while every task waits."""
 
 from __future__ import annotations
 
@@ -17,13 +19,15 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import label_scope, naming, request_work
+from server.memory.app import after_write, labels
 from server.memory.app import write as write_mod
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import MemoryRow
 from server.memory.store.rows import build_memory_version_row, identity_key
-from server.observability import write_trace
+from server.observability import degradations, write_trace
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_memory_set_after_answer import _new, _steps_ran, _under_postgres
 from tests.unit.test_memory_set_verdict import _existing_row, _wire
 from tests.unit.test_set_over_hidden_head import _key_holds, _logged, _World, _write
@@ -34,7 +38,7 @@ _SET = 7
 _LEFT = "a version under the other name was left"
 
 
-def _other_name_version() -> MemoryRow:
+def _other_name_version(**cols: Any) -> MemoryRow:
     """The key's live version, under the namespace's derived shadow, hidden from the caller
     by its label set."""
     return _existing_row().model_copy(
@@ -43,6 +47,7 @@ def _other_name_version() -> MemoryRow:
             "namespace": _SHADOW,
             "label_set_id": _SET,
             "input_namespaces": ["secret"],
+            **cols,
         }
     )
 
@@ -61,10 +66,12 @@ def _caller_lacks_the_set(monkeypatch: pytest.MonkeyPatch, *, loaded: bool = Tru
     monkeypatch.setattr(label_scope, "_loader", loader)
 
 
-def _hold(ch: Any, head: MemoryRow) -> None:
-    """The ClickHouse fake holds `head` as its key's row, so a tombstone drawn over it lands."""
+def _hold(ch: Any, head: MemoryRow) -> dict[str, Any]:
+    """The ClickHouse fake holds `head` as its key's row, so a tombstone drawn over it
+    lands; returns that row."""
     row = build_memory_version_row(head)
     ch.heads[identity_key(row)] = row
+    return row
 
 
 async def _in_request(world: _World, calls: Any) -> None:
@@ -82,8 +89,10 @@ async def _both_worlds(
 ) -> tuple[_World, _World]:
     """The same write over the hidden version under the other name, and at a new key, each
     in a request of its own, after a first write at a new key that fills the process's
-    caches. Each step the request's write trace records is noted with the statements the
-    request counted, as what reaches the request."""
+    caches, on a clock that moves only while every task waits: each world's drain ends once
+    its tasks did, so none runs on into the next world (`after_write.pending`). Each step
+    the request's write trace records is noted with the statements the request counted, as
+    what reaches the request."""
     _caller_lacks_the_set(monkeypatch, loaded=loaded)
     held: list[MemoryRow] = []
     _key_holds(monkeypatch, held)
@@ -97,16 +106,18 @@ async def _both_worlds(
 
     monkeypatch.setattr(write_trace, "_step_ended", traced)
     worlds = []
-    for head in (None, _other_name_version(), None):
-        held[:] = [head] if head is not None else []
-        ch.heads.clear()
-        if head is not None:
-            _hold(ch, head)
-        running[:] = [_World()]
-        if before is not None:
-            before(running[0])
-        await asyncio.create_task(_in_request(running[0], calls))
-        worlds.append(running[0])
+    with idle_time(asyncio.get_running_loop(), ManualClock(t=1000.0)):
+        for head in (None, _other_name_version(), None):
+            held[:] = [head] if head is not None else []
+            ch.heads.clear()
+            if head is not None:
+                _hold(ch, head)
+            running[:] = [_World()]
+            if before is not None:
+                before(running[0])
+            await asyncio.create_task(_in_request(running[0], calls))
+            assert after_write.pending() == 0
+            worlds.append(running[0])
     return worlds[1], worlds[2]
 
 
@@ -146,22 +157,27 @@ async def test_a_write_over_a_hidden_version_under_the_other_name_counts_as_one_
 async def test_a_tombstone_that_fails_reaches_nothing_of_the_request(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a tombstone of the hidden version under the other name that fails changes
-    the answer (its `degraded` included), the statements the request counts, its trace or
-    its audit rows from a write at a new key's, or when the failure is not logged for the
-    operator once the tombstone ends."""
+    """Fails when a tombstone of the hidden version under the other name that fails, after
+    a note on its path, changes the answer, the request's notes once the tombstone ended
+    (which the transport builds `degraded` from: the tombstone runs in a copy of the
+    request's context, which shares that list), the statements the request counts, its
+    trace or its audit rows from a write at a new key's, or when the failure is not logged
+    for the operator once the tombstone ends."""
     caplog.set_level(logging.WARNING)
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     insert = ch.insert
 
     async def refused(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
         if table == "loom.memory" and rows[0]["namespace"] == _SHADOW:
-            raise RuntimeError("the insert failed")
+            e = RuntimeError("the insert failed")
+            degradations.partial("memory.set", "superseded_version_left", e)
+            raise e
         await insert(table, rows, **kw)
 
     monkeypatch.setattr(ch, "insert", refused)
     hidden, new = await _both_worlds(monkeypatch, ch, calls)
-    assert hidden.answer == new.answer and new.answer["degraded"] == []
+    assert hidden.answer == new.answer
+    assert hidden.notes == new.notes == []
     assert hidden.counted() == new.counted()
     assert hidden.audit == new.audit
     assert _tombstoned(ch) == []
@@ -209,6 +225,28 @@ async def test_under_postgres_a_write_over_a_hidden_version_under_the_other_name
     assert [s for s in hidden.sent if s[0] == "commit"] == [("commit", "loom.memory", False)]
 
 
+def _held_tombstones(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> tuple[asyncio.Event, list[dict[str, Any]]]:
+    """The store call of a tombstone under the shadow held until the event is set, then
+    sent (under Postgres taken as committed); returns the event and the tombstones that
+    landed."""
+    release = asyncio.Event()
+    landed: list[dict[str, Any]] = []
+    over_heads = memory_repo.insert_versions_over_heads
+
+    async def held(rows: list[dict[str, Any]], read: list[Any], **kw: Any) -> int:
+        if rows[0]["namespace"] != _SHADOW:
+            return await over_heads(rows, read, **kw)
+        await release.wait()
+        count = 0 if authority == "postgres" else await over_heads(rows, read, **kw)
+        landed.extend(rows)
+        return count
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", held)
+    return release, landed
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 async def test_the_answer_does_not_wait_for_the_tombstone(
@@ -226,22 +264,62 @@ async def test_the_answer_does_not_wait_for_the_tombstone(
     _hold(ch, head)
     if authority == "postgres":
         _under_postgres(monkeypatch)
-    release = asyncio.Event()
-    tombstoned: list[dict[str, Any]] = []
-    over_heads = memory_repo.insert_versions_over_heads
-
-    async def held(rows: list[dict[str, Any]], read: list[Any], **kw: Any) -> int:
-        if rows[0]["namespace"] != _SHADOW:
-            return await over_heads(rows, read, **kw)
-        await release.wait()
-        tombstoned.extend(rows)
-        return 0 if authority == "postgres" else await over_heads(rows, read, **kw)
-
-    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", held)
+    release, landed = _held_tombstones(monkeypatch, authority)
     with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
         out = await asyncio.wait_for(write_mod.handle_memory_set(_new()), timeout=5.0)
-    assert out.conflict_verdict == "pending" and tombstoned == []
+    assert out.conflict_verdict == "pending" and landed == []
     release.set()
     await _steps_ran()
-    [tombstone] = tombstoned
+    [tombstone] = landed
     assert (tombstone["namespace"], tombstone["source_trace"]) == (_SHADOW, SUPERSEDED_TRACE)
+
+
+@pytest.mark.asyncio
+async def test_a_version_written_before_the_tombstone_runs_stays_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the tombstone queued after the answer removes a version of the shadow
+    written between the answer and its run: it is drawn over the version the write read,
+    so a newer one stays live and no tombstone lands."""
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _caller_lacks_the_set(monkeypatch)
+    head = _other_name_version()
+    _key_holds(monkeypatch, [head])
+    _hold(ch, head)
+    release, landed = _held_tombstones(monkeypatch, "clickhouse")
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        out = await write_mod.handle_memory_set(_new())
+    assert out.conflict_verdict == "pending"
+    newer = _hold(ch, _other_name_version(version=head.version + 1, value="written since"))
+    release.set()
+    await _steps_ran()
+    assert landed == [] and _tombstoned(ch) == []
+    assert ch.heads[identity_key(newer)] == newer and newer["tombstoned_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_past_the_bound_a_hidden_version_is_left_live(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a process runs more tombstones of hidden versions at once than its bound,
+    when one past it is not left live with an operator's warning, or when the bound counts
+    tombstones that ended."""
+    monkeypatch.setattr(labels, "_HIDDEN_SUPERSEDES_MAX", 1)
+    release = asyncio.Event()
+    ran: list[str] = []
+
+    async def held(rows: Any, op: str) -> None:
+        await release.wait()
+        ran.extend(r.memory_key for r in rows)
+
+    monkeypatch.setattr(labels, "supersede_other_name", held)
+    first, second = _other_name_version(), _other_name_version(memory_key="other")
+    labels.supersede_hidden([first], "memory.set")
+    labels.supersede_hidden([second], "memory.set")
+    release.set()
+    await after_write.drain()
+    assert ran == ["release_day"]
+    assert any("left live" in r.getMessage() for r in caplog.records)
+    labels.supersede_hidden([second], "memory.set")
+    await after_write.drain()
+    assert ran == ["release_day", "other"] and after_write.pending() == 0
