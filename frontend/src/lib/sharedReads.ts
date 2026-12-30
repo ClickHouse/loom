@@ -44,7 +44,7 @@ export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>,
 
 /** Forget cached reads whose key starts with `prefix` (all when omitted). */
 export function invalidateShared(prefix = ""): void {
-  for (const k of Array.from(cache.keys())) if (k.startsWith(prefix)) cache.delete(k);
+  for (const k of cache.keys()) if (k.startsWith(prefix)) cache.delete(k);
 }
 
 /** Forgets the one answer held under `key`. */
@@ -76,35 +76,40 @@ export function pauseMemberships(whileChecking: () => boolean): void {
   checkingIdentity = whileChecking;
 }
 
-export class MembershipStorageError extends Error {}
+export const storageBlocked = new Error("Storage blocked.");
 
 // A proxy session has no stored token. A blocked session read cannot confirm
 // whose permissions are cached, even if storage works again before the reply.
-function membershipToken(): string | null | undefined {
+export function membershipToken(): string | null | undefined {
   try {
     return storedToken();
   } catch {
     invalidateShared("mine:");
-    return undefined;
   }
 }
 
 /** One list_mine per org per 30 s shared by every asker. */
 export function sharedMine(org: string): Promise<MineRows> {
-  if (checkingIdentity?.()) return Promise.reject(new Error("Checking the new sign-in."));
+  if (checkingIdentity?.()) return Promise.reject(new Error("Signing in."));
   checkingIdentity = undefined;
   // A second token for the same person may carry narrower roles. Check both an
   // answer already held and one that all the page's panels are still waiting for.
   const sent = membershipToken();
-  if (sent === undefined) return Promise.reject(new MembershipStorageError("Cannot read the current session."));
-  const current = () => membershipToken() === sent && ownsToken(sent);
+  if (sent === undefined) return Promise.reject(storageBlocked);
+  let blocked = false;
+  const current = () => {
+    const token = membershipToken();
+    if (token === undefined) blocked = true;
+    return token === sent && ownsToken(sent);
+  };
   const request: Promise<MineRows> = shared(
     `mine:${org}`,
     30_000,
     async () => {
       const rows = await listMine(org);
       const hit = membershipEntry(org, request);
-      if (!hit) throw new Error("The membership check is out of date.");
+      if (blocked) throw storageBlocked;
+      if (!hit) throw new Error("Memberships changed.");
       hit.memberships = rows;
       return rows;
     },

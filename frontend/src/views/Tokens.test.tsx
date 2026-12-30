@@ -1053,6 +1053,26 @@ describe("the token form", () => {
     );
   });
 
+  it.each(["failed", "pending"])("keeps the new namespace when the original membership read is %s", async (first) => {
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    if (first === "failed") vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+    else vi.mocked(listMine).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    vi.mocked(listMine).mockResolvedValue([...ROWS, row("weekly-review")]);
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    if (first === "failed") expect(await screen.findByText(/Could not load your namespaces/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await userEvent.type(screen.getByLabelText("New namespace name"), "weekly-review");
+    await userEvent.click(screen.getByRole("button", { name: "Create namespace" }));
+    const read = { name: "Read weekly-review" };
+    await screen.findByRole("checkbox", read, WAIT);
+    if (first === "pending") await act(async () => answer(ROWS));
+    expect(screen.queryByText(/Could not load your namespaces/)).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", read)).toBeChecked();
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeEnabled();
+    expect(createToken).not.toHaveBeenCalled();
+  });
+
   it("waits for a fresh membership read on retry without discarding the token name", async () => {
     vi.mocked(listMine).mockRejectedValue(new Error("down"));
     render(<Setup />);

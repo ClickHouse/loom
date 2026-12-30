@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type MyNamespaceEntry, type WhoAmI, storedToken } from "../api";
 import { recoverMemberships } from "./recoverMemberships";
-import { currentMine, sharedMine } from "./sharedReads";
+import { currentMine, sharedMine, storageBlocked } from "./sharedReads";
 import { canWrite, needsRole, roleOnNamespace, resetNamespaceRoleCache, useNamespaceRoleRead } from "./namespaceRole";
 import { useStore } from "./state";
 import { useWriterReason } from "./callReason";
@@ -401,6 +401,19 @@ describe("useNamespaceRoleRead", () => {
     expect(listMine).toHaveBeenCalledTimes(1);
     listMine.mockResolvedValueOnce([row("team", "viewer")]);
     expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
+  });
+
+  it("reports a blocked session check when a membership answer arrives", async () => {
+    signIn();
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    listMine.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const pending = sharedMine("dev");
+    vi.mocked(storedToken).mockImplementationOnce(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    answer([row("team", "admin")]);
+    await expect(pending).rejects.toBe(storageBlocked);
+    expect(currentMine("dev", pending)).toBe(false);
   });
 
   it("drops a pending answer if the session becomes unreadable, even when storage recovers", async () => {

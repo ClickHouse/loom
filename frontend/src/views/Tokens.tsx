@@ -56,7 +56,7 @@ import {
 import { TokenReadScopePanel } from "../components/TokenReadScope";
 import { CopyButton } from "../components/CopyButton";
 import { recoverMemberships } from "../lib/recoverMemberships";
-import { forgetShared, MembershipStorageError, sharedCodeRepos, sharedMine } from "../lib/sharedReads";
+import { forgetShared, sharedCodeRepos, sharedMine, storageBlocked } from "../lib/sharedReads";
 import {
   collectionPlace,
   collectionTitleOf,
@@ -704,27 +704,29 @@ function TokenForm({
   const touch = useMedia(COARSE_POINTER);
   const [loadFailure, setLoadFailure] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const membershipRead = useRef(0);
   // The last move of the search order, said to a screen reader (`moveTo`).
   const [moved, setMoved] = useState("");
 
   // A retry keeps the form. An answer for an org the page has left is dropped.
   useAbortableEffect(
     async (_signal, live) => {
+      const read = ++membershipRead.current;
       let all: MyNamespaceEntry[];
       try {
         all = await sharedMine(identity.org);
       } catch (error) {
-        if (live()) {
+        if (live() && read === membershipRead.current) {
           setRows(null);
           setLoadFailure(
-            error instanceof MembershipStorageError
+            error === storageBlocked
               ? "Could not load your namespaces. Allow site storage for Loom to read your session, then retry."
               : "Could not load your namespaces. Check your connection and try again.",
           );
         }
         return;
       }
-      if (!live()) return;
+      if (!live() || read !== membershipRead.current) return;
       setLoadFailure(null);
       setRows(all);
     },
@@ -891,6 +893,9 @@ function TokenForm({
       // copy and the shared cache.
       forgetShared(`mine:${identity.org}`);
       const fresh = await recoverMemberships(identity.org);
+      // Creating a namespace can finish before the form's first read.
+      membershipRead.current++;
+      setLoadFailure(null);
       setRows(fresh);
       setSelectedNs((prev) => [...prev.filter((x) => x !== ns), ns]);
       setMoved("");
