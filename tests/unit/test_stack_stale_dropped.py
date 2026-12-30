@@ -48,7 +48,7 @@ def _authority(monkeypatch: pytest.MonkeyPatch, later: set[str], gone: set[str])
     """The Postgres authority on, serving every asked key at version 1 but those in
     `later` (their head is one version on) and those in `gone` (they have no head)."""
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         return {
             k: {
                 "version": 2 if k[-1] in later else 1,
@@ -115,7 +115,7 @@ async def test_a_stack_with_nothing_dropped_reports_zero(monkeypatch: pytest.Mon
     assert [e.memory_key for e in out.entries] == ["pin", "recent"] and out.stale_dropped == 0
     assert stack._render(await _filled(_Mirror([], [])), []).stale_dropped == 0
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         raise AssertionError("no head is read with ClickHouse as the only authority")
 
     monkeypatch.setattr(for_file.pg, "enabled", lambda: False)

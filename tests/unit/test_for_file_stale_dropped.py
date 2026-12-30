@@ -20,7 +20,7 @@ def _authority(monkeypatch: pytest.MonkeyPatch, later: set[str], gone: set[str])
     """The Postgres authority on, serving every asked key at version 1 but those in
     `later` (their head is one version on) and those in `gone` (they have no head)."""
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         return {
             k: {
                 "version": 2 if k[-1] in later else 1,
@@ -70,7 +70,7 @@ async def test_the_count_is_zero_without_the_postgres_authority(
 ) -> None:
     """With ClickHouse as the only authority no head is read and nothing is dropped."""
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         raise AssertionError("no head is read with ClickHouse as the only authority")
 
     rows = [_row(key, "v", **_IDENT) for key in ("a", "b")]
@@ -79,9 +79,9 @@ async def test_the_count_is_zero_without_the_postgres_authority(
     monkeypatch.setattr(mff.memory_reads, "guidance_heads", heads)
     out = await mff.handle_memory_for_file(_request())
     assert sorted(h.memory_key for h in out.hits) == ["a", "b"] and out.stale_dropped == 0
-    assert await mff.current_file_rows("o", rows) == (rows, 0)
+    assert await mff.current_file_rows("o", rows, requested=True) == (rows, 0)
     monkeypatch.setattr(mff.pg, "enabled", lambda: True)
-    assert await mff.current_file_rows("o", []) == ([], 0)  # nothing selected
+    assert await mff.current_file_rows("o", [], requested=True) == ([], 0)  # nothing selected
 
 
 @pytest.mark.asyncio
@@ -157,7 +157,7 @@ async def test_a_failed_read_of_the_other_namespaces_adds_no_drop(
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records"])
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         if any(k[1] == "records" for k in keys):
             raise RuntimeError("postgres is down")
         return {k: {"version": 2, "content_sha256": "h", "status": "active"} for k in keys}
@@ -192,7 +192,7 @@ async def test_the_lessons_read_serves_the_kept_rows(monkeypatch: pytest.MonkeyP
     ident = {"agent": "a", "session_id": "-", "version": 1}
     excerpts = [_excerpt("m1", "kept") | ident, _excerpt("m2", "rewritten") | ident]
 
-    async def heads(keys: Any) -> dict[Any, dict[str, Any]]:
+    async def heads(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
         return {
             k: {
                 "version": 2 if k[-1] == "rewritten" else 1,

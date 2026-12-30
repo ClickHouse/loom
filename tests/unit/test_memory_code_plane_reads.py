@@ -1612,7 +1612,9 @@ def _scope_world(
         asked.append(list(keys))
         return [r for r in records if r.memory_key in keys]
 
-    async def current(org: str, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    async def current(
+        org: str, rows: list[dict[str, Any]], **_: Any
+    ) -> tuple[list[dict[str, Any]], int]:
         return (heads(rows) if heads else rows), 0
 
     monkeypatch.setattr(reads, "scope_decided", scope_decided)

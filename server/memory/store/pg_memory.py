@@ -3754,12 +3754,12 @@ async def guidance_heads(
 
 
 async def guidance_heads_in(
-    org: str, keys: Sequence[IdentityKey], columns: tuple[str, ...]
+    org: str, keys: Sequence[IdentityKey], columns: tuple[str, ...], *, requested: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:
     """`guidance_heads` of the heads of `keys`, each of `org`, the request may read, as
     `reads.guidance_heads` reads them from ClickHouse: under the request's label scope of
-    the targets of the keys' namespaces (`naming.target_of`), on `loom.memory`'s rules and
-    with no version an open publication request lets in."""
+    the targets of the keys' namespaces (`naming.target_of`), on `loom.memory`'s rules,
+    and with the versions an open publication request lets in only with `requested`."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
@@ -3770,7 +3770,7 @@ async def guidance_heads_in(
         targets={target_of(k[1]) for k in keys},
         alias="c",
         table="loom.memory",
-        requested=False,
+        requested=requested,
     )
     return _guidance_evidence(await pg.fetch(f"{_GUIDANCE_HEADS}WHERE {where}", *args), columns)
 

@@ -17,18 +17,22 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 import pytest
 
 from server.core import label_scope, pg
 from server.core.label_scope import LabelScope, RequestedRow
 from server.core.naming import shadow_of
+from server.core.seal import SEALED
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.api.models_temporal import MemoryTimelineInput
-from server.memory.app import curation, decision_trust
+from server.memory.app import curation, decision_trust, for_file
 from server.memory.app.search import guidance
 from server.memory.store import reads
+from server.memory.store.rows import IDENTITY_COLUMNS
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
+from tests.unit.memory_rows import sealed
 
 _SHADOW = shadow_of("n")
 _KEY = ("o", _SHADOW, "a", "-", "-", "d1")
@@ -317,3 +321,121 @@ async def test_the_postgres_head_read_takes_the_request_s_condition(
     assert await reads.judged_heads([_KEY]) == {}
     (judged, judged_args) = sent.pop()
     assert "WHERE" not in judged.rsplit("USING", 1)[1] and judged_args == arrays
+
+
+@needs_clickhouse
+async def test_a_parked_page_withholds_a_row_whose_head_only_a_publication_request_lets_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request reads the set 7, and an open publication request lets it read the
+    decision's version under the set 9, which is now the key's head. A fresh search reads
+    no requested version, so it drops the hit as one whose head is gone; a parked page's
+    label test judges the head it reads the same way (`label_scope.without_requested`). A
+    test under the scope that lets the requested version in passes the row and fails on
+    `set() == {0}`."""
+    requested = RequestedRow("00000009-0000-0000-0000-000000000000", 9, _SHA, "n")
+    _loads(
+        monkeypatch,
+        LabelScope(targets=None, shadows={_SHADOW: (7,)}, requested={_SHADOW: (requested,)}),
+    )
+    _stored(monkeypatch, _version(1, 7), _version(2, 9))
+    assert await _served() == []
+    asked = MemorySearchInput(org="o", namespace="n", query="d1")
+    assert await guidance.label_withheld(asked, [_hit()], timeout_s=_SLOW) == {0}
+
+
+def _requested_scope(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The request may read the decision's version an open publication request names, and
+    nothing else of `n`'s shadow: that version's memory id."""
+    requested = RequestedRow("00000002-0000-0000-0000-000000000000", 5, _SHA, "n")
+    _loads(monkeypatch, LabelScope(targets=None, requested={_SHADOW: (requested,)}))
+    return requested.memory_id
+
+
+async def test_a_requested_version_memory_for_file_serves_keeps_its_row_under_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """memory.for_file serves its holder a version an open publication request lets in, and
+    under the Postgres authority checks each row it read against its key's head
+    (`for_file.current_file_rows`) under the condition that read rendered: the requested
+    version keeps its row and takes its head's columns. A head check that reads no
+    requested version finds no head, drops the row as stale and fails on `([], 1)`; a read
+    beside a code answer renders none, and its head check reads none."""
+    mid = _requested_scope(monkeypatch)
+    row = sealed({"memory_type": "decision", "status": "active", "verified_by": _BEN})
+    del row[SEALED]
+    head = {
+        **dict(zip(IDENTITY_COLUMNS, _KEY, strict=True)),
+        "memory_id": mid,
+        "version": 3,
+        "content_sha256": _SHA,
+        "procedural": False,
+        "row": row,
+        "content_key": None,
+    }
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        # Postgres finds the head only under a condition that names the requested version.
+        return [head] if any(isinstance(a, list) and UUID(mid) in a for a in args) else []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    served = {
+        **dict(zip(IDENTITY_COLUMNS[1:], _KEY[1:], strict=True)),
+        "memory_id": mid,
+        "version": 3,
+        "content_sha256": _SHA,
+        "status_text": "active",
+    }
+    kept, dropped = await for_file.current_file_rows("o", [served], requested=True)
+    assert (dropped, [(r["memory_id"], r["verified_by"]) for r in kept]) == (0, [(mid, _BEN)])
+    assert await for_file.current_file_rows("o", [served], requested=False) == ([], 1)
+
+
+async def test_memory_for_file_hands_the_trust_read_its_rows_with_every_fact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """memory.for_file reads each row from ClickHouse with every column a decision's trust
+    fields are folded from, its status as `status_text`. The trust read takes the rows as
+    read (`decision_trust._lacks_facts`), so it reads no head beside them, and a version
+    an open publication request let in keeps its trust fields. A row handed over without
+    `status` is read again at its key's head, which leaves that version out, and fails on
+    `[True] == [False]`."""
+    lacking: list[bool] = []
+
+    async def trust(org: str, rows: list[Any], **_: Any) -> dict[str, Any]:
+        lacking.extend(decision_trust._lacks_facts(r) for r in rows)
+        return {}
+
+    monkeypatch.setattr(for_file, "trust_fields", trust)
+    await for_file.guided_file_rows("o", [_file_row()])
+    assert lacking == [False]
+
+
+def _file_row() -> dict[str, Any]:
+    """A decision as memory.for_file reads it from ClickHouse (`for_file._namespace_sql`)."""
+    return {
+        "memory_key": "d1",
+        "memory_type": "decision",
+        "value": '"d1"',
+        "tags": [],
+        "confidence": 0.9,
+        "pinned": 0,
+        "status_text": "active",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "namespace": _SHADOW,
+        "actor": _BEN,
+        "memory_id": "00000002-0000-0000-0000-000000000000",
+        "version": 3,
+        "source_class": "",
+        "requires_review": 0,
+        "verified_by": _BEN,
+        "verified_sha256": _SHA,
+        "verified_at": datetime(2026, 1, 5),
+        "confirmed_at": None,
+        "content_sha256": _SHA,
+        "conflict_with": [],
+        "matched_files": ["src/a.py"],
+    }

@@ -1034,8 +1034,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.reads:judged_heads": _PARKED_HEADS,
     "server.memory.store.reads:procedure_fields": (
         "reads the procedure fields of rows its caller already read, each only at the version "
-        "that read found (a row `memory.for_file` serves, a head `guidance_heads` read under "
-        "the request's condition): a head that moved on since, to a version the request may "
+        "that read found: a row `memory.for_file` serves, a head `guidance_heads` read under "
+        "the request's condition, or on a parked search page a head `judged_heads` read "
+        "whatever the request may read, whose row, with its fields, the page's label test "
+        "withholds when the reading caller's condition leaves that head out "
+        "(`guidance._label_denied`); a head that moved on since, to a version the request may "
         "not read too, gives none"
     ),
     "server.memory.app.profile:_section_sets": (

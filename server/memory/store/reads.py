@@ -1267,19 +1267,20 @@ async def _head_columns(
 
 
 async def _served_heads(
-    keys: Sequence[IdentityKey], columns: tuple[str, ...]
+    keys: Sequence[IdentityKey], columns: tuple[str, ...], *, requested: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:
     """`columns` of each head of `keys` the request may read, by identity key: those the
     request's label condition keeps over the targets of the keys' stored namespaces
     (`label_scope.where_stored`), on `loom.memory`'s rules (the sets read on the request's
-    own rows alone included) and with no version an open publication request lets in,
-    which no read beside the rows an answer serves reads. One statement for each org the
-    keys name."""
+    own rows alone included). With `requested` False, no version an open publication
+    request lets in, which no read beside the rows an answer serves reads; True for a
+    reader whose rows were read with them, so a requested version it served keeps its
+    head. One statement for each org the keys name."""
     out: dict[IdentityKey, dict[str, Any]] = {}
     for org, of_org in groupby(sorted(set(keys)), key=itemgetter(0)):
         part = list(of_org)
         if pg.enabled():
-            out |= await pg_memory.guidance_heads_in(org, part, columns)
+            out |= await pg_memory.guidance_heads_in(org, part, columns, requested=requested)
             continue
         params: dict[str, Any] = {}
         where = await label_scope.where_stored(
@@ -1287,14 +1288,16 @@ async def _served_heads(
             org=org,
             stored=[k[1] for k in part],
             table="loom.memory",
-            requested=False,
+            requested=requested,
         )
         rows = await _head_columns(part, ", ".join(columns), where, params)
         out |= {identity_key(r): r for r in rows}
     return out
 
 
-async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+async def guidance_heads(
+    keys: Sequence[IdentityKey], *, requested: bool = False
+) -> dict[IdentityKey, dict[str, Any]]:
     """Current guidance metadata of the heads of `keys` the request may read
     (`_served_heads`): a reader that found its rows under the request's label condition
     reads their heads under it too, so a version written since under a set the request
@@ -1302,10 +1305,11 @@ async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[
     statement. The heads Postgres serves also carry the procedure lifecycle fields; from
     ClickHouse a reader that decides a procedure's guidance reads them apart
     (`procedure_fields`). A reader that tests each head's label columns itself reads
-    `judged_heads`."""
+    `judged_heads`. `requested` as in `_served_heads`: True for a reader whose rows let in
+    the versions an open publication request names (`for_file.current_file_rows`)."""
     if not keys:
         return {}
-    return await _served_heads(keys, _GUIDANCE_COLUMNS)
+    return await _served_heads(keys, _GUIDANCE_COLUMNS, requested=requested)
 
 
 async def judged_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:

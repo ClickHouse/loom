@@ -765,8 +765,10 @@ entries of `context.pack`, each decision `decision.precedents` and `run.get` ser
 the decisions of the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll
 serves the stored references, without them). A read that serves rows of every type answers these fields on its
 decision rows only. A read that takes them from the decision's head, as `memory.related` and `memory.timeline` do and
-`memory.search` and `context.pack` do for a row read without them, reads that head under the caller's label scope, so a
-decision whose head has since moved to a label set the caller does not read is served without them.
+`memory.search` and `context.pack` do for a row read without them, reads that head under the caller's label scope. When
+a decision's head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline` serve
+it without them, and a fresh search, `context.pack`'s included, leaves out a fact or anchor hit whose head it cannot
+read, as one whose head is gone, and serves a passage hit without them.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |
