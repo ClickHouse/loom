@@ -2049,8 +2049,12 @@ nothing by it, so what either filter leaves out or keeps names no document the r
 cannot read. The candidate read and the head reads select the same label columns,
 `input_namespaces` among them, so a row of a capped shadow that the candidate read's
 label condition admits is admitted by the reader's check too, and `not_linked` judges
-its links rather than keeping it unread. A filter serves no row of a witness and notes
-none on the run's record.
+its links rather than keeping it unread. A filter serves no row of a witness, but what
+it keeps or leaves out is drawn from the rows it read, so each is noted on the run's
+record of the reader's reads (`served_rows`): `linked_to` notes its item and every link
+it read, kept or not, and `not_linked` each candidate it leaves out with the rows its
+first link draws on. A search filtered by a labelled document's links then labels a
+write drawn from it.
 
 A filter reads mirrored copies under the plan of its own links read (`scope_for`), and a
 `linked_to` item in a namespace outside that scope under a second one, not under the

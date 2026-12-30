@@ -94,7 +94,9 @@ async def _examples(
     shows for the first item the caller may read that mentions it: one read of at most
     three mentioning items a key in the namespaces the caller's links read binds, then
     their heads and the links read's visibility check. A mention no readable item names
-    is absent."""
+    is absent. A labelled item is shown under its target to a reader of its label set,
+    and the row of each item shown is noted on the run's record of the caller's reads
+    (`item_links_read.note_served`)."""
     if not mentions:
         return {}
     scope = await item_links_read.scope_for(org, namespace)
@@ -105,12 +107,15 @@ async def _examples(
     )
     seen = await item_links_read.visible(org, scope, owners=heads.values())
     out: dict[str, tuple[str, str]] = {}
+    rows: list[item_links_read.ServedRow] = []
     for k, ends in found.items():
         spot = next(
             ((e.namespace, e.owner_uri) for e in ends if (e.namespace, e.owner_uri) in seen), None
         )
         if spot is not None:
             out[keys[k]] = item_links_read.shown_item(scope, heads[spot])
+            rows.append(item_links_read.served_row(scope, heads[spot]))
+    item_links_read.note_served(rows)
     return out
 
 

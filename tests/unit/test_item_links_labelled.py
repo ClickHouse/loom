@@ -14,8 +14,10 @@ from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import item_links_read, link_targets
-from server.memory.app import run_reads
+from server.knowledge.app import entity_link_reads, item_links_read, link_targets
+from server.knowledge.domain.addresses import key
+from server.memory.app import entity_address_decide, entity_suggestions, run_reads
+from server.memory.app.entity_read import Resolution
 from tests.fixtures.links.link_world import ORG, LinkWorld
 
 SHADOW = naming.shadow_of("pub")
@@ -237,3 +239,77 @@ async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(
     monkeypatch.setattr(world, "label_scope", capped)
 
     assert edges(await world.get(SEED)) == [(SEED, "docs/c.md")]
+
+
+# --- mentions of an entity address ----------------------------------------------------
+
+ENTITY = "entity:service/billing"
+
+
+def _mentioned_by(monkeypatch: pytest.MonkeyPatch, owner: tuple[str, str]) -> list[list[str]]:
+    """The mention reads answer `owner`'s mention of ENTITY wherever the read binds its
+    namespace; the namespaces each read bound."""
+    bound: list[list[str]] = []
+    end = entity_link_reads.MentionEnd(*owner, key(ORG, ENTITY))
+
+    async def mention_examples(org: str, keys: Any, readable: Any) -> dict[int, list[Any]]:
+        bound.append(list(readable))
+        return {end.end_key: [end]} if owner[0] in readable and end.end_key in keys else {}
+
+    async def mention_ends(org: str, keys: Any, readable: Any, *, limit: int) -> Any:
+        bound.append(list(readable))
+        rows = [end] if owner[0] in readable and end.end_key in keys else []
+        return rows, len(rows)
+
+    monkeypatch.setattr(entity_link_reads, "mention_examples", mention_examples)
+    monkeypatch.setattr(entity_link_reads, "mention_ends", mention_ends)
+    return bound
+
+
+async def test_an_entity_suggestion_s_example_is_a_labelled_mention_for_a_reader_of_its_set(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the example of a name-only end, the first item the caller may read that
+    mentions it, is a labelled document for a reader of another set, or is shown under
+    its shadow, or is served with no row on the run's record, so a write drawn from the
+    page carries no label. A reader of another set is shown no example."""
+    bound = _mentioned_by(monkeypatch, (SHADOW, X))
+
+    with request_work.collect_served() as served:
+        assert await entity_suggestions._examples(ORG, "pub", [ENTITY]) == {ENTITY: ("pub", X)}
+    assert SHADOW in bound[-1]
+    assert served.label_sets == {(SHADOW, OPEN)}
+    world.shadows[SHADOW] = (HIDDEN,)
+    with request_work.collect_served() as served:
+        assert await entity_suggestions._examples(ORG, "pub", [ENTITY]) == {}
+    assert served.label_sets == set()
+
+
+async def test_an_address_decision_s_dry_run_lists_a_labelled_mention_for_a_reader_of_its_set(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision's dry run lists a labelled document's mention it resolves
+    again for a reader of another set, or counts it, or lists it under its shadow, or
+    serves it with no row on the run's record. A reader of another set is listed and
+    counted nothing."""
+    _mentioned_by(monkeypatch, (SHADOW, X))
+    now = Resolution(targets=(), strength=None, outcome="unresolved")
+    then = Resolution(targets=("entity:service/pay",), strength="strong", outcome="exact")
+
+    async def preview_links(org: str, links: Any, change: Any) -> list[Any]:
+        return [(now, then) for _ in links]
+
+    monkeypatch.setattr(entity_address_decide.entity_read, "preview_links", preview_links)
+    change: Any = None
+
+    with request_work.collect_served() as served:
+        listed, moved, capped = await entity_address_decide.dry_run_mentions(
+            ORG, "pub", change, [ENTITY]
+        )
+    assert [(r.namespace, r.item, r.address) for r in listed] == [("pub", X, ENTITY)]
+    assert (moved, capped) == (1, False)
+    assert served.label_sets == {(SHADOW, OPEN)}
+    world.shadows[SHADOW] = (HIDDEN,)
+    with request_work.collect_served() as served:
+        got = await entity_address_decide.dry_run_mentions(ORG, "pub", change, [ENTITY])
+    assert got == ([], 0, False) and served.label_sets == set()

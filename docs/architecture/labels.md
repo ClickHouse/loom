@@ -2470,7 +2470,9 @@ links answer notes each document it serves with the label columns of its head, a
 link with the rows of the node that lists it, of its other end and of each item that
 asserts it ([links](links.md#resolution-and-visibility)); the code plane's closure, the
 bisect's causes and a decision chain note the rows of the items asserting each link
-they serve.
+they serve, a search's link filters the rows they keep or leave out documents by
+([filters](links.md#filters)), and an entity suggestion page or a decision's dry run
+each mentioning item it shows.
 `session.brief_get` notes the head of the brief it finds, whose fields every answer of it
 carries, a deleted brief's and a missing revision's too, and the revision it serves, and
 `profile.render` each section it serves, with their label columns: a profile reads every

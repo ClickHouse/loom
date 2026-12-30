@@ -639,16 +639,16 @@ def _named(scope: LinkScope, alias: Mapping[str, Any]) -> list[Address]:
 def _homes(scope: LinkScope, namespaces: Iterable[str]) -> list[str]:
     """Where an item of each of `namespaces` may be stored, each once, in order, as
     `knowledge.get` of an address reads them: the namespace's target (a shadow's, any
-    other name itself), then the target's derived shadow where it is the name given or
-    the reader's label scope reads one. So a labelled document's link finds a document of
-    the namespace it is shown in, and a link toward a labelled document's address finds
-    it."""
+    other name itself), then the target's derived shadow where the reader's label scope
+    reads one, the only shadow whose rows it admits (`visible`). So a labelled document's
+    link finds a document of the namespace it is shown in, and a link toward a labelled
+    document's address finds it."""
     out: dict[str, None] = {}
     for ns in namespaces:
         target = naming.target_of(ns)
         shadow = naming.shadow_of(target)
         out[target] = None
-        if ns == shadow or scope.reads_shadow(shadow):
+        if scope.reads_shadow(shadow):
             out[shadow] = None
     return list(out)
 
@@ -903,17 +903,17 @@ async def resolve[K: Hashable](
     checked) and in the seed's, the first live head the reader may read winning, else a
     deleted one (`gone`); an end no readable head answers is absent, as one that names
     nothing. Each namespace is looked in as its target, then the target's derived shadow
-    where that is the namespace named or the reader's label scope reads it (`_homes`), so
-    a labelled item is found at its address and its label scope judges its row
-    (`visible`). So an item the reader cannot read never decides where an end is found. An
-    alias counts only when the reader may read the item that asserts it (a mirror holds no
-    mapping of a source's own, whose access list could be checked). A finding resolves to
-    its record (`findings.resolve_records`) and a decision or version to the mined
-    decision (`decision_ends.resolve`), as an end and as the owner of its links, or to
-    nothing, so a link that names one the reader cannot read is left out. An end records,
-    beside the item it names, the other items the namespaces asserting its link store at
-    the address of either end (`_with_places`), the side that lists the link where its
-    rows list it (`_ends`), from the same heads, so only an item the reader may read."""
+    where the reader's label scope reads it (`_homes`), so a labelled item is found at its
+    address and its label scope judges its row (`visible`). So an item the reader cannot
+    read never decides where an end is found. An alias counts only when the reader may
+    read the item that asserts it (a mirror holds no mapping of a source's own, whose
+    access list could be checked). A finding resolves to its record
+    (`findings.resolve_records`) and a decision or version to the mined decision
+    (`decision_ends.resolve`), as an end and as the owner of its links, or to nothing, so
+    a link that names one the reader cannot read is left out. An end records, beside the
+    item it names, the other items the namespaces asserting its link store at the address
+    of either end (`_with_places`), the side that lists the link where its rows list it
+    (`_ends`), from the same heads, so only an item the reader may read."""
     found, seen, _ = await _resolve(scope, ends, owners, readable=readable)
     return found, seen
 

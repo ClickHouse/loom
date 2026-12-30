@@ -691,12 +691,16 @@ heads and the links read's visibility rule (`item_links_read.visible`) leave out
 may not read. The readable links resolve twice (`entity_read.preview_links`), now and with the
 decision assumed, its pair's suggestion row as the commit leaves it, settled or open again, so the
 preview and the read after the commit are one code path. The preview lists the first 50 whose
-resolution changes, named as a links read names its item, and counts them, a lower bound when the
-read reached its limit. `re_resolved_capped` is set only when that read reached its limit and
-every row it read is one the caller may read: a flag set from the raw count would tell the caller
-that links it cannot read exist. The preview counts nothing in `loom.entity.resolution`, which
-counts served links. A revoke opens the pair's suggestion again only while no other decision
-holds the pair, so a stale revoke of a decision another one replaced leaves the suggestion settled.
+resolution changes, named as a links read names its item (a labelled document under its target,
+for a reader of its label set), and counts them, a lower bound when the read reached its limit.
+Each item listed is noted on the run's record of the caller's reads with its label columns, as is
+the item `entity.suggestions` shows a name-only end by
+([labels](labels.md#recording-the-labelled-rows-a-run-read)). `re_resolved_capped` is set only
+when that read reached its limit and every row it read is one the caller may read: a flag set from
+the raw count would tell the caller that links it cannot read exist. The preview counts nothing
+in `loom.entity.resolution`, which counts served links. A revoke opens the pair's suggestion again
+only while no other decision holds the pair, so a stale revoke of a decision another one replaced
+leaves the suggestion settled.
 
 `entity.suggestions` lists a namespace's suggestion rows by when they opened, with an anti-join
 against the decisions in force; its counts and the worklist's `entity_suggestion` kind read the

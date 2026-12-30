@@ -17,7 +17,7 @@ import pydantic
 import pytest
 
 from server.auth.fanout import Split
-from server.core import diagnostics, label_scope
+from server.core import diagnostics, label_scope, request_work
 from server.core.errors import ValidationError
 from server.core.field_classes import EVERY, MASKED, Declaration
 from server.core.tag_sql import TagFilter
@@ -644,6 +644,54 @@ async def test_labelled_documents_count_for_both_filters_under_the_reader_s_labe
         (SHADOW, LABELLED),
     )
     assert await linked(address=FIX) == ((SHADOW, HIDDEN_DOC),)
+
+
+async def test_linked_to_notes_the_labelled_rows_it_keeps_documents_by(
+    world: FilterWorld,
+) -> None:
+    """Fails when `linked_to` notes no row it read on the run's record of the reader's
+    reads: a search filtered by a labelled document's links keeps exactly the documents
+    that document links, each noted by its own unlabelled row, so a write drawn from the
+    search is stored with no label. The labelled document is noted with its set as the
+    item read, and as the other end of a link to an item read; a document of a set the
+    reader lacks is noted by neither."""
+    world.shadows[SHADOW] = (OPEN,)
+    for uri in (ISSUE, NOTE):
+        world.doc(uri)
+    world.doc(LABELLED, ns=SHADOW, label_set_id=OPEN)
+    world.doc(HIDDEN_DOC, ns=SHADOW, label_set_id=HIDDEN)
+    for target in (ISSUE, NOTE):
+        world.link(LABELLED, LABELLED, target, ns=SHADOW, relation="fixes")
+    world.link(HIDDEN_DOC, HIDDEN_DOC, ISSUE, ns=SHADOW, relation="fixes")
+
+    with request_work.collect_served() as served:
+        assert await linked(address=LABELLED) == (("pub", NOTE), ("pub", ISSUE))
+    assert served.label_sets == {(SHADOW, OPEN)}
+    with request_work.collect_served() as served:
+        assert await linked(address=ISSUE) == ((SHADOW, LABELLED),)
+    assert served.label_sets == {(SHADOW, OPEN)}
+
+
+async def test_not_linked_notes_the_labelled_rows_a_candidate_is_left_out_by(
+    world: FilterWorld,
+) -> None:
+    """Fails when `not_linked` notes no row behind a candidate it leaves out: the search
+    leaves out an ordinary document on a labelled document's link to it, which tells the
+    reader the labelled document holds that link, and a write drawn from the search is
+    stored with no label. A candidate kept notes nothing, nor does a document of a set
+    the reader lacks, whose link leaves nothing out."""
+    world.shadows[SHADOW] = (OPEN,)
+    for uri in (ISSUE, FIX, NOTE):
+        world.doc(uri)
+    world.doc(LABELLED, ns=SHADOW, label_set_id=OPEN)
+    world.doc(HIDDEN_DOC, ns=SHADOW, label_set_id=HIDDEN)
+    world.link(LABELLED, LABELLED, ISSUE, ns=SHADOW, relation="fixes")
+    world.link(HIDDEN_DOC, HIDDEN_DOC, NOTE, ns=SHADOW, relation="fixes")
+
+    with request_work.collect_served() as served:
+        assert await unlinked() == (("pub", ISSUE),)
+    assert served.label_sets == {(SHADOW, OPEN)}
+    assert served.namespaces == {"pub"}
 
 
 async def test_a_capped_shadow_s_documents_count_for_both_filters_by_their_entries(

@@ -498,7 +498,9 @@ async def dry_run_mentions(
     follow. The read binds the namespaces the caller's links read reads, so a mention it
     cannot read there neither fills the read nor moves the count; the links read's
     visibility check filters the rest, and a full read holding a link it drops is not
-    capped, so the flag tells nothing of links the caller cannot read."""
+    capped, so the flag tells nothing of links the caller cannot read. A labelled item is
+    shown under its target to a reader of its label set, and the row of each item listed
+    is noted on the run's record of the caller's reads (`item_links_read.note_served`)."""
     if not affected:
         return [], 0, False
     scope = await item_links_read.scope_for(org, namespace)
@@ -518,8 +520,11 @@ async def dry_run_mentions(
         if now != then
     ]
     listed = []
+    rows: list[item_links_read.ServedRow] = []
     for e, now, then in moved[:RE_RESOLVED_SHOWN]:
-        ns, item = item_links_read.shown_item(scope, heads[(e.namespace, e.owner_uri)])
+        head = heads[(e.namespace, e.owner_uri)]
+        ns, item = item_links_read.shown_item(scope, head)
+        rows.append(item_links_read.served_row(scope, head))
         listed.append(
             ReResolved(
                 item=item,
@@ -529,6 +534,7 @@ async def dry_run_mentions(
                 after=_wire(then),
             )
         )
+    item_links_read.note_served(rows)
     # Full, and each row read names an item the caller may read.
     capped = served >= MENTIONS_READ and len(shown) == len(ends)
     return listed, min(len(moved), MENTIONS_READ - 1), capped
