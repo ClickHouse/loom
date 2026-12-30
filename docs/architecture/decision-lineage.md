@@ -2270,10 +2270,12 @@ reader still reads, so it is split by version rather than moved whole.
   it. What such a move wrote at a key this one does not go on at, or at one another
   decision holds too, is removed first, as before a part is copied (above). A key that
   holds another decision's live or kept edges is taken, as one that holds its rows is: a
-  copy there would share those edges' sort key at a document both cite. Every memory
-  version, a writer's own edit among them, every record, review record and edge, and every
-  row the decision's memory id or key names (`decision_moves.MOVE_TABLES`: a change
-  request, a code link, an event or instruction reference, a belief source, its
+  copy there would share those edges' sort key at a document both cite. No decision is
+  moved to a key another decision holds: it is left `busy` while that decision holds only
+  edges there, which its own removal clears, and `refused` while it holds rows there.
+  Every memory version, a writer's own edit among them, every record, review record and
+  edge, and every row the decision's memory id or key names (`decision_moves.MOVE_TABLES`:
+  a change request, a code link, an event or instruction reference, a belief source, its
   reinforcement and lexical statistics) goes with it, renamed to that key, and each
   `restates` or `revises` link another decision holds to it names it there. The move's
   first step runs under the review lease its copy holds, so nothing mining writes before

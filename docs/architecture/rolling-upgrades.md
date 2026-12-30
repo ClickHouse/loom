@@ -27965,53 +27965,55 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the decision's own key, beside the part's key, or under it
       (`decision_narrowing._keeper_key`). A move at a key another decision took since goes
       where a new move goes: to the decision's own key before the gate, else under the
-      part's key while it is free, else beside it. Before it moves the decision or copies
-      a part, N removes what a move left at each of those keys it does not go on at, at
-      one another decision holds too, and at the decision's own key, its rows or the live
-      or kept edges a removal whose rows went leaves (`decision_narrowing._moves_left`),
-      and answers `busy` while any of it is left, or `refused` while a write made there
-      since keeps it, the rows staying; where that write finds only the edges, N writes
-      them `deleted` (`decision_moves.remove_moved`). So a split or a move begun on either
-      side of the gate leaves no second decision of a part, and no rows of the decision in
-      the mirror under its memory id while the collection holds it but those a write made
-      there since keeps. N reads no mirror when it keys a new decision of the whole
-      collection (`decision_scope_keys.may_be_disambiguated`, which reads only the
-      registry of the collection's mirrors); N-1 reads every mirror the collection has had
-      and gives the decision a `~s` key when one holds the plain key. N revises a decision
-      of the whole collection at that `~s` key, as N-1 does (`recorded_key`,
-      `revised_keys`), so neither a `decision.record` call nor the extractor on N writes a
-      second decision of it at the plain key. N reads every precision item of a stratum
-      task in the live mirror too, whatever its key, so N lists a decision a narrowing
-      took into the mirror, at any of these keys, to a caller the list of the item it
-      governs from admits, reads its review for that caller, and counts it in that
-      caller's report answer; N-1 lists one first said in the collection's documents to no
-      one, and counts its review in a report's answer for a caller its list admits. The
-      decisions N-1, or N before the gate, moved whole stay in the mirror at their plain
-      keys, and their copies at N-1's key forms stay where they are: N reads them as N-1
-      does, but for a stratum task. N records a new decision of the whole collection that
-      derives such a plain key at that key, beside the mirror's, and so does a
-      `decision.record` call on N; N-1 records it at a `~s` key. Those mirror decisions,
-      N-1's `~s` decisions and N's plain-key twins all remain once every replica runs N,
-      and while the collection holds a twin every later widening of its key is refused
-      (`decision_moves`), so the mirror keeps its decision. A reader both the twin and the
-      mirror's decision admit gets both from a list, a search and `decision.precedents`,
-      under the collection's name and the one key, the mirror's marked `per_item`, and
-      `decision.precedents` notes the mirror's as read from its item whenever it serves
-      the twin; `memory.get` at that key reads the twin alone, and `memory.get_by_id`
-      serves each by its id. N-1 reads N's moved decisions and copies as it reads its own
-      copied parts, finds no plain key in a mirror for them, and reads a link N renamed as
-      any link to a decision of the mirror, so a rollback to N-1 leaves every row as it is
-      and needs no step, and the gate closes again while an N-1 process is live. A move N
-      stopped after the gate, at `K~<16hex>` for a plain key, is at the key N-1 copies
-      that part to: an N-1 run that comes back to the decision takes it for a copy of the
-      part and leaves the decision `refused` or `edited`, or finishes that copy and purges
-      the collection's decision, which drops each link another decision held to it and
-      each row the move had not carried. A split N began after the gate of a `~s` or
-      widened key is copied again by an N-1 run at N-1's form, which leaves N's copy as a
-      second decision of the part. `tests/unit/test_decision_narrowing.py`,
-      `tests/unit/test_decision_moves.py`, `tests/unit/test_decision_gates.py`,
-      `tests/unit/test_decision_scope.py`, `tests/unit/test_decision_extract.py`,
-      `tests/unit/test_decision_strata_draw.py`,
+      part's key while it is free, else beside it. N moves no decision to a key another
+      decision holds: it answers `busy` while that decision holds only its live or kept
+      edges there, which its own removal clears, and `refused` while it holds rows there.
+      Before it moves the decision or copies a part, N removes what a move left at each of
+      those keys it does not go on at, at one another decision holds too, and at the
+      decision's own key, its rows or the live or kept edges a removal whose rows went
+      leaves (`decision_narrowing._moves_left`), and answers `busy` while any of it is
+      left, or `refused` while a write made there since keeps it, the rows staying; where
+      that write finds only the edges, N writes them `deleted`
+      (`decision_moves.remove_moved`). So a split or a move begun on either side of the
+      gate leaves no second decision of a part, and no rows of the decision in the mirror
+      under its memory id while the collection holds it but those a write made there since
+      keeps. N reads no mirror when it keys a new decision of the whole collection
+      (`decision_scope_keys.may_be_disambiguated`, which reads only the registry of the
+      collection's mirrors); N-1 reads every mirror the collection has had and gives the
+      decision a `~s` key when one holds the plain key. N revises a decision of the whole
+      collection at that `~s` key, as N-1 does (`recorded_key`, `revised_keys`), so
+      neither a `decision.record` call nor the extractor on N writes a second decision of
+      it at the plain key. N reads every precision item of a stratum task in the live
+      mirror too, whatever its key, so N lists a decision a narrowing took into the
+      mirror, at any of these keys, to a caller the list of the item it governs from
+      admits, reads its review for that caller, and counts it in that caller's report
+      answer; N-1 lists one first said in the collection's documents to no one, and counts
+      its review in a report's answer for a caller its list admits. The decisions N-1, or
+      N before the gate, moved whole stay in the mirror at their plain keys, and their
+      copies at N-1's key forms stay where they are: N reads them as N-1 does, but for a
+      stratum task. N records a new decision of the whole collection that derives such a
+      plain key at that key, beside the mirror's, and so does a `decision.record` call on
+      N; N-1 records it at a `~s` key. Those mirror decisions, N-1's `~s` decisions and
+      N's plain-key twins all remain once every replica runs N, and while the collection
+      holds a twin every later widening of its key is refused (`decision_moves`), so the
+      mirror keeps its decision. A reader both the twin and the mirror's decision admit
+      gets both from a list, a search and `decision.precedents`, under the collection's
+      name and the one key, the mirror's marked `per_item`, and `decision.precedents`
+      notes the mirror's as read from its item whenever it serves the twin; `memory.get`
+      at that key reads the twin alone, and `memory.get_by_id` serves each by its id. N-1
+      reads N's moved decisions and copies as it reads its own copied parts, finds no
+      plain key in a mirror for them, and reads a link N renamed as any link to a decision
+      of the mirror, so a rollback to N-1 leaves every row as it is and needs no step, and
+      the gate closes again while an N-1 process is live. A move N stopped after the gate,
+      at `K~<16hex>` for a plain key, is at the key N-1 copies that part to: an N-1 run
+      that comes back to the decision takes it for a copy of the part and leaves the
+      decision `refused` or `edited`, or finishes that copy and purges the collection's
+      decision, which drops each link another decision held to it and each row the move
+      had not carried. A split N began after the gate of a `~s` or widened key is copied
+      again by an N-1 run at N-1's form, which leaves N's copy as a second decision of the
+      part. `tests/unit/test_decision_narrowing.py`, `tests/unit/test_decision_moves.py`,
+      `tests/unit/test_decision_gates.py`, `tests/unit/test_decision_scope.py`,
+      `tests/unit/test_decision_extract.py`, `tests/unit/test_decision_strata_draw.py`,
       `tests/unit/test_decision_strata_label.py` and
       `tests/unit/test_decision_strata_report.py` check N's side; the mixed-version gate
       does not check this rule.
