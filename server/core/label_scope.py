@@ -1326,6 +1326,12 @@ def without_shadows(scope: LabelScope) -> LabelScope:
     return beside_write(scope, 0)
 
 
+def shadows_alone(scope: LabelScope) -> LabelScope:
+    """`scope` over its targets' readable shadows: no row of a target itself is read
+    (`LabelScope.shadows_only`)."""
+    return replace(scope, shadows_only=True)
+
+
 def without_requested(scope: LabelScope) -> LabelScope:
     """`scope` with no version an open publication request lets in (`LabelScope.requested`):
     for a read of the live heads (`REQUESTED_TABLES`) that reports on a namespace's rows or
@@ -2452,11 +2458,16 @@ async def where_pg(
     own_actor: str = "",
     table: str = "",
     per_item: Rows = Rows.ADMITTED,
+    requested: bool = True,
 ) -> str:
     """`pg_namespaces` of the current request's `scope(org, targets)`, each value appended
-    to `args` and named by its `$n`."""
+    to `args` and named by its `$n`; with `requested` False, of that scope with no
+    requested version (`without_requested`), as `where` renders it."""
+    current = await scope(org, targets)
+    if not requested:
+        current = without_requested(current)
     return pg_namespaces(
-        await scope(org, targets),
+        current,
         binder(args),
         column=column,
         row=row,

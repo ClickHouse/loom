@@ -40,7 +40,9 @@ async def test_the_stack_pins_only_keys_whose_newest_version_is_pinned(
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        # a stack section serves its holder a requested version: its head filter reads alike
+        assert requested is True
         return rows, 0
 
     async def no_guidance(
@@ -71,3 +73,39 @@ async def test_the_stack_pins_only_keys_whose_newest_version_is_pinned(
     assert "FINAL" not in subquery and "pinned = 1" in subquery
     assert "agent = {agent:String}" in subquery and "session_id = {sid:String}" in subquery
     assert sql.rstrip().endswith("SETTINGS use_index_for_in_with_subqueries_max_values = 10000")
+
+
+async def test_each_stack_section_hands_its_guidance_read_rows_with_every_fact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pinned and recent sections read their rows with every column a decision's trust
+    fields are folded from, so the trust read takes them as read and reads no head beside
+    them (`decision_trust._lacks_facts`): a head read leaves out a version an open
+    publication request let the section serve. A section that reads no `pinned` column
+    fails on `[True, True] == [False, False]`."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import decision_trust, stack
+
+    lacking: list[bool] = []
+
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        # a stack section serves its holder a requested version: its head filter reads alike
+        assert requested is True
+        return rows, 0
+
+    async def no_guidance(
+        _org: str, rows: list[Any]
+    ) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
+        lacking.extend(decision_trust._lacks_facts(r) for r in rows)
+        return [None] * len(rows), [None] * len(rows), [None] * len(rows), [None] * len(rows)
+
+    monkeypatch.setattr(stack, "current_file_rows", same_rows)
+    monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)
+    ch = _Seen(tmp_path, ddl("memory"), ddl("memory_usage_totals"), ddl("memory_reinforcement"))
+    await ch.execute(_row("x", "pinned", 1, 1))
+    await ch.execute(_row("x", "recent", 1, 0))
+    asked = MemoryStackInput(org="o", namespace="ns", agent="x")
+    fill = stack._StackFill(budget=4000)
+    await stack._stack_pinned(ch, asked, fill)
+    await stack._stack_recent(ch, asked, fill)
+    assert lacking == [False, False]

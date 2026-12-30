@@ -326,6 +326,7 @@ async def test_a_substitute_uses_its_own_tags_and_relevance_at_the_cutoff(
         credited.extend(h.memory_key for h in ctx.final_hits)
 
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
     monkeypatch.setattr(handler, "_schedule_auto_touch", touch)
     plan = await search_plan(org="o", namespace="ns", query=key, top_k=k)
     request = fanout._memory_input(plan)
@@ -450,6 +451,7 @@ async def test_a_duplicate_read_by_path_only_cannot_restore_an_excluded_key(
     monkeypatch.setattr(pg_validation, "stale_flags", fresh)
     monkeypatch.setattr(key_match, "_named_rows", read)
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+    patch_handler_name(monkeypatch, "judged_heads", heads)
     truth.status = {key: _dup("c-1")}
     truth.canon = {
         "c-1": {
