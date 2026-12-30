@@ -5,12 +5,9 @@ or the other one, the whole-row read of a head that names a person, its open dra
 retirement of its held rows, the reads its parse record would add to the anchoring of the
 write, of a retry of it or of the reconcile of a row still to publish, the read of its
 label set by id) runs as private work or not at all, and none of its held values is placed
-again in the new document. The exception is a live document whose removal was refused (a
-hold, unreadable holds, a moved head): its anchors, marks and held rows stay at the
-address, and the write, as counted work, answers its open marks and stores its open drafts
-`outdated`; one case here writes over it, for the write's own anchoring alone. The
-`Server-Timing` of `knowledge.upsert` and `knowledge.bulk_add` carries no store part,
-whatever the address holds.
+again in the new document. A live document a hold keeps refuses the write 422
+`row_key_held`, which stores nothing. The `Server-Timing` of `knowledge.upsert` and
+`knowledge.bulk_add` carries no store part, whatever the address holds.
 
 Statements are counted at the client seam (`_Seam`): each statement a store sends to the
 ClickHouse client, and each one a pooled Postgres connection reports
@@ -36,7 +33,8 @@ have landed that leaves that record as one no parse carries on from, and a parse
 revive window or after a failed revive, or the owner's next write after a row that may
 have landed, that carries its section keys; one that places a hidden document's held row
 again, retires the write's own held row with the hidden document's, or retires held rows
-when its own row did not land; and an answer whose store part tells the statements or
+when its own row did not land; one over a live hidden document a hold keeps that stores a
+document row or a parse record; and an answer whose store part tells the statements or
 bytes a hidden document cost."""
 
 from __future__ import annotations
@@ -54,9 +52,11 @@ from typing import Any, cast
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core import label_scope, pg, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import codes_only
+from server.core.errors import ValidationError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
@@ -428,11 +428,11 @@ def _body(content: str = MINE, **fields: Any) -> KnowledgeUpsertInput:
 
 
 async def _sent[T](seam: _Seam, op: Callable[[], Awaitable[T]]) -> tuple[T, Sent]:
-    """`op`'s answer and the statements it sent, run as one request with its own work
-    (`request_work.RequestWork`): a memo one of its reads fills serves its later reads, as
-    in a served request."""
+    """`op`'s answer and the statements it sent, run as one HTTP request with its own work
+    (`request_work.http_owner`, `request_work.RequestWork`): a memo one of its reads fills
+    serves its later reads, as in a served request."""
     start = len(seam.sent)
-    with request_work.bind(request_work.RequestWork()):
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
         out = await op()
     return out, seam.sent[start:]
 
@@ -477,10 +477,19 @@ def _world(
     monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False
 ) -> tuple[DocumentWrites, _Seam]:
     """The documents in memory, under either authority, a removal that lands, and the
-    seam; `_counting` is the caller's, once its own fakes are in."""
+    seam; `_counting` is the caller's, once its own fakes are in. Under Postgres the
+    label sets are Postgres's: a read of some by id is one statement there, and finds
+    none."""
     _anchoring_reads(monkeypatch)
     docs = DocumentWrites(monkeypatch, postgres=postgres)
     _removal_runs(monkeypatch, postgres=postgres)
+    if postgres:
+
+        async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+            request_work.note_pg_statement(0.0)
+            return {}
+
+        monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
     return docs, _seam(monkeypatch)
 
 
@@ -723,9 +732,8 @@ async def test_a_write_over_a_hidden_head_anchors_as_over_no_parse_record(
     assert [s.key for s in record["sections"]] == [s.key for s in fresh["sections"]]
 
 
-def _removal_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A hold of the target covers the address: the removal of a live hidden head is
-    refused before anything is written, and the head stays live."""
+def _held_by_a_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hold of the target covers the address, under every read of the target's holds."""
 
     async def held_set(org: str, namespace: str) -> Any:
         return SimpleNamespace(covers=lambda names, uri: True)
@@ -734,30 +742,30 @@ def _removal_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.document_anchors  # the write's effects run
-async def test_a_write_over_a_live_head_whose_removal_was_refused_anchors_as_over_no_record(
+@pytest.mark.document_anchors  # the write's effects would run
+async def test_a_write_over_a_live_head_a_hold_keeps_stores_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a write over a live document its writer is not served, whose removal a
-    hold refused, anchors over that document's parse record, which no end marked: the
-    record counts anchors and an older parse version wrote it, so the write would read
-    the anchor rows and the edges as counted work, and its section keys would carry to
-    the new document's sections. The write's own anchoring reads it as none
-    (`WriteContext.unserved_record`), as at an empty address, and its record goes past
-    that one's version."""
+    """Fails when a write over a live document its writer is not served, which a hold of
+    the target covers, stores its row above that document or writes anything over it:
+    the document stays under the hold with its anchors, open marks and edges at the
+    address, which a row above it would put under a document its readers are served. The
+    write is refused 422 `row_key_held`, which names no hold, and stores no document row
+    and no parse record: the hidden document's live record is still the address's
+    newest, with no tombstoned version past it."""
     docs, seam = _world(monkeypatch)
     await _counting(docs, seam, monkeypatch)
     theirs = await _their_parse(docs, seam, removed=True)
-    _removal_refused(monkeypatch)
-    out, over_hidden = await _write(seam)
-    record = _record(seam)
-    _emptied(docs, seam)
-    first, at_empty = await _write(seam)
-    assert docs.documents[HIDDEN[1]].superseded_at is None  # the write's row, above it
-    assert _counted(over_hidden) == _counted(at_empty)
-    assert out.model_dump(exclude=_DIFFER) == first.model_dump(exclude=_DIFFER)
-    assert [s.key for s in record["sections"]] == [s.key for s in _record(seam)["sections"]]
-    assert record["tombstoned_at"] is None and record["version"] > theirs["version"]
+    before, parses = docs.documents[HIDDEN[1]], list(seam.tables["document_parses"])
+    _held_by_a_hold(monkeypatch)
+    written = len(docs.log)
+    with pytest.raises(ValidationError) as refused:
+        await _write(seam)
+    assert refused.value.extra == {"reason": "row_key_held"}
+    assert "row written" not in docs.log[written:]
+    assert docs.documents[HIDDEN[1]] == before
+    assert seam.tables["document_parses"] == parses
+    assert _record(seam) == theirs and theirs["tombstoned_at"] is None
 
 
 def _rows_pending(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
@@ -1377,9 +1385,9 @@ async def test_a_write_removes_a_hidden_document_under_the_other_name_as_private
 
 async def _timed(op: Callable[[], Awaitable[Any]]) -> tuple[Any, str, int]:
     """`op`'s answer, its `Server-Timing`, and how many ClickHouse statements its work
-    counted."""
+    counted, run as one HTTP request."""
     work = request_work.RequestWork()
-    with request_work.bind(work):
+    with request_work.http_owner({}), request_work.bind(work):
         out = await op()
         return out, server_timing_header(0, narrowed=False), work.ch_statements
 

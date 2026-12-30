@@ -506,8 +506,7 @@ class WaveReads:
     and each repository scope's anchor targets and each namespace's rules, read once for
     all the plans that name them. The marks are read whatever the record holds: a page
     built from sources holds its source mark without any anchor. A record no parse
-    carries on from (`document_parses.left_behind`) is read as none, as one set aside is
-    (`set_aside`)."""
+    carries on from (`document_parses.left_behind`) is read as none."""
 
     def __init__(
         self,
@@ -517,8 +516,8 @@ class WaveReads:
         links_open: bool = False,
     ) -> None:
         self._records = records  # (org, namespace, source_uri) -> its record
-        # (org, namespace, source_uri) -> the version of the record set aside, 0 for none:
-        # one no parse carries on from (`document_parses.left_behind`), and `set_aside`'s
+        # (org, namespace, source_uri) -> the version of its record no parse carries on
+        # from (`document_parses.left_behind`), which reads as none
         self._floors: dict[tuple[str, str, str], int] = {
             key: rec["version"]
             for key, rec in records.items()
@@ -574,21 +573,9 @@ class WaveReads:
         key = (org, namespace, source_uri)
         return None if key in self._floors else self._records.get(key)
 
-    def set_aside(self, documents: Iterable[tuple[str, str, str]]) -> None:
-        """Read the record of each of `documents`, an (org, namespace, source_uri), as
-        none from here on: a write decided over no document above a live one its writer is
-        not served, whose removal was refused (`WriteContext.unserved_record`). Its plan
-        then reads no anchor row and carries no section key because of that record, and
-        its link plan reads no edge for it (`older_record`); the record it writes still
-        goes past the one set aside (`floor`). It was read by the statement a write at an
-        empty address also sends."""
-        for key in documents:
-            rec = self._records.get(key)
-            self._floors[key] = rec["version"] if rec is not None else 0
-
     def floor(self, org: str, namespace: str, source_uri: str) -> int:
-        """The version of the record set aside at the address, or of the one no parse
-        carries on from there, else 0."""
+        """The version of the record no parse carries on from at the address, which the
+        record a parse writes there goes past, else 0."""
         return self._floors.get((org, namespace, source_uri), 0)
 
     def open_marks(self, org: str, namespace: str, source_uri: str) -> list[Mark]:

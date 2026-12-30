@@ -7883,7 +7883,9 @@ class ObservabilitySettings(BaseModel):
     # confirms names_replaced (100 ms times this; past it a read leaves the field out and
     # names names_replaced_unread). Set e.g. 20.0 on Cloud so SLO alerts don't fire on
     # baseline RTT, name-matching reads keep their clusters and reads name changed
-    # upstreams.
+    # upstreams. Values above one also scale the limits for file links (100 ms per
+    # query, 200 ms total) and search preview verification (500 ms) up to twice
+    # those limits. A caller's search deadline still applies.
     latency_budget_multiplier: float = 1.0
     # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
     # server/settings/catalog.py): an integer replaces that op's budget, "3x"
@@ -12139,6 +12141,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "person.alias_add": 1000,
     "person.alias_confirm": 300,
     "person.alias_remove": 1000,
+    # A revocation under each spelling, the grant revokes, and up to two purging erasures
+    # inline, as `erasure.request` runs one.
+    "person.remove": 5000,
     "policy.check": 500,
     "policy.decisions": 300,
     "policy.delete": 400,

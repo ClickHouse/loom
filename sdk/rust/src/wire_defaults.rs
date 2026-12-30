@@ -7373,6 +7373,9 @@ fn default_conflicts_list_output_keys() -> Option<Vec<String>> {
 fn default_conflicts_propose_revision_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_conflict_candidate_memory_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_conflicts_propose_revision_output_memories() -> Vec<ConflictCandidateMemory> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -8043,6 +8046,15 @@ fn default_curator_proposals_overridden_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_status_output_proposals() -> Option<CuratorProposals> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_finding_agent() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_finding_user_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_finding_session_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_curator_finding_count() -> Integer {
@@ -19530,6 +19542,9 @@ fn default_memory_get_by_id_output_status() -> Option<String> {
 fn default_memory_get_by_id_output_review_text() -> Option<DecisionReviewText> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_get_by_id_output_review_record_version() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_get_by_id_output_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -24374,6 +24389,12 @@ fn default_org_set_inherited_ontology_output_dry_run() -> bool {
 }
 fn default_org_set_inherited_ontology_output_reach() -> Option<Reach> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_person_remove_output_memories_written_left() -> Option<Vec<MemoriesWrittenLeft>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_person_remove_output_memories_written_left_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_policy_check_output_judged() -> bool {
     serde_json::from_str("true").expect("schema default")

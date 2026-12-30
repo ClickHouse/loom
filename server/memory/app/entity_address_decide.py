@@ -85,7 +85,8 @@ from server.settings import settings
 DECISION_WRITER: Final = Writer(actor="process:entity-decision", source_class="derived")
 _ALIAS_REASONS: Final = frozenset({AliasReason.LOOKUP_FORM.value})
 RE_RESOLVED_SHOWN: Final = 50  # not a setting: the re-resolved mentions an answer lists
-# not a setting: the mention rows a dry run reads; one past the count it answers exactly
+# not a setting: the mention links the caller may read that a dry run reads; one past the
+# count it answers exactly
 MENTIONS_READ: Final = 1_001
 # The budget shape of a call on entity addresses (`OP_SHAPE_BUDGETS_P99_MS`): its reads are
 # not the name branch's.
@@ -490,30 +491,33 @@ def _wire(r: Resolution) -> EntityResolution:
 
 async def dry_run_mentions(
     org: str, namespace: str, change: AssumedDecision, affected: Sequence[str]
-) -> tuple[list[ReResolved], int, bool]:
+) -> tuple[list[ReResolved] | None, int | None, bool]:
     """The mention links of `affected` the caller may read that `change` resolves
     differently, each resolved now and with it (at most RE_RESOLVED_SHOWN), named as the
-    links read names its item; how many of the first MENTIONS_READ rows read are such
-    links; and whether the read was full of links the caller may read, so more may
-    follow. The read takes the caller's label condition over the namespaces its links
-    read reads (`LinkScope.label_targets`), so a mention of a namespace or a label set it
-    cannot read neither fills the read nor moves the count; the links read's visibility
-    check filters the rest, and a full read holding a link it drops is not capped, so a
-    set flag tells nothing of links the caller cannot read. An unset one may follow from
-    such a link: a mirrored copy the caller's check refuses still takes a place in the
-    read. A labelled item is shown under its target to a reader of its label set, and
-    the row of each mentioning item it read that the caller may read is noted on the
-    run's record of the caller's reads (`item_links_read.note_served`)."""
+    links read names its item; how many of the first MENTIONS_READ links the caller may
+    read are such links; and whether there were that many, so more may follow. The read
+    takes the caller's label condition over the namespaces its links read reads
+    (`LinkScope.label_targets`) and spends its places only on the links whose items the
+    links read's visibility check admits, reading on past those it refuses
+    (`entity_link_reads.mention_ends`): a link the caller cannot read, a mirrored copy its
+    access list leaves the caller out of among them, moves neither the list, the count
+    nor the flag. A read whose pages would run past the time one read may run leaves the
+    preview unread, (None, None, False), noted `identity: mention_preview_unread`: a
+    commit or revoke writes without it, as none of it decides the write. A labelled item
+    is shown under its target to a reader of its label set, and the row of each
+    mentioning item it read that the caller may read is noted on the run's record of the
+    caller's reads (`item_links_read.note_served`)."""
     if not affected:
         return [], 0, False
     scope = await item_links_read.scope_for(org, namespace)
     keys = {key(org, a): a for a in affected}
-    ends, served = await entity_link_reads.mention_ends(
-        org, list(keys), scope.label_targets(), limit=MENTIONS_READ
-    )
-    heads = await item_links_read.head_rows(org, {(e.namespace, e.owner_uri) for e in ends})
-    seen = await item_links_read.visible(org, scope, owners=heads.values())
-    shown = [e for e in ends if (e.namespace, e.owner_uri) in seen]
+    check = item_links_read.OwnerCheck(org, scope)
+    read = await entity_link_reads.mention_ends(org, list(keys), check, limit=MENTIONS_READ)
+    if read is None:
+        degradations.partial("identity", "mention_preview_unread")
+        return None, None, False
+    shown, capped = read
+    heads = check.heads
     links = [MentionRef(keys[e.end_key], e.namespace, e.owner_uri) for e in shown]
     moved = [
         (e, now, then)
@@ -538,8 +542,6 @@ async def dry_run_mentions(
                 after=_wire(then),
             )
         )
-    # Full, and each row read names an item the caller may read.
-    capped = served >= MENTIONS_READ and len(shown) == len(ends)
     return listed, min(len(moved), MENTIONS_READ - 1), capped
 
 

@@ -547,6 +547,33 @@ async def test_preview_retains_only_locations_for_unreliable_index_spans(ranked,
     assert all(u.body for u in others)
 
 
+@pytest.mark.parametrize(
+    ("scale", "left", "limit"),
+    [(1, None, 0.5), (1.5, None, 0.75), (20, None, 1.0), (2, 850, 0.8), (2, 300, 0.25)],
+)
+async def test_preview_verification_respects_the_deployment_and_caller_limits(
+    ranked, monkeypatch, scale, left, limit
+):
+    from server.code.domain.deadline import Budget
+    from server.core import ch
+
+    observed = []
+
+    async def interrupted(*args, **kwargs):
+        observed.append(ch.statement_settings("SELECT 1")["max_execution_time"])
+        raise TimeoutError
+
+    monkeypatch.setattr(settings, "latency_budget_multiplier", scale)
+    monkeypatch.setattr(read, "fill_verified_ranges", interrupted)
+    if left is not None:
+        monkeypatch.setattr(Budget, "left_ms", lambda self: left)
+    result = await preview(deadline_ms=left)
+    assert observed == pytest.approx([limit])
+    assert all(u.elided and not u.body for u in result.results)
+    if left is not None:
+        assert result.partial and "preview cut at the deadline" in result.partial_reason
+
+
 async def test_preview_does_not_return_a_partially_verified_batch_on_timeout(ranked, monkeypatch):
     async def interrupted(repo, org, ns, spans, **kwargs):
         assert len(spans) == 3 and kwargs["max_source_bytes"] <= 2_000_000

@@ -112,10 +112,6 @@ class WriteContext:
     # stamps on the item's record; None for a write that stored no new chunks, whose
     # record keeps its part
     keys_digest: str | None = None
-    # the write was decided over none above a live document its writer is not served
-    # (`writes._seen`), whose removal was refused: its anchoring reads that document's
-    # parse record as none (`WaveReads.set_aside`)
-    unserved_record: bool = False
 
     @classmethod
     def stored(
@@ -132,7 +128,6 @@ class WriteContext:
         anchor_at: Mapping[str, str] | None = None,
         draft_clears: frozenset[tuple[str, str]] | None = None,
         keys_digest: str | None = None,
-        unserved_record: bool = False,
     ) -> WriteContext:
         """A route's published `row`, written over `prior`."""
         # not served: the published row the write's effects run on
@@ -152,7 +147,6 @@ class WriteContext:
             anchor_at,
             draft_clears,
             keys_digest,
-            unserved_record,
         )
 
     def item(self, plan: RevisionPlan | None) -> LinkItem:
@@ -303,7 +297,6 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     await _outdate_drafts(ctxs, at)
     try:
         shared = await WaveReads.read((c.org, c.namespace, c.source_uri) for c in ctxs)
-        shared.set_aside((c.org, c.namespace, c.source_uri) for c in ctxs if c.unserved_record)
         plans = await _planned(ctxs, at, shared)
         if any(isinstance(p, RevisionPlan) and p.read_index for p in plans):
             # noted here, in the request's context: the plans ran in tasks of their own

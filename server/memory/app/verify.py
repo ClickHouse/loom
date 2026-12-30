@@ -242,8 +242,9 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             # Another review of this decision may have written a version while this call
             # waited for the lease: the record and the attestation go over the head read
             # under it.
+            selected = identity_key(row)
             row = await id_namespace.live_head_by_id(row.org, row.namespace, str(row.memory_id))
-            if row is None:
+            if row is None or identity_key(row) != selected:
                 return _not_found(bool(input.memory_id))
             sha = _matched_sha(row, input.if_match_sha256)
             before = trust.verification_state(row.verified_by, row.verified_sha256, sha)

@@ -1782,7 +1782,7 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await instructions.refs_for_repo(ORG, "0123456789", ch=ch)
-    await instructions.refs_for_memories(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
+    await instructions.refs_for_memories(ORG, [(NS, "00000000-0000-0000-0000-000000000001")], ch=ch)
     await instructions.org_has_refs(ORG, ch=ch)
     # Under an erasure (the rows below answer one), a ref of a gone memory is deleted again.
     ref = instructions.RefRow(namespace=NS, memory_id="00000000-0000-0000-0000-000000000001")
