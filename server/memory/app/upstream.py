@@ -122,16 +122,6 @@ class RowRef(NamedTuple):
         return self._replace(namespace=naming.target_of(self.namespace))
 
 
-def by_target(refs: Iterable[RowRef]) -> dict[RowRef, list[RowRef]]:
-    """Each row of `refs` under its target (`RowRef.under_target`), in order, with the refs
-    of `refs` it stands for, each once: what a read keys its answer by and the refs a
-    caller looks that answer up by."""
-    out: dict[RowRef, list[RowRef]] = {}
-    for ref in dict.fromkeys(refs):
-        out.setdefault(ref.under_target(), []).append(ref)
-    return out
-
-
 @dataclass(frozen=True, slots=True)
 class RowNotes:
     """A row's upstream state and its notes. `held`: a person holds the row, so search
@@ -170,8 +160,12 @@ async def notes_for_rows(
     a derived shadow under the shadow's target (`RowRef.under_target`). `with_others`
     also counts other writers' rows at the same keys (`RowNotes.others`). A namespace
     whose rows answered unknown for a Postgres head ClickHouse lacked is read again once
-    its writes are published, waited for up to LOOM_PG_PROJECTION_WAIT_MS. Never raises."""
-    served_as = by_target(rows)
+    the writes of the namespace and its derived shadow, where a labelled head is owed, are
+    published, waited for up to LOOM_PG_PROJECTION_WAIT_MS. Never raises."""
+    # Each row under its target, and the rows as the caller named them it answers for.
+    served_as: dict[RowRef, list[RowRef]] = {}
+    for ref in dict.fromkeys(rows):
+        served_as.setdefault(ref.under_target(), []).append(ref)
     by_ns: dict[str, list[RowRef]] = {}
     for ref in served_as:
         by_ns.setdefault(ref.namespace, []).append(ref)
@@ -179,7 +173,7 @@ async def notes_for_rows(
         return {}
     out, progress, failure = await _read_notes(org, by_ns, scope, slice_s, with_others)
     behind = [ns for ns, p in progress.items() if p.unknown_reason == "projection_lag"]
-    if behind and not failure and await _published(org, behind):
+    if behind and not failure and await _published(org, naming.every_key_name(behind)):
         again, read_again, failure = await _read_notes(
             org, {ns: by_ns[ns] for ns in behind}, scope, slice_s, with_others, sequential=True
         )

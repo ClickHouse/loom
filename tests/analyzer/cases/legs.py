@@ -1049,6 +1049,9 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the check of the session digests the links of an export page or of memory.backlinks
     # name: the latest digest of each session
     await link_ends.withheld_digests(ORG, NS, ["summary:s1", "summary:s2"])
+    # and, inside its read scope, those of memory.provenance for a request bound to one user
+    one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    await link_ends.withheld_digests(ORG, NS, ["summary:s1"], scope=one_user)
     # memory.backlinks' links into and out of a key: a first page, and one past a cursor
     for direction in ("in", "out"):
         for after in (None, ("2026-01-01 00:00:00", "k2", "supports")):

@@ -29,7 +29,7 @@ from server.memory.api.models_lifecycle import (
 from server.memory.app import evidence_turns
 from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.filled_pages import filled
-from server.memory.app.link_ends import unserved_ends
+from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
@@ -412,31 +412,42 @@ async def _served_links(
     """The newest `PROVENANCE_LINKS` authored links (`memory.link`) touching `key`, both
     ways, that the request is served. The link table is read by namespace name alone, so a
     link is listed only beside the item at its other end: not at a key the request's label
-    scope hides (`link_ends.unserved_ends`), as `memory.backlinks` lists one, and, for a
-    request bound below the namespace, which `memory.backlinks` refuses, only at a key with
-    a live row in its read `scope` (`reads.kind_heads`), as `memory.chain` keeps the keys
-    of a hop, since the label judge reads every writer's rows. The list reads on past the
-    links it leaves out (`filled_pages.filled`): its length says nothing of them."""
-    from server.core.ch import get_client
-
-    ch = get_client()
+    scope hides, nor at a session digest key no live row holds whose session's digest it is
+    not served (`link_ends.judged_ends`), as `memory.backlinks` lists one. For a request
+    bound below the namespace, which `memory.backlinks` refuses, the other end also holds a
+    row it is served in its read `scope` (`reads.kind_heads`), as `memory.chain` keeps the
+    keys of a hop, since the label judge reads every writer's rows; a digest key no live row
+    holds is judged by its session's digest in that scope. The list reads on past the links
+    it leaves out (`filled_pages.filled`): its length says nothing of them."""
 
     async def read(after: tuple[str, str, str, str, str] | None, size: int) -> list[dict[str, Any]]:
-        return await operator_edges.touching_rows(
-            org, namespace, key, limit=size, after=after, ch=ch
-        )
+        return await operator_edges.touching_rows(org, namespace, key, limit=size, after=after)
 
     async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ends = {_other_end(r, key) for r in rows}
-        unserved = await unserved_ends(org, namespace, ends)
+        judged = await judged_ends(org, namespace, ends, scope=scope)
+        unserved = set(judged.unserved)
         if scope.narrowed:
-            unserved |= ends - await _ends_in_scope(org, namespace, ends, scope)
+            unserved |= ends - judged.digests - await _ends_in_scope(org, namespace, ends, scope)
         return [r for r in rows if _other_end(r, key) not in unserved]
 
     listed, _ = await filled(
         read, served, _link_row_at, None, PROVENANCE_LINKS, op="memory.provenance"
     )
     return listed
+
+
+async def _listed_links(
+    org: str, namespace: str, key: str, scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """`_served_links`, or none when they cannot all be judged, past a scan budget among
+    them, which `degraded` names as `links_unread`: a link is never served unjudged."""
+    try:
+        return await _served_links(org, namespace, key, scope)
+    except Exception as e:  # noqa: BLE001 — the links are a part of the answer; unjudged ones are left out, never served
+        log.warning("memory.provenance: links unread: %s: %s", type(e).__name__, e)
+        degradations.partial("memory.provenance", "links_unread", e)
+        return []
 
 
 async def handle_memory_provenance(
@@ -475,7 +486,7 @@ async def handle_memory_provenance(
     (thread_exists, thread_title), copy, edge_rows = await asyncio.gather(
         _live_thread(input, thread_id, scope),
         _copy_source(input.org, copied_from, copied_id, scope),
-        _served_links(input.org, input.namespace, input.memory_key, scope),
+        _listed_links(input.org, input.namespace, input.memory_key, scope),
     )
     copy_named, copied_key = copy
     links = [

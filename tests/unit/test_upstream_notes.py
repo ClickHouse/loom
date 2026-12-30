@@ -293,8 +293,40 @@ async def test_a_lagging_history_is_read_again_once_published(
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
     assert found[DEP].state == "changed"
     assert [c.row.content_sha256 for n in found[DEP].notes for c in n.changes] == ["u3"]
-    assert waits == [("o", [NS], pg_memory.MEMORY_ROW)]
+    assert waits == [("o", [NS, naming.shadow_of(NS)], pg_memory.MEMORY_ROW)]
     assert store.ladder_reads == 2 and degraded == []
+
+
+async def test_a_labelled_rows_lagging_history_waits_for_the_shadows_writes(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority, a labelled row, stored in the derived shadow, whose
+    upstream's head is a revision the ClickHouse history does not hold yet. A labelled
+    head's delivery is owed under the shadow, and the wait sees only the deliveries of the
+    namespaces it names. Fails when the wait names the target alone: the revision is not
+    published, so the notes stay unknown. The wait names both names, and the notes name
+    the revision."""
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    shadow = naming.shadow_of(NS)
+    revised = ver("assumption/pg", "up", 6, "u3")
+    store.heads = {("a", "-", "-", "assumption/pg"): ("up", revised.version)}
+    waits: list[list[str]] = []
+
+    async def admit(org: str, namespaces: list[str], owed: int) -> bool:
+        waits.append(list(namespaces))
+        assert owed == pg_memory.MEMORY_ROW
+        if shadow in namespaces:
+            store.versions.append(revised)
+        return True
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    labelled = DEP._replace(namespace=shadow)
+    found = await upstream.notes_for_rows("o", [labelled], scope=WHOLE_NAMESPACE)
+    assert found[labelled].state == "changed"
+    assert [c.row.content_sha256 for n in found[labelled].notes for c in n.changes] == ["u3"]
+    assert waits == [[NS, shadow]] and degraded == []
 
 
 async def test_a_history_lagging_past_the_wait_answers_unknown(

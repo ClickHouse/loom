@@ -18,7 +18,8 @@ from server.knowledge.app import conversations as conversations_app
 from server.knowledge.domain.session_reach import Reach
 from server.memory.api.models_lifecycle import MemoryProvenanceInput
 from server.memory.app import evidence_reads as evidence_reads
-from server.memory.app import proposal_sources
+from server.memory.app import link_ends, proposal_sources
+from server.memory.store.reads import HiddenKeys
 from server.observability import degradations
 from tests.unit.session_reach_fakes import everyone, mine_only
 
@@ -337,6 +338,58 @@ def _link(other: str, day: int, *, out: bool = True) -> dict[str, Any]:
     }
 
 
+class _Judge:
+    """The label judge's answer for some link ends (`reads.hidden_keys`): it hides
+    `hidden`, and live rows hold `live`; and the session digest read
+    (`link_ends.withheld_digests`): the digests of `withheld`'s sessions are not proved
+    inside the read scope it names, which `scopes` records. `fail` raises from the label
+    judge, as a read past its row bound does."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        hidden: tuple[str, ...] = (),
+        live: tuple[str, ...] = (),
+        withheld: tuple[str, ...] = (),
+    ) -> None:
+        self.hidden, self.live, self.withheld = set(hidden), set(live), set(withheld)
+        self.scopes: list[ReadFilters] = []
+        self.fail: Exception | None = None
+        monkeypatch.setattr("server.memory.store.hidden_keys", self.hidden_keys)
+        monkeypatch.setattr(link_ends, "withheld_digests", self.withheld_digests)
+
+    async def hidden_keys(self, _org: str, _ns: str, keys: Any, **_: Any) -> HiddenKeys:
+        if self.fail is not None:
+            raise self.fail
+        return HiddenKeys(set(keys) & self.hidden, set(keys) & self.live)
+
+    async def withheld_digests(
+        self, _org: str, _ns: str, keys: Any, *, scope: ReadFilters = WHOLE_NAMESPACE
+    ) -> set[str]:
+        self.scopes.append(scope)
+        return {k for k in keys if k.startswith("summary:")} & self.withheld
+
+
+def _held_in_scope(
+    monkeypatch: pytest.MonkeyPatch, holders: dict[str, str]
+) -> list[tuple[list[str], ReadFilters]]:
+    """The read of the live rows in a narrowed read scope (`reads.kind_heads`): a key holds a
+    row of the user `holders` names. Answers the keys and scope each read names."""
+    asked: list[tuple[list[str], ReadFilters]] = []
+
+    async def kind_heads(_org: str, _ns: str, keys: list[str], *, scope: ReadFilters) -> Any:
+        asked.append((keys, scope))
+        return [
+            SimpleNamespace(memory_key=k)
+            for k in keys
+            if not scope.narrowed or holders.get(k) == scope.user_id
+        ]
+
+    monkeypatch.setattr(evidence_reads, "kind_heads", kind_heads)
+    return asked
+
+
 async def test_a_link_is_listed_only_beside_the_item_at_its_other_end(
     provenance: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -352,11 +405,7 @@ async def test_a_link_is_listed_only_beside_the_item_at_its_other_end(
         _link("plan", 12),
         _link("notes", 11, out=False),
     ]
-
-    async def unserved_ends(_org: str, _ns: str, keys: Any) -> set[str]:
-        return {k for k in keys if k.startswith("secret")}
-
-    monkeypatch.setattr(evidence_reads, "unserved_ends", unserved_ends)
+    _Judge(monkeypatch, hidden=("secret1", "secret2"), live=("plan", "notes"))
     monkeypatch.setattr(evidence_reads, "PROVENANCE_LINKS", 2)
     ch = _Linked(rows)
     out = await provenance(ch, "")
@@ -369,41 +418,26 @@ async def test_a_link_is_listed_only_beside_the_item_at_its_other_end(
     assert ch.reads == [(None, 3), (("2026-09-12 08:00:00", "k", "plan", "supports", "u"), 6)]
 
 
-@pytest.mark.parametrize(
-    "scope",
-    [
-        ReadFilters(scope="own_user", user_id="u1", session_id=None),
-        ReadFilters(scope="own_session", user_id="u1", session_id="s1"),
-        WHOLE_NAMESPACE,
-    ],
-)
+NARROWED = [
+    ReadFilters(scope="own_user", user_id="u1", session_id=None),
+    ReadFilters(scope="own_session", user_id="u1", session_id="s1"),
+]
+
+
+@pytest.mark.parametrize("scope", [*NARROWED, WHOLE_NAMESPACE])
 async def test_a_narrowed_caller_sees_a_link_only_beside_a_key_it_reads_a_row_of(
     provenance: Any, monkeypatch: pytest.MonkeyPatch, scope: ReadFilters
 ) -> None:
     """Fails when a token narrowed to one user or one session is served a link to a key
-    only another user holds: the label judge (`link_ends.unserved_ends`) reads every
+    only another user holds: the label judge (`link_ends.judged_ends`) reads every
     writer's rows, so it would serve that key's name with the link's explanation and
     evidence. One read of the live rows in the read scope judges every end, those the label
     judge hides too, so what it sends does not depend on them, and a link the label judge
     hides stays out whatever that read answers; a request that reads the whole namespace
     sends none."""
     rows = [_link("theirs", 13), _link("mine", 12, out=False), _link("secret", 11)]
-    holders = {"mine": "u1", "theirs": "u2", "secret": "u1"}
-    asked: list[tuple[list[str], ReadFilters]] = []
-
-    async def unserved_ends(_org: str, _ns: str, keys: Any) -> set[str]:
-        return {k for k in keys if k == "secret"}
-
-    async def kind_heads(_org: str, _ns: str, keys: list[str], *, scope: ReadFilters) -> Any:
-        asked.append((keys, scope))
-        return [
-            SimpleNamespace(memory_key=k)
-            for k in keys
-            if not scope.narrowed or holders[k] == scope.user_id
-        ]
-
-    monkeypatch.setattr(evidence_reads, "unserved_ends", unserved_ends)
-    monkeypatch.setattr(evidence_reads, "kind_heads", kind_heads)
+    _Judge(monkeypatch, hidden=("secret",), live=("theirs", "mine", "secret"))
+    asked = _held_in_scope(monkeypatch, {"mine": "u1", "theirs": "u2", "secret": "u1"})
     out = await provenance(_Linked(rows), "", scope)
     listed = [(link.direction, link.memory_key) for link in out.links]
     if scope.narrowed:
@@ -412,3 +446,46 @@ async def test_a_narrowed_caller_sees_a_link_only_beside_a_key_it_reads_a_row_of
     else:
         assert listed == [("out", "theirs"), ("in", "mine")]
         assert asked == []
+
+
+@pytest.mark.parametrize("scope", [*NARROWED, WHOLE_NAMESPACE])
+async def test_a_link_to_a_session_digest_is_listed_while_the_digest_is_served(
+    provenance: Any, monkeypatch: pytest.MonkeyPatch, scope: ReadFilters
+) -> None:
+    """A link to a session digest key no live memory row holds (`summary:<session>`) names
+    the session's digest. Fails when a narrowed caller is not listed such a link while the
+    session's latest digest is proved inside its read scope, since no memory row holds the
+    key; or when the digest is proved outside the caller's read scope, whose digests
+    `memory.digests` does not list it. A digest key a live row holds is judged as any key."""
+    rows = [
+        _link("summary:s1", 14),
+        _link("summary:s2", 13),
+        _link("summary:s3", 12, out=False),
+    ]
+    judge = _Judge(monkeypatch, live=("summary:s3",), withheld=("summary:s2",))
+    _held_in_scope(monkeypatch, {"summary:s3": "u2"})
+    out = await provenance(_Linked(rows), "", scope)
+    listed = [link.memory_key for link in out.links]
+    assert listed == (["summary:s1"] if scope.narrowed else ["summary:s1", "summary:s3"])
+    assert judge.scopes == [scope]
+
+
+@pytest.mark.parametrize("past", ["page scan", "label rows"])
+async def test_links_past_a_scan_budget_are_left_out_and_noted(
+    provenance: Any, monkeypatch: pytest.MonkeyPatch, past: str
+) -> None:
+    """Fails when links that cannot all be judged fail the whole of memory.provenance, or
+    are served unjudged: past the page's scan budget (`filled_pages._PAGE_SCAN_MAX`), or
+    when the label judge reads past its row bound. The answer is served with no link, and
+    `degraded` names `links_unread`."""
+    rows = [_link(f"secret{i}", 20 - i) for i in range(4)]
+    judge = _Judge(monkeypatch, hidden=tuple(f"secret{i}" for i in range(4)))
+    if past == "page scan":
+        monkeypatch.setattr(evidence_reads, "PROVENANCE_LINKS", 1)
+        monkeypatch.setattr("server.memory.app.filled_pages._PAGE_SCAN_MAX", 2)
+    else:
+        judge.fail = RuntimeError("a slice of keys answered more than 20000 rows")
+    degradations.begin()
+    out = await provenance(_Linked(rows), "conversation:t-1")
+    assert out.found and out.source_kind == "conversation" and out.links == []
+    assert [n.split(" (")[0] for n in degradations.current()] == ["memory.provenance: links_unread"]
