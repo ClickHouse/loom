@@ -163,8 +163,8 @@ async def run_unattended(
 async def _made(
     stored: dict[str, Any], *, trigger: str, requester: str, now: datetime
 ) -> tuple[copy_rules.Evaluated, str, str]:
-    """One run of `stored`, a rule whose schedule is live: its answer, whole and served,
-    and the outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
+    """One run of `stored`, a rule whose schedule is live: its answer (`Evaluated`), and
+    the outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
     and an owner whose standing is not `ok` end the run before a memory is read. A rule
     that selects more than one evaluation judges is refused, and so is one that holds
     `served_to` while read receipts are off. Any other failure of the evaluation is the

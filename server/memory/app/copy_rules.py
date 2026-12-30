@@ -675,11 +675,12 @@ async def evaluated(
     ch: Any,
 ) -> Evaluated:
     """The one evaluation every preview and run of the rule `stored` makes, and, unless
-    `dry_run`, its proposals: the answer whole and as the request is served it
-    (`Evaluated`). A run's caller holds the rule's claim. The caller names who the run is
-    for: the source is read in `scope`, each proposal is stored under `actor`, and each
-    proposal's audit row is written under `audit_actor` with `trigger`. The request's
-    label scope decides what the caller is answered of the destination."""
+    `dry_run`, its proposals: the answer whole, as the request is served it and as its
+    audit row keeps it (`Evaluated`). A run's caller holds the rule's claim. The caller
+    names who the run is for: the source is read in `scope`, each proposal is stored
+    under `actor`, and each proposal's audit row is written under `audit_actor` with
+    `trigger`. The request's label scope decides what the caller is answered of the
+    destination."""
     org, namespace = str(stored["org"]), str(stored["namespace"])
     rule_id, source = str(stored["rule_id"]), str(stored["from_namespace"])
     judged = await _evaluate(
@@ -740,10 +741,11 @@ async def evaluated(
             if not hidden:
                 read.append(decider)
     field = audit_label.FIELD
+    served = _answer(stored, judged, shown, dry_run=dry_run, pending=judged.pending)
     return Evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
-        served=_answer(stored, judged, shown, dry_run=dry_run, pending=judged.pending),
-        told=_answer(stored, judged, shown, dry_run=dry_run, pending=judged.shared),
+        served=served,
+        told=served.model_copy(update={"pending": judged.shared}),
         labels=audit_label.subject_field(*counted, *judged.stopped_labels)[field],
         told_labels=audit_label.subject_field(*read, *judged.stopped_labels)[field],
         replaced=sum(
@@ -778,8 +780,8 @@ class Evaluated(NamedTuple):
     what its caller is answered: the counts and rows of the copies it reads
     (`_as_served`), its `pending` the undecided proposals it reads. `told`, which the audit
     row of a call with a caller keeps, is `served` with the `pending` of `whole`: the row
-    names no copy the caller does not read, so its own `audit.list` serves it whatever such
-    a copy decided, and counts no labelled proposal it carries no label of.
+    names no copy the caller does not read, so no such copy withholds it from the caller's
+    own `audit.list`, and counts no labelled proposal it carries no label of.
 
     `labels` and `told_labels` hold the label entry of each labelled copy whose state
     `whole` and `told` count, a copy that decided an outcome other than a collision or a
@@ -1193,9 +1195,10 @@ def _labelled_subject(
     `Evaluated.told_labels`), beside those the request noted of the rows the subject names
     (`audit_label.noted_labels`): the row counts what each such copy decided, so it is
     served only to a reader whose label scope admits every one (`audit_label.served`), as
-    any audit row of a labelled row is. A call with a caller counts only copies the caller
-    reads, so its caller is served its row. With no such copy the subject is as given, and
-    the row takes the labels the request noted (`audit_label.stored_subject`)."""
+    any audit row of a labelled row is. A call with a caller counts no copy the caller
+    does not read, so no such copy withholds its row from the caller. With no such copy
+    the subject is as given, and the row takes the labels the request noted
+    (`audit_label.stored_subject`)."""
     if not labels:
         return subject
     field = [dict(label) for label in labels]
@@ -1217,11 +1220,12 @@ def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -
     subject the handler kept for this request, not the answer, which may withhold them
     from its caller. Of the destination it holds what the caller was told
     (`Evaluated.told`): an outcome a copy the caller does not read decided is a collision
-    with no id, as in the answer, so the row names no such copy and its caller's
-    `audit.list` serves it whatever such a copy decided. The label of each labelled copy
+    with no id, as in the answer, so the row names no such copy and no such copy
+    withholds it from its caller's `audit.list`. The label of each labelled copy
     it counts rides the row (`_labelled_subject`), so `audit.list` serves it only to a
     reader whose label scope admits every one. Its count of copies that stopped matching
-    is the caller's, as the answer's is. With none kept the subject is built from the
+    is the caller's, as the answer's is, and a scheduled run's counts the ones every
+    reader of the destination reads. With none kept the subject is built from the
     answer, and from an answer that withheld them it holds the fields every reader of the
     destination reads."""
     kept = _RUN_SUBJECT.get()

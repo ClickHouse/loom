@@ -696,9 +696,10 @@ SET_8 = {
 }
 
 
-def _pending_copy_of_set_8(key: str) -> dict[str, Any]:
+def _pending_copy_of_set_8(key: str, *, served: bool) -> dict[str, Any]:
     """The destination's undecided copy of the source memory at `key`, of the text the
-    source holds, stored under label set 8 (`SET_8`), as `rows_at_keys` answers it."""
+    source holds, stored under label set 8 (`SET_8`), as `rows_at_keys` answers it to a
+    request that reads that set (`served`) or not."""
     return {
         "memory_id": f"copy-{key}",
         "agent": "-",
@@ -712,17 +713,18 @@ def _pending_copy_of_set_8(key: str) -> dict[str, Any]:
         "cross_promoted_from_memory_id": mid(key),
         "cross_promoted_from_namespace": SOURCE,
         **SET_8,
-        "served": True,
+        "served": served,
     }
 
 
 async def test_a_scheduled_runs_audit_row_carries_the_label_of_a_copy_it_counts(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`b`'s undecided copy is stored in the destination's shadow under label set 8: the
-    row the scheduled run writes counts it as `pending` and carries its label, so
-    `audit.list` serves the row only to the readers of that set. Fails when the row of a
-    scheduled run leaves out the label of a copy it counts."""
+    """`b`'s undecided copy is stored in the destination's shadow under label set 8, which
+    the plain filter a run with no request reads leaves out: the row the scheduled run
+    writes counts it as `pending` and carries its label, so `audit.list` serves the row
+    only to the readers of that set. Fails when the row of a scheduled run counts the copy
+    as a collision, or leaves out the label of a copy it counts."""
     subjects: list[dict[str, Any]] = []
 
     async def emit(event: str, **named: Any) -> str:
@@ -731,7 +733,7 @@ async def test_a_scheduled_runs_audit_row_carries_the_label_of_a_copy_it_counts(
 
     monkeypatch.setattr("server.observability.audit.emit", emit)
     world.read = [_memory("a"), _memory("b")]
-    world.held = [_pending_copy_of_set_8("b")]
+    world.held = [_pending_copy_of_set_8("b", served=False)]
     done = await run_unattended(
         world.rules["runbooks"],
         trigger="schedule",
@@ -743,20 +745,28 @@ async def test_a_scheduled_runs_audit_row_carries_the_label_of_a_copy_it_counts(
     assert (subject["reasons"], subject["row_labels"]) == ({"pending": 1}, [SET_8])
 
 
-async def test_a_requested_runs_audit_row_carries_the_label_of_a_copy_it_counts(
-    world: Any,
+@pytest.mark.parametrize(
+    ("served", "reasons", "labels"),
+    [(True, {"pending": 1}, [SET_8]), (False, {"collision": 1}, None)],
+    ids=["read", "not_read"],
+)
+async def test_a_requested_runs_audit_row_holds_what_the_requester_was_answered(
+    world: Any, served: bool, reasons: dict[str, int], labels: list[dict[str, Any]] | None
 ) -> None:
-    """A service account's run beside `b`'s undecided copy of label set 8: the row the
-    transport stores for the request counts the copy as `pending` and carries its label.
-    Fails when the row of a requested run leaves out the label of a copy it counts."""
+    """A service account's run beside `b`'s undecided copy of label set 8. When the
+    request reads that set, the row the transport stores for it counts the copy as
+    `pending` and carries its label. When it does not, the row counts a collision, as
+    the requester's answer of the destination does, and carries no label. Fails when the row of a requested run leaves
+    out the label of a copy it counts, or names the state of a copy the requester does
+    not read."""
     world.read = [_memory("a"), _memory("b")]
-    world.held = [_pending_copy_of_set_8("b")]
+    world.held = [_pending_copy_of_set_8("b", served=served)]
     sent = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False)
     with acting_as(SCHEDULER):
         out = await copy_rules.handle_copy_rule_run(sent)
         subject = op.audit_subject(sent, out.model_dump(mode="json"))
     assert (out.applied, subject["trigger"]) == (1, "request")
-    assert (subject["reasons"], subject["row_labels"]) == ({"pending": 1}, [SET_8])
+    assert (subject["reasons"], subject.get("row_labels")) == (reasons, labels)
 
 
 # ---------------------------------------------------------------- a service account's run

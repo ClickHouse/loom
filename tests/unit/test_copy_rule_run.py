@@ -1144,6 +1144,24 @@ async def test_a_callers_audit_row_is_the_same_whatever_a_copy_it_does_not_read_
     assert [await served(alone, *sets) for sets in ((8,), (7,), ())] == [True, True, True]
 
 
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "run"])
+async def test_a_callers_audit_row_counts_the_undecided_proposals_every_reader_reads(
+    writes: Any, dry_run: bool
+) -> None:
+    """Of the rule's three undecided proposals the caller reads two, one of them of a
+    label set, and every reader of the destination reads one: the answer counts two, and
+    the audit row one, since it carries no label of the other. Fails when a caller's row
+    counts a labelled proposal it carries no label of."""
+    writes.read = [_memory("a")]
+    writes.copies.update(undecided=3, pending=2, shared=1)
+    out = await run(ALICE, dry_run=dry_run, revision=3)
+    subject = copy_rules.run_audit_subject(
+        MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=dry_run),
+        out.model_dump(mode="json"),
+    )
+    assert (out.pending, subject["pending"], audit_label.FIELD in subject) == (2, 1, False)
+
+
 async def test_a_runs_audit_row_carries_the_label_of_a_stopped_copy_it_counts(
     writes: Any,
 ) -> None:
