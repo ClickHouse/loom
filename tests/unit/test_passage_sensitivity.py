@@ -571,6 +571,7 @@ async def test_a_key_split_across_two_chunks_is_exported_as_held_and_imported_wi
     assert held_on_write == [True, True, False]
     stored = [
         {
+            "namespace": "n",
             "session_id": "s",
             "import_user_id": "",
             "chunk_index": i,
@@ -581,10 +582,13 @@ async def test_a_key_split_across_two_chunks_is_exported_as_held_and_imported_wi
     ]
 
     class _Export:
-        async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+            # The chunks the caller admits at the page's positions (`_links_of`).
+            if "AS sha" in sql:
+                return []
             return stored
 
-    async def no_links(*_: Any, **__: Any) -> dict[tuple[str, int, str, str], list[str]]:
+    async def no_links(*_: Any, **__: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
         return {}
 
     async def no_marks(*_: Any, **__: Any) -> memory_repo.EvidenceMarks:
