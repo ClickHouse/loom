@@ -450,6 +450,20 @@ an older version of that key, so a condition on ids is tested again after `FINAL
 keeps one `FINAL` read (`final_sql`) for its own few rows: two steps measured slower for
 them in a small namespace, the chain read included.
 
+An org-wide scope leaves mirrors, code stores, derived shadows and the org layer out by the
+form of their names (`naming.not_reserved_sql`). The sort key cannot narrow to that term: a
+reserved name sorts among the names a scope admits, such as `acl-team` beside a mirror's
+`acl-<24 hex>`. So the ledger tables (`agent_events`, `agent_events_private`,
+`agent_cost_rollup_daily`, `agent_turn_usage`) carry the minmax skip index
+`reserved_namespace_minmax` on the term's expression (migration 535), and an org admin's
+ledger read skips the granules that hold only reserved namespaces' rows, so the rows it
+counts do not grow with theirs. ClickHouse uses an index only for a condition of the same
+expression; `tests/unit/test_reserved_namespace_index.py` checks that each table's index is
+the one `naming.reserved_name_sql` renders, and measures the reads. Range terms over the
+`acl-` and `crs-` prefixes would also leave out names such as `acl-team`, and no range
+holds the `~derived` shadows. A part written before migration 535 has no index until a
+merge rewrites it.
+
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
 empty table for its twin and refuses a table with rows, naming

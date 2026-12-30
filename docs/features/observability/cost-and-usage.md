@@ -261,10 +261,14 @@ The ledger read stays counted; by `idp_group` that is the read of the totals, wh
 the same ledger rows without the memberships. The ledger tables are sorted by
 `(org, namespace, ...)`, so ClickHouse skips the granules that hold no namespace a member's
 scope lists, and those that hold only namespaces an org admin's scope names among those it
-leaves out. The granule at each end of a namespace's key range can also hold rows of the namespace
-next to it, and the read counts those rows. An org admin's scope leaves out mirrors, code
-stores, derived shadows and the org layer by the form of their names, a term that skips no
-granule, so its read counts those namespaces' rows too.
+leaves out. An org admin's scope also leaves out mirrors, code stores, derived shadows and
+the org layer by the form of their names, a term the sort key cannot narrow to, so each
+ledger table carries a skip index on it (`reserved_namespace_minmax`), and ClickHouse skips
+the granules that hold only those namespaces' rows. A part written before migration 535
+has no such index until a merge rewrites it, and the read counts its rows of those
+namespaces. The granule at each end of a namespace's key range can also hold rows of the
+namespace next to it, and the read counts those rows; a read under `FINAL`, as the turn
+ledger's is, can also read the granule past each end.
 
 What the measures leave out:
 
