@@ -2687,18 +2687,22 @@ closes, `text_changed` for a code mark and `rebuilt` for a page's source mark, a
 part opens a new episode, which takes the head's label (`anchor_plan.plan_marks`,
 `link_effects.LinkWave`). Such a source mark's parts otherwise close as any other's,
 `rebuilt` when the page is built again from a source's live text and `source_dropped` when
-the page drops the source, before a raise closes what is left of it. The plans read those
-labels once for the wave, only when one parses a text at a shadow address that holds open
-marks (`WaveReads.foreign`), and once more only when a shadow page that holds a source
-mark raises a part (`link_effects._foreign_sources`). Inside a request, a
-wave that holds a shadow's document runs uncounted in it, from its reads of the records
-and marks through its plans to their insert (`ch.uncounted_in_request`): the read returns
-the marks the caller is not served too, which decide what the plans read, and a close of
-one writes its rows with the labels it reads, so none of it may add to the request's
-statements, bytes or `Server-Timing`. A move carries to where the document goes only the
-open marks whose episode's newest version is not withheld and carries the document's label
-(`anchoring.carry_code_state`), since each copy is a new episode there, which takes the
-destination's label, served, as in a declassification's move to the target; the others
+the page drops the source, before a part that opens closes what is left of it; a return,
+which opens nothing, takes its state there as in any other mark. The wave reads those
+labels once (`WaveReads.foreign`), when the first of its plans that parses a text at a
+shadow address holding open marks asks for them, or else the first shadow page whose build
+raises a part, once the read of whether a live document replaces the page finds none.
+Inside a request, a wave that holds a shadow's document runs uncounted in it, from its
+reads of the records and marks through its plans to their insert
+(`ch.uncounted_in_request`), over copies of the request's memos and of those bound to its
+principal (`document_effects._apart`): the read returns the marks the caller is not served
+too, which decide what the plans read, and a close of one writes its rows with the labels
+it reads, so none of it may add to the request's statements, bytes or `Server-Timing`, nor
+leave a fact a later read of the request would skip a statement for. A check it could not
+verify still marks the answer the server's. A move carries to where the document goes only
+the open marks whose episode's newest version is not withheld and carries the document's
+label (`anchoring.carry_code_state`), since each copy is a new episode there, which takes
+the destination's label, served, as in a declassification's move to the target; the others
 close `moved` with no copy. While the parse in force was taken from the document's text,
 it carries those marks, the parse record, the anchor rows and the rests_on edges. A write
 whose effects failed before its parse leaves the record, the repositories and scope it

@@ -492,7 +492,9 @@ async def _links(
     links = link_effects.LinkWave(org, at)
     try:
         items = [_item(row, p) for row, p in ok]
-        await link_effects.plan_links(links, items, wave.marks_of(org), links_open=wave.links_open)
+        await link_effects.plan_links(
+            links, items, wave.marks_of(org), links_open=wave.links_open, foreign=wave.foreign
+        )
     except Exception as e:  # noqa: BLE001 — one wave's links must not stop the reconcile
         result.failed(f"reconcile {org} links: {caller_text(e)}", e, f"{org}:reconcile")
         return None

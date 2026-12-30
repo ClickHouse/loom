@@ -21,12 +21,11 @@ import asyncio
 import logging
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
 
-from server.core import naming
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
@@ -56,6 +55,9 @@ from server.settings import settings
 log = logging.getLogger("loom.knowledge.link_effects")
 
 DocKey = tuple[str, str]  # (namespace, source_uri)
+# The wave's lookup of the open marks of a document whose episode its head does not serve
+# (`anchoring.WaveReads.foreign`), by mark id
+Foreign = Callable[[DocumentRow], Awaitable[frozenset[str]]]
 # The documents past this bound become reconcile focus items.
 # not a setting: documents outside a route's wave its effects write inline, one claim wave
 INLINE_DOCS_MAX = 100
@@ -246,8 +248,8 @@ class LinkWave:
     decision_read: dict[DocKey, Mark] = field(default_factory=dict)
     identities: dict[DocKey, DocIdentity] = field(default_factory=dict)
     # the source mark as read, when its episode the document's head does not serve
-    # (`document_marks.foreign_marks`), read only for a document whose plan raises a
-    # part: its parts close as any other's, and it takes none this wave raises
+    # (`anchoring.WaveReads.foreign`), asked only for a document whose plan raises a
+    # part: its parts close as any other's, and it takes no part that opens
     foreign: dict[DocKey, str] = field(default_factory=dict)
     actors: dict[DocKey, str] = field(default_factory=dict)
     touched_edges: dict[DocKey, set[str]] = field(default_factory=lambda: defaultdict(set))
@@ -354,24 +356,36 @@ class LinkWave:
 
     def compose(self, key: DocKey, diff: LinkDiff, *, actor: str, close: Close) -> None:
         """Apply `diff` to the state the wave holds for `key`: its edge versions, then the
-        source parts it raises, then those it closes. A source mark whose episode the head
-        does not serve takes its closes first, then the raise closes the rest of it."""
+        source parts it raises, then those it closes. A part that opens goes into no source
+        mark whose episode the head does not serve: that mark takes the closes first, then
+        the rest of it closes as `close`, and the raise opens a new episode, which takes
+        the head's label. A raise that opens nothing (a return) applies to it as to any."""
         if diff.empty():
             return
         self.actors[key] = actor
         for w in diff.writes:
             self._write_edge(key, w, actor)
         m = self.marks.get(key)
-        foreign = m is not None and m.open and self.foreign.get(key) == m.mark_id
-        if diff.raise_parts and not foreign:
-            self._raise(key, diff.raise_parts, close)
+        apart = (
+            m is not None
+            and m.open
+            and self.foreign.get(key) == m.mark_id
+            and rules.opener(diff.raise_parts) is not None
+        )
+        if diff.raise_parts and not apart:
+            self._raise(key, diff.raise_parts)
         for how, ids in sorted(diff.close.items()):
             m = self.marks.get(key)
             if ids and m is not None and m.open:
                 if (closed := marks.close_parts(m, ids, replace(close, how=how))) is not None:
                     self._set_mark(key, closed)
-        if diff.raise_parts and foreign:
-            self._raise(key, diff.raise_parts, close)
+        if apart:
+            m = self.marks.get(key)
+            if m is not None and m.open:
+                rest = {p["key"] for p in marks.open_parts(m)}
+                if (closed := marks.close_parts(m, rest, close)) is not None:
+                    self._set_mark(key, closed)
+            self._raise(key, diff.raise_parts)
 
     def _write_edge(self, key: DocKey, w: EdgeWrite, actor: str) -> None:
         identity = self.identities[key]
@@ -387,16 +401,8 @@ class LinkWave:
         self.edges[key][row["edge_id"]] = row
         self.touched_edges[key].add(row["edge_id"])
 
-    def _raise(self, key: DocKey, changes: Sequence[PartChange], close: Close) -> None:
-        """`changes` raised in `key`'s open source mark, or in a new episode. A mark whose
-        episode the head does not serve takes none: what is open of it closes as `close`,
-        and they open a new episode, which takes the head's label."""
+    def _raise(self, key: DocKey, changes: Sequence[PartChange]) -> None:
         current = self.marks.get(key)
-        if current is not None and current.open and self.foreign.get(key) == current.mark_id:
-            keys = {p["key"] for p in marks.open_parts(current)}
-            if (closed := marks.close_parts(current, keys, close)) is not None:
-                self._set_mark(key, closed)
-            current = None
         opener = rules.opener(changes)
         mark_id = (
             marks.episode_id(
@@ -604,6 +610,7 @@ async def plan_links(
     open_marks: Mapping[DocKey, Sequence[Mark]],
     *,
     links_open: bool,
+    foreign: Foreign,
 ) -> None:
     """Plan the edges and source marks of `items`, documents the caller holds, whose open
     marks it read (`open_marks`): one read of their edges, one heads read for restored
@@ -612,9 +619,10 @@ async def plan_links(
     with each item's outcome; each new replaces edge adds the close of its target's marks
     to `wave.effects`. A document a live document replaces records its sources and raises
     no source part, read only for the items whose diff raises one; of the others, a
-    shadow page's source mark its head does not serve takes none (`_foreign_sources`).
-    `links_open`: the decision links gate as the wave's parses read it. Inserts nothing;
-    most writes read nothing."""
+    source mark its head does not serve takes no part that opens, which `foreign`, the
+    wave's lookup of such marks (`anchoring.WaveReads.foreign`), tells. `links_open`: the
+    decision links gate as the wave's parses read it. Inserts nothing; most writes read
+    nothing."""
     held = [i for i in items if not i.quick]
     if not held:
         return
@@ -637,7 +645,7 @@ async def plan_links(
         raising = [i.key for i, diff in planned if diff.raise_parts]
         replaced = await document_links.replaced(wave.org, raising) if raising else set()
         await _foreign_sources(
-            wave, [i for i in held if i.key in raising and i.key not in replaced]
+            wave, [i for i, d in planned if d.raise_parts and i.key not in replaced], foreign
         )
     for item, diff in planned:
         row = item.row or item.prior
@@ -670,24 +678,14 @@ async def plan_links(
             )
 
 
-async def _foreign_sources(wave: LinkWave, raising: Sequence[LinkItem]) -> None:
-    """The source marks, as read, of `raising`'s documents, whose plans raise a part, that
-    are stored in a derived shadow and whose episode the document's head does not serve
-    (`document_marks.foreign_marks`, one decision read for all of them, only when one
-    holds a source mark): a part the head's build raises goes into none of them."""
-    heads = {
-        i.key: i.row
-        for i in raising
-        if i.row is not None and naming.is_shadow(i.key[0]) and i.key in wave.read
-    }
-    if not heads:
-        return
-    read = [wave.read[k] for k in heads]
-    labels = await document_marks.episode_labels(document_marks.episode_keys(wave.org, read))
-    for (key, row), m in zip(heads.items(), read, strict=True):
-        head = (row.label_set_id, tuple(row.reach_removed))
-        if document_marks.foreign_marks(wave.org, head, [m], labels):
-            wave.foreign[key] = m.mark_id
+async def _foreign_sources(wave: LinkWave, raising: Sequence[LinkItem], foreign: Foreign) -> None:
+    """Of `raising`'s documents, whose plans raise a part, those whose source mark, as
+    read, their head does not serve (`foreign`): a part their build opens goes into none
+    of them."""
+    for i in raising:
+        m = wave.read.get(i.key)
+        if i.row is not None and m is not None and m.mark_id in await foreign(i.row):
+            wave.foreign[i.key] = m.mark_id
 
 
 def source_changed(prior: DocumentRow | None, row: DocumentRow | None) -> bool:

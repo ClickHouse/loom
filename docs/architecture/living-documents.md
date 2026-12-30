@@ -1662,7 +1662,9 @@ the page's folder or at the path as written, and a page whose address has a host
 points at its origin and is not followed. A relative link points into the namespace the
 document is in (`target_namespace` `''`). A `knowledge:<namespace>/<source_uri>` link
 names its namespace, the document's own too: `knowledge.move` carries the parse record to
-the new namespace unchanged, and the link still points where it was written to. A link to
+the new namespace unchanged while it was taken from the moved text, and the link still
+points where it was written to; after a failed parse the move tombstones the record and
+the destination parses the text afresh, which reads the link as written. A link to
 a file of the repository whose trunk is the namespace, which the index holds at the head,
 is not broken even when the mirror left the file out (`memory_links.present_paths`); an
 address naming another repository holds no document the mirror writes there, and is

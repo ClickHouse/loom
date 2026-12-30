@@ -16,6 +16,7 @@ from typing import Any, NamedTuple, cast
 
 import pytest
 
+from server.auth import fail_closed, namespace_labels
 from server.core import ch as ch_client
 from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
@@ -579,6 +580,42 @@ async def test_a_writes_counted_work_is_the_same_whatever_marks_its_caller_is_no
         work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, bag.pg_statements)
         runs.append((work, [p for p in timing.split(", ") if p.startswith("ch;")]))
     assert runs[0] == runs[1]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_shadow_wave_leaves_no_fact_in_its_requests_memos_and_marks_what_it_could_not_verify(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The caller of set 7 writes B in an HTTP request at the shadow address, whose wave
+    learns a fact into a memo of the request and into one bound to its principal, as a
+    check of a decision named by an edge a hidden document left would, and meets a check
+    it could not verify. After the wave neither memo holds the fact, so no later read of
+    the request skips a statement for what the rows the caller may not read decided, and
+    the request is marked as answered unverified. Fails when the wave fills the request's
+    memos, or its private work hides the unverified check from the request."""
+    await _at_the_shadow(monkeypatch, tmp_path)
+    monkeypatch.setattr(anchoring, "plan_revision", _closes_mark_1)
+    write_plans = anchoring.write_plans
+
+    async def learning(*args: Any, **kwargs: Any) -> Any:
+        request_work.memo("probe")["fact"] = True
+        namespace_labels.principal_memo("probe")["fact"] = True
+        fail_closed.note_answered_unverified()
+        return await write_plans(*args, **kwargs)
+
+    monkeypatch.setattr(anchoring, "write_plans", learning)
+    bag = request_work.RequestWork()
+    with (
+        request_work.http_owner({}),
+        request_work.bind(bag),
+        ch_client.query_tag("knowledge.upsert req-1"),
+        _set_7_writer(),
+    ):
+        out = await document_effects.after_publish(_shadow_ctx(deleted=False))
+        learned = (request_work.memo("probe"), namespace_labels.principal_memo("probe"))
+    assert not out.deferred
+    assert learned == ({}, {})
+    assert bag.answered_unverified
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

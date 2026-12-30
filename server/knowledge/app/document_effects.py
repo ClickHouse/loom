@@ -25,12 +25,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import batched
-from typing import Final
+from typing import Any, Final
 
+from server.auth.context import request_memos_apart
+from server.auth.fail_closed import noting_unverified_private
 from server.core import audit_label, naming
 from server.core.background import bounded_gather
 from server.core.ch import op_named, uncounted_in_request
@@ -302,35 +304,20 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     defers the whole wave, a failed plan only its document. Each answer names only the
     open marks its request is served; a wave none of whose writes answers its caller
     reads none of their episodes. A wave that holds a document stored in a derived shadow
-    runs uncounted in the request (`ch.uncounted_in_request`), from its reads of the
-    records and marks through its plans to their insert: a shadow address holds in turn
-    the documents of label sets the caller may not read, whose open marks the read
-    returns, which decide what the plans read (anchor rows, whether a live document
-    replaces one, episode labels) and whose closes, with the labels they read, the plans
-    write, so none of it may add to the request's counted work."""
+    runs its reads, plans and insert apart from the request (`_apart`): a shadow address
+    holds in turn the documents of label sets the caller may not read, whose open marks
+    the read returns, which decide what the plans read (anchor rows, whether a live
+    document replaces one, episode labels) and whose closes, with the labels they read,
+    the plans write, so none of it may add to the request's counted work."""
     started = time.perf_counter()
     at = naive_utc_now_ms()
     links = LinkWave(ctxs[0].org, at)
     await _outdate_drafts(ctxs, at)
     plans: list[RevisionPlan | BaseException] = []
     try:
-        with uncounted_in_request(any(naming.is_shadow(c.namespace) for c in ctxs)):
-            shared = await WaveReads.read(
-                ((c.org, c.namespace, c.source_uri) for c in ctxs),
-                answers=any(c.answers for c in ctxs),
-            )
-            plans = await _planned(ctxs, at, shared)
-            items = [
-                c.item(p if isinstance(p, RevisionPlan) else None)
-                for c, p in zip(ctxs, plans, strict=True)
-            ]
-            await link_effects.plan_links(
-                links, items, shared.marks_of(links.org), links_open=shared.links_open
-            )
-            ready = [
-                _warned(p, links.outcomes.get(i.key)) for i, p in zip(items, plans, strict=True)
-            ]
-            await anchoring.write_plans([p for p in ready if p is not None], links=links.to_plan())
+        work = _planned_wave(ctxs, at, links, plans)
+        shadow = any(naming.is_shadow(c.namespace) for c in ctxs)
+        shared, items = await (_apart(work) if shadow else work)
     except ClaimNested:
         raise
     except Exception as e:  # the effects must not fail a stored write that sent no links
@@ -341,7 +328,7 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
         return [_deferred(ms) for _ in ctxs]
     finally:
         if any(isinstance(p, RevisionPlan) and p.read_index for p in plans):
-            # noted here, in the request's context, outside the uncounted wave: the plans
+            # noted here, in the request's context, outside the wave run apart: the plans
             # ran in tasks of their own
             note_budget_shape("anchored")
     await _write_effects(links.org, items, links.effects)
@@ -352,6 +339,55 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
         _recorded(c, p, ms) if isinstance(p, RevisionPlan) else _deferred(ms) for c, p in pairs
     ]
     return await _with_sources(links, items, outcomes, shared)
+
+
+async def _planned_wave(
+    ctxs: Sequence[WriteContext],
+    at: datetime,
+    links: LinkWave,
+    plans: list[RevisionPlan | BaseException],
+) -> tuple[WaveReads, list[LinkItem]]:
+    """The wave's shared reads, the plan of each of `ctxs`, kept in `plans` as soon as
+    they are made, and their insert with `links`, the edges and source marks planned over
+    them; the reads and the items, which its effects and answers take."""
+    shared = await WaveReads.read(
+        ((c.org, c.namespace, c.source_uri) for c in ctxs),
+        answers=any(c.answers for c in ctxs),
+    )
+    plans[:] = await _planned(ctxs, at, shared)
+    items = [
+        c.item(p if isinstance(p, RevisionPlan) else None) for c, p in zip(ctxs, plans, strict=True)
+    ]
+    await link_effects.plan_links(
+        links,
+        items,
+        shared.marks_of(links.org),
+        links_open=shared.links_open,
+        foreign=shared.foreign,
+    )
+    ready = [_warned(p, links.outcomes.get(i.key)) for i, p in zip(items, plans, strict=True)]
+    await anchoring.write_plans([p for p in ready if p is not None], links=links.to_plan())
+    return shared, items
+
+
+# The name under which a request's document waves run apart keep the request's memos
+# apart (`_apart`): none of them counts, so they share one set.
+_APART: Final = "knowledge.document_wave"
+
+
+async def _apart[T](work: Coroutine[Any, Any, T]) -> T:
+    """`work`'s answer, its statements counted in no part of the request
+    (`ch.uncounted_in_request`), over copies of the request's memos and of those bound to
+    its principal (`request_work.memos_apart`, `context.request_memos_apart`): what it
+    reads follows rows the caller may not read, so no later read of the request may skip
+    a statement for a fact it learned, such as the reach of a decision it resolved because
+    no live edge at the address, which a hidden document may have left, named it. A check
+    it could not verify still marks the answer the server's
+    (`fail_closed.noting_unverified_private`). `work` is an unstarted coroutine, awaited
+    inside the blocks."""
+    return await noting_unverified_private(
+        work, uncounted_in_request(memos_apart=_APART), request_memos_apart(_APART)
+    )
 
 
 async def guarded(step: Awaitable[None], ctx: WriteContext) -> bool:
@@ -570,7 +606,9 @@ async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
         plan = await _plan(ctx, at, None, wave)
         links = LinkWave(ctx.org, at)
         # No open mark: the delete plan closes them, as a delete's own effects do.
-        await link_effects.plan_links(links, [ctx.item(plan)], {}, links_open=wave.links_open)
+        await link_effects.plan_links(
+            links, [ctx.item(plan)], {}, links_open=wave.links_open, foreign=wave.foreign
+        )
         edges = links.to_plan()
     ended = EndedLineage(
         tuple(r for r in edges.links if r["kind"] == "derived_from" and r["tombstoned_at"])
