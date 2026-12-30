@@ -107,9 +107,11 @@ _USAGE_LEDGER = (
     "never row content"
 )
 _SERVED_HEADS = (
-    "reads the heads of rows a serving read already admitted, to check the revision that "
-    "read served, add its trust and review fields, or date it for a search window: it "
-    "brings in no row the read left out"
+    "reads the current head of keys a serving read admitted, to check the revision that read "
+    "served, add its trust and review fields, or date it for a search window; the head may be "
+    "a version written since under a label set the request does not read: `memory.related` "
+    "reads it under the request's scope (`guidance_heads_in`, `guidance_heads(label=...)`), "
+    "and `memory.timeline` and search read it unscoped"
 )
 _PG_REPORT = (
     "a Postgres report head holds no label column, so there is nothing to test; the "
@@ -423,8 +425,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.document_facets:counts",
             "server.knowledge.store.document_facets:mirror_groups",
             "server.knowledge.store.document_facets:presence",
-            "server.knowledge.store.document_parses:_current_of_live",
             "server.knowledge.store.document_parses:_links_of_live",
+            "server.knowledge.store.document_parses:current_of_live",
             "server.knowledge.store.facet_query:compile_facet_plan",
             "server.knowledge.store.facet_query:document_count",
             "server.knowledge.store.lexical:copy_sql",
@@ -538,7 +540,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.chunk_terms:_counts_sql",
             "server.knowledge.store.documents:highest_number",
-            "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
             "server.memory.app.procedure_plane_health:procedure_plane",

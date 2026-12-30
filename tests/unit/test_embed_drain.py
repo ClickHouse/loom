@@ -579,9 +579,7 @@ async def test_each_chunk_is_sent_once_and_lands_under_both_models_of_a_switch_i
     assert settled["hour"] == datetime(2026, 1, 2, 10, 17)
 
 
-async def test_a_switchs_backfill_lands_and_meters_no_settled_row(
-    world: _World, base: _Base
-) -> None:
+async def test_a_switchs_backfill_lands_and_meters_no_settled_row(world: _World) -> None:
     """A chunk queued under the new model alone, as a switch's backfill queues one, is
     embedded and lands, and the org's backlog share counts only the writer's row under the
     serving model."""
@@ -666,7 +664,7 @@ async def test_a_batch_takes_each_orgs_newest_chunks_and_reads_its_keys_in_one_s
 
 
 async def test_a_read_takes_an_even_share_of_the_windows_orgs_from_below_their_last_pick(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 2)
     monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 4)
@@ -754,7 +752,7 @@ def _batches(monkeypatch: pytest.MonkeyPatch) -> list[Counter[int]]:
 
 @pytest.mark.parametrize("weight", [1.0, 2.0])
 async def test_orgs_take_turns_at_the_default_quantum_however_small_their_chunks(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch, weight: float
+    world: _World, monkeypatch: pytest.MonkeyPatch, weight: float
 ) -> None:
     """At the default quantum, 8,192 tokens, two orgs of 100-token chunks take turns of
     about 82 chunks, acme's turns as long again under a weight of 2: the whole quantum the
@@ -784,7 +782,7 @@ async def test_orgs_take_turns_at_the_default_quantum_however_small_their_chunks
 
 
 async def test_an_org_that_drains_leaves_the_window_to_the_next_org_with_queued_chunks(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Batch 10, read 100: a window of 10 orgs, heavy and nine orgs of a chunk each; late,
     with as many chunks as heavy, is the 11th. Late takes the place of the small orgs as
@@ -939,7 +937,7 @@ async def test_a_live_version_missing_a_segment_its_window_reaches_is_not_sent(
 
 
 async def test_each_namespaces_rows_are_settled_before_the_next_namespaces_call(
-    world: _World, base: _Base
+    world: _World,
 ) -> None:
     world.place(ACME, "team", 11, SERVING)
     world.place(ACME, "wiki", 12, SERVING)
@@ -992,7 +990,7 @@ async def test_each_calls_tokens_are_metered_and_charged_as_it_returns(
 
 
 async def test_a_model_this_process_cannot_embed_with_holds_no_other_chunk_back(
-    world: _World, base: _Base
+    world: _World,
 ) -> None:
     world.place(ACME, "team", 11, SERVING, CANNOT)
     world.write("acme", "team", "doc://a", ["words"])
@@ -1007,7 +1005,7 @@ async def test_a_model_this_process_cannot_embed_with_holds_no_other_chunk_back(
 
 
 async def test_a_switch_from_a_model_this_process_cannot_embed_meters_the_writes_it_lands(
-    world: _World, base: _Base
+    world: _World,
 ) -> None:
     """The serving model's rows wait for the switch's flip. The writer's rows under the new
     model, each beside one under the serving model, are the org's backlog, so the settled
@@ -1038,7 +1036,7 @@ async def test_a_queued_model_the_namespace_no_longer_embeds_with_is_deleted_uns
 
 
 async def test_a_model_a_cached_row_does_not_name_is_checked_against_a_fresh_read(
-    world: _World, base: _Base
+    world: _World,
 ) -> None:
     world.place(ACME, "team", 11, SERVING, NEW)
     world.write("acme", "team", "doc://a", ["words"])
@@ -1071,7 +1069,7 @@ async def test_the_rows_of_an_id_a_namespace_erasure_retired_are_deleted_unsent(
 
 
 async def test_a_chunk_whose_writers_batch_is_still_landing_waits_and_ends_the_turn(
-    world: _World, base: _Base
+    world: _World,
 ) -> None:
     world.place(ACME, "team", 11, SERVING)
     world.write("acme", "team", "doc://a", ["words"], head=None)
@@ -1123,7 +1121,7 @@ async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
 
 
 async def test_an_org_whose_model_calls_are_held_waits_while_the_others_drain(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.place(ACME, "team", 11, SERVING, NEW)
     world.place(GLOBEX, "wiki", 12, SERVING)
@@ -1147,9 +1145,7 @@ async def test_an_org_whose_model_calls_are_held_waits_while_the_others_drain(
     assert [r["org"] for r in world.reads if r["above"] is None] == [7, 8]
 
 
-async def test_an_org_past_its_daily_budget_waits_while_the_others_drain(
-    world: _World, base: _Base
-) -> None:
+async def test_an_org_past_its_daily_budget_waits_while_the_others_drain(world: _World) -> None:
     world.place(ACME, "team", 11, SERVING)
     world.place(GLOBEX, "wiki", 12, SERVING)
     world.write("acme", "team", "doc://a", ["one two"])
@@ -1167,7 +1163,7 @@ async def test_an_org_past_its_daily_budget_waits_while_the_others_drain(
 
 
 async def test_an_org_whose_spend_cannot_be_read_waits_alone(
-    world: _World, base: _Base, failures: list[str]
+    world: _World, failures: list[str]
 ) -> None:
     """Only the orgs with queued chunks have their spend read; one whose read fails counts
     as past its budget, and the others drain."""
@@ -1190,8 +1186,8 @@ async def test_an_orgs_spend_is_read_again_once_the_budget_read_seconds_passed(
     seconds: float, world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A read of an org's spend answers its budget check for
-    `content_embed_budget_read_seconds`, here below and above the default: the tokens another
-    process sent since count from the read after them."""
+    `content_embed_budget_read_seconds`, here below and above the default: tokens another
+    process sent after that read are counted from the next read on."""
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(ttl_cache, "time", clock)
     monkeypatch.setattr(embed_drain, "datetime", _At)
@@ -1210,7 +1206,7 @@ async def test_an_orgs_spend_is_read_again_once_the_budget_read_seconds_passed(
 
 
 async def test_a_shard_another_process_drains_is_passed_over(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.place(ACME, "team", 11, SERVING)
     world.write("acme", "team", "doc://a", ["words"])
@@ -1225,7 +1221,7 @@ async def test_a_shard_another_process_drains_is_passed_over(
 
 
 async def test_each_shards_drain_lease_lives_the_configured_seconds(
-    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A pass holds each shard's lease with `content_embed_drain_lease_ttl_seconds` as its
     time to live, and drains under it."""
