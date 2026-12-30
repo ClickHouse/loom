@@ -1410,7 +1410,7 @@ async def _live_head(org: str, memory_id: str, version: int) -> bool:
     target = await memory_repo.find_history_target(org, memory_id, version)
     if target is None:
         return False
-    return curation.refuses_head(await curation.live_head(org, target), version)
+    return curation.refuses_head((await curation.live_heads(org, target)).stored, version)
 
 
 def republished(tables: Iterable[str]) -> bool:

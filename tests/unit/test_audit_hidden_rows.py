@@ -279,6 +279,27 @@ async def test_server_timing_is_the_same_with_or_without_rows_left_out(
     assert headers[0] == headers[1] == "app;dur=0, handler;dur=0"
 
 
+async def test_an_unseen_step_that_raises_keeps_the_unverified_mark() -> None:
+    """Fails when a check that could not verify, noted inside a step run unseen whose
+    failure it swallowed, leaves the request unmarked once a later statement of the step
+    raises: private work hides the request's bag from the note, and a caller that swallows
+    the error answers with less."""
+    from server.auth import fail_closed
+    from server.insights.app import audit_pages
+
+    async def step() -> None:
+        fail_closed.note_answered_unverified()
+        raise RuntimeError("a later read failed")
+
+    bag = request_work.begin()
+    try:
+        with pytest.raises(RuntimeError, match="a later read failed"):
+            await audit_pages.unseen(step())
+    finally:
+        request_work._current.set(None)
+    assert bag.answered_unverified is True
+
+
 async def test_a_pages_reads_carry_the_op_alone_in_their_log_comment(
     viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

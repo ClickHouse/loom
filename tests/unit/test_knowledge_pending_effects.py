@@ -129,6 +129,17 @@ def test_links_that_fail_after_a_pending_add_answer_their_own_error(
     assert pending.documents[ONE].content == "new text"
 
 
+def _served_under_the_target(store: _Kept, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`store` holds a live document at ONE under the target `a`, which the request reads
+    (`label_scope.scope` with no loader: the plain filter of the target, in place of the
+    one `calls` stands in), so a write landing in the shadow finds it by its claim's read
+    and retires it."""
+    store.apart["a"] = {
+        ONE: _doc(NS, 1).model_copy(update={"org": "org-a", "namespace": "a", "source_uri": ONE})
+    }
+    monkeypatch.setattr(kh.label_scope, "scope", SCOPE)
+
+
 @pytest.mark.parametrize("down", [False, True])
 def test_a_labelled_write_not_yet_published_replaces_and_audits(
     pending: _Kept,
@@ -142,6 +153,7 @@ def test_a_labelled_write_not_yet_published_replaces_and_audits(
     other name live, or retires it once its claim is given up, or leaves no audit row,
     whether or not its links apply."""
     monkeypatch.setattr(kh, "handle_knowledge_upsert", UPSERT)
+    _served_under_the_target(pending, monkeypatch)
     removed: list[str] = []
 
     async def supersede(*named: str) -> None:
@@ -153,8 +165,7 @@ def test_a_labelled_write_not_yet_published_replaces_and_audits(
     shadow = naming.shadow_of("a")
     body = _upsert_body("new text", derived_from=[])
     body.namespace = shadow
-    elsewhere: Any = (SimpleNamespace(namespace="a"),)
-    w = kh._Labelled(body, R1, shadow, None, elsewhere)
+    w = kh._Labelled(body, R1, shadow, None)
     with pytest.raises(errors.BackendUnavailableError if down else PublicationPending):
         asyncio.run(kh._write_labelled("knowledge.upsert", w, duplicate_hints=False))
     assert removed == ["org-a", shadow, ONE]
@@ -258,13 +269,13 @@ def test_a_labelled_write_whose_effects_outlast_the_claim_still_replaces_and_aud
     """Fails when the claim's cut skips the audit row, or effects that use up the claim
     leave the document under the other name live."""
     monkeypatch.setattr(kh, "handle_knowledge_upsert", UPSERT)
+    _served_under_the_target(pending, monkeypatch)
     monkeypatch.setattr(kh, "_supersede_other_name", removed := AsyncMock())
     effects.stuck = True
     shadow = naming.shadow_of("a")
     body = _upsert_body("new text", **({"derived_from": []} if links else {}))
     body.namespace = shadow
-    elsewhere: Any = (SimpleNamespace(namespace="a"),)
-    w = kh._Labelled(body, R1, shadow, None, elsewhere)
+    w = kh._Labelled(body, R1, shadow, None)
     with pytest.raises(leases.ClaimExpired if links else PublicationPending):
         asyncio.run(kh._write_labelled("knowledge.upsert", w, duplicate_hints=False))
     removed.assert_awaited_once_with("org-a", shadow, ONE)
@@ -312,7 +323,7 @@ async def test_the_real_retirement_runs_after_a_publication_without_an_answer(
     monkeypatch.setattr(documents_repo, "insert_many", unanswered)
     monkeypatch.setattr(kh.legal_holds, "assert_not_held", AsyncMock())  # no hold
     body = KnowledgeUpsertInput(org=ORG, namespace=SHADOW, source_uri=URI, content="new text")
-    w = kh._Labelled(body, R1, SHADOW, None, (_doc(NS, 1),))
+    w = kh._Labelled(body, R1, SHADOW, None)
     with pytest.raises(PublicationPending):
         await kh._write_labelled("knowledge.upsert", w, duplicate_hints=False)
     assert claims.busy == {source_claims.claim_name(ORG, SHADOW, URI)}

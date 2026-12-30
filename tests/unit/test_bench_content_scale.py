@@ -8,7 +8,8 @@ their hours in the spend, the growth fit over every file's points with the gener
 rung H3 reads, refused over generator points of another spec than the rig's, the judge's
 exit codes on merged results files and sections read whole, and rung L's share grants,
 truth chunks, result rows from stubbed searches, and its scheduled writer, the rate it
-reached and the process it runs in. No server and no spend."""
+reached and the process it runs in. The results saver makes its file's directory when it is
+made. No server and no spend."""
 
 from __future__ import annotations
 
@@ -535,6 +536,16 @@ def test_merged_joins_list_sections_and_takes_the_last_of_any_other(tmp_path) ->
     b.write_text(json.dumps({"searches": [2], "cost": {"y": 2}}))
 
     assert cli.merged([str(a), str(b)]) == {"searches": [1, 2], "cost": {"y": 2}}
+
+
+def test_the_saver_makes_its_files_directory_when_made(tmp_path) -> None:
+    out = tmp_path / "out" / "content_scale" / "results.json"
+
+    save = cli.saver(out)
+
+    assert out.parent.is_dir()
+    save({"searches": [1]})
+    assert json.loads(out.read_text()) == {"searches": [1]}
 
 
 def test_the_rig_fits_real_and_generated_vectors(tmp_path, monkeypatch) -> None:
