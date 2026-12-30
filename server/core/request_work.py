@@ -1357,20 +1357,28 @@ def store_parts_withheld() -> bool:
     )
 
 
-def withhold_store_parts_under(scope: label_scope.LabelScope, target: str) -> None:
-    """`withhold_store_parts` for a read of the heads at addresses under `target` and its
-    derived shadow that judges them by `scope` after the read, when the scope leaves rows
-    of the target itself out (`LabelScope.leaves_out`: a removal entry its caller does not
-    hold, removals it could not read, a scope of the shadows alone). The target's read
-    counts in the request and takes its head at an address whatever label columns it
-    carries, so the rows and bytes it reads, and under the Postgres authority the
-    statements a head takes, would tell a head the scope hides from none. Decided by the
-    scope before the read, whatever it finds. A shadow's read of such a reader runs
-    uncounted (`documents._newest`), so a scope that reads every row of the target keeps
-    the figures, one that reads a set of the shadow too: unlike a memory read at keys,
-    which reads both names in one counted statement."""
-    if scope.leaves_out(target):
+async def withhold_store_parts_under(org: str, scope: label_scope.LabelScope) -> None:
+    """Hold the request's store figures back for a read of `org` at keys, ids or document
+    addresses under `scope`, decided by the scope and the org before the read, whatever it
+    finds. A read whose condition reads a label column (`LabelScope.reads_labels`) prunes
+    by the names alone and applies the condition after the merge, or takes a target's rows
+    at an address whatever label columns they carry and judges them after the read, so the
+    rows and bytes it reads grow with a row there its caller is not served: a version of
+    another label set in the shadow, a target's row that carries a removal its caller does
+    not hold. `Server-Timing` and the ledger row would tell that row from none, so it holds
+    them back (`withhold_store_parts`). Any other read, under the plain filter of its
+    targets, over a derived shadow's own name, which keeps every row there, or with a
+    write's own-writer clause, which reads every shadow, holds them back where the org may
+    hold a labelled row (`withhold_store_parts_in`). The plain filter names no shadow, but
+    a table sorts a namespace's derived shadow right after it, so once its parts merge,
+    the granule that holds the target's last rows holds the shadow's first rows, and a read
+    at a key or an address there reads them too, their values' bytes included, whatever
+    key it asks: no condition prunes inside a granule. An org that holds no labelled row
+    holds no shadow row, and its reads keep their figures."""
+    if scope.reads_labels:
         withhold_store_parts()
+    else:
+        await withhold_store_parts_in(org)
 
 
 def mirror_marked() -> bool:

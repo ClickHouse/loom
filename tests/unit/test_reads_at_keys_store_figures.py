@@ -8,11 +8,12 @@ run records (`records._in_scope`, `active_decision_records`, `_run_records`), wo
 memory (`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's
 pair (`source_claims.document_pair`). The rows and bytes such a read takes grow with a row
 at the key its caller is not served, so a request whose label scope can leave one out
-holds its store figures back (`reads.hold_figures_under`). Under the plain filter too,
-and for a read or a write that takes the rows whatever its caller reads, the request holds
-them back in an org that may hold a labelled row (`request_work.withhold_store_parts_in`):
-once the parts merge, the granule that holds the target's last rows holds the shadow's
-first rows, which a read at any key there reads too.
+holds its store figures back (`request_work.withhold_store_parts_under`). Under the
+plain filter too, and for a read or a write that takes the rows whatever its caller reads,
+the request holds them back in an org that may hold a labelled row
+(`request_work.withhold_store_parts_in`): once the parts merge, the granule that holds
+the target's last rows holds the shadow's first rows, which a read at any key there reads
+too.
 
 A defect these fail on: any of these reads whose request keeps its `ch` or `pg` figures
 under a scope that reads a label set of the shadow or leaves rows of the namespace out by

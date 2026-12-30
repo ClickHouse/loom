@@ -12,13 +12,16 @@ below note, one for each read the store sends, each ClickHouse one with the
 `log_comment` the client would send (`ch.query_settings`).
 
 The target's own read counts, and takes its row at an address whatever label columns it
-carries. So a request whose `source_claims.served_document`, `served_heads` (sized or not)
-or `served_documents` reads under a scope that leaves rows of the target itself out (a
-removal entry its caller does not hold, or removals it could not read) holds its store
-figures back (`request_work.withhold_store_parts_under`), decided by the scope before the
-read, and the answer, `Server-Timing` and the ledger row's `out_ch_*` and `out_pg_*`
-columns are the same whether the target holds such a row at an address or nothing there.
-A caller whose scope reads every row of the target keeps them."""
+carries, and a namespace's derived shadow sorts right after it, so a granule of the target
+can hold the shadow's first rows. So a request whose `source_claims.served_document`,
+`served_heads` (sized or not) or `served_documents` reads under a scope whose condition
+reads a label column (a removal entry its caller does not hold, removals it could not
+read, a set of the shadow), or under the plain filter in an org that may hold a labelled
+row, holds its store figures back (`request_work.withhold_store_parts_under`), decided by
+the scope and the org before the read. The answer, `Server-Timing` and the ledger row's
+`out_ch_*` and `out_pg_*` columns are then the same whether the target holds a row the
+caller cannot read at an address or nothing there. A caller under the plain filter in an
+org with no labelled row keeps them."""
 
 from __future__ import annotations
 
@@ -405,9 +408,10 @@ async def test_a_worker_pass_counts_its_read_of_a_shadow(
 # A removal entry a document of the target carries, and a second address of the target
 # that holds a document every scope below reads.
 REMOVED, URI2 = "legal#0:r", "kb://notes.md"
-# Scopes that leave rows of the target itself out: one of a reader who does not hold
-# `REMOVED`, which reads the shadow's set too, and one whose removals could not be read.
-_LEAVE_TARGET_ROWS_OUT = {
+# Scopes whose condition reads a label column: one of a reader who does not hold
+# `REMOVED`, which reads the shadow's set too, one whose removals could not be read, and one
+# that reads every row of the target and a set of the shadow.
+_READ_LABELS = {
     "leaves a removal out": LabelScope(
         targets=(NS,),
         unheld={NS: (REMOVED,)},
@@ -415,14 +419,17 @@ _LEAVE_TARGET_ROWS_OUT = {
         loaded={SHADOW: frozenset({SHARED})},
     ),
     "removals unread": LabelScope(targets=(NS,), summary_unread=True),
-}
-# Scopes that read every row of the target: the plain filter, and one that reads a set of
-# the shadow, whose read runs uncounted.
-_READ_EVERY_TARGET_ROW = {
-    "plain": LabelScope(targets=(NS,)),
     "reads a shadow's set": LabelScope(
         targets=(NS,), shadows={SHADOW: (SHARED,)}, loaded={SHADOW: frozenset({SHARED})}
     ),
+}
+PLAIN = LabelScope(targets=(NS,))
+# A row at `URI` each of those scopes hides: a target's row that carries `REMOVED`, or a
+# shadow's row of the set the scope does not read.
+_HIDDEN_AT_URI = {
+    "leaves a removal out": {**_row(NS, 2), "reach_removed": [REMOVED]},
+    "removals unread": {**_row(NS, 2), "reach_removed": [REMOVED]},
+    "reads a shadow's set": _row(SHADOW, 2, HIDDEN),
 }
 
 
@@ -467,7 +474,7 @@ _ADDRESS_READERS: dict[str, _AddressRead] = {
 
 
 def _store(world: dict[str, Any], row: dict[str, Any]) -> None:
-    """Store `row` in the target, published: its head and its ClickHouse row."""
+    """Store `row` under its namespace, published: its head and its ClickHouse row."""
     key = (row["namespace"], row["source_uri"])
     world["heads"][key] = pg_documents.Head(row, owed=False)
     world["rows"][key] = row
@@ -494,7 +501,20 @@ async def _figures(read: Callable[[], Awaitable[Any]]) -> tuple[Any, str, dict[s
     return answer, timing, ledger, bag.store_parts_withheld
 
 
-@pytest.mark.parametrize("scope", list(_LEAVE_TARGET_ROWS_OUT))
+def _org_labels(monkeypatch: pytest.MonkeyPatch, possible: bool) -> list[str]:
+    """Install the check of whether an org may hold a labelled row, answering `possible`;
+    the orgs it was asked about."""
+    asked: list[str] = []
+
+    async def check(org: str) -> bool:
+        asked.append(org)
+        return possible
+
+    monkeypatch.setattr(label_scope, "_labels_possible", check)
+    return asked
+
+
+@pytest.mark.parametrize("scope", list(_READ_LABELS))
 @pytest.mark.parametrize("reader", list(_ADDRESS_READERS))
 @pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
 async def test_a_target_row_the_caller_cannot_read_tells_nothing_by_the_figures(
@@ -505,59 +525,65 @@ async def test_a_target_row_the_caller_cannot_read_tells_nothing_by_the_figures(
     scope: str,
 ) -> None:
     """Fails when the target's read, which counts in the request, takes a document there
-    that carries a removal the caller does not hold and the request keeps its store
-    figures: the rows and bytes on its ledger row would tell that document from none at
-    the address. The answer is the same either way, and so are `Server-Timing` and the
-    ledger row, which carry no store figures whether or not the target holds one there."""
+    that carries a removal the caller does not hold, or shares a granule with a shadow's
+    row of a set it does not read, and the request keeps its store figures: the rows and
+    bytes on its ledger row would tell that row from none at the address. The answer is
+    the same either way, and so are `Server-Timing` and the ledger row, which carry no
+    store figures whether or not such a row is there."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    _scope_is(monkeypatch, _LEAVE_TARGET_ROWS_OUT[scope])
+    _scope_is(monkeypatch, _READ_LABELS[scope])
     del world["heads"][(NS, URI)], world["rows"][(NS, URI)]
     _store(world, _row(NS, 1, uri=URI2))
     read = _ADDRESS_READERS[reader]
     missing = await _figures(read.read)
-    _store(world, {**_row(NS, 2), "reach_removed": [REMOVED]})
-    hidden = await _figures(read.read)
-    assert hidden == missing
+    _store(world, _HIDDEN_AT_URI[scope])
+    assert await _figures(read.read) == missing
     assert missing == (read.hidden, "app;dur=5", {}, True)
 
 
-@pytest.mark.parametrize("scope", list(_READ_EVERY_TARGET_ROW))
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
 @pytest.mark.parametrize("reader", list(_ADDRESS_READERS))
 @pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
-async def test_a_caller_who_reads_every_target_row_keeps_its_figures(
+async def test_the_plain_filter_keeps_its_figures_only_where_no_labelled_row_may_be(
     world: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     postgres: bool,
     reader: str,
-    scope: str,
+    possible: bool,
 ) -> None:
-    """Fails when a caller whose scope leaves no row of the target out, here one who holds
-    the removal the document carries, loses its store figures: every row the target's read
-    counts is one it is served, and a shadow's read runs uncounted."""
+    """Fails when a caller under the plain filter, which reads every row of the target and
+    no shadow, keeps its store figures in an org that may hold a labelled row, or loses
+    them in one that holds none. Its read names the target alone, but once the parts
+    merge, the granule that holds the target's last rows holds the shadow's first rows,
+    and the read takes their bytes whatever address it asks. In an org with no label set
+    and no removal entry no shadow holds a row. The answer is the document either way."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    _scope_is(monkeypatch, _READ_EVERY_TARGET_ROW[scope])
-    _store(world, {**_row(NS, 1), "reach_removed": [REMOVED]})
+    _scope_is(monkeypatch, PLAIN)
+    asked = _org_labels(monkeypatch, possible)
     _store(world, _row(NS, 1, uri=URI2))
     read = _ADDRESS_READERS[reader]
     answer, timing, ledger, withheld = await _figures(read.read)
     assert answer == read.served
-    assert not withheld
-    assert "ch;" in timing and ledger["out_ch_statements"] == "1"
-    assert ("pg;" in timing) is postgres
+    assert withheld is possible and set(asked) == {ORG}
+    if possible:
+        assert (timing, ledger) == ("app;dur=5", {})
+    else:
+        assert "ch;" in timing and ledger["out_ch_statements"] == "1"
+        assert ("pg;" in timing) is postgres
 
 
-@pytest.mark.parametrize(
-    ("scope", "held"),
-    [
-        *((scope, True) for scope in _LEAVE_TARGET_ROWS_OUT.values()),
-        *((scope, False) for scope in _READ_EVERY_TARGET_ROW.values()),
-    ],
-    ids=[*_LEAVE_TARGET_ROWS_OUT, *_READ_EVERY_TARGET_ROW],
-)
-def test_the_scope_of_the_target_alone_decides_the_hold(scope: LabelScope, held: bool) -> None:
-    """`request_work.withhold_store_parts_under` holds the figures back exactly where the
-    scope leaves rows of the target out, whatever it reads of the shadow."""
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+@pytest.mark.parametrize("scope", [*_READ_LABELS, "plain"])
+async def test_the_scope_and_the_org_decide_the_hold(
+    monkeypatch: pytest.MonkeyPatch, scope: str, possible: bool
+) -> None:
+    """`request_work.withhold_store_parts_under` holds the figures back under a scope whose
+    condition reads a label column, whatever the org, and under the plain filter exactly
+    where the org may hold a labelled row; it asks the org only for the plain filter."""
+    asked = _org_labels(monkeypatch, possible)
     work = request_work.RequestWork()
     with request_work.bind(work):
-        request_work.withhold_store_parts_under(scope, NS)
-    assert work.store_parts_withheld is held
+        await request_work.withhold_store_parts_under(ORG, _READ_LABELS.get(scope, PLAIN))
+    plain = scope == "plain"
+    assert work.store_parts_withheld is (possible or not plain)
+    assert asked == ([ORG] if plain else [])

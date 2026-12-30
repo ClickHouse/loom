@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.hashing import hash_text
@@ -29,7 +29,6 @@ from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 from server.memory.domain.protection import protected_sql
 from server.memory.domain.rollback import Page
 from server.memory.store import pg_memory
-from server.memory.store.reads import hold_figures_under
 from server.memory.store.rows import (
     MEMORY_PERSISTED_COLS,
     Identity,
@@ -253,7 +252,7 @@ async def list_history(
     # holds the request's store figures back.
     params: dict[str, Any] = {}
     label = await label_scope.scope(identity.org, [identity.namespace])
-    await hold_figures_under(identity.org, label)
+    await request_work.withhold_store_parts_under(identity.org, label)
     in_label = label_scope.namespaces_sql(label, params)
     if identity.agent == "*":
         ident_where = f"""org = {{org:String}} AND {in_label}
@@ -374,7 +373,7 @@ async def versions_by_hashes(
     holds any longer (deleted by a purge, an erasure or a mutation), or only versions the
     namespace's label scope leaves out, is absent. The condition is applied after the merge,
     so a scope that can leave a version out holds the request's store figures back
-    (`reads.hold_figures_under`)."""
+    (`request_work.withhold_store_parts_under`)."""
     wanted = sorted({h for h in hashes if h})
     if not wanted:
         return {}
@@ -387,7 +386,7 @@ async def versions_by_hashes(
         "hashes": wanted,
     }
     label = await label_scope.scope(identity.org, [identity.namespace])
-    await hold_figures_under(identity.org, label)
+    await request_work.withhold_store_parts_under(identity.org, label)
     in_label = label_scope.namespaces_sql(label, params)
     rows = await (ch or _default_client()).query_all(
         f"""
@@ -414,7 +413,7 @@ async def key_versions(
     figures back."""
     params: dict[str, Any] = {"org": org, "k": memory_key, "lim": limit}
     label = await label_scope.scope(org, [namespace])
-    await hold_figures_under(org, label)
+    await request_work.withhold_store_parts_under(org, label)
     in_label = label_scope.namespaces_sql(label, params)
     return await (ch or _default_client()).query_all(
         "SELECT version, status, toString(created_at) AS created_at FROM loom.memory_versions "

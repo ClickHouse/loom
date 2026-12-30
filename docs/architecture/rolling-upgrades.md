@@ -29308,7 +29308,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1131. **A read of memory at keys or ids that can take a row its caller is not served holds
       the request's store figures back** (no migration, no setting, no stored form, no
-      wire field; `reads.hold_figures_under`, `request_work.withhold_store_parts_in`). N
+      wire field; `request_work.withhold_store_parts_under`, `withhold_store_parts_in`). N
       holds back the statement count, rows and bytes read of a request whose
       `reads.get_by_key`, `get_by_id`, `get_many_by_keys`, `head_versions_by_keys`,
       `label_heads_by_keys`, `statuses_by_ids`, `versions_by_ids`, `heads_by_ids` or
@@ -29358,8 +29358,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1132. **The other reads at keys, ids or a block's identity that can take a row their caller
       is not served hold the request's store figures back too** (no migration, no setting,
-      no stored form, no wire field; `reads.hold_figures_under`,
-      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      no stored form, no wire field; `request_work.withhold_store_parts_under`,
+      `withhold_store_parts_in`). N holds back the statement count, rows and
       bytes read of a request whose `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
       `served_heads_holding`, `key_holds_established_fact`, `whole_rows`, `rows_at_keys`,
       `guidance_heads`, `row_dates`, `fetch_holds`, `high_memory_ids`, `evidence_marks`,
@@ -29394,20 +29394,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1127. **A read of a document by address under a scope that leaves rows of the target out holds the
-      request's store figures back** (no migration, no setting, no stored form, no wire field;
-      `request_work.withhold_store_parts_under`). N holds back the statement count, rows and bytes
-      read of a request whose `source_claims.served_document`, `served_heads` or `served_documents`
-      reads under a scope that leaves rows of the target itself out (`LabelScope.leaves_out`):
-      `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add`,
+1133. **A read of a document by address holds the request's store figures back under a scope whose
+      condition reads a label column, and under the plain filter where the org may hold a labelled
+      row** (no migration, no setting, no stored form, no wire field;
+      `request_work.withhold_store_parts_under`, the one rule the reads at keys and ids take too). N
+      holds back the statement count, rows and bytes read of a request whose
+      `source_claims.served_document`, `served_heads` or `served_documents` reads under such a
+      scope: `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add`,
       `knowledge.citations.check`, `memory.proposals`, `run.reliance`, and `knowledge.search` at a
       past time among them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
       `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
       while both builds serve, the figures N-1 reports for such a request still grow with a document
-      at the address that carries a removal the caller does not hold. Both builds answer the same
-      body and write the same rows. A rollback needs no step.
-      `tests/unit/test_shadow_document_reads_work.py` checks N's side; the mixed-version gate does
-      not check this rule.
+      at the address that carries a removal the caller does not hold, or with a shadow's rows in a
+      granule the target's read shares. Both builds answer the same body and write the same rows. A
+      rollback needs no step. `tests/unit/test_shadow_document_reads_work.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

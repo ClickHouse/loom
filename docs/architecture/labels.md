@@ -1064,7 +1064,7 @@ before the read, whatever it finds.
 
 The other reads at keys, ids or a block's identity that prune by the names alone and judge
 what they read after decide the same way under the request's scope
-(`reads.hold_figures_under`): `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
+(`request_work.withhold_store_parts_under`): `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
 `served_heads_holding`, `key_holds_established_fact`, `whole_rows`, `rows_at_keys`, the
 heads and holds a served row's guidance is read from (`guidance_heads`, `row_dates`,
 `fetch_holds`), the `high` and evidence guards (`high_memory_ids`, `evidence_marks`), a
@@ -1195,12 +1195,14 @@ correction's or a tracker item's document), `served_heads` (`knowledge.search` a
 (`knowledge.citations.check`, a proposal's document source and the citation checks of
 `memory.proposals`, `memory.proposal_decide`, `curator.status`, the corrections and a
 `memory.set` that cites a document) and `served_documents` (`knowledge.bulk_add`, a
-decision's evidence windows). Each holds the request's store figures back when that scope
-leaves rows of the target itself out (`LabelScope.leaves_out`: a removal entry its caller
-does not hold, removals it could not read, or a scope of the shadows alone), decided before
-the read, whatever it finds (`request_work.withhold_store_parts_under`). The shadow's read
-runs uncounted ([one current version per key](#one-current-version-per-key)), so a scope
-that reads every row of the target keeps them, one that reads a set of the shadow too.
+decision's evidence windows). Each decides by the rule of the reads at keys
+(`request_work.withhold_store_parts_under`), before the read, whatever it finds: a scope
+whose condition reads a label column, one that leaves out a target's row carrying a removal
+its caller does not hold among them, holds the request's store figures back, and so does
+the plain filter where the org may hold a labelled row, since `loom.documents` sorts the
+shadow's addresses right after the target's and the target's read takes the shadow's rows
+in the granule they share. The shadow's own read runs uncounted
+([one current version per key](#one-current-version-per-key)).
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
@@ -4751,8 +4753,8 @@ tombstoned one included.
   neither does a row it is served; only the request's time grows with the statements a
   hidden head takes. The target's read counts, and takes its head at an address whatever
   label columns it carries, so `served_document`, `served_heads` and `served_documents`
-  hold the request's store figures back when the scope of the target leaves rows of the
-  target itself out ([reading labelled rows](#reading-labelled-rows)).
+  hold the request's store figures back by the scope and the org
+  ([reading labelled rows](#reading-labelled-rows)).
   A worker pass reads for no caller, and counts its reads of a shadow
   where it counts its work. `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
