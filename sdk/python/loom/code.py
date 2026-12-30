@@ -28,14 +28,14 @@ from loom.file_selection import (
     _OTHER_INTENT,
     FileSelection,
     _ordered_anchors,
-    definition_reference,
+    _requested_count,
     definition_request,
     exact_path,
     looks_named,
     preview_request,
     shortlist,
 )
-from loom.file_sources import DeferredSources, SourceCatalog, _digest, check_classes
+from loom.file_sources import _DEFINITION, DeferredSources, SourceCatalog, _digest, check_classes
 from loom.pointers import (
     DEFAULT_POINTERS,
     DOC_WORDS,
@@ -122,6 +122,16 @@ def _catalog_hits(catalog: FileCatalog, preview: dict[str, Any]) -> set[str]:
     return set(_display_files(catalog.namespace, preview, catalog.commit, org=catalog.org))
 
 
+# Match commands at a request boundary so "How does checkout find the file?" stays eligible.
+_PATH_REQUEST = re.compile(
+    r"(?:\b(?:which|what)|(?:^|[.?!,;]\s*|\b(?:and|then|please|you)\s+)"
+    r"(?:show|list|name|identify|locate|find|give|tell|provide))"
+    r"(?:\s+(?:me|is|are|an?|the|all|full|relative|absolute|exact|source|file))*"
+    r"\s+(?:paths?|files?)\b",
+    re.I,
+)
+
+
 def _retry_paths(
     query: str, org: str, namespace: str, catalog: FileCatalog, preview: dict[str, Any]
 ) -> tuple[str, ...]:
@@ -138,7 +148,9 @@ def _retry_paths(
         and (DOC_WORDS | TEST_WORDS).isdisjoint(_intent_lexemes(query))
         and not re.search(r"[/\\]|\.[A-Za-z_]|::|`|\(\)", query)
         and not re.fullmatch(r"(?:where is|find|locate|show) \w+[.?]?", query, re.I)
-        and definition_reference(query)[0] == query
+        and not _DEFINITION.search(query)
+        and not _PATH_REQUEST.search(query)
+        and not _requested_count(query)
     ):
         return ()
     hits = _catalog_hits(catalog, preview)

@@ -155,6 +155,26 @@ def test_search_misses_retries_only_for_hits_outside_the_catalog_extension(
         assert not rest
 
 
+def test_definition_and_path_requests_keep_the_repository_search(
+    catalog: _Index, capsys: pytest.CaptureFixture[str]
+) -> None:
+    row = dict(catalog.preview["results"][0], path="src/messages.json", kind="other")
+    catalog.first_preview = dict(catalog.preview, results=[row])
+    questions = (
+        "Where is the Reader class defined?",
+        "Which file contains the definition of Reader?",
+        "Which path contains the invoice service?",
+    )
+    status, out, err = _run(
+        capsys, "batch", "--extension", ".py", "--search-misses", "--json", *questions
+    )
+    assert status == 4 and not err
+    assert [r["files"] for r in json.loads(out)["results"]] == [[], [], []]
+    searches = [body for op, body in catalog.calls if op == "code.search"]
+    assert [body["query"] for body in searches] == list(questions)
+    assert all("path_globs" not in body for body in searches)
+
+
 @pytest.mark.parametrize("bad", ["revision", "namespace", "stale", "truncated", "size"])
 def test_a_bad_catalog_never_triggers_search(
     catalog: _Index, capsys: pytest.CaptureFixture[str], bad: str

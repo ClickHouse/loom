@@ -160,7 +160,10 @@ def _scope_reply(*paths: str, **changes: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("defer", [False, True])
-async def test_only_a_blocked_preview_retries_and_keeps_both_traces(defer: bool) -> None:
+@pytest.mark.parametrize("query", [_QUERY, "How does checkout find the file path?"])
+async def test_only_a_blocked_preview_retries_and_keeps_both_traces(
+    defer: bool, query: str
+) -> None:
     sources = _catalog()
     catalog = replace(sources.catalog, extension=".py")
     reader = Mock(return_value=_FILES)
@@ -175,7 +178,7 @@ async def test_only_a_blocked_preview_retries_and_keeps_both_traces(defer: bool)
     agent = _agent(first, retry)
     agent.org = catalog.org
     choice = await CodeClient(agent).file_selection(
-        _QUERY, namespace=catalog.namespace, sources=index
+        query, namespace=catalog.namespace, sources=index
     )
     one, two = agent.transport.post.await_args_list
     assert "path_globs" not in one.args[1]
@@ -280,6 +283,11 @@ async def test_preview_does_not_retry_an_invalid_or_inspectable_response(
         ("How does pytest check the tariff?", {}),
         ("Where is the tariff implemented and documented?", {}),
         ("Where is Reader defined?", {}),
+        ("Where is the Reader class defined?", {}),
+        ("Which file contains the definition of Reader?", {}),
+        ("Which path contains the invoice service?", {}),
+        ("Which two files hold the invoice service?", {}),
+        ("Show the source paths for the invoice service.", {}),
         ("Where is Reader?", {}),
         ("Where is `submit`?", {}),
         ("Where is invoice::Reader implemented?", {}),
