@@ -331,6 +331,16 @@ def test_a_vector_search_warning_code_a_later_server_adds_reads_as_unknown(name:
     assert declared and declared.group(1).endswith("#[serde(other)]\n    Unknown,")
 
 
+@pytest.mark.parametrize("name", ["GapKind", "GapReason"])
+def test_a_coverage_gap_a_later_server_adds_reads_as_unknown(name: str) -> None:
+    """A newer server adds coverage gap kinds and reasons (`Coverage.gaps`): the Rust SDK
+    reads one it does not know as `Unknown` instead of failing the answer, and
+    `sdk/rust/tests/compatibility.rs` reads one. Fails when the enum leaves `OPEN_ENUMS`."""
+    assert name in gen.OPEN_ENUMS
+    declared = re.search(rf"pub enum {name} \{{\n(.*?)\n\}}", gen.TARGET.read_text(), re.S)
+    assert declared and declared.group(1).endswith("#[serde(other)]\n    Unknown,")
+
+
 def test_a_string_enum_value_of_symbols_is_named_by_its_characters() -> None:
     em = gen.Emitter()
     em.wire_type({"anyOf": [{"const": "/", "type": "string"}, {"type": "null"}]}, "Delimiter")

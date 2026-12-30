@@ -45,6 +45,10 @@ DERIVED_LIMIT = 500
 # The receipt kinds a run's read lists: an item an answer recalled and a kept catch-up
 # position. A list read's entries, a source's copy and a live leg's rows are not.
 RECALLED_KINDS = (MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP)
+# Of those, the kinds whose receipt names a stored row a later reader's labels may hide:
+# a run's read lists one only once it is judged. A catch-up position names the scope its
+# reader asked for, and code carries no label.
+JUDGED_KINDS = (MEMORY, DOCUMENT, SKILL)
 # The recorded (hash, version) pairs of one item an answer keeps.
 RECEIPT_PAIRS = 32
 
@@ -1013,16 +1017,21 @@ async def receipted_items(
     label: ReceiptLabel,
     reported: Sequence[Reported],
     *,
+    memory_in: Sequence[str],
+    kinds: Sequence[str] = RECALLED_KINDS,
     others: Sequence[str] = (),
     keys: Sequence[str] = (),
-) -> tuple[list[Served], bool]:
-    """The items the receipts under `label` name in `ns` and in `others`, the reported
-    ones of `ns` first, then last served first, each with its recorded (hash, version,
-    past time) triples, those of the version its report names and then the highest; and
-    whether the answer is cut (more than DERIVED_LIMIT items over every namespace, or
-    more than RECEIPT_PAIRS triples of one). `others` are the other namespaces the
-    caller named and may read: a receipt of one counts only inside the label's window.
-    `keys` keeps the items of those keys alone."""
+    limit: int = DERIVED_LIMIT,
+) -> list[Served]:
+    """The items of `kinds` the receipts under `label` name in `ns` and in `others`, a
+    memory item only in a namespace of `memory_in`, the reported ones of `ns` first, then
+    last served first, each with its recorded (hash, version, past time) triples, those of
+    the version its report names and then the highest: at most `limit` items and
+    `RECEIPT_PAIRS` triples of each, with one more of each where there are more, so
+    `cut_receipts` tells a cut answer. `others` are the other namespaces the caller named
+    and may read: a receipt of one counts only inside the label's window. `keys` keeps the
+    items of those keys alone. An item of a kind `kinds` leaves out, and a memory item of
+    a namespace `memory_in` leaves out, takes no place in the limit."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The triples are sorted
     # before they are cut, or which of them survive would differ between two calls. Of
@@ -1042,15 +1051,20 @@ async def receipted_items(
         "org": org,
         "ns": ns,
         "nss": [ns, *others],
+        "memory_in": list(memory_in),
         "reported": [entry.key for entry in reported],
         "named": [entry.version for entry in reported],
         "memory": MEMORY,
-        "recalled": list(RECALLED_KINDS),
+        "recalled": list(kinds),
         "pairs": RECEIPT_PAIRS + 1,
-        "lim": DERIVED_LIMIT + 1,
+        "lim": limit + 1,
     }
     narrow = f"fewer namespaces, or {label.narrow}" if others else label.narrow
-    where = ["kind IN {recalled:Array(String)}", label.sql]
+    where = [
+        "kind IN {recalled:Array(String)}",
+        "(kind != {memory:String} OR namespace IN {memory_in:Array(String)})",
+        label.sql,
+    ]
     if label.window is not None:
         where.insert(0, f"(namespace = {{ns:String}} OR ({_IN_WINDOW}))")
     if keys:
@@ -1083,21 +1097,28 @@ async def receipted_items(
         """
     with caller_shaped(narrow):
         rows = await ch.query_all(statement, params=params)
-    cut = len(rows) > DERIVED_LIMIT or any(len(r["seen"]) > RECEIPT_PAIRS for r in rows)
-    served = [
+    return [
         Served(
             str(r["namespace"]),
             str(r["kind"]),
             str(r["item_key"]),
             [
                 (str(sha256), int(version), bool(past_time))
-                for sha256, version, past_time in r["seen"][:RECEIPT_PAIRS]
+                for sha256, version, past_time in r["seen"]
             ],
             r["last_served"],
         )
-        for r in rows[:DERIVED_LIMIT]
+        for r in rows
     ]
-    return served, cut
+
+
+def cut_receipts(items: Sequence[Served]) -> tuple[list[Served], bool]:
+    """`items`, as `receipted_items` reads them, cut as an answer keeps them: the first
+    `DERIVED_LIMIT` items, each with its first `RECEIPT_PAIRS` triples; and whether that
+    cut any."""
+    kept = items[:DERIVED_LIMIT]
+    cut = len(items) > DERIVED_LIMIT or any(len(item.seen) > RECEIPT_PAIRS for item in kept)
+    return [item._replace(seen=item.seen[:RECEIPT_PAIRS]) for item in kept], cut
 
 
 async def receipts_kept_by(ch: Any, org: str, ns: str, start: datetime) -> bool:
@@ -1212,6 +1233,7 @@ __all__ = [
     "DERIVED_LIMIT",
     "HOLLOW",
     "HOLLOW_UNSERVED",
+    "JUDGED_KINDS",
     "LINKED_HEAD_COLUMNS",
     "LIST_ORDERS",
     "MEMORY_ACTIVE",
@@ -1227,6 +1249,7 @@ __all__ = [
     "RUN_TEXT_MATCH",
     "UNSERVED_ORDERS",
     "count_runs",
+    "cut_receipts",
     "fetch_run",
     "idle_client_runs",
     "insert_runs",

@@ -64,7 +64,7 @@ import copy
 import functools
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -1087,6 +1087,17 @@ class SkillAsServed(NamedTuple):
     now: tuple[int, datetime] | None = None
     # The text served now, read when a returned revision is no longer the served one.
     now_content: str | None = None
+
+
+async def stored_names(org: str, namespace: str, names: Collection[str]) -> set[str]:
+    """Of `names`, the namespace's skills a read of one finds: each with an act stored,
+    none of which the request's label scope hides (`repo.acts_of`), so a skill a label
+    hides from the caller answers as one never saved, as `skill.get` answers it. One
+    statement for them all, read sequentially as a read of a skill is."""
+    if not names:
+        return set()
+    with sequential_reads():
+        return set(await repo.acts_of(org, namespace, sorted(names)))
 
 
 async def revisions_as_served(

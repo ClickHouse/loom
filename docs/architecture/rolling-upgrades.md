@@ -28985,7 +28985,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_chunk_stored_class.py` and `tests/unit/test_doctor_rollback.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1122. **A search trace row names the row each key came from, and a read judges each hit by
+1124. **A search trace row names the row each key came from, and a read judges each hit by
       that row** (`533_search_trace_returned_rows.sql` adds
       `loom.search_trace_log.returned_rows`, default `[]`; no setting, no wire field). N
       writes, for each key of `returned_keys` and in its order, the namespace the hit's row
@@ -29016,25 +29016,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_ledger.py` and `tests/unit/test_memory_outcome_harm.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1121. **`run.list` by a `served_key` lists runs only for an item its caller is served**
+1125. **`run.list` by a `served_key` lists runs only for an item its caller is served**
       (no migration, no setting, no stored form, no wire field; `run._runs_served`). N
-      judges a memory key as a key a run's row stores, in the judgment a page's stored
-      keys take, after the request's wait for Postgres: no key for a caller whose labels
-      may hide a row of the namespace, otherwise a key only while a row is stored at it
-      and the caller reads every such row. It judges a document, after the same wait, and
-      a skill, with none, as `run.reliance` judges them. An item not served lists no run
-      and no `cut`; one whose judgment could not run lists none either, with
-      `stored_keys_unread` in `degraded` and an `access_unchecked` gap in `coverage`, a
-      gap reason N-1 never lists. N reads the receipts only for an item served, and judges
-      a document or a skill, as private work, so its `Server-Timing` and its ledger row
-      carry no statement count, rows or bytes of those reads. N-1 reads the receipts on
-      the request for every item and lists the runs they name, so while both builds
-      serve, a caller can be listed on N-1 the runs that read an item N leaves out, until
-      N-1 stops serving, and N-1 sends the receipts read in `Server-Timing`. N lists no
-      run for a memory key no row holds any more, or a document or a skill no longer
-      stored, where N-1 lists their runs. Both builds read the same rows and write
-      nothing, so a rollback needs no step, and the upgrade needs no operator step.
-      `tests/unit/test_run_stored_keys.py` checks N's side; the mixed-version gate does
+      judges the item first, as `run.reliance` judges the items its receipts name
+      (`run._keys_served`): a memory key after the request's wait for Postgres, none for a
+      caller whose labels may hide a row of the namespace, otherwise while a row is stored
+      at it, or a live shared copy the caller reads, and the caller reads every row
+      stored there; a document after the same wait, and a skill with none, by the rule a
+      read of each takes. An item not served lists no run and no `cut`; one whose
+      judgment could not run lists none either, with `stored_keys_unread` in `degraded`
+      and an `access_unchecked` gap in `coverage`, a gap reason N-1 never lists. N reads
+      the receipts only for an item served, and judges the item, as private work, so its
+      `Server-Timing` and its ledger row carry no statement count, rows or bytes of those
+      reads. N-1 reads the receipts on the request for every item and lists the runs they
+      name, so while both builds serve, a caller can be listed on N-1 the runs that read
+      an item N leaves out, until N-1 stops serving, and N-1 sends the receipts read in
+      `Server-Timing`. N lists no run for a memory key no row or shared copy holds any
+      more, or a document or a skill no longer stored, where N-1 lists their runs. In
+      every judgment of a key by its name (a trace's hit that names no row, a receipt, a
+      run's stored key), N serves a key that holds no memory row but a live shared copy
+      the caller reads, such as one promoted under another key, which N-1 leaves out.
+      Both builds read the same rows and write nothing, so a rollback needs no step, and
+      the upgrade needs no operator step. `tests/unit/test_run_stored_keys.py` and
+      `tests/unit/test_key_holders.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1126. **`run.reliance` lists a document or a skill only while a read of it finds it for
+      the caller** (no migration, no setting, no wire field). N judges each document and
+      skill a run's receipts name by the rule a read of it takes: a document while a head,
+      a deleted one included, under the namespace or a derived shadow the caller reads is
+      one its label scope admits (`source_claims.served_heads`), and a skill while an act is
+      stored for it and the scope hides none of its acts (`skills.acts_of`). One left out
+      answers as one the receipts never named. N's receipt read takes up to 5,000 items
+      whenever its wait for Postgres passed, and no document or skill after a failed wait or
+      past that bound, when `degraded` and the coverage's gap of the receipts name
+      `stored_keys_unread`. N-1 lists every document and skill the receipts name, so while
+      both builds serve, a reader can be listed on N-1 a document or a skill that N leaves
+      out, until N-1 stops serving. Nothing is stored, and a rollback has nothing to undo.
+      `tests/unit/test_run_reliance_keys.py` checks N's side; the mixed-version gate does
       not check this rule.
 
 ## What checks them

@@ -1204,8 +1204,9 @@ served by the same rule: none while your labels may hide a row of the namespace,
 otherwise each key only while every row stored at it is one you read. A key left out
 answers as if the list never held it, and so does its version in `used_versions`.
 `run.get` judges them in the read that judges its recalled keys, and `run.reliance` judges
-its report's keys by the same rule, so a key you are not served is left out of its report
-too (a receipt of that key lists it as served unreported). `run.list` judges every key of a
+its report's keys and the memory items its receipts name by the same rule, and the
+documents and skills its receipts name by the rule a read of each takes
+([what is not listed](#what-is-not-listed)). `run.list` judges every key of a
 page in one read, made when `fields` asks for one of those lists or for `used_versions`, or
 names no field, as the SDKs' default does: one statement for the keys, a read of the derived
 shadow's live label sets, and a scan of the shadow's stored memory rows for one of a set no
@@ -1655,9 +1656,13 @@ list it counts the items the run was served (`returned`, `reported` and `reporte
 those its agent reported using, "at least" the first on a cut list. It shows a
 Namespace column when an item was read outside the run's namespace, and says under the
 list which namespaces were read and how many were not. After a refusal it offers the
-run's namespace alone. A memory's key opens the memory in the namespace that holds it; a
-document's opens it on the Documents page only when the Runs page's namespace holds it,
-since the Documents page reads that namespace.
+run's namespace alone. When the answer names `stored_keys_unread` in `degraded`, it says
+above the list that the list leaves out the memories, documents and skills, which could not
+be checked against your access this time, adds "Try again in a moment." unless the run is
+past one of the bounds or a key read answered more rows than its ceiling
+(`KeyRowsPastCeiling`), which a retry meets again, and lists the rest. A memory's key opens
+the memory in the namespace that holds it; a document's opens it on the Documents page only
+when the Runs page's namespace holds it, since the Documents page reads that namespace.
 
 Each memory and document row with a revision listed offers **Report a problem…**, which
 files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace
@@ -1760,6 +1765,27 @@ answers without the session's reads while a rolling upgrade lasts
   `loom.read_receipts_private`, which the list does not read, and so does any other
   answer for each item it carried under a reserved name, such as a derived shadow's
   ([the private store](../architecture/read-receipts.md#the-private-store)).
+- **A memory key your labels hide.** A receipt and a report name a key, whoever read it,
+  and not which row. A memory item, and a key of the run's report with its version and its
+  `misled` and `likely_used` marks, is listed only while you read every row stored at the
+  key, and none of a namespace where your labels may hide a row
+  ([labels](../architecture/labels.md)). A key left out answers as if the run was never
+  served it and never reported it, takes no place in the 500 items, and a request whose
+  every receipt is of such a key answers `found: false`.
+- **A document or a skill your labels hide.** A document is listed only while a read of it
+  would serve you its newest row, under the namespace or a derived shadow you read, a
+  deleted one included, as `knowledge.get` does; one whose newest row your labels leave out,
+  and one no row holds now, are not. A skill is listed only while one of its acts is stored
+  and your labels hide none of them, as `skill.get` reads it. Such an item answers as if the
+  run was never served it, as a hidden memory key does. A catch-up position names the scope
+  its reader asked for and no stored row, and is listed as recorded.
+- **Every memory item, document, skill and reported key, when they could not be judged.**
+  Under the Postgres memory authority the call first waits for ClickHouse once. When that
+  wait fails, the judgment does not end within the op's latency budget or reads more rows
+  than its keys' ceiling, or the receipts hold more than 5,000 items or name, with the
+  report, more than 5,000 keys, none of them is listed, and
+  `degraded` and the coverage's gaps name `stored_keys_unread`, so the coverage is not
+  complete; catch-up positions are still listed.
 - **An item of a namespace the call did not name.** A receipt is filed under the
   namespace that holds the item, and the call reads the run's namespace and the ones it
   names. A report keeps only keys of the run's namespace.
@@ -1885,12 +1911,14 @@ A receipt is filed under the namespace its read named, and what is stored at the
 be hidden from you, so the item is judged before its receipts are read. A memory key names
 no row, so it takes the rule of the keys a run's row stores
 ([labelled rows](#served-is-not-used)): runs are listed only while a row, live or deleted,
-is stored at the key and every such row is one you read. So a key the namespace read only
-as a shared copy or a governed definition, whose row is stored in another namespace, lists
-no run there. A document or a skill is judged as `run.reliance` judges it: a document
-while you are served a head stored at its address, under the namespace or its derived
-shadow, a deleted one included; a skill while you read every act on it, and below writer
-only while it serves a revision. An item you are not served lists no run, with the same
+or a live shared copy is stored at the key, and you read every row stored there. A copy
+promoted under another key holds no row at its own, so its key lists runs while the copy
+stands and your read scope reads shared copies, as every scope does but one narrowed to a
+user or a session; a demoted copy stands for nothing. Only the namespace's own runs are
+listed: a run of another namespace that read a copy stored here is not. A document or a
+skill is judged as `run.reliance` judges it: a document while you are served a head stored
+at its address, under the namespace or its derived shadow, a deleted one included; a skill
+while you read every act on it. An item you are not served lists no run, with the same
 `total`, `coverage` and `degraded` as one no run read.
 
 The judgment runs within what is left of the op's latency budget (at least 100 ms), and for
@@ -3214,7 +3242,12 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   them answers `match: "none"`.
 - `run.list` with `served_key` reads the newest 1,000 runs that were served the item,
   those served in the same second in the order of their ids. An item's receipts are read
-  only once you are served the item.
+  only once you are served the item. A memory key is judged by one label read of the rows
+  stored at it, which the key's index narrows by its 3-character pieces. A key whose
+  pieces most keys of the namespace share, such as `key:1` among `key:0` to
+  `key:199999`, defeats the index: on a namespace of 1.1 million rows that read scanned
+  every row, in 54 ms. On a namespace of several million rows such a key's read can run
+  past its time or its ceiling, and the key then answers `access_unchecked`.
 - `run.revision_runs` lists at most 50 revisions a call, reads a window of 30 days by
   default and at most `retention_read_receipts_days`, and reads at most 512 served
   pairs of version and content of the item, the newest first. It takes at most 100

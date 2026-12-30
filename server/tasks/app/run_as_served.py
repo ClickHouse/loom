@@ -517,23 +517,6 @@ async def _skills(org: str, namespace: str, items: Sequence[Reliance], content: 
         )
 
 
-async def item_served(org: str, namespace: str, kind: str, key: str) -> bool:
-    """Whether the request is served the document or the skill of the namespace `key`
-    names, as run.reliance judges an item whose receipts it reads the content of: a
-    document while a head the request is served is stored at its address
-    (`past_time.documents_served`, the judgment `_documents` reads under), a skill while a
-    read of its revisions at a past time serves it (`revisions_as_served`, that of
-    `_skills`). One no row holds, or one the request's labels or roles do not read, is not
-    served."""
-    if kind == DOCUMENT:
-        from server.knowledge.app import past_time
-
-        return key in await past_time.documents_served(org, namespace, [key])
-    from server.identity.app.skills import revisions_as_served
-
-    return key in await revisions_as_served(org, namespace, {key: []})
-
-
 # The kind of the coverage block each kind of item is counted under.
 _COVERAGE_KIND: dict[str, Kind] = {MEMORY: "memory", DOCUMENT: "documents", SKILL: "skills"}
 
@@ -587,15 +570,21 @@ def reliance_coverage(
     kept: bool,
     truncated: bool,
     content: Content | None,
+    unread: bool = False,
 ) -> Coverage:
     """The block of a `run.reliance` answer: receipts at `identified`, and every reason
     the list may be incomplete. `kept` is false when the namespace holds no receipt as
-    old as the run's start: its receipts may never have been kept. An answer with no
-    served item, or with reported items the record does not hold, lists `not_recorded`,
-    so it is never complete. With `content`, the kinds read and what they left out."""
+    old as the run's start: its receipts may never have been kept. `unread` when the
+    memory items, documents and skills and the report's keys were not judged against the
+    caller's labels and none is listed: a gap of the receipts, named as `degraded` names
+    the note (`stored_keys_unread`). An answer with no served item, or with reported items
+    the record does not hold, lists `not_recorded`, so it is never complete. With
+    `content`, the kinds read and what they left out."""
     gaps: list[Gap] = []
     if not kept:
         gaps.append(Gap(kind="receipts", reason="before_retained_history"))
+    if unread:
+        gaps.append(Gap(kind="receipts", reason="stored_keys_unread"))
     reported_alone = unrecorded(items)
     if reported_alone:
         gaps.append(Gap(kind="receipts", reason="not_recorded", count=reported_alone))
@@ -639,7 +628,7 @@ def reliance_coverage(
     )
 
 
-def served_runs_coverage(namespace: str, *, cut: bool, unchecked: bool = False) -> Coverage:
+def served_runs_coverage(namespace: str, *, cut: bool, unchecked: bool) -> Coverage:
     """The block of a `run.list` by served item: receipts at `identified`, `cut` when the
     item's receipts name more runs than the list keeps, and `access_unchecked` when
     whether the caller is served the item was not judged, so no receipt was read."""

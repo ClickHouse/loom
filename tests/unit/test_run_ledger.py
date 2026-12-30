@@ -108,11 +108,65 @@ def _every_row(keys: Any, hidden: AbstractSet[str] = frozenset()) -> dict[tuple[
 
 
 async def _none_hidden(org: str, namespace: str, keys: Any, **_: Any) -> Any:
-    """`hidden_keys` for a caller whose labels read every row at every key."""
+    """`hidden_keys` for a caller whose labels read every row at every key, each stored in
+    the namespace judged."""
     from server.memory import store as memory_repo
 
     read = {k: [{"memory_key": k}] for k in keys}
-    return memory_repo.HiddenKeys(set(), set(keys), read, _every_row(keys))
+    return memory_repo.HiddenKeys(set(), set(keys), read, {(namespace, k): True for k in keys})
+
+
+# The removal entry a stored item of `hidden` carries (`_items_stored`): a case whose
+# caller does not hold it leaves such a row out.
+REMOVED = "acl:secret"
+
+
+def _items_stored(
+    monkeypatch: pytest.MonkeyPatch, hidden: AbstractSet[str] = frozenset()
+) -> list[str]:
+    """Each document address and skill name a read of `run.reliance`'s receipts judges is
+    stored, one row under the namespace it is named in, the rows of `hidden` with the
+    removal entry `REMOVED`: the documents' head read (`documents.head_reach`) and the
+    skills' act read (`skills.acts_of`, whose rule leaves out a skill with an act the
+    request's label scope hides). Each read counts one statement on the request, as the
+    client counts each statement's summary. The name of each read made is kept."""
+    from server.core import label_scope, request_work
+    from server.core.naming import is_shadow
+    from server.identity.store import skills as skills_repo
+    from server.knowledge.store import documents
+
+    made: list[str] = []
+
+    def note(name: str) -> None:
+        made.append(name)
+        request_work.note_ch_summary({"read_rows": 10, "read_bytes": 100, "elapsed_ns": 1000})
+
+    def row(namespace: str, key: str) -> dict[str, Any]:
+        removed = [REMOVED] if key in hidden else []
+        return {"namespace": namespace, "label_set_id": 0, "reach_removed": removed}
+
+    async def head_reach(org: str, namespace: str, source_uris: Any, **_: Any) -> Any:
+        note("head_reach")
+        if is_shadow(namespace):
+            return {}
+        return {
+            uri: {"source_uri": uri, "version": 1, "superseded_at": None, "revision": 1}
+            | row(namespace, uri)
+            for uri in source_uris
+        }
+
+    async def acts_of(org: str, namespace: str, names: Any, **_: Any) -> Any:
+        note("acts_of")
+        label = await label_scope.scope(org, [namespace])
+        acts = [{"name": n, "seq": 1, "act": "save"} | row(namespace, n) for n in names]
+        out: dict[str, list[dict[str, Any]]] = {}
+        for act in skills_repo._readable(acts, label):
+            out.setdefault(act["name"], []).append(act)
+        return out
+
+    monkeypatch.setattr(documents, "head_reach", head_reach)
+    monkeypatch.setattr(skills_repo, "acts_of", acts_of)
+    return made
 
 
 def _traced(*keys: str) -> list[dict[str, str]]:
@@ -146,6 +200,8 @@ def env(monkeypatch):
     # The caller's labels read every row at every key a run's searches served, unless a
     # case says otherwise.
     monkeypatch.setattr(memory_repo, "hidden_keys", _none_hidden)
+    # And every document and skill a run.reliance's receipts name is stored and read.
+    _items_stored(monkeypatch)
     # run.get's decisions come from the memory plane's own client, its commits from the
     # code plane's.
     monkeypatch.setattr(run_progress, "decisions_for_runs", no_decisions)
@@ -2847,10 +2903,12 @@ def test_truncated_metadata_keeps_the_servers_close_mark(env) -> None:
 @pytest.fixture(autouse=True)
 def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """The shadow's live label sets, read past the scope's copy when a hit is judged by its
-    name (`namespace_labels.live_set_ids`), and its rows of any other set
-    (`shadow_holds_other_sets`): none, as no test here stores a set."""
+    name (`namespace_labels.live_set_ids`), its rows of any other set
+    (`shadow_holds_other_sets`), and the namespace's live shared copies at the keys judged
+    (`shared.live_copies`): none, as no test here stores a set or a copy."""
     from server.auth import namespace_labels
     from server.memory import store
+    from server.memory.store import shared
 
     async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
         return frozenset()
@@ -2858,5 +2916,9 @@ def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_other_sets(*_a: object, **_kw: object) -> bool:
         return False
 
+    async def no_copies(*_a: object, **_kw: object) -> dict[str, dict[str, object]]:
+        return {}
+
     monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
     monkeypatch.setattr(store, "shadow_holds_other_sets", no_other_sets)
+    monkeypatch.setattr(shared, "live_copies", no_copies)

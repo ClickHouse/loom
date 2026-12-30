@@ -150,6 +150,7 @@ GapReason = Literal[
     "date_not_stated",
     "below_precision",
     "todays",
+    "stored_keys_unread",
     "access_unchecked",
 ]
 
@@ -161,7 +162,12 @@ _GAP_PHRASES: dict[str, str] = {
     "cut": "the answer was cut at its bound",
     "below_precision": "the time asked is finer than the recorded precision",
     "todays": "today's state stands in for part of the content",
-    "access_unchecked": "whether you may read the item was not checked, so none of it was read",
+    "stored_keys_unread": (
+        "memory, document and skill items are left out, as they could not be checked against access"
+    ),
+    "access_unchecked": (
+        "whether you may read the item was not checked, so none of its receipts was read"
+    ),
 }
 _STANDING = (
     "Content removed on request or by a retention window is not returned. "

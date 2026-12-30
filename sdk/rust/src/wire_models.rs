@@ -6120,6 +6120,8 @@ pub enum GapKind {
     Code,
     #[serde(rename = "tracker")]
     Tracker,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6141,8 +6143,12 @@ pub enum GapReason {
     BelowPrecision,
     #[serde(rename = "todays")]
     Todays,
+    #[serde(rename = "stored_keys_unread")]
+    StoredKeysUnread,
     #[serde(rename = "access_unchecked")]
     AccessUnchecked,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1157,6 +1157,7 @@ FROM loom.read_receipts
 WHERE org = {org:String} AND namespace IN {nss:Array(String)}
   AND (namespace = {ns:String}
        OR (ts >= toStartOfSecond({opened:DateTime64(3)}) AND ts <= {closed:DateTime64(3)}))
+  AND (kind != 'memory' OR namespace IN {memory_in:Array(String)})
   AND run_id = {rid:String}
 GROUP BY namespace, kind, item_key
 ORDER BY (kind = 'memory' AND namespace = {ns:String}
@@ -1167,7 +1168,11 @@ LIMIT {lim:UInt32}
 
 `{ns}` is the run's namespace and `{nss}` holds it and the others the call named.
 `{reported}` holds the report's keys and `{named}` the version each one names, 0 for a
-key that names none.
+key that names none. `{memory_in}` holds the namespaces whose memory keys the caller may be
+served, none once the wait for Postgres failed. `{lim}` is one more than the 5,000 items
+the judgment of those keys takes, or than the 500 the answer keeps when `{memory_in}` is
+empty: the statement and that judgment are private work, and the answer's cut of 500 items
+follows the judgment ([labels](labels.md#reading-a-shadow) gives the rule).
 
 The report is read from the run's row: `memories_used` with `used_versions`, the version
 the client named beside each key (`reported_entries` in
@@ -1444,23 +1449,25 @@ read.
 
 A receipt is filed under the namespace its read named, which a read by key, such as a
 history, names for a labelled row too, and what is stored at the item may be labelled or
-removed since: a later caller may not read it. So the item is judged first, within what is
-left of the op's judged budget. A memory key is judged as a key a run's row stores is
-([labels](labels.md#reading-a-shadow)), in the judgment `run.list` makes of a page's stored
-keys, after the request's one wait for Postgres: none while the caller's labels may hide a
-row of the namespace, and otherwise a key only while a row, live or deleted, is stored at
-it and the caller reads every such row. A document is judged after the same wait, and a
-skill with none, as `run.reliance` judges them (`run_as_served.item_served`): a document
-while a head the caller is served is stored at its address, a skill while a read of its
-revisions serves it. An item the caller is not served lists no run and no cut, as one no
-run read does. When the wait fails, the judgment runs past its time or a memory key's read
-passes its ceiling, the item lists no run, `degraded` names `stored_keys_unread` and the
-`coverage` block lists an `access_unchecked` gap of `receipts`, as it does for a memory key
-while the caller's labels may hide a row. The statement above runs only for an item
-served, as private work, and so does the judgment of a document or a skill: whether the
-statement runs, and what the judgment reads, follow rows hidden from the caller, so they
-count in neither `Server-Timing` nor the request's ledger row, and an item hidden from the
-caller leaves on the request what one no run read leaves.
+removed since: a later caller may not read it. So the item is judged first, in the
+judgment `run.reliance` gives the items its receipts name (`run._keys_served`), within what
+is left of the op's judged budget. A memory key is judged as a key a run's row stores is
+([labels](labels.md#reading-a-shadow)), after the request's one wait for Postgres: none
+while the caller's labels may hide a row of the namespace, and otherwise a key only while
+a row, live or deleted, or a live shared copy the caller's read scope reads is stored at
+it, and the caller reads every row stored there. A document is judged after the same wait,
+and a skill with none, by the rule a read of each takes: a document while a head the
+caller is served is stored at its address (`source_claims.served_heads`), a skill while
+the caller's labels hide no act on it (`skills.stored_names`). An item the caller is not
+served lists no run and no cut, as one no run read does. When the wait fails, the
+judgment runs past its time or a memory key's read passes its ceiling, the item lists no
+run, `degraded` names `stored_keys_unread` and the `coverage` block lists an
+`access_unchecked` gap of `receipts`, as it does for a memory key while the caller's
+labels may hide a row. The judgment and the statement above, which runs only for an item
+served, are private work: whether the statement runs, and what the judgment reads, follow
+rows hidden from the caller, so they count in neither `Server-Timing` nor the request's
+ledger row, and an item hidden from the caller leaves on the request what one no run read
+leaves.
 
 ### The op that reads an item's revisions
 
