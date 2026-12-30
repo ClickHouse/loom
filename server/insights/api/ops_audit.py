@@ -5,9 +5,10 @@ from __future__ import annotations
 from server.insights.api.models_audit import (
     AuditListInput,
     AuditListOutput,
+    AuditMirrorPurgesInput,
 )
 from server.insights.api.models_reads import AuditReadsInput, AuditReadsOutput
-from server.insights.app.audit import handle_audit_list
+from server.insights.app.audit import handle_audit_list, handle_audit_mirror_purges
 from server.insights.app.reads import handle_audit_reads
 from server.operations.base import Operation, Role
 from server.operations.reply_shape import ReplyShape
@@ -19,10 +20,8 @@ audit_list = Operation(
     output_model=AuditListOutput,
     handler=handle_audit_list,
     idempotent=True,
-    # VIEWER (not ADMIN) because the handler self-scopes — platform
-    # admins see org-wide, regular users see only their accessible
-    # namespaces. ADMIN+namespace-authz would have blocked legitimate
-    # cross-namespace reads by the operator.
+    # VIEWER (not ADMIN) because the handler self-scopes: org admins see org-wide, everyone
+    # else only their accessible namespaces.
     required_role=Role.VIEWER,
     # The op lists rows of every namespace the caller reads, so the transport has no one
     # namespace to check: the handler authorizes a named namespace and scopes the read
@@ -53,4 +52,20 @@ audit_reads = Operation(
 )
 
 
-OPERATIONS: list[Operation] = [audit_list, audit_reads]
+# A platform admin's read of the purges in a namespace's mirrors, which name documents by a
+# sha256 of their address, for purging backups: decided by platform_admin alone, as it reads
+# none of the namespace's own rows.
+audit_mirror_purges = Operation(
+    name="audit.mirror_purges",
+    maturity="experimental",
+    input_model=AuditMirrorPurgesInput,
+    output_model=AuditListOutput,
+    handler=handle_audit_mirror_purges,
+    idempotent=True,
+    required_role=Role.PLATFORM_ADMIN,
+    skip_namespace_authz=True,
+    audit=False,  # querying audit shouldn't itself flood the audit log
+)
+
+
+OPERATIONS: list[Operation] = [audit_list, audit_reads, audit_mirror_purges]

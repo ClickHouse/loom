@@ -68,6 +68,7 @@ from server.clients import clickhouse_cloud
 from server.core import ch, content_backups, content_directory, content_placement, pg
 from server.core.content_directory import Entry, Shard, ShardRefused
 from server.core.datetimes import iso_utc_ms
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.schema import content_migrate
 from server.erasure.app import content_masking
 from server.knowledge.app import (
@@ -240,7 +241,9 @@ async def _on(shard_id: int, org: str = "") -> list[Entry]:
 def _check_states(entries: Sequence[Entry]) -> None:
     for e in entries:
         if e.state not in _RESTORABLE:
-            raise ShardRefused(f"namespace {e.org}/{e.namespace} is {e.state}: retry after it")
+            raise ShardRefused(
+                f"namespace {quoted_scope(e.org, e.namespace)} is {e.state}: retry after it"
+            )
 
 
 async def _start(entries: Sequence[Entry], run: Run) -> list[Entry]:
@@ -1028,7 +1031,7 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
     if run is None:
         entries = await _on(shard_id, org)
         if not entries:
-            raise ShardRefused(f"org {org} has no namespace on shard {shard_id}")
+            raise ShardRefused(f"org {quoted_name(org)} has no namespace on shard {shard_id}")
         _check_states(entries)
         name, started = await _backup_of(shard, backup)
         run = await store.start_run(shard_id, org, name, started)

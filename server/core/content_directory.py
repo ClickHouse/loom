@@ -47,6 +47,7 @@ from typing import Any
 
 from server.core import ch, content_keys, grant_cache, leases, naming, pg, pg_generations
 from server.core.errors import BackendUnavailableError, ErasureRunningError
+from server.core.listed_names import quoted_scope
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
 from server.core.ttl_cache import TtlCache
@@ -551,13 +552,18 @@ _INSERT_ROW = (
 
 
 async def place(
-    conn: Any, org: str, namespaces: Sequence[str], *, shard: int | None = None
+    conn: Any,
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    shard: int | None = None,
+    models: Sequence[str] = (),
 ) -> list[Entry]:
     """Make the directory row of each of `namespaces` of `org` that has none, in the
     transaction `conn` that creates them: a fresh `ns_id` (and `org_id` for an org with
-    none), on `shard` or the shard `_pick` chooses, one writer bucket, the content model
-    (`settings.content_model()`), and each bucket's lease row, released. The rows made;
-    their `placement` rows go in once the transaction commits
+    none), on `shard` or the shard `_pick` chooses, one writer bucket, `models` or else the
+    content model (`settings.content_model()`), and each bucket's lease row, released.
+    The rows made; their `placement` rows go in once the transaction commits
     (`content_placement.insert_placement`).
 
     It refuses ids the chosen shard's `placement` already holds, which a rewound sequence
@@ -576,7 +582,7 @@ async def place(
     new = [n for n in names if n not in have]
     if not new:
         return []
-    models = (settings.content_model(),)
+    models = tuple(models) or (settings.content_model(),)
     org_id, drawn = await _org_id(conn, org)
     target = await _pick(conn, org, shard)
     ns_ids = await _draw(conn, _NS_IDS, len(new))
@@ -761,7 +767,9 @@ async def start_restore(w: Writing, entry: Entry) -> Entry | None:
         return None
     state = str(row["state"])
     if state not in ("active", "restoring"):
-        raise ShardRefused(f"namespace {entry.org}/{entry.namespace} is {state}: retry after it")
+        raise ShardRefused(
+            f"namespace {quoted_scope(entry.org, entry.namespace)} is {state}: retry after it"
+        )
     if (int(row["ns_id"]), int(row["generation"])) != (entry.ns_id, entry.generation):
         raise ShardRefused("the namespace changed while the restore read it")
     if state == "active":
@@ -785,8 +793,8 @@ async def end_restore(
     row = await _locked_row(w.conn, entry.org, entry.namespace)
     if row is None:
         raise ShardRefused(
-            f"namespace {entry.org}/{entry.namespace} was deleted while it was restored: "
-            "run the restore again"
+            f"namespace {quoted_scope(entry.org, entry.namespace)} was deleted while it was "
+            "restored: run the restore again"
         )
     if (str(row["state"]), int(row["ns_id"]), int(row["generation"])) != (
         "restoring",

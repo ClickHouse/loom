@@ -44,7 +44,7 @@ primitive, not a compliance certification.
 | A `knowledge.suites.publish` that turns a suite's requirement on or lowers it                          | `knowledge.suites.requirement`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `suite`, `revision_before`, `revision`, `required_before`, `required`, the `keys_removed`, `prefixes_removed`, `addresses_removed` and `address_prefixes_removed`, and `cases_removed`, a count. Written when a publish turns the requirement on or off, or removes a key, a prefix, a document address, an address prefix or a case from a required suite. Written before the revision and not fail-open: a publish whose row cannot be written answers 503 and publishes nothing                                                                                                                                                                                                                       |
 | A `tracker.source.set_mapping` that switches a tracker's store or changes its spec                     | `tracker.source.store_switch`, one row in each namespace of the binding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `name`, `from`, `to`, `store_spec_sha256` (empty for the external database), `ids_follow_addresses` and `allow_address_ids`. Never a namespace the spec reads. The rows are written in one insert, before the registry row, and not fail-open: a switch whose rows cannot be written fails and switches nothing. A registry write that fails after them leaves rows that record an attempt, so the binding's registry row, not these rows, shows that a switch landed ([switching stores](../tracker/loom-store.md#switching-stores))                                                                                                                                                                    |
 | A `knowledge.source.check` that releases a source from `upstream_disabled`                             | `knowledge.source.disabled_released`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `name`, the source, and `released`, the status it left. The check op is not audited; this row names who released the source into its next turn                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `loom reconcile --apply` after a restore                                                               | `governance.restore_not_reapplied`, one per row of a widening change the restored store lacks, filed where the change's own record was, or on its org for a namespace the restore lacks. A namespace's event is read by that namespace's readers, an org's by the org's admins and platform admins, and the deployment's by a platform admin's org-wide token naming org `-` ([widening changes after a restore](../../operations/backup-and-recovery.md#widening-changes-after-a-restore))                                                                                                                                                                                                                                                                            | ids only: `restore_id`, `record_id`, `entry`, `seq`, `kind`, `change_id`, `committed_at`, `fields`, `ids` (the row's key, the parent a collection was moved under, and the set members the change added or removed, counted unless every reader of the scope sees them), `label`, `control`, `redo`, `self_service`, `part`, `checked`, `reverses`, `superseded_by` and `namespace_missing` (true when the restore lacks the namespace, whose event then names no key and no change id) ([each described](../../operations/backup-and-recovery.md#widening-changes-after-a-restore)); never a value                                                                                                      |
+| `loom reconcile --apply` after a restore                                                               | `governance.restore_not_reapplied`, one per row of a widening change the restored store lacks, filed where the change's own record was, or on its org for a namespace the restore lacks. A namespace's event is read by that namespace's readers and an org's by the org's admins; the deployment's is listed in the run's report alone ([widening changes after a restore](../../operations/backup-and-recovery.md#widening-changes-after-a-restore))                                                                                                                                                                                                                                                                                                                 | ids only: `restore_id`, `record_id`, `entry`, `seq`, `kind`, `change_id`, `committed_at`, `fields`, `ids` (the row's key, the parent a collection was moved under, and the set members the change added or removed, counted unless every reader of the scope sees them), `label`, `control`, `redo`, `self_service`, `part`, `checked`, `reverses`, `superseded_by` and `namespace_missing` (true when the restore lacks the namespace, whose event then names no key and no change id) ([each described](../../operations/backup-and-recovery.md#widening-changes-after-a-restore)); never a value                                                                                                      |
 | A person's proof of an email alias an org admin entered                                                | `auth.alias_verified`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `origin`, how the alias was entered; the actor is the person. Nothing of the address, its hash or the alias's id (below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | A dry run of `grants.create` to `public`                                                               | `grants.public_preview`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `preview_hmac`, the dry run's `preview_sha256` keyed with the root secret, and `counts`: `items_without_removals` and the feeding sources, which every reader of the collection reads. Never `items_readable` or `rows_readable`, counted under the caller's removal entries and read scope, nor a withheld count, which names places its reach decides, nor the plain hash. Written before the answer and not fail-open: a dry run whose row cannot be written fails and grants nothing. Its confirm reads the row back, so it grants only on its caller's own dry run of the last 24 hours ([public grants](../namespaces-and-sharing.md#public-grants))                                               |
 | The document index upgrade, for an org whose namespaces it kept on their scan                          | `vector_index.upgrade_kept`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `kept`, the namespaces kept on `codes_first`, and `past_min`, those of them holding at least `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks ([document vector search](../document-vector-search.md#namespaces-the-upgrade-kept-on-their-scan))                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -252,17 +252,16 @@ of `person.alias_confirm`, the call that starts the proof, keeps nothing of the 
 its input marks `LEDGER_HIDDEN`.
 
 The rows of the `org` and `person` ops above are filed under the org's `-` namespace.
-`audit.list` answers them to a platform admin and to an org admin of the org, on its own
-sign-in or with a token that claims `*`, whether the call names no namespace or `-`. To a
-call that names `-` it also answers them to any other token of the org that holds `viewer`
-or above, claims `*`, and is neither scoped to namespaces nor delegated. It answers them to
-no other token: not to one scoped to namespaces, a delegated one or one whose claim lists
-namespaces alone ([reading the trail](#reading-the-trail)). SQL on `loom.audit_log`
-reads them by its ClickHouse grant. Each of these readers reads the issuers, key URLs,
-audiences, client ids and domains the rows name, which `org.issuers.get`, `org.sso.get`
-and `org.domain.list` answer to an org admin only. A domain that one person holds names
-that person: like the principals above, it stays in `loom.audit_log` in clear after an
-erasure.
+`audit.list` answers them to an org admin of the org, on its own sign-in or with a token
+that claims `*`, whether the call names no namespace or `-`. To a call that names `-` it
+also answers them to any other token of the org that holds `viewer` or above, claims `*`,
+and is neither scoped to namespaces nor delegated. It answers them to no other token: not to
+one scoped to namespaces, a delegated one or one whose claim lists namespaces alone
+([reading the trail](#reading-the-trail)). SQL on `loom.audit_log` reads them by its
+ClickHouse grant. Each of these readers reads the issuers, key URLs, audiences, client ids
+and domains the rows name, which `org.issuers.get`, `org.sso.get` and `org.domain.list`
+answer to an org admin only. A domain that one person holds names that person: like the
+principals above, it stays in `loom.audit_log` in clear after an erasure.
 
 `grants.resolve` changes nothing, but its answer tells a namespace admin which member each
 address it sends is the verified email or verified alias of, so each answer writes a row,
@@ -595,7 +594,7 @@ See [telemetry](./telemetry.md#backlogs-and-process-state) for the rest of the c
 
 ## Reading the trail
 
-`audit.list` pages the caller's rows newest first with an opaque keyset cursor. A page never ends
+`audit.list` pages the caller's rows newest first with a sealed cursor. A page never ends
 inside one write: the rows one request wrote in the same millisecond come on one page, so
 a page can hold more than `limit` rows. A `memory.copy_rule.run` row's counts of the rule's
 source namespace are answered only to a caller who reads that namespace; `erasure.export`
@@ -634,7 +633,56 @@ collection: it is listed only to a caller the decision's own check admits, on it
 under no audience, as the decision is read, while the decision governs from the item the
 row names by a keyed hash of its address
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
-A page whose rows the caller is served none of still carries the next page's cursor.
+
+A row the caller is not served takes no place on a page, and the page answers none of its
+content, time or request id. A page reads on past such rows until it holds `limit` rows or
+the rows end, so a page is short only at the end or at the bounds below, and a run of such
+rows at the end gives no page of its own.
+`next_cursor` is sealed under the server's signing root and bound to the caller, the org,
+`since` and every filter: a client reads no time or request id in it, and a cursor sent
+with another `since` or other filters, by another caller, edited, or issued by another
+build answers 422 `CURSOR_INVALID`, after which the client starts the listing again
+without a cursor. The cursor's length is the same whatever row it stands at and whatever
+filters it is bound to. A page reads at most 50,000 rows past its `limit`, more only to
+finish the write it ends inside. Once it has read 10,000 rows past its `limit`, it starts
+no further read after 2 seconds have passed; before that it reads on whatever the time. A
+page ends too at the bound of the item rows its label filter loads for the request: the
+scope of each label target its rows name loads the items of its label sets within a bound
+of its own (20,000 item rows, and as many for a count) while the scopes the filter built
+for the request have loaded fewer than 40,000 in all, and within the request's own bounds
+after. A read whose filter built a scope past that bound is not answered and the page ends
+where that read starts, unless it is the page's first, which is answered within the
+request's own bounds and ends the page. Whether a page ends there depends on the label
+targets of every row it read, as the row bound depends on every row it read, and not on
+which of them it serves. At any of these bounds it answers the rows it holds, possibly
+none, with a `next_cursor` to read on. The size of each read follows from `limit` alone
+(the first asks for `limit` + 2 rows, each later one about four times the last, up to
+10,000), so a short page with a cursor tells how many rows it left out: the rows between
+the two cursors number `limit` + 49,999 at the row bound, or at the time bound one of the
+few totals its reads reach from `limit` + 9,999 on, at the item bound one of those totals
+from the first read on, more only where a read finished a write, and the rows left out are
+that number less the rows the page answers. It tells nothing of which rows they were. A
+page's reads and the label filter run as private work: no `Server-Timing` part counts
+them, so the ClickHouse statements, rows and bytes it shows are the same whether rows were
+left out or not, and `system.query_log` attributes them to the op alone (`audit.list`),
+with no request id in their `log_comment` or `query_id`. Their spans are not recorded, so
+`system.query_log` is where those reads are found. A failure the label filter meets is
+logged once the filter has run, and a check it could not verify marks the answer the
+server's. So does the check of a per-item decision whose collection's live mirror,
+decision records or sources could not be read, which serves none of the rows of reads of
+that mirror's per-item decisions; the collection's other rows are served as their labels
+decide. What the filter's label scopes and checks leave on the request is that of the rows
+the page answers: the scopes are noted for the run's record and for the per-item entry of
+a snapshot's reply, the answer is marked as one that read a mirror (which keeps the store
+parts out of its `Server-Timing`) only when a row it answers needs that mark, and a
+platform grant that admitted a check leaves its `namespace.platform_access` row only for
+the scope, item or per-item decision of a row the page answers. Within the bound of the
+filter's item loads, each label scope it takes loads the items of its label sets within a
+bound of its own, so a row it serves is not refused because the scopes of rows it left out
+loaded theirs first. A `degraded` entry the filter's checks note is dropped. One note
+still comes from the rows left out, and fails closed: a count of left-out rows that failed
+while the filter took their scopes marks the snapshot's per-item entry as uncounted. What
+remains is the page's time: `app` and `handler` grow with the rows a page reads past.
 
 A `namespace.restore` row that names where its snapshot was taken (`source_org`,
 `source_namespace`) and a `procedure.fork` row, which names the namespace of the original
@@ -666,7 +714,7 @@ audit tail of `namespace.snapshot` answer these rows the same way.
 | `term_kind`  | only the history of terms of this kind                               |
 | `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
-| `cursor`     | `next_cursor` from the previous page; pass the filters again with it |
+| `cursor`     | `next_cursor` of the previous page; other `since` or filters: 422    |
 | `fields`     | project the output rows to these fields                              |
 
 `term_kind` and `term_name` read
@@ -684,46 +732,42 @@ names `actor` in `ignored_args`.
 The op needs `viewer` and scopes itself. A named namespace passes the same gate as a read of
 it; naming one you cannot read returns an empty page, not a 403. With no `namespace`, an org
 admin of the org, on its own sign-in or with a token that claims `*`, reads the org except
-the restricted namespaces and collections it cannot read, and a platform admin reads the
-org except the restricted namespaces it cannot read, whatever its claim (a dashboard
-session names only the person's own namespaces). Any other caller, an org admin's
-third-party client session or delegated token included, reads the namespaces its token or
-grants reach. A token scoped to namespaces (a bot's, or one minted
-with `--namespace-role`) never reads the org as a whole. With no `namespace` it reads the
-namespaces its token names that the gate admits at viewer, and its subject's grants add
-none. Naming a namespace its token does not name returns the empty page, except a
-repository, which it reads as any read of a repository does: one the org reads, or one its
-subject holds a viewer grant on. An event that belongs to no namespace, such as
-`auth.machine_token`, is filed under `-`, which is no namespace a token names: a token
-scoped to namespaces reads no such row, and a call that names `-` names no namespace.
+the restricted namespaces and collections it cannot read, whatever its claim (a dashboard
+session names only the person's own namespaces). A platform admin holds no role in the org
+and reads none of it. Any other caller, an org admin's third-party client session or
+delegated token included, reads the namespaces its token or grants reach. A token scoped to
+namespaces (a bot's, or one minted with `--namespace-role`) never reads the org as a whole.
+With no `namespace` it reads the namespaces its token names that the gate admits at viewer,
+and its subject's grants add none. Naming a namespace its token does not name returns the
+empty page, except a repository, which it reads as any read of a repository does: one the
+org reads, or one its subject holds a viewer grant on. An event that belongs to no
+namespace, such as `auth.machine_token`, is filed under `-`, which is no namespace a token
+names: a token scoped to namespaces reads no such row, and a call that names `-` names no
+namespace.
 
 An erasure that spans namespaces (a namespace list, a speaker or a user) files its
-`erasure.*` rows under `-` too. An org admin or a platform admin from whom an org-wide read
-hides a restricted namespace or a repository does not see there, reading the org or `-`:
-the rows of a saga that names a namespace hidden from it, a speaker request or preview that
-names one, the record of a namespace-list export that names one, or any other erasure row
-filed there, such as a namespace or namespace-list request or export, which keeps its scope
-only as a hash. A speaker saga, request or preview that names a collection the caller
-cannot read is left out too, as `erasure.list` leaves it out. A user's request, export and
-export record, and the record of an export of `-`, stay. The rows of a saga that names only
-mirrors and code stores name none of them and stay, though `erasure.list` shows such a saga
-to a platform admin alone. While Loom cannot tell what to hide, no erasure row under `-` is
-shown. The audit section of `erasure.export` follows the same rule.
+`erasure.*` rows under `-` too. An org admin from whom an org-wide read hides a restricted
+namespace or a repository does not see there, reading the org or `-`: the rows of a saga
+that names a namespace hidden from it, a speaker request or preview that names one, the
+record of a namespace-list export that names one, or any other erasure row filed there, such
+as a namespace or namespace-list request or export, which keeps its scope only as a hash. A
+speaker saga, request or preview that names a collection the caller cannot read is left out
+too, as `erasure.list` leaves it out. A user's request, export and export record, and the
+record of an export of `-`, stay. The rows of a saga that names only mirrors and code stores
+name none of them and stay, though `erasure.list` shows such a saga to a platform admin
+alone. While Loom cannot tell what to hide, no erasure row under `-` is shown. The audit
+section of `erasure.export` follows the same rule.
 
 A namespace's mirror, where its mirrored sources' documents live, is a namespace no token
 names ([the mirror](../../architecture/document-sources.md#the-mirror)), so no other
-`audit.list` call answers its rows. A platform admin that names a namespace and sends
-`mirror_purges: true` gets, beside the namespace's own rows, the
-`knowledge.document.purged` rows of every mirror the namespace has had, each answered
-with `namespace` set to the namespace named and `mirror: true`, never with the mirror's
-name. Every row carries `mirror`, `false` on the namespace's own, unless a `fields`
-projection leaves it out; a call that sends `mirror_purges` keeps it whatever the
-projection. Those rows say which documents an erasure purged in a mirror, by the sha256
-of each address and the erasure's id as `pass_id`. Any other caller, and every caller
-with auth off, is refused the field with the same 403 whatever the namespace, and a call
-that names no namespace is refused with 422 `mirror_purges_without_namespace`. A server
-that does not know the field answers the namespace's rows alone and names
-`mirror_purges` in `ignored_args`; the SDKs raise their not-applied error on that answer.
+`audit.list` call answers its rows. `audit.mirror_purges`, a platform admin's op, answers
+the `knowledge.document.purged` rows of every mirror a namespace has had, each with
+`namespace` set to the namespace named and `mirror: true`, never with the mirror's name, and
+`mirror` whatever a `fields` projection names. Those rows say which documents an erasure
+purged in a mirror, by the sha256 of each address and the erasure's id as `pass_id`. Any
+other caller, and every caller with auth off, is refused with the same 403 whatever the
+namespace. It pages as `audit.list` does, its cursor bound to the namespace, `since` and
+`until`. `audit.list` rows carry `mirror` too, always `false`.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \
@@ -829,27 +873,25 @@ Who reads which receipts:
 - A namespace's admin reads that namespace's receipts. Naming a namespace the caller reads
   but does not administer is refused with 403; naming one it cannot read returns the empty
   page, as a namespace that does not exist does.
-- With no `namespace`, the caller reads every namespace of the org it administers. A
-  platform admin reads every namespace `audit.list` shows it. An org admin reads the org's
-  namespaces less the restricted namespaces, repositories and collections it does not
-  administer: a restricted namespace needs its direct admin grant and a token that names it
-  or a sign-in, and a collection an admin grant in its tree. A token of the org with the
-  admin role and a claim of `*` reads the same view: the claim makes it admin of every
-  namespace it reaches. So does an org admin's token with a claim of `*` that its principal
-  does not use itself, such as a session of another application or a call acting for another
-  subject. Such a token also leaves out each namespace it names where the person's grant is
-  below admin, as that grant caps the claim there. Any other caller, a token scoped to
-  namespaces or made from another token included, reads the namespaces its grants or token
-  make it admin of. A caller who administers no namespace of the org is refused with 403.
+- With no `namespace`, the caller reads every namespace of the org it administers. An org
+  admin reads the org's namespaces less the restricted namespaces, repositories and
+  collections it does not administer: a restricted namespace needs its direct admin grant
+  and a token that names it or a sign-in, and a collection an admin grant in its tree. A
+  token of the org with the admin role and a claim of `*` reads the same view: the claim
+  makes it admin of every namespace it reaches. So does an org admin's token with a claim of
+  `*` that its principal does not use itself, such as a session of another application or a
+  call acting for another subject. Such a token also leaves out each namespace it names
+  where the person's grant is below admin, as that grant caps the claim there. Any other
+  caller, a token scoped to namespaces or made from another token included, reads the
+  namespaces its grants or token make it admin of. A caller who administers no namespace of
+  the org is refused with 403.
 - A write claim (`ns_write`) that names namespaces keeps a token's admin authority to them,
-  a platform or org admin's too: with no `namespace`, the token reads those of them it can
-  read and the namespaces its grants make it admin of, and no private receipts.
-- Only a platform admin also reads the org's private receipts: those of mirror legs, of
-  private work and of reserved names. Such a row has `store: "private"`, its namespace reads
+  an org admin's too: with no `namespace`, the token reads those of them it can read and the
+  namespaces its grants make it admin of.
+- The org's private receipts, those of mirror legs, of private work and of reserved names,
+  are read only with sign-in off. Such a row has `store: "private"`, its namespace reads
   `mirror` or `private`, and it carries no version and no content hash. The answer's
-  `private_read` says whether the page read them. A token whose platform admin role counts
-  lower reads none: a session of another application counts it as writer, and a call on an
-  [org host](../../architecture/cells.md#org-hosts) as org admin.
+  `private_read` says whether the page read them.
 
 | Field        | Meaning                                                                                                                                                |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |

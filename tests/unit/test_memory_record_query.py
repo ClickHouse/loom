@@ -10,13 +10,16 @@ reference uses the CH-valid `AS <alias> FINAL` ordering.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
+from typing import Any
 
 import pytest
 from fastapi import HTTPException
 
 from server.core import label_scope
 from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
+from server.memory.app import records
 from server.memory.store import record_query
 
 # The plain scope of the namespace `_inp` names: nothing of it is left out.
@@ -163,6 +166,41 @@ def test_a_field_name_with_a_final_newline_is_refused(named: dict) -> None:
         _build_record_query(_inp(**named))
     assert exc.value.status_code == 400
     assert exc.value.detail["code"] == "BAD_FIELD_NAME"
+
+
+@pytest.mark.parametrize("place", ["filters", "predicates"])
+@pytest.mark.parametrize(
+    ("name", "written"),
+    [
+        pytest.param("bad-name!", "'bad-name!'", id="ordinary"),
+        pytest.param("amount\n", r"'amount\n'", id="final-newline"),
+        pytest.param("on-call's", r"'on-call\x27s'", id="quote"),
+        pytest.param("amount\ufe0f", r"'amount\ufe0f'", id="variation-selector"),
+        pytest.param("", "(name not shown)", id="empty"),
+        pytest.param("f" * 2_047, "(name not shown)", id="past-the-bound"),
+    ],
+)
+def test_a_refused_field_name_is_written_as_one_quoted_name(
+    monkeypatch: pytest.MonkeyPatch, place: str, name: str, written: str
+) -> None:
+    """Fails when `memory.record.query` writes a field name it refuses, a key of `filters`
+    or a predicate's `field`, outside `quoted_name`: the message holds it whole between
+    single quotes with a quote mark and a character that renders as nothing written as
+    its escape, or says the name is not shown, so its length does not follow the name's."""
+
+    async def scope(*_: Any, **__: Any) -> label_scope.LabelScope:
+        return _LABEL
+
+    monkeypatch.setattr(records.label_scope, "scope", scope)
+    named: dict[str, Any] = (
+        {"filters": {name: "1"}}
+        if place == "filters"
+        else {"predicates": [RecordPredicate(field=name, number=1)]}
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(records.handle_memory_record_query(_inp(**named)))
+    assert exc.value.status_code == 400
+    assert exc.value.detail == {"code": "BAD_FIELD_NAME", "message": f"invalid field {written}"}
 
 
 def test_the_builder_with_no_time_field_reads_the_current_records() -> None:

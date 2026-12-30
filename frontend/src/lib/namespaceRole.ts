@@ -12,17 +12,17 @@ import { repoRoleWord } from "./namespace";
  * Sources, in order (`heldRole` in `lib/role.ts`):
  * - the gate's own answer on the namespace's row from `namespace.list_mine`: the role the
  *   server's gate gives the token there (`token_role`), or `"none"` where the gate answered
- *   that it holds no role. It wins over any claim: the gate refuses an org or platform
- *   admin's token on a restricted namespace it names with no direct grant;
+ *   that it holds no role. It wins over any claim: the gate refuses an org admin's token
+ *   on a restricted namespace it names with no direct grant;
  * - auth off (`authenticated: false` for the server's single user, `authOffWhoami`):
  *   the operator is the user — admin everywhere;
- * - a PLATFORM_ADMIN claim the token wields (`wieldedRoles`), or an ADMIN / ORG_ADMIN
- *   claim on a token the server admits past what its claim names and its grants (whoami's
- *   `reads_org`: an org admin's own reach, or a flat `*` claim), on a token that is not
- *   delegated: admin (`adminOn`), but on a namespace the token names under a claim below
- *   org admin, where the gate caps the claim at a grant its subject holds, and on a
- *   collection, which no claim below platform admin reaches. Any other admin claim is
- *   read from the namespace's row, as a writer claim is;
+ * - an ADMIN / ORG_ADMIN claim on a token the server admits past what its claim names and
+ *   its grants (whoami's `reads_org`: an org admin's own reach, or a flat `*` claim), on a
+ *   token that is not delegated: admin (`adminOn`), but on a namespace the token names
+ *   under a claim below org admin, where the gate caps the claim at a grant its subject
+ *   holds, and on a collection, which no claim reaches. A PLATFORM_ADMIN claim counts for
+ *   nothing here. Any other admin claim is read from the namespace's row, as a writer
+ *   claim is;
  * - what else the row answers, by `rowRole`: the grant row's role (or a `*` claim's, where
  *   that is higher), or the flat claim on a claim-only row the gate did not answer and on
  *   one the tab added under a `*` claim (`lib/ownReach.ts`);

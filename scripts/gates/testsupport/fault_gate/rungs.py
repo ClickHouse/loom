@@ -5,7 +5,7 @@ its source.
 A rung on a cell sized for its design peak offers that peak, so the backlog after an insert
 outage, the commits queued behind a failover, admission contention and the stop time and
 lags the gate reports are those of the cell it validates; the local rung's four orgs at
-about 20 writes and 20 reads a second would leave such a cell idle. The writes are split
+about one write and one read a second would leave such a cell idle. The writes are split
 over the write ops in the local rung's proportions (schedule.WRITE_OPS), the searches and
 the gets over theirs (schedule.READ_OPS), over orgs that share names as the local four do.
 Each run names its orgs anew (`org_names`), since a cell keeps the orgs of every earlier
@@ -177,7 +177,7 @@ def admin_org(run_id: str) -> str:
 def run_prefix(run_id: str) -> str:
     """Eight letters drawn from the run id: a run's orgs are new on a cell that keeps an
     earlier run's, and a name stays letters, as the sentinel pattern (oracle.SENTINEL)
-    reads it. A clash is still refused by org.create."""
+    reads it. org.create does not refuse a clash: it answers the earlier run's org."""
     digest = hashlib.sha256(run_id.encode()).digest()
     return "".join(string.ascii_lowercase[b % 26] for b in digest[:8])
 

@@ -5,6 +5,7 @@ across passes, and stores an upgrade record for each attestation no record expla
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -13,6 +14,7 @@ import pytest
 
 from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
+from server.memory.app.log_once import LogOnce
 from server.memory.domain.lineage import LineageEdge
 from server.memory.store import MemoryRow
 from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
@@ -327,6 +329,39 @@ async def test_a_busy_backfill_candidate_is_left_for_the_next_run(leg: _Leg) -> 
     leg.attested = {"ns": [MID]}
     leg.world.busy = True
     assert (await leg.run()).backfilled == 0 and leg.world.records == []
+
+
+async def test_a_confirmer_past_the_spellings_read_is_counted_in_one_warning_a_day(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the backfill leaves upgrade records unstored for a confirmer past the
+    spellings read and logs nothing, logs it at every pass, or names a decision or a
+    person: the decisions stay candidates, the run stores no completion time, and one
+    warning a day holds the org and their count. A skip for a running namespace erasure,
+    which ends, logs none."""
+    monkeypatch.setattr(dr, "_logged", LogOnce())
+    at = T0.replace(tzinfo=None)
+    for mid in (MID, OTHER):
+        leg.heads[("ns", mid)] = _decision(
+            memory_id=mid, verified_by="human:carol", verified_sha256=SHA, verified_at=at
+        )
+    leg.attested = {"ns": [MID, OTHER]}
+
+    def warnings() -> list[str]:
+        lines = (r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+        return [line for line in lines if "upgrade records" in line]
+
+    with caplog.at_level(logging.WARNING, logger=dr.__name__):
+        leg.world.erasure = "namespace"
+        assert (await leg.run()).backfilled == 0 and warnings() == []
+        leg.world.erasure = "past_bound"
+        assert (await leg.run()).backfilled == 0
+        assert (await leg.run()).backfilled == 0
+    (line,) = warnings()
+    assert line.startswith("decision review leg: 2 upgrade records of org 'o' are not stored")
+    assert "`loom claim-release`" in line
+    assert not any(named in line for named in (MID, OTHER, "carol", "ns"))
+    assert leg.world.records == [] and "backfill_completed_at" not in leg.state
 
 
 async def test_a_refused_org_and_a_fleet_behind_read_nothing(leg: _Leg) -> None:

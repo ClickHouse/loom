@@ -376,10 +376,8 @@ class ValidationError(LoomServerError):
     `max_bytes` when the estimate passes `compliance_export_max_bytes`: narrow the window or
     drop sections. A pack that grows past it while it streams stops there instead.
     `audit.list` answers it with `reason` `term_kind_missing` and `field` `term_name` for a
-    `term_name` sent without `term_kind`, with `term_beside_document` and `field`
-    `term_kind` for a term sent beside `document`, `document_source` or `document_day`,
-    and with `mirror_purges_without_namespace` and `field` `mirror_purges` for
-    `mirror_purges` sent without `namespace`.
+    `term_name` sent without `term_kind`, and with `term_beside_document` and `field`
+    `term_kind` for a term sent beside `document`, `document_source` or `document_day`.
     `grants.create` answers it with `reason` `public_grant_restricted`, `public_grant_role`
     or `public_grant_field_classes` for a grant to `public` of a restricted collection, of a
     role above viewer or that lists `field_classes`; nothing was written.
@@ -1492,15 +1490,18 @@ class PreconditionFailedError(LoomServerError):
     `/v1/admin/revoke_subject`, `audit.reads`, `grants.revoke`, `erasure.request`,
     `erasure.export`, `decision.review`, `memory.verify` and `stewardship.review` answer
     it with `reason: "too_many_spellings"` for a subject more than 1,000 pairs of handle
-    and address name. The revocation holds for the `subjects` the answer lists and for no
-    other spelling the directory pairs with the subject: revoke each of those by its exact
-    spelling. The read is refused for such a `person`: filter by the exact readers in
-    `actor`. The revoke of such an address that no verified account holds and that never
-    held a grant of its own in the namespace takes no row: revoke each account's grant by
-    the subject `grants.list` shows. The erasure and the export of such a user id record
-    nothing, and the review stores nothing of a decision such a person confirmed earlier:
-    release the accounts that store the address without holding it (`loom claim-release`),
-    then send the call again.
+    and address name, and the route for one that as many stored handles are in another
+    case. The revocation holds for the `subjects` the answer lists and for no other
+    spelling or handle the directory holds for the subject: revoke each of those by its
+    exact spelling. The read is refused for such a `person`: filter by the exact readers
+    in `actor`. The revoke of such an address that no verified account holds and that
+    never held a grant of its own in the namespace takes no row: revoke each account's
+    grant by the subject `grants.list` shows. The erasure and the export of such a user id
+    record nothing, and the review stores nothing of a decision such a person confirmed
+    earlier while the erasure ledger holds a user erasure of the org; a person's export
+    answers it to an org-wide requester alone and the review to an admin of the decision's
+    namespace, and any other caller of either gets 503: release the accounts that store
+    the address without holding it (`loom claim-release`), then send the call again.
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
     contributor saves the revision again without those entries.

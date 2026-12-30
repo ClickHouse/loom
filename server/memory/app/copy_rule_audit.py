@@ -101,6 +101,7 @@ async def readable_names(
     op: str,
     ledger_rows: Iterable[Mapping[str, Any]] = (),
     filed_under: Sequence[str] | None = None,
+    notes: bool = True,
 ) -> frozenset[str]:
     """The namespaces of `org` the caller reads among those the audit rows of `rows`
     name (`audit_names`: a copy's source, a label settings change's label namespaces, a
@@ -110,7 +111,8 @@ async def readable_names(
     `ledger_rows` agent_events rows of one read that `op` answers from, all of `org`.
 
     Each distinct name takes one viewer check (`named_namespaces`), and a namespace the
-    caller reads leaves the restricted-access audit row such a read leaves. A check
+    caller reads leaves the restricted-access audit row such a read leaves, unless `notes`
+    is false: for a check that only decides which rows an answer serves. A check
     that cannot be made leaves its namespace out, so its name and counts are withheld.
     Rows of other events, and a name of another org, cost no check. The namespaces an
     account's, a token's or a consent's row lists as held are answered by the caller's
@@ -121,7 +123,7 @@ async def readable_names(
         *(name for event, subject in rows for name in audit_names(event, subject, org)),
         *(source for row in ledger_rows for source in _ledger_sources(row, org)),
     ]
-    readable = await named_namespaces(org, named, op=op, transport="op")
+    readable = await named_namespaces(org, named, op=op, transport="op", notes=notes)
     return readable | await held_names_shown(org, rows, op=op, filed_under=filed_under)
 
 

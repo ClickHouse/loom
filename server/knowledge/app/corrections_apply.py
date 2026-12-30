@@ -489,13 +489,14 @@ async def _resolve(
     added: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The line of one resolve, made by the report record's own update as the reviewer,
-    on the report version read: `resolved` on `revision` when the record made it; `open`
-    with the record's reason code when it refused the resolution with one; `open` as
-    `resolve_failed`, logged, for anything else. A report about a target names
-    `revision`. A report with no target names `added`, the target of the row its item
-    added, and no revision: the record reads it. No failure leaves this function: the
+    on the report version read: `resolved` on the revision the record stored when it
+    made it; `open` with the record's reason code when it refused the resolution with
+    one; `open` as `resolve_failed`, logged, for anything else. A report about a target
+    names `revision`. A report with no target names `added`, the target of the row its
+    item added, and no revision: the record reads it, after the read that found
+    `revision`, so the line holds the record's. No failure leaves this function: the
     publication stands whatever its report's resolve does."""
-    from server.knowledge.app.reports import handle_knowledge_reports_update
+    from server.knowledge.app.reports import updated_report
 
     ident = str(report["report_id"])
     update = KnowledgeReportsUpdateInput(
@@ -510,7 +511,7 @@ async def _resolve(
         resolution_agent=added["agent"] if added else "",
     )
     try:
-        await handle_knowledge_reports_update(update)
+        stored = await updated_report(update)
     except LoomServerError as e:
         why = plan_rules.resolve_refusal(e.status_code, e.code, str(e.extra.get("reason") or ""))
         if why == "resolve_failed":
@@ -532,7 +533,7 @@ async def _resolve(
         subject={**audit.input_subject(update), **_waiver()},
     )
     return plan_rules.report_line(
-        ident, plan_rules.REPORT_RESOLVED, resolution_revision=str(revision)
+        ident, plan_rules.REPORT_RESOLVED, resolution_revision=str(stored["resolution_revision"])
     )
 
 
@@ -610,8 +611,11 @@ async def _settle_reports(
     the last. A stored line that is resolved or dismissed is kept and nothing is read. A
     report one of whose listing items is not applied stays open on the first such item,
     unread. The rest are read as the reviewer in one statement and settled one at a
-    time. A call stopped before the lines are stored loses nothing: the next accept
-    reads each report's own state first, so none is resolved twice."""
+    time. A read of this phase that fails (the reports, a procedure's row, the head at
+    an item's key) is not caught: it is a failure of the store, not a refusal of a
+    resolve, so it ends the accept with its error and no line records it. A call
+    stopped before the lines are stored loses nothing: the next accept reads each
+    report's own state first, so none is resolved twice."""
     items = plan_rules.stored_items(row["plan"])
     named = plan_rules.named_reports(items)
     if not named:
