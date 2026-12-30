@@ -947,3 +947,75 @@ def test_large_preambles_cannot_expand_the_control_flow_search() -> None:
 )
 def test_an_unproven_guard_cannot_select_the_delegate(expression: str) -> None:
     _check_bindings(_SOURCE, receiver=_RECEIVER.replace("order.ready", expression))
+
+
+@pytest.mark.parametrize("before", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "setup,guard,expected",
+    [
+        ("strict = False", "not strict", ()),
+        ("strict = True", "not strict", _PAIR),
+        ("strict: bool = False", "strict is not True", ()),
+        ("strict = None", "strict is None", ()),
+        ("strict = 0", "strict == 0", ()),
+        ("enabled = False\n    strict = enabled", "not strict", ()),
+        ("strict = True\n    strict = False", "not strict", ()),
+        ("strict = False\n    strict = True", "not strict", _PAIR),
+        ("strict = order.enabled", "not strict", _PAIR),
+        ("strict = not True", "not strict", ()),
+        ("if True: strict = False", "not strict", ()),
+        ("strict = []", "not strict", ()),
+        ("strict = 1 - 1", "not strict", ()),
+        ("if order.ready: strict = False", "not strict", ()),
+        ("if order.ready: strict = True\n    else: strict = True", "not strict", _PAIR),
+    ],
+)
+def test_a_local_can_select_an_early_exit(
+    before: str, setup: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    source = _SOURCE.replace(before, f"{setup}\n    if {guard}: raise RuntimeError\n    {before}")
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("base", ["", "(DefaultShop)"])
+@pytest.mark.parametrize(
+    "member",
+    [
+        "def parcel_class(self, order): return DifferentParcel(order)",
+        "async def parcel_class(self, order): return DifferentParcel(order)",
+        "@property\n    def parcel_class(self): return DifferentParcel",
+        "from .parcel import Container as parcel_class",
+        "class parcel_class: pass",
+        "if enabled: parcel_class = DifferentParcel",
+    ],
+)
+def test_another_class_can_supply_a_different_factory(base: str, member: str) -> None:
+    source = "from .globals import shop\n" + _SOURCE.replace("= Parcel(", "= shop.parcel_class(")
+    config = f"""from .parcel import Parcel
+class DefaultShop:
+    parcel_class = Parcel
+class DifferentParcel(Parcel):
+    inspect = lambda self, order, check_labels, limit: None
+class ChosenShop{base}:
+    {member}
+shop = ChosenShop()
+"""
+    _check_bindings(source, **{"shop/globals.py": config})
+
+
+@pytest.mark.parametrize(
+    "selected,expected", [("DefaultShop", _PAIR), ("ChosenShop", _PAIR), ("Unrelated", ())]
+)
+def test_a_factory_can_use_an_unchanged_inherited_default(
+    selected: str, expected: tuple[str, ...]
+) -> None:
+    source = "from .globals import shop\n" + _SOURCE.replace("= Parcel(", "= shop.parcel_class(")
+    config = f"""from .parcel import Parcel
+class DefaultShop:
+    parcel_class = Parcel
+class ChosenShop(DefaultShop):
+    def another_factory(self, order): return Parcel(order)
+class Unrelated: pass
+shop = {selected}()
+"""
+    _check_bindings(source, expected=expected, **{"shop/globals.py": config})

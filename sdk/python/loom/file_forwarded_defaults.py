@@ -169,30 +169,56 @@ def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool 
 
 
 def _blocked(
-    body: list[ast.stmt], known: Mapping[str, object], earlier: set[str], depth: int = 0
+    body: list[ast.stmt], known: dict[str, object], earlier: set[str], depth: int = 0
 ) -> bool:
     if depth > 8:
         return True
     for step in body:
         if isinstance(step, ast.Raise):
             return True
+        name, value = _assigned(step)
+        if name and value:
+            if isinstance(value, ast.Constant):
+                known[name] = value.value
+            elif isinstance(value, ast.Name) and value.id in known:
+                known[name] = known[value.id]
+            elif (
+                isinstance(value, (ast.Compare, ast.UnaryOp))
+                and (result := _truth(value, known)) is not None
+            ):
+                known[name] = result
+            elif all(node.id in known for node in ast.walk(value) if isinstance(node, ast.Name)):
+                # Keep an unsupported constant expression undecided, distinct from a live input.
+                known[name] = value
+            else:
+                known.pop(name, None)
         if not isinstance(step, ast.If):
             continue
-        exits = {
-            branch
-            for branch, steps in ((True, step.body), (False, step.orelse))
-            if _blocked(steps, known, earlier, depth + 1)
-        }
-        if not exits:
-            continue
         choice = _truth(step.test, known)
-        if choice in exits or len(exits) == 2:
+        if choice is not None:
+            if _blocked(step.body if choice else step.orelse, known, earlier, depth + 1):
+                return True
+            continue
+        yes, no = known.copy(), known.copy()
+        left = _blocked(step.body, yes, earlier, depth + 1)
+        right = _blocked(step.orelse, no, earlier, depth + 1)
+        if left and right:
             return True
-        if choice is None:
+        if left or right:
             # An earlier exit on the same field could explain the failure.
             earlier.update(n.attr for n in ast.walk(step.test) if isinstance(n, ast.Attribute))
             if all(node.id in known for node in ast.walk(step.test) if isinstance(node, ast.Name)):
                 return True
+            known.clear()
+            known.update(no if left else yes)
+            continue
+        # A local with different values on the two paths cannot settle a later exit.
+        known.clear()
+        for key in yes.keys() | no.keys():
+            if key in yes and key in no and type(yes[key]) is type(no[key]) and yes[key] == no[key]:
+                known[key] = yes[key]
+            else:
+                known[key] = step.test
     return False
 
 
@@ -480,38 +506,39 @@ def _constructed(
     if not isinstance(constructor.func, ast.Attribute) or not _name(constructor.func.value):
         return False
     receiver = _name(constructor.func.value)
-    if not _unique(trees[path], receiver) or not any(
-        isinstance(node, ast.ImportFrom)
-        and node.module
-        and any(a.name == receiver and not a.asname for a in node.names)
-        for node in trees[path].body
-    ):
-        return False
     # A configurable factory needs an unambiguous class default as well as the annotation.
     attr = constructor.func.attr
     if any(_bindings(tree)[attr] or attr in _scope(tree).redirected for tree in trees.values()):
         return False
-    assignments = [
-        (path, cls, value)
+    providers = [
+        (path, cls)
         for path, tree in trees.items()
-        for cls in tree.body
-        if isinstance(cls, ast.ClassDef)
-        for step in cls.body
-        for name, value in [_assigned(step)]
-        if name == attr
+        for cls in file_local_calls._visible_items(tree)
+        if isinstance(cls, ast.ClassDef) and _bindings(cls, namespace_only=True)[attr]
     ]
-    if len(assignments) != 1:
+    if len(providers) != 1:
         return False
-    path, cls, value = assignments[0]
+    origin, cls = providers[0]
     return (
-        _eligible(path)
-        and _name(value) == owner.name
+        _eligible(origin)
+        and cls in trees[origin].body
+        and any(
+            name == attr and _name(value) == owner.name
+            for step in cls.body
+            for name, value in [_assigned(step)]
+        )
         and _unique(cls, attr)
-        and _imports(trees, path, owner)
+        and _imports(trees, origin, owner)
+        and _imported_input(trees, path, receiver, providers[0])
     )
 
 
-def _imported_input(trees: Mapping[str, ast.Module], path: str, name: str) -> bool:
+def _imported_input(
+    trees: Mapping[str, ast.Module],
+    path: str,
+    name: str,
+    provider: tuple[str, ast.ClassDef] | None = None,
+) -> bool:
     """A runtime object can also come from a unique sibling module binding."""
     tree = trees[path]
     if not _unique(tree, name):
@@ -527,17 +554,37 @@ def _imported_input(trees: Mapping[str, ast.Module], path: str, name: str) -> bo
             continue
         target = path.rpartition("/")[0] + "/" + node.module + ".py"
         sibling = trees.get(target)
-        if (
-            not sibling
-            or not _eligible(target)
-            or not named_import(tree, path, target, name, trees.keys())
-        ):
+        if not _eligible(target) or not named_import(tree, path, target, name, trees.keys()):
             return False
+        if not sibling:
+            # Only a factory with an independently verified class default can be external.
+            return provider is not None
         for step in sibling.body:
             key, value = _assigned(step)
             if key == name and isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
                 factory = value.func.id
-                return _unique(sibling, name, factory) and any(
+                if not _unique(sibling, name, factory):
+                    return False
+                if provider:
+                    # A visible local instance must use the default or inherit it directly.
+                    origin, default = provider
+                    for cls in sibling.body:
+                        if (
+                            isinstance(cls, ast.ClassDef)
+                            and cls.name == factory
+                            and cls is not default
+                        ):
+                            if len(cls.bases) != 1 or _name(cls.bases[0]) != default.name:
+                                return False
+                            factory = default.name
+                            if not _unique(sibling, factory):
+                                return False
+                            break
+                    if factory == default.name:
+                        return target == origin or named_import(
+                            sibling, target, origin, factory, trees.keys()
+                        )
+                return any(
                     isinstance(item, ast.ImportFrom)
                     and not item.level
                     and any(a.name == factory and not a.asname for a in item.names)
