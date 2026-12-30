@@ -25,7 +25,7 @@ from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_address_decide, entity_suggestions, run_reads
 from server.memory.app.entity_read import Resolution
 from server.settings import settings
-from tests.fixtures.links.link_world import ORG, LinkWorld
+from tests.fixtures.links.link_world import ORG, LinkWorld, next_call
 from tests.unit import item_link_rows
 from tests.unit.clickhouse_local import CLICKHOUSE
 
@@ -199,14 +199,13 @@ async def test_a_links_answer_notes_the_labelled_rows_it_serves_for_the_next_wri
 
 
 @pytest.mark.usefixtures("label_sets")
-async def test_a_links_answer_notes_only_the_rows_its_fitted_graph_serves(
+async def test_a_links_answer_notes_the_rows_its_fitted_graph_counts_without_serving(
     world: LinkWorld,
 ) -> None:
     """A graph the reply budget cuts to the items read serves no link, yet SEED's degree
     counts its link to X, which a reader without X's set is served as 0: the answer notes
-    the rows of that link and of none it neither serves nor counts (X's own link to Q).
-    A read of a labelled document's address alone, which reads no document, notes that
-    document's row as it serves its node."""
+    the rows of that link. A read of a labelled document's address alone, which reads no
+    document, notes that document's row as it serves its node."""
     world.link(SEED, SEED, X)
     world.link(X, X, Q, ns=SHADOW)
     cut = item_links_read.Room(0, lambda g: len(g.edges), "reply_budget")
@@ -300,6 +299,80 @@ async def test_a_replayed_page_notes_the_labelled_assertion_its_node_s_state_rea
     assert edges(graph) == [(a, e)]
     assert {n["address"]: n["state"] for n in graph["nodes"]} == {SEED: "live", e: "revised"}
     assert served.label_sets == {(SHADOW, OPEN)}
+
+
+@pytest.mark.usefixtures("label_sets")
+async def test_a_node_s_own_next_notes_the_labelled_link_its_degree_counts_before_its_cursor(
+    world: LinkWorld,
+) -> None:
+    """Fails when a node's own page past a position in its sorted block notes only the
+    links past the position: SEED's second page serves its link to Q with `degree: 2`,
+    which counts its link to X on the first page, so a continuation sent in another run
+    moves with X's set, and that run's record holds it."""
+    world.link(SEED, SEED, X, relation="mentions")  # served first
+    world.link(SEED, SEED, Q)
+    first = await world.get(SEED, limit=1)
+    assert edges(first) == [(SEED, X)]
+
+    with request_work.collect_served() as served:
+        page = await world.call(next_call(first)["arguments"])
+
+    assert edges(page) == [(SEED, Q)]
+    [seed] = [n for n in page["nodes"] if n["address"] == SEED]
+    assert seed["degree"] == 2
+    assert served.label_sets == {(SHADOW, OPEN)}
+
+
+@pytest.mark.usefixtures("label_sets")
+async def test_a_replayed_page_notes_the_labelled_link_a_hub_it_does_not_list_counts(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page that replays the walk notes only the nodes it lists: the node
+    cap stops the first page after hop 1, and on the second B, which that page does not
+    list, is a hub by its link to X and walks on to none of its links, which a reader
+    without X's set would be served. The page moves with X's set, so the run's record
+    holds it."""
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 3)
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 2)
+    a, b, c, e = "docs/a.md", "docs/b.md", "docs/c.md", "docs/e.md"
+    for uri in (a, b, c, e):
+        world.doc(uri)
+    world.link(SEED, SEED, a)
+    world.link(SEED, SEED, b)
+    world.link(a, a, e)
+    world.link(b, b, c)
+    world.link(b, b, X)
+
+    first = await world.get(SEED, depth=2)
+    assert edges(first) == sorted([(SEED, a), (SEED, b)]) and first["cut"]["reason"] == "nodes"
+    with request_work.collect_served() as served:
+        page = await world.call(first["cut"]["next"]["arguments"])
+
+    assert edges(page) == [(a, e)]
+    assert served.label_sets == {(SHADOW, OPEN)}
+
+
+async def test_a_dropped_row_in_a_read_s_first_page_leaves_its_node_as_it_was(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when whether a read is bounded follows how full its pages were before the
+    checks dropped rows: Q, read at hop 1 for a hub check of two links, holds three
+    visible ones. Alone they fill its first page, which bounds its degree; H's mention,
+    of a set the reader lacks, takes a place on that page first, the read runs to the
+    end of Q's rows, and Q is served an exact degree instead."""
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 2)
+    for uri in ("docs/a.md", "docs/b.md"):
+        world.doc(uri)
+        world.link(Q, Q, uri)
+    world.link(SEED, SEED, Q)
+    without = await world.get(SEED, depth=2)
+    world.link(H, H, Q, ns=SHADOW, relation="mentions")  # first in Q's rows
+
+    graph = await world.get(SEED, depth=2)
+
+    [q] = [n for n in graph["nodes"] if n["address"] == Q]
+    assert (q["degree"], q.get("degree_bounded"), q.get("hub")) == (3, True, True)
+    assert graph == without
 
 
 async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(

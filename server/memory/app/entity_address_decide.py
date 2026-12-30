@@ -498,11 +498,12 @@ async def dry_run_mentions(
     follow. The read takes the caller's label condition over the namespaces its links
     read reads (`LinkScope.label_targets`), so a mention of a namespace or a label set it
     cannot read neither fills the read nor moves the count; the links read's visibility
-    check filters the rest, and a full read holding a link it drops is not capped, so the
-    flag tells nothing of links the caller cannot read. A labelled item is shown under
-    its target to a reader of its label set, and the row of each mentioning item it read
-    that the caller may read is noted on the run's record of the caller's reads
-    (`item_links_read.note_served`)."""
+    check filters the rest, and a full read holding a link it drops is not capped, so a
+    set flag tells nothing of links the caller cannot read. An unset one may follow from
+    such a link: a mirrored copy the caller's check refuses still takes a place in the
+    read. A labelled item is shown under its target to a reader of its label set, and
+    the row of each mentioning item it read that the caller may read is noted on the
+    run's record of the caller's reads (`item_links_read.note_served`)."""
     if not affected:
         return [], 0, False
     scope = await item_links_read.scope_for(org, namespace)

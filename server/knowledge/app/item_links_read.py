@@ -1207,10 +1207,11 @@ class NodeLinks:
     # the visible logical links counted from the node's first; None past a key-order
     # position, where the count starts at that position
     degree: int | None
-    # true: the read stopped before the rows ended
+    # true: the read gathered more than its `want` visible links and keeps the first
+    # `want + 1`, however many rows its pages held, so no row it drops sets it
     degree_bounded: bool
     # where a key-order tail starts: the last link held, in key order; None when the
-    # rows ended
+    # read is not bounded
     last_key: LinkKey | None
     # what each link's other end names, by the link (`LogicalLink.link`): one item per
     # address (`_one_item_per_address`); empty for a read of stored ends
@@ -1282,14 +1283,14 @@ async def node_links(
 ) -> dict[SeedRef, NodeLinks]:
     """Each seed's visible logical links: pages of `max(want, hub_degree) + 1` rows per key
     (`hub_degree` as the read's `WalkLimits` holds it), each past the furthest row the
-    key's page before returned, until the seed holds more than `want` whole links, of
-    which it keeps the first `want + 1` in key order, or its keys end. Each page reads
-    the keys of every seed still reading in one `end_rows` call, a key for the first
-    seed that holds it, and resolves their whole links in one `resolve`. A link's rows
-    are checked once it is whole (`_Read.page`), every row of it at hand, its other end
-    resolved from the items asserting it alone, so no link is served or dropped by the
-    size of a page. An address names one item: among a seed's links kept, the first live
-    one a link toward it finds in key order, else the first deleted one
+    key's page before returned, until the seed holds more than `want` whole links or its
+    keys end; a seed holding more keeps the first `want + 1` in key order and is bounded.
+    Each page reads the keys of every seed still reading in one `end_rows` call, a key
+    for the first seed that holds it, and resolves their whole links in one `resolve`. A
+    link's rows are checked once it is whole (`_Read.page`), every row of it at hand, its
+    other end resolved from the items asserting it alone, so no link is served or dropped
+    by the size of a page. An address names one item: among a seed's links kept, the
+    first live one a link toward it finds in key order, else the first deleted one
     (`_one_item_per_address`). From the start, or after a position in the sorted block
     (rank 0 or 1), the links come in `hub_order` with each position up to `after`
     dropped; after a rank-2 position they come in key order past it. With `at`, the rows
@@ -1357,9 +1358,11 @@ async def node_links(
             read.resolved |= {r.link: found[(i, r.link)] for r in kept}
             read.links = merge_forms([*read.links, *collapse(kept)], read.nodes)
         pending = [read for read in pending if read.unended and len(read.links) <= want]
+    # Bounded by the visible links alone: whether a page was full counts the rows the
+    # checks then dropped.
     return {
         read.seed: _served(
-            read.links, bool(read.unended), want, after, read.resolved, readable, owner_rows
+            read.links, len(read.links) > want, want, after, read.resolved, readable, owner_rows
         )
         for read in reads
     }
@@ -1462,9 +1465,10 @@ def _served(
     owner_rows: Mapping[Address, ServedRow],
 ) -> NodeLinks:
     """A seed's gathered links in served order past `after`, each naming what its other
-    end's address names among them (`_one_item_per_address`). A read that stopped before
-    its rows ended keeps its first `want + 1` links in key order, so what it holds, and
-    what an address names, does not move with the size of its pages."""
+    end's address names among them (`_one_item_per_address`). A read that gathered more
+    than `want` links (`bounded`) keeps its first `want + 1` in key order, so what it
+    holds, what an address names and whether it is bounded move neither with the size of
+    its pages nor with the rows its checks dropped from them."""
     if bounded:
         links = sorted(links, key=lambda link: link.link)[: want + 1]
     last_key = links[-1].link if bounded and links else None
@@ -2280,7 +2284,7 @@ class _Walk:
             seed, cursor = own
             return await self.node_page(seed, cursor, ahead.reads[seed])
         nodes = [_seed_node(s).model_copy(update=ahead.updates.get(s.address)) for s in seeds]
-        counted = tuple(r for rows in ahead.counted.values() for r in rows)
+        counted = [r for rows in ahead.counted.values() for r in rows]
         kinds = [(node, _at(seed), seed.tags) for node, seed in zip(nodes, seeds, strict=True)]
         reached: set[str] = {seed.address for seed in seeds}
         walked: set[int] = {seed.node_key for seed in ahead.frontier}
@@ -2306,6 +2310,11 @@ class _Walk:
             if hop < self.depth:
                 ahead = await self.look_ahead(ends, hop, walked)
                 walked |= {ref.node_key for ref in ahead.reads}
+                if after is not None:
+                    # A replayed page lists none of the nodes the steps before `after`
+                    # reached, yet their hub flags and cuts decide what the next hop
+                    # serves: it notes what each node read counts.
+                    counted += (r for rows in ahead.counted.values() for r in rows)
             found = _finding(steps, end_at)
             for s in kept:
                 end = end_at[s.point]
@@ -2343,7 +2352,7 @@ class _Walk:
             start=after or start,
             resume=self.resume,
             plan=self.scope.plan,
-            rows=counted,
+            rows=tuple(counted),
         )
 
     async def node_page(
@@ -2355,20 +2364,22 @@ class _Walk:
         with a node cut and its `next` when `limit` left links over, else, or when the
         node cap stopped the page, a graph cut. With `limit` every cursor it names is a
         `limit` one, which serves this node's links again: a replay of the walk serves
-        an item's first `limit` links alone. `read` holds the item's links a walk read
-        already from its first, of which those past a position in its sorted block are
-        the ones a read past it would gather, so they are not read again."""
+        an item's first `limit` links alone. A position in the item's sorted block is
+        served from a read of its links from the first, which its degree counts and the
+        answer notes (`counted_rows`), of which those past the position are the page's:
+        `read` holds such a read a walk made already, which is not made again."""
         if not seed.keys or cursor.hop != 1 or cursor.node != node_name(seed.node_key):
             raise CursorInvalidError(_NOT_THIS_READ)
         after = cursor.after
         block = after.rank < 2
-        if read is not None and block:
+        if block:
+            if read is None:
+                read = (await self.read([seed], SEED_ORDER_MAX))[seed]
             past = [x for x in read.links if position_of(x, sorted_block=True) > after]
             nl = replace(read, links=past)
             gathered = read.links  # its degree counts them all
         else:
-            want = SEED_ORDER_MAX if block else (self.req.limit or self.lim.max_nodes)
-            nl = (await self.read([seed], want, after))[seed]
+            nl = (await self.read([seed], self.req.limit or self.lim.max_nodes, after))[seed]
             gathered = nl.links
         page, stop = _page(nl.links, nl.resolved, self.req.limit, self.lim.max_nodes)
         last: LinkPosition | None = None
