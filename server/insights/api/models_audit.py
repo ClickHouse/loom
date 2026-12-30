@@ -121,10 +121,10 @@ class AuditMirrorPurgesInput(ReplyResume):
         min_length=1,
         max_length=2048,
         description="Only the purges of one document: the address a mirror stores"
-        " (`<address>#<source id>`), its forms taken with that source's id, or a Drive or"
-        " Slack link, each form taken with the id of every source of its kind (every"
-        " source for a value that is no link; no link finds a worker source's copy),"
-        " hashed in each mirror; default every purge.",
+        " (`<address>#<source id>`), its forms taken with that source's id; a link of a"
+        " source kind, each form taken with the id of every source of that kind, no worker"
+        " source among them; or any other value (an address, or a link on another host),"
+        " taken with the id of every source; hashed in each mirror; default every purge.",
     )
 
 

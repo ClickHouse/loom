@@ -780,24 +780,24 @@ before it may name is taken with that id alone, with no read of the registry; an
 ends in `#` and a lower-case dashed UUID is read this way, a link whose fragment is such a
 UUID included. For any other, the server takes each address a Drive or Slack link may name
 (or the value itself) with the id of every source the registry holds for the namespace of
-the link's kind, active or removed and whatever its access now (every source for a value
-that is no link), and hashes each such form, and each address as it is, in each mirror. A
-worker source stores its copies at addresses the server builds from its id and the host's
-document id, never at a link's, so no link finds a worker's copy; its stored address does,
-with or without its `#<source id>`, as does any value that is no link, which takes every
-source and counts every one toward the bound below. A check costs one read of the source
-registry, a sha256 of each form and a keyed hash of each form in each mirror; past 1000 such
-sources the field is refused with 422 rather than answered in part, and the stored address
-still answers. The registry keeps one source a name (on ClickHouse once its versions merge),
-and an owner's erasure deletes the registrations of that person's connected sources, so the
-copy of an earlier registration of a name added again, or of a registration an owner's
-erasure deleted, is found by its stored address alone. The answer names the hashes the
-page's rows matched on, so it grows with the rows, not with the sources and mirrors; a
-namespace that has had no mirror answers no row and empty hash lists. A blank `document` is
-refused with 422. Any other caller, and every caller with auth off, is refused with the same
-403 whatever the namespace. It pages as `audit.list` does, its cursor bound to the
-namespace, `document`, `since` and `until`. `audit.list` rows carry `mirror` too, always
-`false`.
+the link's kind, active or removed and whatever its access now, and hashes each such form,
+and each address as it is, in each mirror. A value of no source kind's link form (an
+address, or a link on another host) takes every source. A worker source stores its copies at
+addresses the server builds from its id and the host's document id, never at a link's, so no
+link finds a worker's copy; its stored address does: with its `#<source id>`, by that id
+alone; without it, as a value of no source kind's link form, which takes every source and
+counts each one toward the bound below. A check costs one read of the source registry, a
+sha256 of each form and a keyed hash of each form in each mirror; past 1000 such sources the
+field is refused with 422 rather than answered in part, and the stored address still
+answers. The registry keeps one source a name (on ClickHouse once its versions merge), and
+an owner's erasure deletes the registrations of that person's connected sources, so the copy
+of an earlier registration of a name added again, or of a registration an owner's erasure
+deleted, is found by its stored address alone. The answer names the hashes the page's rows
+matched on, so it grows with the rows, not with the sources and mirrors; a namespace that
+has had no mirror answers no row and empty hash lists. A blank `document` is refused
+with 422. Any other caller, and every caller with auth off, is refused with the same 403
+whatever the namespace. It pages as `audit.list` does, its cursor bound to the namespace,
+`document`, `since` and `until`. `audit.list` rows carry `mirror` too, always `false`.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \

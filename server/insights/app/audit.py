@@ -151,8 +151,9 @@ async def namespace_tail(org: str, namespace: str, n: int, *, ch: Any) -> list[a
 # meetings a day at most.
 # not a setting: CheckDocument.tsx and cli_audit.py hold the same cap to say a check reached it
 MAX_DAY_DOCUMENTS = 100
-# The source ids one mirror check reads to hash a link's stored forms with: the namespace's
-# sources of the link's kind, worker sources left out, active and retired. More is refused.
+# The source ids one mirror check reads to hash a value's stored forms with: the namespace's
+# sources of the link's kind, worker sources left out, or every source for a value of no
+# source kind's link form; active and retired. More is refused.
 # not a setting: bounds the keyed hashes one check computes and sends
 MAX_MIRROR_SOURCES = 1000
 
@@ -228,14 +229,16 @@ async def _mirror_match(
     copy at `mirror_uri(address, source_id)`. A value that ends in a source's id (a `#` and
     a lower-case dashed UUID) is such an address: each address it may name is taken with
     that id alone, and no registry is read. Any other value's addresses are taken with the
-    id of each source of the namespace of the link's kind (every source for a value that is
-    no link), active or retired, whatever its access now: a purge can follow a retirement or
-    an access change. A worker source stores its copies at addresses the server builds
-    (`assigned_source.copy_uri`), never at a link's, so its id is not taken with a link and
-    no link finds its copy; the stored address does, and so does that address without its
-    suffix, a value that is no link. Its cost: one registry statement, and the hashes of
-    (addresses x (ids + 1)) forms, keyed in each mirror; past MAX_MIRROR_SOURCES ids the
-    check is refused rather than answered in part, and the stored address still answers."""
+    id of each source of the namespace of the link's kind, no worker source among them, or,
+    for a value of no source kind's link form (an address, or a link on another host), with
+    the id of every source; active or retired, whatever its access now: a purge can follow a
+    retirement or an access change. A worker source stores its copies at addresses the
+    server builds (`assigned_source.copy_uri`), never at a link's, so no link finds its
+    copy; its stored address does, with its suffix by that id alone, and without it as a
+    value of no source kind's link form, which takes every source. Its cost: one registry
+    statement, and the hashes of (addresses x (ids + 1)) forms, keyed in each mirror; past
+    MAX_MIRROR_SOURCES ids the check is refused rather than answered in part, and the stored
+    address still answers."""
     given = mirror_source_id(value)
     # A stored address is read as the address before its source's id, with that id alone.
     bare = value.strip().removesuffix(mirror_uri_suffix(given)) if given else value

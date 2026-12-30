@@ -513,14 +513,16 @@ async def test_a_link_takes_the_ids_of_its_kinds_sources_alone(
     """Fails when a link's forms leave out a source of its kind, whatever its access now,
     active or removed, or take in another kind's, another namespace's or a worker
     source's, whose copies are never stored at a link's address: the first misses a
-    purge, the second costs hashes and counts toward the bound. A value that is no link
-    takes every source of the namespace."""
+    purge, the second costs hashes and counts toward the bound. A value of no source
+    kind's link form, an address or a link on another host, takes every source of the
+    namespace, worker sources included."""
     monkeypatch.setattr(knowledge_sources, "slack_team_ids", AsyncMock(return_value=(TEAM,)))
     drive_ids = (DRIVE_ID, RETIRED_ID, CONNECTED_ID, SWITCHED_ID, PLAIN_ID)
     for value, ids in (
         (DRIVE_FILE.format("1AbC"), drive_ids),
         (PERMALINK, (SLACK_ID,)),
         ("doc://own", (*drive_ids, SLACK_ID, WORKER_ID)),
+        ("https://example.com/own", (*drive_ids, SLACK_ID, WORKER_ID)),
     ):
         forms = document_addresses(value, slack_team_ids=(TEAM,))
         match = await handler._mirror_match(ORG, NS, value, (MIRROR, FORGOTTEN))
@@ -546,8 +548,10 @@ async def test_a_workers_copy_is_found_by_its_stored_address(auth_on: None, stor
     """A worker source stores each copy at an address the server builds: an assigned
     source's from the host's document id (`copy_uri`, as `knowledge.source.worker.put`
     stores it), an owner's MCP source's from the resource id (`resource_uri`). Fails when
-    the stored address does not find its purge or reads the registry; a Drive link names
-    no such address and finds neither."""
+    the stored address does not find its purge, or reads the registry for it, or when the
+    address without its `#<source id>`, of no source kind's link form and so taken with
+    every source's id, worker sources included, does not; a Drive link names no such
+    address and finds neither."""
     worker = KnowledgeSource(
         org=ORG, namespace=NS, name="agent", kind="mcp", source_id=WORKER_ID, access="mirrored"
     )
@@ -556,12 +560,13 @@ async def test_a_workers_copy_is_found_by_its_stored_address(auth_on: None, stor
     await audit_removed(
         [_purge(MIRROR, c) for c in copies], event_type=PURGED, pass_id="p_12", actor="sa:e"
     )
-    store.read.clear()
     for copy in copies:
-        out = await _mirror_check(copy)
-        assert _purged_hmacs(out) == [address_hmac(ORG, MIRROR, copy)], copy
-        assert _hash_fields(out) == _found(MIRROR, copy)
-    assert not _registry_reads(store)
+        for value, reads_registry in ((copy, False), (copy.removesuffix("#" + WORKER_ID), True)):
+            store.read.clear()
+            out = await _mirror_check(value)
+            assert _purged_hmacs(out) == [address_hmac(ORG, MIRROR, copy)], value
+            assert _hash_fields(out) == _found(MIRROR, copy), value
+            assert bool(_registry_reads(store)) is reads_registry, value
     # The link the worker's document may have at its host finds the native copy alone.
     assert _purged_hmacs(await _mirror_check(DRIVE_FILE.format("1AbC"))) == [
         address_hmac(ORG, MIRROR, MIRRORED)
@@ -681,13 +686,16 @@ async def test_a_namespace_past_the_source_bound_is_refused_rather_than_answered
 ) -> None:
     """Fails when a check of a link with more sources of its kind than one check reads
     answers from some of them (a purge of another's copy would read as none), when
-    sources of another kind or worker sources count toward the bound, or when the stored
+    sources of another kind or worker sources count toward a link's bound, when a link on
+    another host, which takes every source, is not held to it, or when the stored
     address, which needs no source ids, is refused."""
     monkeypatch.setattr(handler, "MAX_MIRROR_SOURCES", 1)
     monkeypatch.setattr(knowledge_sources, "slack_team_ids", AsyncMock(return_value=(TEAM,)))
     with pytest.raises(ValidationError) as refused:
         await _mirror_check(DRIVE_FILE.format("1AbC"))
     assert "`<address>#<source id>`" in refused.value.message
+    with pytest.raises(ValidationError):
+        await _mirror_check("https://example.com/own")
     # The chat source alone: within the bound.
     assert (await _mirror_check(PERMALINK)).rows == []
     assert _purged_hmacs(await _mirror_check(MIRRORED)) == [address_hmac(ORG, MIRROR, MIRRORED)]
