@@ -524,7 +524,7 @@ def _replacement(
     return Replacement(
         decision=RowRef(namespace, *pair.old.identity),
         memory_id=pair.old.memory_id,
-        version=pair.old.text_version or pair.old.version,
+        version=version_ref(pair.old)[1],
         stood=pair.old.at,
         at=pair.at,
         change=pair.change,

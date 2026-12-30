@@ -77,6 +77,8 @@ from server.memory.domain.upstream import (
     state_reference,
     state_run_start,
     stood_since,
+    text_source,
+    version_ref,
 )
 from server.memory.store import operator_edges, upstream_reads
 from server.memory.store.past_time import KeyId, version_rows
@@ -490,7 +492,7 @@ def _states(
     versions: Mapping[str, list[Version]], *, redactions: bool = True
 ) -> tuple[_States, dict[str, list[Version]]]:
     """Each key's rows as their states, their times as `event_times` gives them, each
-    name's line of a row ended by its own end alone (`standing_lines`), and every row's
+    name's line of a row ended under its own name alone (`standing_lines`), and every row's
     `memory.amend` corrections."""
     states: _States = {}
     corrections: dict[str, list[Version]] = {}
@@ -772,7 +774,7 @@ def _others(
         if other == ref or not notes:
             continue
         head = notes[0].dependent
-        if alive(head, now) and others_writer(head.actor):
+        if alive(head, now) and others_writer(text_source(head).actor):
             counts.update({(n.edge.to_key, n.edge.relation) for n in notes})
     return dict(counts)
 
@@ -892,8 +894,11 @@ def change_entry(
     note: Note, c: Change, others: Mapping[tuple[str, str], int], call: KeepCall | None
 ) -> UpstreamChange:
     """One change of `note` as the wire lists it: `others` is the row's `RowNotes.others`,
-    and `call` the keep call it carries."""
+    and `call` the keep call it carries. The versions then and now are the stored ones
+    whose text they serve (`text_source`), with that version's stamp and writer; the
+    change's own time and writer are the version that made it."""
     successor = c.successor
+    then = text_source(c.then) if c.then else None
     return UpstreamChange(
         key=c.row.memory_key,
         memory_id=c.row.memory_id,
@@ -915,10 +920,10 @@ def change_entry(
         if successor
         else None,
         since=note.since if c.since is None else c.since,
-        version_then=str(c.then.text_version or c.then.version) if c.then else None,
-        version_then_at=c.then.stamped_at if c.then else None,
-        version_then_by=(c.then.actor or None) if c.then else None,
-        version_now=str(c.row.text_version or c.row.version),
+        version_then=str(version_ref(then)[1]) if then else None,
+        version_then_at=then.stamped_at if then else None,
+        version_then_by=(then.actor or None) if then else None,
+        version_now=str(version_ref(c.row)[1]),
         also_settles_other_writers=others.get((c.edge.to_key, c.edge.relation), 0),
         keep_call=call,
     )

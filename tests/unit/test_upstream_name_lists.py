@@ -10,9 +10,9 @@ left out under a label state the request read short is missing in the same way, 
 read and on a write alike: whether it exists changes no answer. Under the Postgres
 authority a head the request may not read is judged by the name it is under in the same
 way. The worklist's change read finds a change between an identity's versions under one
-name and between its versions under both names taken together. A delete or a
-supersession under one name ends only that name's line of a row, judged where it lands:
-the other name's standing text takes its place.
+name and between its versions under both names taken together. Each name's line of a row
+is ended under its own name alone, by a delete or a supersession judged where it lands:
+the other name's alive text takes its place.
 """
 
 from __future__ import annotations
@@ -71,7 +71,7 @@ NOW = START + timedelta(days=1)
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
     " content_sha256, version, created_at, status, label_set_id, reach_removed, tags,"
-    " superseded_by, tombstoned_at, source_trace"
+    " superseded_by, tombstoned_at, source_trace, actor, valid_to, duplicate_of"
 )
 
 
@@ -90,22 +90,40 @@ def _row(
     tags: tuple[str, ...] = (),
     superseded_by: str = "",
     trace: str = "",
+    actor: str = "",
+    valid_to: int | None = None,
+    duplicate_of: str = "",
 ) -> str:
     """A version of `key`, in the shadow under the kept set unless `label_set` says, a
-    delete when `deleted` and superseded when `superseded_by` names the row. A delete
-    carries its status beside its time: `LocalCH` answers a time as its text, which the
-    ladder reads as no time, and `KeptCH` as the time."""
+    delete when `deleted`, superseded when `superseded_by` names the row and moved when
+    `duplicate_of` does, written by `actor` and ending at the time of the version stamp
+    `valid_to`. A delete carries its status beside its time: `LocalCH` answers a time as
+    its text, which the ladder reads as no time, and `KeptCH` as the time."""
     if label_set is None:
         label_set = KEPT_SET if namespace == SHADOW else 0
-    at = datetime.fromtimestamp(version // 1_000_000_000, UTC).strftime("%Y-%m-%d %H:%M:%S")
-    status = "tombstoned" if deleted else "superseded" if superseded_by else "active"
+    at = _text(version)
+    status = (
+        "tombstoned"
+        if deleted
+        else "superseded"
+        if superseded_by
+        else "duplicate"
+        if duplicate_of
+        else "active"
+    )
     gone = f"'{at}'" if deleted else "NULL"
+    ends = "NULL" if valid_to is None else f"'{_text(valid_to)}'"
     return (
         f"('{ORG}', '{namespace}', '{agent}', '-', '-', '{key}', '{memory_id}',"
         f" '{memory_type}', '{value}', '{value.lower() * 64}', {version}, '{at}',"
         f" '{status}', {label_set}, {list(removed)}, {list(tags)}, '{superseded_by}',"
-        f" {gone}, '{trace}')"
+        f" {gone}, '{trace}', '{actor}', {ends}, '{duplicate_of}')"
     )
+
+
+def _text(version: int) -> str:
+    """The time of the version stamp `version`, as a `DateTime` literal."""
+    return datetime.fromtimestamp(version // 1_000_000_000, UTC).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _setup(*rows: str) -> list[str]:
@@ -635,8 +653,8 @@ async def test_the_state_read_compares_each_name_s_versions_and_both_names_toget
 
 # --- each name's line ---------------------------------------------------------------------
 
-# The shared row, then its holder's kept version beside it, then an end under one name:
-# the holder deletes the kept version ("kept_deleted"), a reader deletes the shared one
+# The shared row, then its holder's kept version beside it, then a version that ends one
+# name's line: the holder deletes the kept version ("kept_deleted"), a reader deletes the shared one
 # ("shared_deleted"), the keyed write that stored the kept version tombstones the shared
 # one ("superseded_label"), or a same-key write by another writer supersedes the shared
 # one, which leaves the kept version live ("shared_superseded"). The rule reads the row's
@@ -681,7 +699,7 @@ def _both(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("line", sorted(_LINES))
-async def test_an_end_under_one_name_ends_only_that_name_s_line(
+async def test_each_name_s_line_of_a_row_is_ended_under_its_own_name_alone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, line: str
 ) -> None:
     """A reader of both names reads the row's versions under the target and the shadow as
@@ -720,73 +738,76 @@ def _half_past(hour: int) -> datetime:
     return START + timedelta(hours=hour, minutes=30)
 
 
+# The shared version's writer, the kept version's (its holder) and the writer of a version
+# that ends either name's line: each is read apart.
+ALICE, BOB, CAROL = "human:alice", "human:bob", "human:carol"
+
+
+def _shared(version: int, value: str, **kw: Any) -> str:
+    return _row(NS, version, value, actor=ALICE, **kw)
+
+
+def _kept_by_bob(version: int, value: str, **kw: Any) -> str:
+    return _row(SHADOW, version, value, actor=BOB, **kw)
+
+
+def _ended(namespace: str, version: int, value: str, **kw: Any) -> str:
+    return _row(namespace, version, value, actor=CAROL, deleted=True, **kw)
+
+
 # A row's versions under both names in turn; when the dependent's edge into the key was
 # written; each version of the row as the rule runs it, by name and version, a copy of
-# the standing version put where an end under the other name was; and what a reader of
-# both names resting on the row since the edge hears, each change with the version it is
-# dated by and the stored versions it serves as `version_then` and `version_now`. The
-# holder deletes their kept version, newer than the shared one, after the edge rested on
-# it ("kept_newer_deleted"); a reader deletes the shared version, newer than the kept one
-# beside it, after the edge rested on it ("shared_newer_deleted"); the holder deletes the
-# kept version and a reader then deletes the shared one ("both_deleted"), or the shared
-# row is written again with its text ("written_again"); or a label moves the row into the
-# shadow and back, each keyed write tombstoning the row under the name it left
-# (`SUPERSEDED_TRACE`, "round_trip").
+# the alive version put where the other name's line was ended; and what a reader of
+# both names resting on the row since the edge hears. Each change is served with its
+# time and writer, those of the version that made it, then `version_then` with its stamp
+# and writer and `version_now`, the stored versions whose text they serve. The holder's
+# kept version, newer than the shared one, is deleted after the edge rested on it
+# ("kept_newer_deleted"); the shared version, newer than the kept one beside it, is
+# deleted after the edge rested on it ("shared_newer_deleted"); the kept version is
+# deleted and then the shared one ("both_deleted"), or the shared row is written again
+# with its text ("written_again"); or a label moves the row into the shadow and back,
+# each keyed write tombstoning the row under the name it left (`SUPERSEDED_TRACE`,
+# "round_trip").
+_Served = tuple[str, int, str | None, int, int, str, int]
 _TURNS: dict[
-    str,
-    tuple[
-        tuple[str, ...],
-        datetime,
-        list[tuple[str, int]],
-        tuple[str, list[tuple[str, int, int, int]]],
-    ],
+    str, tuple[tuple[str, ...], datetime, list[tuple[str, int]], tuple[str, list[_Served]]]
 ] = {
     "kept_newer_deleted": (
-        (_row(NS, V1, "A"), _row(SHADOW, V2, "K"), _row(SHADOW, V3, "K", deleted=True)),
+        (_shared(V1, "A"), _kept_by_bob(V2, "K"), _ended(SHADOW, V3, "K")),
         _half_past(2),
         [(NS, V1), (SHADOW, V2), (NS, V3)],
-        ("changed", [("revised", V3, V2, V1)]),
+        ("changed", [("revised", V3, CAROL, V2, V2, BOB, V1)]),
     ),
     "shared_newer_deleted": (
-        (
-            _row(NS, V1, "A"),
-            _row(SHADOW, V2, "K"),
-            _row(NS, V3, "B"),
-            _row(NS, V4, "B", deleted=True),
-        ),
+        (_shared(V1, "A"), _kept_by_bob(V2, "K"), _shared(V3, "B"), _ended(NS, V4, "B")),
         _half_past(3),
         [(NS, V1), (SHADOW, V2), (NS, V3), (SHADOW, V4)],
-        ("changed", [("revised", V4, V3, V2)]),
+        ("changed", [("revised", V4, CAROL, V3, V3, ALICE, V2)]),
     ),
     "both_deleted": (
         (
-            _row(NS, V1, "A"),
-            _row(SHADOW, V2, "K"),
-            _row(SHADOW, V3, "K", deleted=True),
-            _row(NS, V4, "A", deleted=True),
+            _shared(V1, "A"),
+            _kept_by_bob(V2, "K"),
+            _ended(SHADOW, V3, "K"),
+            _ended(NS, V4, "A"),
         ),
         _half_past(3),
         [(NS, V1), (SHADOW, V2), (NS, V3), (NS, V4)],
-        ("changed", [("retired", V4, V1, V4)]),
+        ("changed", [("retired", V4, None, V1, V1, ALICE, V4)]),
     ),
     "written_again": (
-        (
-            _row(NS, V1, "A"),
-            _row(SHADOW, V2, "K"),
-            _row(SHADOW, V3, "K", deleted=True),
-            _row(NS, V4, "A"),
-        ),
+        (_shared(V1, "A"), _kept_by_bob(V2, "K"), _ended(SHADOW, V3, "K"), _shared(V4, "A")),
         _half_past(3),
         [(NS, V1), (SHADOW, V2), (NS, V3), (NS, V4)],
         ("unchanged", []),
     ),
     "round_trip": (
         (
-            _row(NS, V1, "A"),
-            _row(SHADOW, V2, "K"),
-            _row(NS, V3, "A", deleted=True, trace=SUPERSEDED_TRACE),
-            _row(NS, V4, "K"),
-            _row(SHADOW, V5, "K", deleted=True, trace=SUPERSEDED_TRACE),
+            _shared(V1, "A"),
+            _kept_by_bob(V2, "K"),
+            _ended(NS, V3, "A", trace=SUPERSEDED_TRACE),
+            _shared(V4, "K"),
+            _ended(SHADOW, V5, "K", trace=SUPERSEDED_TRACE),
         ),
         _half_past(3),
         [(NS, V1), (SHADOW, V2), (SHADOW, V3), (NS, V4), (NS, V5)],
@@ -796,17 +817,19 @@ _TURNS: dict[
 
 
 @pytest.mark.parametrize("turn", sorted(_TURNS))
-async def test_an_end_is_judged_against_the_line_that_stands_when_it_lands(
+async def test_a_line_s_end_is_judged_against_the_other_line_alive_when_it_lands(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, turn: str
 ) -> None:
-    """Fails when an end under one name is judged by each name's final version alone, or
-    when the ended line's versions are left out: the row then reads as the other name's
-    line alone, and a dependent that stood behind the newer, deleted text hears nothing
-    when the row's text goes back to the standing one's. An end that lands while the
-    other name's line stands puts that line's text in its place, as a reader of both
-    names is served it, and one that lands after the other line ended ends the row. A
-    label's round trip leaves none of its tombstones inside the row's history. A change
-    serves the stored version whose text a copy carries, never the end's own number."""
+    """Fails when a line's end under one name is judged by each name's final version
+    alone, or when the ended line's versions are left out: the row then reads as the other
+    name's line alone, and a dependent that stood behind the newer, deleted text hears
+    nothing when the row's text goes back to the alive one's. A version that ends its line
+    while the other name's line is alive puts that line's text in its place, as a reader
+    of both names is served it, and one that lands after the other line ended ends the
+    row. A label's
+    round trip leaves none of its tombstones inside the row's history. A change is dated
+    and named by the end that made it, and serves the stored version whose text a copy
+    stands for, with that version's stamp and writer, never the ending version's."""
     _both(monkeypatch)
     history, written, standing, heard = _TURNS[turn]
     dep = _row(NS, V0, "D", key=DEP, agent="d", memory_id=DEP_ID)
@@ -818,7 +841,15 @@ async def test_an_end_is_judged_against_the_line_that_stands_when_it_lands(
     notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
     found = notes[_DEP_REF]
     served = [
-        (c.kind, c.changed_at, entry.version_then, entry.version_now)
+        (
+            c.kind,
+            entry.changed_at,
+            entry.changed_by,
+            entry.version_then,
+            entry.version_then_at,
+            entry.version_then_by,
+            entry.version_now,
+        )
         for n in found.notes
         for c in n.changes
         if (entry := upstream.change_entry(n, c, {}, None))
@@ -826,8 +857,95 @@ async def test_an_end_is_judged_against_the_line_that_stands_when_it_lands(
     state, changes = heard
     assert (found.state, served) == (
         state,
-        [(k, _version_at(at), str(then), str(now)) for k, at, then, now in changes],
+        [
+            (kind, _version_at(at), by, str(then), _version_at(then_at), then_by, str(now))
+            for kind, at, by, then, then_at, then_by, now in changes
+        ],
     )
+
+
+# The shared version, a kept version beside it that ended at `V2` plus half an hour, and
+# then the shared version superseded by a same-key write ("superseded") or moved to
+# another key ("moved"): each names where the row went.
+MOVED_ID = "00000000-0000-0000-0000-00000000000f"
+_PAST_KEPT = {
+    "superseded": (NEXT_ID, _row(NS, V3, "A", superseded_by=NEXT_ID)),
+    "moved": (MOVED_ID, _row(NS, V3, "A", duplicate_of=MOVED_ID)),
+}
+
+
+@pytest.mark.parametrize("left", sorted(_PAST_KEPT))
+async def test_a_kept_line_no_longer_alive_leaves_the_shared_row_s_departure_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, left: str
+) -> None:
+    """The kept version beside the shared one stands but its stated end passed before the
+    shared row left. Fails when that kept version takes the departure's place as a copy:
+    the copy is not live and names no successor, so a re-point refuses the row the
+    shared one went to and an edge into the key stops following a move. A line whose
+    newest version is no longer alive when the other ends leaves that end as it is."""
+    _both(monkeypatch)
+    successor, departure = _PAST_KEPT[left]
+    ended = int((START + timedelta(hours=2, minutes=30)).timestamp()) * 1_000_000_000
+    history = (_row(NS, V1, "A"), _row(SHADOW, V2, "K", valid_to=ended), departure)
+    _on(monkeypatch, _kept(tmp_path, *history), [])
+    read = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
+    assert upstream.live_identities(read, KEY, NOW) == set()
+    assert upstream_settle.key_rows(read, KEY, NOW) == upstream_settle.KeyRows(
+        written=True, live=False, replaced=(successor,)
+    )
+    (row,) = upstream.key_rows(read, KEY).values()
+    assert row[-1].version == V3 and row[-1].text_of is None
+    assert upstream.moved_out(row) == (MOVED_ID if left == "moved" else "")
+
+
+async def test_a_refuted_upstream_reads_by_the_writer_of_the_dependent_s_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Alice's shared row at `DEP` has Bob's kept version beside it, which Carol deletes
+    at V3; Alice then declares the row's edge into `KEY`, whose hypothesis was refuted at
+    V0, before the declaration. Fails when the claim's writer is read as whoever made the
+    delete: Alice's own edge, declared after the refutation she could read, then raises
+    `refuted`."""
+    _both(monkeypatch)
+    dep = partial(_row, key=DEP, agent="d", memory_id=DEP_ID)
+    history = (
+        _row(NS, V0, "H", memory_type="hypothesis", tags=_REFUTED, actor=BOB),
+        dep(NS, V1, "D", actor=ALICE),
+        dep(SHADOW, V2, "E", actor=BOB),
+        dep(SHADOW, V3, "E", deleted=True, actor=CAROL),
+    )
+    at = _half_past(3)
+    edge = Edge(DEP, KEY, "depends_on", at.replace(microsecond=0), author="alice", declared=at)
+    _on(monkeypatch, _kept(tmp_path, *history), [edge])
+    notes = await upstream.key_notes(ORG, NS, DEP, scope=WHOLE_NAMESPACE, op="memory.set_aside")
+    assert _changes(notes) == ("unchanged", [])
+
+
+async def test_another_writer_s_row_is_counted_by_the_writer_of_its_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Carol's row and Alice's rest on `KEY`, which changed after both; Bob's kept version
+    of Alice's row, newer, was deleted by Carol. Fails when Alice's row is judged by
+    whoever made the delete: Carol is the caller, so Alice's open note is not counted
+    among the other writers'."""
+    _both(monkeypatch)
+    mine = upstream.RowRef(NS, "c", "-", "-", DEP)
+    dep = partial(_row, key=DEP, agent="d", memory_id=DEP_ID)
+    history = (
+        _row(NS, V0, "C", key=DEP, agent="c", memory_id=OTHER_ID, actor=CAROL),
+        dep(NS, V0, "D", actor=ALICE),
+        dep(SHADOW, V1, "E", actor=BOB),
+        dep(SHADOW, V2, "E", deleted=True, actor=CAROL),
+        _row(NS, V0, "A"),
+        _row(NS, V3, "B"),
+    )
+    _on(monkeypatch, _kept(tmp_path, *history), [Edge(DEP, KEY, "depends_on", _half_past(0))])
+    monkeypatch.setattr(upstream, "others_writer", lambda actor: "" if actor == CAROL else actor)
+    # A slice long enough for clickhouse-local's statements.
+    found = await upstream.notes_for_rows(
+        ORG, [mine], scope=WHOLE_NAMESPACE, slice_s=120.0, with_others=True, op="memory.get"
+    )
+    assert found[mine].others == {(KEY, "depends_on"): 1}
 
 
 @pytest.mark.parametrize("changed", [V2, V4])
