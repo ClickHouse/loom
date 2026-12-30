@@ -4732,10 +4732,11 @@ address, and the access reads that take in other principals' rows,
 `ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns one), and
 it records no span. Those access reads are every read of the grant cache (a grant map, or
 an org value such as the collection tree, the groups or the labels), the gate's read of
-one namespace's grants (`authz.read_grant_role`), the account registry's reads for one
-subject (`aliases.read_aliases`, `aliases.canonical_subject`), an org's registry
-snapshots (`registry_snapshots.OrgSnapshots`) and, under ClickHouse-only, its namespace
-kinds (`namespace_kinds`) and the read of the namespaces a caller's grants name
+one namespace's grants (`authz.read_grant_role`), the account registry's reads of a
+subject's accounts and aliases (`aliases._rows`, `aliases._tie_rows`,
+`aliases.account_handles`, `alias_rows.admitted`), an org's registry snapshots
+(`registry_snapshots.OrgSnapshots`) and, under ClickHouse-only, its namespace kinds
+(`namespace_kinds`) and the read of the namespaces a caller's grants name
 ([sharing](sharing.md#read-cost)).
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as

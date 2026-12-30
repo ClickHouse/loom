@@ -554,7 +554,8 @@ async def restricted_hidden(org: str) -> tuple[list[str], bool]:
         return ["*"], False
     # A listing the caller did not scope: a namespace left out does not mark the request
     # the server's, and one whose grant could not be read is noted. Each verdict takes the
-    # caller's grant map, read once, and reads no namespace's grant rows.
+    # caller's grant map, read once, and when the map is read, reads no namespace's grant
+    # rows.
     hidden, unverified = [], False
     grants = await held_grants(auth, org) if names else None
     for ns in sorted(names):

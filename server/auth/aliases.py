@@ -71,7 +71,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
@@ -333,29 +333,39 @@ async def _rows(
     `alias_rows.admitted` keeps it. The read with `whole` is the whole one, for
     `spellings` alone: the statement answers each pair of handle and address of those
     accounts once, with no alias, more than `WHOLE_TIE_ROWS` pairs raise
-    `TooManySpellings`, and `whole_ties` checks nothing."""
-    from server.core import pg
+    `TooManySpellings`, and `whole_ties` checks nothing.
 
-    if pg.enabled():
-        rows = await _rows_in_postgres(
-            org,
-            subject,
-            verified=verified,
-            conn=conn,
-            with_aliases=with_aliases,
-            active_only=active_only,
-            whole=whole,
-        )
-    else:
-        rows = await _rows_in_clickhouse(
-            org,
-            subject,
-            ch,
-            verified=verified,
-            with_aliases=with_aliases,
-            active_only=active_only,
-            whole=whole,
-        )
+    The read is private work inside a request (`ch.uncounted_in_request`), as the other
+    reads of a subject's accounts and aliases are (`_tie_rows`, `account_handles`,
+    `alias_rows.admitted`): under ClickHouse-only it takes in every account of the org,
+    `loom.namespaces` being sorted by `(org, namespace)`, and the aliases of every person,
+    `loom.person_aliases` by `(org, person, address)`, and whether a cached read runs at
+    all depends on other principals' changes. So the request counts none of it, whoever
+    the subject is. A failure still raises."""
+    from server.core import pg
+    from server.core.ch import uncounted_in_request
+
+    with uncounted_in_request():
+        if pg.enabled():
+            rows = await _rows_in_postgres(
+                org,
+                subject,
+                verified=verified,
+                conn=conn,
+                with_aliases=with_aliases,
+                active_only=active_only,
+                whole=whole,
+            )
+        else:
+            rows = await _rows_in_clickhouse(
+                org,
+                subject,
+                ch,
+                verified=verified,
+                with_aliases=with_aliases,
+                active_only=active_only,
+                whole=whole,
+            )
     # Each bound counts before the filter below: a row it drops took a place of it too.
     if whole:
         if len(rows) > WHOLE_TIE_ROWS:
@@ -475,23 +485,10 @@ def _alias_limit() -> int:
 
 
 async def read_aliases(org: str, subject: str, ch: object | None) -> list[str]:
-    """`subject` and the spellings a verified email ties to it, read uncached;
-    raises when the directory cannot be read (`subject_aliases` caches, and
-    answers the subject alone on a failed read). The read is private work inside a
-    request (`_registry_read`)."""
-    with _registry_read():
-        return _tied(subject, await _rows(org, subject, ch))
-
-
-def _registry_read() -> AbstractContextManager[None]:
-    """`ch.uncounted_in_request`, for a read of the account registry on behalf of one
-    subject: under ClickHouse-only it takes in every account of the org, `loom.namespaces`
-    being sorted by `(org, namespace)`, and under either authority a cached read runs or
-    not as other principals' changes decide, so the request counts none of it, as it counts
-    no grant map's read (`grant_cache`). A failure still raises."""
-    from server.core.ch import uncounted_in_request
-
-    return uncounted_in_request()
+    """`subject` and the spellings a verified email ties to it, read uncached, as private
+    work inside a request (`_rows`); raises when the directory cannot be read
+    (`subject_aliases` caches, and answers the subject alone on a failed read)."""
+    return _tied(subject, await _rows(org, subject, ch))
 
 
 def _tied(subject: str, rows: list[dict[str, Any]]) -> list[str]:
@@ -587,12 +584,10 @@ async def canonical_subject(org: str, subject: str, *, ch: object | None = None)
     a grant kept under the address would admit the person only while the alias ties them,
     while one under the handle stays theirs after the alias is removed. Read uncached, so
     a link or release another process just made cannot strand the grant; a failed read
-    raises rather than guess. The read is private work inside a request
-    (`_registry_read`)."""
+    raises rather than guess."""
     if "@" not in subject:
         return subject
-    with _registry_read():
-        rows, held = await _verified_rows(org, subject, ch)
+    rows, held = await _verified_rows(org, subject, ch)
     return _alias_holder(subject, held) or next(
         (s for s in _tied(subject, rows + held) if "@" not in s), subject
     )
@@ -731,15 +726,17 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
     first `WHOLE_TIE_ROWS` of them in that order, and whether the directory holds more:
     either store answers each handle once, in order, one past the bound. Read past another
     replica's write, in one decision statement, or under Postgres from the registry's head
-    (`_handles_in_postgres`); raises when the directory cannot be read."""
+    (`_handles_in_postgres`); raises when the directory cannot be read. Private work
+    inside a request, as `_rows` says."""
     from server.core import pg
-    from server.core.ch import decision_reads, get_client, own_write_reads
+    from server.core.ch import decision_reads, get_client, own_write_reads, uncounted_in_request
 
     low = name.lower()
     if pg.enabled():
-        rows = await _handles_in_postgres(org, low)
+        with uncounted_in_request():
+            rows = await _handles_in_postgres(org, low)
     else:
-        with own_write_reads(), decision_reads():
+        with own_write_reads(), decision_reads(), uncounted_in_request():
             rows = await get_client().query_all(
                 "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
                 " WHERE org = {org:String} AND ifNull(active, true) = true"
@@ -934,12 +931,13 @@ async def _tie_rows(
     `granted_on` (namespaces whose granted addresses are read in the statement), the same
     statement answers the verified aliases at each, as (person, address) pairs, which tie
     only once `alias_rows.admitted` keeps them. No statement when there is nothing to read.
-    With `fresh`, read past another replica's write."""
+    With `fresh`, read past another replica's write. Private work inside a request, as
+    `_rows` says."""
     from server.core import pg
-    from server.core.ch import decision_reads, own_write_reads
+    from server.core.ch import decision_reads, own_write_reads, uncounted_in_request
 
     active_only = not include_inactive
-    with own_write_reads() if fresh else nullcontext(), decision_reads():
+    with own_write_reads() if fresh else nullcontext(), decision_reads(), uncounted_in_request():
         if pg.enabled():
             rows = await _ties_in_postgres(
                 org, keys, addresses or [], granted_on or [], active_only=active_only
