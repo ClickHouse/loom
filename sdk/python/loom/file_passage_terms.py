@@ -91,6 +91,9 @@ _VALUE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*(;?)[ \t]*(#.*)?\r?
 _RETURN = re.compile(r"([ \t]*)(?:return|yield)[ \t]+")
 _RETURN_LINE = re.compile(r"(?m)^[ \t]+(?:return|yield)[ \t]+\w")
 _OPERAND = r"[A-Za-z_]\w{0,63}(?:\.[A-Za-z_]\w{0,63}){0,3}"
+_CONDITION = re.compile(
+    r"^\s*(?:if|elif|while|(?:}\s*)?else\s+if)\b(?:\s*\()?[^(){}:;]+(?:\)\s*)?[:{]"
+)
 # A newline can continue the right operand with a subscript or member.
 _COMPARISON = re.compile(
     rf"(?:\b(?:if|elif|while|and|or)\b|&&|\|\|)[ \t]*\(?[ \t]*"
@@ -448,6 +451,12 @@ def _value_words(name: str) -> tuple[str, ...]:
     return tuple(word.lower() for word in _PART.findall(name)) if name.isascii() else ()
 
 
+def _operand_words(name: str) -> tuple[str, ...]:
+    if name.startswith(("self.", "this.")):
+        name = name.partition(".")[2]
+    return _value_words(name)
+
+
 def _result_nodes(module: ast.Module, source: str) -> Iterator[ast.AST]:
     # Only yield can occur inside an expression. In ordinary modules walk
     # the statement lists, skipping arguments, annotations and expressions.
@@ -557,9 +566,7 @@ def _returned(
             return
     if "." not in name:
         return
-    if name.startswith(("self.", "this.")):
-        name = name.partition(".")[2]
-    parts = _value_words(name)
+    parts = _operand_words(name)
     if len(parts) >= 2:
         key = digest(" ".join(parts))
         for start in range(max(0, section - 1), first + 1):
@@ -570,13 +577,15 @@ def _comparisons(
     line: str, n: int, offset: int, mask: bytearray, digest: _Digest
 ) -> Iterator[tuple[int, bytes]]:
     # The subject can name the bound before or after the measured value.
-    if not re.match(r"\s*(?:if|elif|while)\b", line):
+    # A comparison inside a call or the inline body does not guard the branch.
+    condition = _CONDITION.match(line)
+    if not condition:
         return
     section = (n - 1) // passages.SECTION_LINES
-    for hit in _COMPARISON.finditer(line):
+    for hit in _COMPARISON.finditer(line, 0, condition.end()):
         if mask[offset + hit.start(1)] != 1 or mask[offset + hit.start(2)] != 1:
             continue
-        left, right = _value_words(hit[1]), _value_words(hit[2])
+        left, right = _operand_words(hit[1]), _operand_words(hit[2])
         if not left or not right:
             continue
         for words in (left + right, right + left):

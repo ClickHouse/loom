@@ -126,6 +126,71 @@ def test_comparison_must_end_at_the_named_operand(tail: str) -> None:
         assert source.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == expected
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "if invoice.overdue: log(active and account.credit < limit)",
+        "if invoice.overdue and log(active and account.credit < limit): pass",
+        "if (invoice.overdue): log(active and account.credit < limit)",
+        "if invoice.overdue: log('if account.credit < limit:')",
+    ],
+)
+def test_a_logged_comparison_cannot_prove_a_limit_check(statement: str) -> None:
+    source = reports._LOCAL[reports._OWNER]
+    body = (
+        source.split("    if invoice.overdue")[0]
+        + f"    {statement}\n"
+        + "    invoice.skip_transfer = True\n"
+        + "    return balance\n"
+    )
+    files = reports._LOCAL | {reports._OWNER: body}
+    index = linked._catalog(text=files, linked=False)
+    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=linked._HEAD)
+    assert lazy
+    for source_catalog in (index, lazy):
+        assert not source_catalog.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD)
+
+
+@pytest.mark.parametrize("receiver", ["self", "other"])
+def test_only_the_implicit_receiver_can_be_absent_from_the_question(receiver: str) -> None:
+    body = (
+        reports._LOCAL[reports._OWNER]
+        .replace("def settle(invoice, limit, account):", f"def settle({receiver}, invoice, limit):")
+        .replace("account.credit", f"{receiver}.account.credit")
+    )
+    text = "class Ledger:\n" + "".join("    " + line for line in body.splitlines(True))
+    files = reports._LOCAL | {reports._OWNER: text}
+    index = linked._catalog(text=files, linked=False)
+    expected = (reports._OWNER,) if receiver == "self" else ()
+    assert index.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == expected
+
+
+@pytest.mark.parametrize("prefix", ["} else if", "}\n    else if", "} else  if"])
+@pytest.mark.parametrize("account", ["account", "this.account", "other.account"])
+def test_a_limit_can_be_applied_in_an_alternate_branch(prefix: str, account: str) -> None:
+    path = "src/control.ts"
+    files = {
+        path: (
+            "class Ledger {\n"
+            "  settle(invoice, limit, account) {\n"
+            "    if (invoice.paid) {\n"
+            "        return invoice.paid;\n"
+            f"    {prefix} (invoice.overdue && {account}.credit < limit) {{\n"
+            "        invoice.skip_transfer = true;\n"
+            "        return account.credit;\n"
+            "    }\n"
+            "    return invoice.balance;\n"
+            "  }\n"
+            "}\n"
+        ),
+        "src/log.ts": "function log(a) {return a;}\n",
+        "src/tariff.ts": "function tariff(amount) {return amount;}\n",
+    }
+    index = linked._catalog(text=files, linked=False)
+    expected = () if account == "other.account" else (path,)
+    assert index.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == expected
+
+
 @pytest.mark.parametrize("ext", ["ts", "js"])
 @pytest.mark.parametrize("ending", [";", "", " / 100;", "\n        / 100;", "\n        .type;"])
 def test_an_expression_can_continue_after_the_member_name(ext: str, ending: str) -> None:
