@@ -1607,9 +1607,24 @@ async def test_a_curator_drafts_rewrite_never_stores_a_kind_row(
 # x's kept label with no namespace entry: a disclosure's copy of a row under it is stored in
 # the target.
 KEPT_ALONE = LabelSet((label_scope.kept_entry(X),), (), "person", "person")
+# The label a disclosure's copy of a row kept under `KEPT` is stored under, in the shadow.
+_DISCLOSED = {SHADOW: LabelSet(("r1#0",), (), "person", "person")}
+# The columns a disclosure's copy changes on the kept row whose text it restates, beside its
+# namespace when it lands in the target.
+_COPIED = {
+    "version",
+    "label_set_id",
+    "input_namespaces",
+    "updated_at",
+    "last_reinforced_at",
+    "mentioned_at",
+    "reinforcement_count",
+}
 
 
-@pytest.mark.parametrize(
+# A kept row by its label, type and tags, and where its disclosure's copy lands: '' where
+# the disclosure is refused.
+_DISCLOSED_ROWS = pytest.mark.parametrize(
     ("kept", "memory_type", "tags", "lands"),
     [
         (KEPT, "decision", [], ""),
@@ -1619,6 +1634,38 @@ KEPT_ALONE = LabelSet((label_scope.kept_entry(X),), (), "person", "person")
     ],
     ids=["kind_apart", "tagged_apart", "fact_apart", "kind_under_target"],
 )
+
+
+async def _kept_held(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: LabelSet,
+    memory_type: str,
+    tags: list[str],
+) -> tuple[dict[str, Any], Any]:
+    """x's kept version of the key under `kept`, in the shadow over the shared version it
+    retired, as stored and as the disclosure reads it by id, under its own name."""
+    _scope(monkeypatch, served=True)
+    await mem.handle_memory_set(_body("we chose the queue", memory_type=memory_type, tags=tags))
+    shared = _live(store)[NS]
+    held = {
+        **shared,
+        "namespace": SHADOW,
+        "version": int(shared["version"]) + 1,
+        "label_set_id": kept.label_set_id,
+        "input_namespaces": list(kept.entries),
+    }
+    gone = datetime(2030, 1, 1, tzinfo=UTC)
+    store.insert(
+        "loom.memory", [held, {**shared, "version": held["version"], "tombstoned_at": gone}]
+    )
+    _kept_scope(monkeypatch, kept)
+    row = await mem.live_row_by_id(ORG, SHADOW, str(held["memory_id"]))
+    assert row is not None and row.namespace == SHADOW
+    return held, row
+
+
+@_DISCLOSED_ROWS
 async def test_a_kept_kind_rows_disclosure_stored_apart_is_refused(
     store: MemoryStore,
     monkeypatch: pytest.MonkeyPatch,
@@ -1637,24 +1684,7 @@ async def test_a_kept_kind_rows_disclosure_stored_apart_is_refused(
     from server.core.errors import LabelTooWideError
     from server.memory.app import disclose_row
 
-    _scope(monkeypatch, served=True)
-    await mem.handle_memory_set(_body("we chose the queue", memory_type=memory_type, tags=tags))
-    shared = _live(store)[NS]
-    held = {
-        **shared,
-        "namespace": SHADOW,
-        "version": int(shared["version"]) + 1,
-        "label_set_id": kept.label_set_id,
-        "input_namespaces": list(kept.entries),
-    }
-    gone = datetime(2030, 1, 1, tzinfo=UTC)
-    store.insert(
-        "loom.memory", [held, {**shared, "version": held["version"], "tombstoned_at": gone}]
-    )
-    _kept_scope(monkeypatch, kept)
-    # The kept version as the disclosure reads it by id, under its own name.
-    row = await mem.live_row_by_id(ORG, SHADOW, str(held["memory_id"]))
-    assert row is not None and row.namespace == SHADOW
+    held, row = await _kept_held(store, monkeypatch, kept, memory_type, tags)
     before = list(store.versions)
     if not lands:
         with pytest.raises(LabelTooWideError) as refused:
@@ -1664,12 +1694,149 @@ async def test_a_kept_kind_rows_disclosure_stored_apart_is_refused(
         assert store.versions == before
         return
     await disclose_row._publish_copy(row, NS, ())
-    copied = _live(store)[lands]
+    # The copy, the one live row the write stored, compared column by column with the kept
+    # row: its next version under the label without the kept entry, its text restated.
+    (copied,) = [r for r in store.versions[len(before) :] if r["tombstoned_at"] is None]
+    assert set(copied) == set(held)
+    changed = {c for c in held if held[c] != copied[c]}
+    assert changed == _COPIED | ({"namespace"} if lands == NS else set())
+    assert copied["namespace"] == lands and int(copied["version"]) > int(held["version"])
+    published = _DISCLOSED.get(lands, LabelSet((), (), "person", "person"))
+    assert (copied["label_set_id"], copied["input_namespaces"]) == (
+        published.label_set_id,
+        list(published.entries),
+    )
+    assert copied["reinforcement_count"] == held["reinforcement_count"] + 1
+    assert (copied["source_class"], copied["source_trace"]) == ("asserted", "")
     assert (copied["memory_type"], copied["tags"], copied["value"]) == (
         memory_type,
         tags,
         '"we chose the queue"',
     )
+
+
+ITEM = label_scope.ItemRef("docs~mirror", "doc://plan")
+
+
+def _disclosing(monkeypatch: pytest.MonkeyPatch, row: Any) -> dict[str, list[Any]]:
+    """`handle_disclosure_by_id` over x's kept `row`, its target `c`, every check of the
+    disclosure passed (`disclosure.decide`, a preview for a dry run): each item set stored
+    (`labels.record_opaque_item_set`), each disclosure recorded and each request closed."""
+    from server.memory.api.models_labels import DisclosurePreview
+    from server.memory.app import disclose_row, disclosure
+    from server.memory.domain.labels import RevisedRow
+
+    seen: dict[str, list[Any]] = {"item_sets": [], "recorded": [], "closed": []}
+
+    async def read_row(input: Any) -> Any:
+        return disclose_row._Read(row, NS, ())
+
+    async def gate(op: str) -> None:
+        return None
+
+    async def revised(org: str, r: Any) -> RevisedRow:
+        return RevisedRow(items=(ITEM,), kept=True, person=X, home=NS)
+
+    async def decide(subject: Any, sent: Any, *, dry_run: bool, preview_sha256: Any) -> Any:
+        return DisclosurePreview(item_count=1, preview_sha256="0" * 64) if dry_run else None
+
+    async def insert_items(org: str, set_id: int, items: Any) -> None:
+        seen["item_sets"].append(tuple(items))
+
+    async def record(subject: Any, published: Any) -> None:
+        seen["recorded"].append(published)
+
+    async def close(org: str, memory_id: str, target: str) -> None:
+        seen["closed"].append(memory_id)
+
+    monkeypatch.setattr(disclose_row, "_read_row", read_row)
+    monkeypatch.setattr(disclose_row, "gate_row", gate)
+    monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
+    monkeypatch.setattr(disclosure, "decide", decide)
+    monkeypatch.setattr(labels, "_insert_items", insert_items)
+    monkeypatch.setattr(disclosure, "record", record)
+    monkeypatch.setattr(disclose_row.publish_requests, "close_on_disclosure", close)
+    return seen
+
+
+def _disclosure(row: Any, *, confirm: bool) -> Any:
+    """`memory.update_by_id` with `disclosure` of `row` to `c`: the preview, or its confirm."""
+    from server.memory.api.models_labels import Disclosure
+    from server.memory.app import disclose_row
+
+    if confirm:
+        fields: dict[str, Any] = {
+            "disclosure": Disclosure(target=NS, disclose_items=["plan"]),
+            "preview_sha256": "0" * 64,
+        }
+    else:
+        fields = {"disclosure": Disclosure(target=NS), "dry_run": True}
+    input = MemoryUpdateByIdInput(org=ORG, memory_id=str(row.memory_id), **fields)
+    assert input.disclosure is not None
+    return disclose_row.handle_disclosure_by_id(input, input.disclosure)
+
+
+@_DISCLOSED_ROWS
+async def test_a_kept_kind_rows_disclosure_is_refused_at_its_preview(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: LabelSet,
+    memory_type: str,
+    tags: list[str],
+    lands: str,
+) -> None:
+    """The preview of a kept decision's, or a kept row tagged a decision, whose copy would
+    be stored apart is refused 422 `label_too_wide`, cause `record`, naming the label's
+    namespaces, as its confirm is, before the confirm stores the item set its record would
+    name; the others are previewed. Fails when a preview answers a disclosure its confirm
+    is refused, or the confirm stores anything first."""
+    from server.core.errors import LabelTooWideError
+
+    _, row = await _kept_held(store, monkeypatch, kept, memory_type, tags)
+    seen = _disclosing(monkeypatch, row)
+    before = list(store.versions)
+    if lands:
+        out = await _disclosure(row, confirm=False)
+        assert (out.updated, out.dry_run, out.disclosure_preview.item_count) == (False, True, 1)
+        return
+    for confirm in (False, True):
+        with pytest.raises(LabelTooWideError) as refused:
+            await _disclosure(row, confirm=confirm)
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+    assert seen == {"item_sets": [], "recorded": [], "closed": []}
+    assert store.versions == before
+
+
+async def test_a_kept_kind_rows_confirm_over_a_version_that_moved_is_refused_at_its_write(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """x's kept decision, read under a label that names only x, has a newer kept version
+    under a label naming a namespace by the confirm's write: the write, served that
+    version, would store the copy in the shadow, and is refused 422 `label_too_wide`,
+    cause `record`. No disclosure is recorded and no request closed; the item set the
+    confirm stored before its write stays, named by nothing. Fails when the confirm's write
+    judges the row as read rather than the version it is served."""
+    from server.core.errors import LabelTooWideError
+
+    held, row = await _kept_held(store, monkeypatch, KEPT_ALONE, "decision", [])
+    moved = {
+        **held,
+        "version": int(held["version"]) + 1,
+        "label_set_id": KEPT.label_set_id,
+        "input_namespaces": list(KEPT.entries),
+    }
+    store.insert("loom.memory", [moved])
+    _kept_scope(monkeypatch, KEPT)
+    seen = _disclosing(monkeypatch, row)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await _disclosure(row, confirm=True)
+    extra = refused.value.extra
+    assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+    assert seen == {"item_sets": [(ITEM,)], "recorded": [], "closed": []}
+    assert store.versions == before
+    assert _live(store) == {SHADOW: moved}
 
 
 def _fields_of(input: Any) -> dict[str, Any]:

@@ -28551,8 +28551,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       client that reads the refusal saves the text under a type of no kind, or from a call
       that reads none of the label. A row N-1 stored in the shadow stays: N serves,
       deletes and redacts it and refuses to revise or restore it, and `memory.move`, the
-      copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) and
-      `namespace.restore` still store one there on both builds. N's `memory.redact`
+      copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's run), a
+      `memory.consolidate` summary and `namespace.restore` still store one there on both
+      builds. N's `memory.redact`
       reads a kind's records under the target, whichever name holds the redacted
       version, and pairs them with the target's versions alone. A record N-1 wrote
       beside a shadow row states a text no target version holds, so N pairs it with no
@@ -28580,9 +28581,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `label_too_wide`, `detail.cause` `record`: the plan's check
       (`knowledge.corrections.close` with a plan) names the item;
       `knowledge.corrections.apply` records the item `refused` with `VALIDATION_FAILED`
-      and `reason: "label_too_wide"`; the confirm of `memory.update_by_id` with
-      `disclosure` copies and records nothing. N-1 stores the row's next version in the
-      shadow, records the item `applied` and records the disclosure. So during the
+      and `reason: "label_too_wide"`; `memory.update_by_id` with `disclosure` refuses
+      the preview, and the confirm copies and records nothing. N-1 stores the row's next
+      version in the shadow, records the item `applied`, and previews and records the
+      disclosure. So during the
       upgrade such a plan is stored by one build and refused by the other, its accept
       publishes the item on N-1 and refuses it on N, and such a disclosure is published
       on N-1 and refused on N, by the replica that answers; a plan N-1 stored is refused

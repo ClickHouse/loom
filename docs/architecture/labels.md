@@ -1851,24 +1851,26 @@ it, so the write stores only what such a record can carry:
   versions of its key alone. A write of one whose label, joined with that of the version
   of the key it is served, is stored apart (`memory.set`, `memory.pin`, a labelled
   `memory.bulk_set` entry, the kind and decision ops, an accepted user correction, a
-  curated document's import, a correction plan's item, a kept row's disclosure copy,
-  each setting `MemorySetInput._kind_row`, judged by the type a classify hook gives) is
-  refused 422 `label_too_wide` with `cause: record` and `limit: 0`, naming the label's
-  namespaces (`write._set_fetch_existing`). So is one a held restatement makes a kind's
-  row by keeping the held head's type (`_as_held`), judged again by its final type and
-  tags, and a revision or a restore of one stored in the shadow, naming none
-  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A correction plan's item and
-  a disclosure copy write under their row's type and tags: the plan's check refuses the
+  curated document's import, a correction plan's item, a kept row's disclosure copy, each
+  setting `MemorySetInput._kind_row`, judged by the type a classify hook gives) is refused
+  422 `label_too_wide` with `cause: record` and `limit: 0`, naming the label's namespaces
+  (`write._set_fetch_existing`). So is one a held restatement makes a kind's row by
+  keeping the held head's type (`_as_held`), judged again by its final type and tags, and
+  a revision or a restore of one stored in the shadow, naming none
+  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A correction plan's item and a
+  disclosure copy write under their row's type and tags: the plan's check refuses the
   plan, and its accept records the item `refused`
-  ([corrections](corrections.md#checks-at-submission)); the disclosure's confirm is
-  refused ([disclosure](#disclosure)). A curator draft's promotion and rewrite write a
-  `semantic` row only where the reviewer is served no live row, so they store no kind's
-  row. `memory.move` and the copies (`memory.copy_to`, `memory.cross_promote`, a copy
-  rule's run) set no flag, and store such a row there under its type and the served
-  version's label, and `namespace.restore` writes a snapshot's rows under the names they
-  were stored under. Such a row pairs with no record, and the key's records stay paired
-  with its versions under the target, so a redaction of the target version a record was
-  written with purges the record even while the row in the shadow states its text.
+  ([corrections](corrections.md#checks-at-submission)); the disclosure's preview and
+  confirm are refused ([disclosure](#disclosure)). A curator draft's promotion and rewrite
+  write a `semantic` row only where the reviewer is served no live row, so they store no
+  kind's row. `memory.move` and the copies (`memory.copy_to`, `memory.cross_promote`, a
+  copy rule's run) set no flag, and store such a row there under its type and the served
+  version's label; `memory.consolidate` stores a summary under its last member's type and
+  its members' tags, in the shadow when a member is labelled; and `namespace.restore`
+  writes a snapshot's rows under the names they were stored under. Such a row pairs with
+  no record, and the key's records stay paired with its versions under the target, so a
+  redaction of the target version a record was written with purges the record even while
+  the row in the shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its
   default label, what the public or the whole org reaches) are stored in the target's
   summary first (`labels.record_write`) and carried by the record and its field rows.
@@ -4834,21 +4836,24 @@ The confirm then writes:
   its kept entry, read by every reader of the target; the kept row stays as it was. A kept
   row whose label also names namespaces is copied into the target's shadow under its own
   name, where the copy is its next version. A decision's or another kind's row whose copy
-  would be stored there is refused at the confirm, 422 `label_too_wide` with
-  `cause: record`, naming the label's namespaces, and nothing is copied or recorded: its
-  typed record is stored in the namespace ([typed records](#typed-records)). The copy
-  declares the row's class where that
-  is `external`, `imported` or `derived`, and `imported` for a row that stores none, so
-  text its publisher did not state stays marked. The copy of an `extracted` or `observed`
-  row carries a trace prefix that implies the class and names nothing; any other copy
-  carries no trace, since its new readers may not be served what a trace names. The copy
-  of a profile built under agent `-` keeps its trace in the row's own target:
-  `memory.redact` of a memory there finds the profiles built from it by the ids the trace
-  names. It finds no copy in another target or in the target's shadow. A copy that merges
-  into a row of the target that states the value already stores nothing, and the confirm
-  is refused 409 `already_stated`, with nothing recorded. A value whose text the read did
-  not carry cannot be copied as it is: once the checks above pass, the preview and the
-  confirm refuse it 422;
+  would be stored there is refused 422 `label_too_wide` with `cause: record`, naming the
+  label's namespaces; the row is not copied and no disclosure is recorded, since its typed
+  record is stored in the namespace ([typed records](#typed-records)). Once the checks
+  above pass, the preview and the confirm refuse the row they read, before the confirm
+  stores anything; the copy's write judges again the version of the key it is served, so a
+  confirm over a kept version that moved since the read is refused there, leaving the item
+  set its record would have named stored and named by nothing. The copy declares the row's
+  class where that is `external`, `imported` or `derived`, and `imported` for a row that
+  stores none, so text its publisher did not state stays marked. The copy of an
+  `extracted` or `observed` row carries a trace prefix that implies the class and names
+  nothing; any other copy carries no trace, since its new readers may not be served what a
+  trace names. The copy of a profile built under agent `-` keeps its trace in the row's
+  own target: `memory.redact` of a memory there finds the profiles built from it by the
+  ids the trace names. It finds no copy in another target or in the target's shadow. A
+  copy that merges into a row of the target that states the value already stores nothing,
+  and the confirm is refused 409 `already_stated`, with nothing recorded. A value whose
+  text the read did not carry cannot be copied as it is: once the checks above pass, the
+  preview and the confirm refuse it 422;
 - a new write: stored in the target with neither the items nor a kept entry. A write that
   merges into a row the target already states stores nothing, and its confirm is refused
   409 `already_stated` as a copy's is. A write sent with `proposed` is refused 422

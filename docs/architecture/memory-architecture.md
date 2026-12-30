@@ -3304,44 +3304,44 @@ anything is stored: a `memory.set` path (`memory.set`, `memory.pin`, `memory.bul
 labelled entries, the kind and decision ops, `decision.review`'s corrections and accepted
 revisions, an accepted user correction's write, a curated document's import, a correction
 plan's item, a kept row's disclosure copy), each of which sets `MemorySetInput._kind_row`
-(judged again by the type a classify hook gives), whose
-label, joined with that of the version of the key it is served, is stored apart
-(`write._set_fetch_existing`), and again by its final type and tags when a held
-restatement keeps the held head's type (`_as_held`), and a revision
-(`memory.update_by_id`, `memory.update`, `memory.apply_everywhere`, an accepted change
-request, a pipeline's) or a restore (`memory.restore`, an Undo) of such a row stored in the
-shadow (`labels.refuse_kind_row_in_shadow`), which names no namespace. The record is not
-filtered by its row's label alone either: a record read judges it by its writer's memory
-row at the key (`record_query.hidden_records`), so the reason is the pairing, which reads
-the namespace's versions. `memory.move` and the copies (`memory.copy_to`,
+(judged again by the type a classify hook gives), whose label, joined with that of the
+version of the key it is served, is stored apart (`write._set_fetch_existing`), and again
+by its final type and tags when a held restatement keeps the held head's type
+(`_as_held`), and a revision (`memory.update_by_id`, `memory.update`,
+`memory.apply_everywhere`, an accepted change request, a pipeline's) or a restore
+(`memory.restore`, an Undo) of such a row stored in the shadow
+(`labels.refuse_kind_row_in_shadow`), which names no namespace. The record is not filtered
+by its row's label alone either: a record read judges it by its writer's memory row at the
+key (`record_query.hidden_records`), so the reason is the pairing, which reads the
+namespace's versions. `memory.move` and the copies (`memory.copy_to`,
 `memory.cross_promote`, a copy rule's run) set no flag and still store a kind's row in the
-shadow when their label is stored apart, `namespace.restore` writes a snapshot's rows under
-the names they were stored under, and an in-process copy of a stored row (a touch, a
-tombstone) keeps it where it is. A curator draft's promotion and rewrite store a `semantic`
-row only where the reviewer is served no live row, so they store no kind's row. Such a row
-pairs with no
-record: a move's source records stay at the old key, retired when the move deletes the
-source, and paired with that key's versions under the target; a copy writes no record; and
-the destination key's records stay paired with its target versions, so a redaction of the
-target version a record was written with purges the record even while the row in the
-shadow states its text. A rename of a row of another type, or a
-labelled `memory.set` of another type over a kind's key, stores that row in the shadow,
-where it pairs with no record, and the target's records stay paired with the target's
-versions. So a record is paired with the key's versions under the target alone. One call
-stamps the row and then the record, and only a live version stamps one: a tombstone, a
-pin, a touch or an entity pass copies a head without a record. A record goes with the
-newest live version at or before its first stamp whose `content_sha256` its statement has
-(built as `decision.record` builds the row's text from the same fields), or whose row has
-no content hash, so a record that lands late, after the other call's row of two
-overlapping writes, still names its version. When a live version of other text lies
-between that version and the record and a later version holds the record's text, the
-record could be either's: it landed after another call's row, or its row was stamped
-above a head from a faster clock. A record that no version before it states goes with
-the earliest later version that does. A record whose text no version holds is paired with
-none: a previous build wrote it beside a version it stored in the shadow, and it goes only
-when that version is redacted, which names its text. A record an erasure scrubbed, whose
-texts are emptied, goes with the newest live version at or before its stamp, and so does a
-record that states no text.
+shadow when their label is stored apart, `memory.consolidate` stores a summary under its
+last member's type and its members' tags, in the shadow when a member is labelled,
+`namespace.restore` writes a snapshot's rows under the names they were stored under, and
+an in-process copy of a stored row (a touch, a tombstone) keeps it where it is. A curator
+draft's promotion and rewrite store a `semantic` row only where the reviewer is served no
+live row, so they store no kind's row. Such a row pairs with no record: a move's source
+records stay at the old key, retired when the move deletes the source, and paired with
+that key's versions under the target; a copy writes no record; and the destination key's
+records stay paired with its target versions, so a redaction of the target version a
+record was written with purges the record even while the row in the shadow states its
+text. A rename of a row of another type, or a labelled `memory.set` of another type over a
+kind's key, stores that row in the shadow, where it pairs with no record, and the target's
+records stay paired with the target's versions. So a record is paired with the key's
+versions under the target alone. One call stamps the row and then the record, and only a
+live version stamps one: a tombstone, a pin, a touch or an entity pass copies a head
+without a record. A record goes with the newest live version at or before its first stamp
+whose `content_sha256` its statement has (built as `decision.record` builds the row's text
+from the same fields), or whose row has no content hash, so a record that lands late,
+after the other call's row of two overlapping writes, still names its version. When a live
+version of other text lies between that version and the record and a later version holds
+the record's text, the record could be either's: it landed after another call's row, or
+its row was stamped above a head from a faster clock. A record that no version before it
+states goes with the earliest later version that does. A record whose text no version
+holds is paired with none: a previous build wrote it beside a version it stored in the
+shadow, and it goes only when that version is redacted, which names its text. A record an
+erasure scrubbed, whose texts are emptied, goes with the newest live version at or before
+its stamp, and so does a record that states no text.
 
 A record is deleted when the version it was written with is redacted, by this call (the
 named one or one of its later copies) or by an earlier one, and is not of the run of
