@@ -17,13 +17,16 @@ nothing else changed, so the edge keeps naming who declared the dependency and w
 stored `declared_at`, so its new write time settles as a re-affirm's does. A removal
 retracts the caller's row alone, and settles nothing while another author's row keeps the
 edge live. A re-point (`successor_key`) first copies the edge's newest live row to the
-replacement the caller named. Only when no live row remains at the old key and the
-dependent rests on every replacement does the edge leave the old key: each author's live
-row of it is written at every replacement where that author holds no row of the edge yet,
-live or removed, the copy included, and every author's row at the old key is removed,
-whoever declared it. An author with a row at a replacement keeps that row there and loses
-its old one. Else the re-point re-affirms the old edge. The plan lists the edge rows in
-that order, and the handler writes them.
+replacement the caller named, unless the dependent rests on it already. Only when no live
+row remains at the old key and the dependent rests on every replacement does the edge leave
+the old key: each author's live row of it is written at every replacement but the
+dependent's own key where that author holds no position, and every author's row at the old
+key is removed, whoever declared it, each by a tombstone dated one second after the row it
+removes. An author holds a position at a replacement with a live row there, the copy
+included, or with a removal there newer than its row at the old key; a removal a re-point
+dated after the author's row there is older than the row that re-point moved away. Else
+the re-point re-affirms the old edge. The plan lists the edge rows in that order, and the
+handler writes them.
 """
 
 from __future__ import annotations
@@ -384,8 +387,9 @@ async def _repoint(
     """The edge moved to the successor the caller named: written there first, unless the
     dependent rests on it already; then, when no live row remains at the old key and every
     replacement is rested on, each author's live row of the old edge written at every
-    replacement where its author holds no row yet (`_carried`) and every author's row
-    removed from the old key, else the old edge re-affirmed."""
+    replacement where its author holds no position (`_carried`) and every author's row
+    removed from the old key, each by a tombstone dated one second after it (`_removed`),
+    else the old edge re-affirmed."""
     to_key, relation = row["to_key"], row["relation"]
     successors = await live_successors(
         row["org"], row["namespace"], to_rows.replaced, scope=request_scope(), now=now
@@ -403,10 +407,11 @@ async def _repoint(
         # none there, whatever order the re-points to them came in.
         old = [r for r in authors.get((to_key, relation), ()) if r["tombstoned_at"] is None]
         copied = list(plan.writes)
-        for key in sorted(keys - {to_key}):
+        # A key never links to itself, a self link stored before the refusal aside.
+        for key in sorted(keys - {to_key, row["from_key"]}):
             there = [*(w for w in copied if w["to_key"] == key), *authors.get((key, relation), ())]
             plan.writes += _carried(old, there, row, key)
-        plan.writes += [_copied(r, row, to_key, tombstone=True) for r in old]
+        plan.writes += [_removed(r, row) for r in old]
         return plan
     plan.kept_old_edge = KeptOldEdge(
         reason="live_rows_remain" if to_rows.live else "other_successors",
@@ -424,17 +429,40 @@ def _carried(
 ) -> list[dict[str, Any]]:
     """The live author rows `old` of the edge leaving the old key, each written at the
     replacement `key` under its author with its fields and declaration, except an author
-    with a row of the edge among `there` (the call's copy and the rows stored at `key`),
-    live or removed: that author has stated its position there, and a moved row never
-    overrides it. Each lands one second before the newest live row among `there`, which
-    the dependent rests on, so that row, whose write time the notes read, stays the edge's
+    holding a position among `there` (the call's copy and the rows stored at `key`): a
+    live row, or a removal newer than its row at the old key, its word since, which a moved
+    row never overrides. A removal older than that row is an earlier word the row replaced,
+    such as the tombstone a re-point away from `key` dated after the author's row there
+    (`_removed`). Each lands one second before the newest live row among `there`, which the
+    dependent rests on, so that row, whose write time the notes read, stays the edge's
     (`operator_edges.collapse`): a moved row settles nothing."""
-    held = {r["author"] for r in there}
-    moved = [r for r in old if r["author"] not in held]
+    moved = [r for r in old if not any(_holds(t, r) for t in there)]
     if not moved:
         return []
     at = max(r["created_at"] for r in there if r["tombstoned_at"] is None) - _SECOND
     return [{**_copied(r, row, key), "created_at": at} for r in moved]
+
+
+def _holds(there: dict[str, Any], old: dict[str, Any]) -> bool:
+    """Whether the row `there` at a replacement is the position of the author of `old`, its
+    live row at the old key: a live row, or a removal written after `old`."""
+    if there["author"] != old["author"]:
+        return False
+    return there["tombstoned_at"] is None or there["created_at"] > old["created_at"]
+
+
+def _removed(old: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """The tombstone of the author row `old` at the old key, dated one second after it
+    rather than at the call, so a later re-point back to that key reads it as older than
+    the row this one moves away (`_holds`). That moved row is dated below the replacement's
+    newest live row; where that row is older than `old`, the tombstone is the newer one and
+    a re-point back leaves the author's row out."""
+    at = old["created_at"] + _SECOND
+    return {
+        **_copied(old, row, old["to_key"], tombstone=True),
+        "created_at": at,
+        "tombstoned_at": at,
+    }
 
 
 def _successor_refusal(successors: Sequence[Successor]) -> PreconditionFailedError:

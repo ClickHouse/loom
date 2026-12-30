@@ -339,25 +339,16 @@ async def test_a_new_edge_says_when_its_upstream_is_unknown_or_not_live(ns: str)
 
 
 async def test_a_repoint_moves_another_authors_row_and_keeps_the_edge_time(
-    control_plane_url: str,
+    control_plane_url: str, mint_test_token: Any
 ) -> None:
     """Two tokens link the decision to a policy a later decision supersedes, and the first
     already rests on the later one. Its re-point moves the second author's row there under
     that author, and the edge there keeps its write time, so the move settles nothing.
     Fails when the re-point drops the second author's row, or dates it as the edge's
     newest row."""
-    from server.auth.jwt import mint_token
-
     org, ns = unique_org("repoint-authors"), f"repoint-{uuid.uuid4().hex[:8]}"
     tokens = {
-        who: mint_token(
-            subject=who,
-            org=org,
-            namespaces=[ns],
-            roles=["writer"],
-            ttl_seconds=600,
-            is_service_account=False,
-        )
+        who: mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=who)
         for who in ("alice", "bo")
     }
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:

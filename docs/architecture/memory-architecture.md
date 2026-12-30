@@ -4633,13 +4633,17 @@ both tables (`server/memory/app/webhook_boot.py`).
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's
   author rows as one edge, live while any of them is (`operator_edges.collapse`). A
   re-point that moves an edge off its old key writes each author's live row of it, under
-  that author, at every key that replaced the upstream, then removes every author's row
-  from the old key. An author who already holds a row of the edge at a replacement, live
-  or removed, the re-point's own copy included, keeps that row there and loses its row at
-  the old key. During a rolling upgrade a re-point the previous build serves still removes
-  the other authors' rows without moving them ([rule 1099](rolling-upgrades.md#the-rules)).
-  A changed experiment outcome removes every author's row of the outcome it replaces, as
-  its writer asked for that outcome to go.
+  that author, at every key that replaced the upstream but the dependent's own, then
+  removes every author's row from the old key. An author keeps its position at a
+  replacement, and loses its row at the old key, when it holds a live row of the edge
+  there, the re-point's own copy included, or removed the edge there after it wrote its
+  row at the old key. The re-point dates each tombstone at the old key one second after
+  the row it removes, so a later re-point back to that key reads it as older than the row
+  moved away and moves that row back. During a rolling upgrade a re-point the previous
+  build serves still removes the other authors' rows without moving them, and dates its
+  tombstones at the call, which then hold their authors as before
+  ([rule 1099](rolling-upgrades.md#the-rules)). A changed experiment outcome removes every
+  author's row of the outcome it replaces, as its writer asked for that outcome to go.
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner
