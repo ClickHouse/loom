@@ -1,7 +1,8 @@
 """The shard statements of the erasure steps on content namespaces
-(docs/architecture/content-shards.md#erasure): the versions a user erasure ends or scrubs.
-Each goes through the shard's writer client, which sends it under the decision settings
-and sequential consistency. ClickHouse-only and Loom Lite never call this module.
+(docs/architecture/content-shards.md#erasure): the versions a user erasure ends or scrubs, a
+page at a time in key order. Each goes through the shard's writer client, which sends it
+under the decision settings and sequential consistency. ClickHouse-only and Loom Lite never
+call this module.
 """
 
 from __future__ import annotations
@@ -24,9 +25,9 @@ _NEWEST_NAMED = ", ".join(
 _ANY_NAMED = " OR ".join(map(names_user, PERSON_COLUMNS))
 _NAMED = " OR ".join(f"named_{c}" for c in PERSON_COLUMNS)
 # The versions of `$ns` whose newest head row is the user's, or names them in a person
-# column, but erased ones: the versions any head row of which names them, read by their
-# key, then each one's newest row. A version a user erasure ended or scrubbed is not read
-# again, so each page reads the versions left.
+# column, but erased ones, past the key `after` and of `doc_keys` alone when it names any:
+# the versions any head row of which names them, read by their key, then each one's newest
+# row, in key order.
 _NAMING = f"""{NAMING}
 SELECT * FROM (
     SELECT ns_id, doc_key, content_version,
@@ -40,6 +41,9 @@ SELECT * FROM (
           SELECT ns_id, doc_key, content_version FROM heads
           WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}
             AND (user_id = {{user_id:String}} OR {_ANY_NAMED}))
+      AND (ns_id, doc_key, content_version) > {{after:Tuple(UInt64, FixedString(16), UInt64)}}
+      AND (empty({{doc_keys:Array(FixedString(16))}})
+           OR doc_key IN {{doc_keys:Array(FixedString(16))}})
     GROUP BY ns_id, doc_key, content_version
 )
 WHERE newest_state != 'erased'
@@ -47,6 +51,8 @@ WHERE newest_state != 'erased'
 ORDER BY ns_id, doc_key, content_version
 LIMIT {{limit:UInt32}}
 """
+# Before every version's key.
+START: Final = (0, bytes(16), 0)
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,10 @@ class Naming:
     writer: bool
     named: tuple[str, ...]
 
+    @property
+    def key(self) -> tuple[int, bytes, int]:
+        return (self.ns_id, self.doc_key, self.content_version)
+
 
 async def naming(
     c: ch.ContentShardClient,
@@ -69,10 +79,14 @@ async def naming(
     user_id: str,
     spellings: Sequence[str],
     limit: int,
+    *,
+    after: tuple[int, bytes, int] = START,
+    doc_keys: Sequence[bytes] = (),
 ) -> list[Naming]:
-    """Up to `limit` versions of `ns_ids` on the shard behind `c` whose newest head row
-    is `user_id`'s, or names one of `spellings` (lower-cased) in a person column, in key
-    order; no erased version."""
+    """Up to `limit` versions of `ns_ids` on the shard behind `c` whose newest head row is
+    `user_id`'s, or names one of `spellings` (lower-cased) in a person column, in key order
+    past `after` (ns_id, doc_key, content_version), of `doc_keys` alone when given; no
+    erased version."""
     rows = await c.query_all(
         _NAMING,
         {
@@ -81,6 +95,8 @@ async def naming(
             "user_id": user_id,
             "spellings": sorted(spellings),
             "limit": limit,
+            "after": tuple(after),
+            "doc_keys": sorted(set(doc_keys)),
         },
     )
     return [

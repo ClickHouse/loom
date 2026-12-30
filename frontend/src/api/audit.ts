@@ -123,12 +123,18 @@ export async function autoResolvedNow(
 /** How far back the Auto-resolved tab looks by default. */
 export const AUTO_RESOLVED_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
+/** The start of the Auto-resolved tab's window as of now: 30 days back. */
+export function autoResolvedSince(): string {
+  return new Date(Date.now() - AUTO_RESOLVED_WINDOW_MS).toISOString();
+}
+
 /** One page of the memories Loom retired on its own in a namespace, newest record first
  *  (`memory.auto_retirements`, which keeps only the entries inside the caller's read
  *  scope). A page is about `limit` retired memories (default 50): a record is never split
- *  across pages. `since` defaults to 30 days back; pass the returned `next_cursor` as
- *  `cursor` for the next, older page. `current`: each row's state now, unless
- *  `withCurrent` is false. */
+ *  across pages. `since` defaults to 30 days back (`autoResolvedSince`); for the next,
+ *  older page pass the returned `next_cursor` as `cursor` with the `since` the first page
+ *  was read with, since the cursor is bound to it. `current`: each row's state now,
+ *  unless `withCurrent` is false. */
 export async function listAutoResolved(
   id: Pick<Identity, "org" | "namespace">,
   opts: { limit?: number; since?: string; cursor?: string; withCurrent?: boolean } & RequestOpts = {},
@@ -137,7 +143,7 @@ export async function listAutoResolved(
     org: id.org,
     namespace: id.namespace,
     limit: opts.limit ?? 50,
-    since: opts.since ?? new Date(Date.now() - AUTO_RESOLVED_WINDOW_MS).toISOString(),
+    since: opts.since ?? autoResolvedSince(),
   };
   if (opts.cursor) body["cursor"] = opts.cursor;
   const page: { rows?: AutoResolvedRow[]; next_cursor?: string | null } = await post(
