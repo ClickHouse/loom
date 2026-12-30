@@ -24,6 +24,7 @@ import pytest
 from server.core.errors import (
     AuthInsufficientError,
     DerivedFromMirrorError,
+    NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -38,7 +39,7 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
 from server.memory.domain.person_identity import PersonIdentity
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord, WriterRecord
-from tests.unit.test_decision_review import MID, SHA, T0
+from tests.unit.test_decision_review import MID, SHA, T0, _decision
 from tests.unit.test_decision_review_marks import RECORD, _mark, _Marks
 from tests.unit.test_decision_review_op import (
     ANA,
@@ -107,6 +108,8 @@ class _People:
                 json.dumps(people.record),
                 T0,
                 people.record_class,
+                people.record_id,
+                people.version,
             )
 
         async def restamp_records(org, ns, schema, key, changes, **kw):
@@ -214,6 +217,178 @@ async def test_a_correction_sets_the_people_fields_as_reviewed(people: _People) 
     assert out.stored_people.unlinked == ["owner"]
 
 
+@pytest.mark.parametrize("action", ["correct", "preview", "confirm"])
+@pytest.mark.parametrize("replacement", [9, 10, 11])
+async def test_a_record_change_without_a_new_statement_stops_a_review(
+    people: _People, action: str, replacement: int
+) -> None:
+    """A record write can replace an owner, and retirement can restore an earlier
+    owner with the same statement. Access to another record can also change
+    which record is visible when their versions tie."""
+    from server.memory.app import decision, write
+
+    op = people.m.op
+    op.world.heads[MID] = _decision(
+        agent="alice",
+        source_resource_id="",
+        version=100,
+        value=decision.memory_value(people.record),
+    )
+    people.m.edges.clear()
+    stamp = dr.review_record_stamp(await dr._active_record(op.head))
+    assert stamp != "absent"
+    sha = write.served_sha256(op.head)
+    people.record["owner"] = "Bob"
+    people.version = replacement
+    people.record_id = f"rec-{replacement}"
+    assert decision.memory_value(people.record) == op.head.value
+    with pytest.raises(PreconditionFailedError):
+        if action == "confirm":
+            await _review(BEN, sha=sha, if_version="100", if_record_version=stamp)
+        else:
+            await _review(
+                BEN,
+                "correct",
+                if_match_sha256=sha,
+                if_version="100",
+                if_record_version=stamp,
+                fields=CorrectFields(owner="Carol"),
+                dry_run=action == "preview",
+            )
+    assert people.record["owner"] == "Bob" and not people.rewrites and not people.restamps
+    assert not op.world.records
+    assert write.served_sha256(op.head) == sha
+
+
+@pytest.mark.parametrize("action", ["correct", "preview", "accept"])
+@pytest.mark.parametrize("visible", ["older", "other_id", "absent"])
+@pytest.mark.parametrize("guarded", [True, False])
+async def test_a_review_never_rewrites_a_record_the_reviewer_cannot_read(
+    people: _People,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    visible: str,
+    guarded: bool,
+) -> None:
+    """A change to the due date alone would copy the hidden reasoning. The
+    proposal must also be checked against the record it would replace."""
+    head = people.m.op.head
+    # An absent base already makes a proposal stale.
+    shown = DecisionRecord(
+        head.memory_key,
+        json.dumps(people.record),
+        T0,
+        False,
+        people.record_id if visible != "other_id" else "rec-visible",
+        (head.agent, head.user_id, head.session_id),
+        version=people.version - int(visible == "older"),
+    )
+    people.record["reasoning"] = "private reason"
+    people.record["owner"] = "Hidden owner"
+
+    async def readable(*a: Any, **kw: Any) -> list[DecisionRecord]:
+        return [] if visible == "absent" else [shown]
+
+    monkeypatch.setattr(dr, "active_decision_records", readable)
+    stamp = dr.review_record_stamp(await dr._active_record(head))
+    versions = {"if_version": str(head.version), "if_record_version": stamp} if guarded else {}
+    people.propose(base=shown.record_id)
+    error = PreconditionFailedError if action == "accept" and visible == "absent" else NotFoundError
+    with pytest.raises(error) as refused:
+        if action == "accept":
+            await _decide(BEN, action, **versions)
+        else:
+            await _review(
+                BEN,
+                "correct",
+                if_match_sha256=SHA,
+                fields=CorrectFields(due=date(2027, 1, 15)),
+                dry_run=action == "preview",
+                **versions,
+            )
+    assert "private reason" not in str(refused.value)
+    assert "Hidden owner" not in str(refused.value)
+    assert not people.rewrites and not people.restamps and not people.m.op.world.records
+    assert not people.pinned and not people.states
+
+
+async def test_a_record_version_alone_checks_under_the_record_lease(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.store.key_write_lock import record_lock_name
+    from tests.unit.claims_fake import held_leases
+
+    op = people.m.op
+    taken = held_leases(monkeypatch)
+    key = record_lock_name(op.head.org, op.head.namespace, "decision", op.head.memory_key)
+    read = dr._active_record
+    checked: list[bool] = []
+
+    async def capture(*args: Any, **kwargs: Any) -> Any:
+        checked.append(any(lock.name == key and not lock.released for lock in taken))
+        return await read(*args, **kwargs)
+
+    stamp = dr.review_record_stamp(await read(op.head))
+    monkeypatch.setattr(dr, "_active_record", capture)
+    await _review(BEN, if_record_version=stamp)
+    assert checked and all(checked)
+    assert all(lock.released for lock in taken)
+
+
+async def test_a_new_owner_after_the_review_read_stops_the_correction(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer can record the same statement with a new owner outside the review lease."""
+    from server.memory.app import decision, write
+
+    op = people.m.op
+    op.world.heads[MID] = _decision(
+        agent="alice",
+        source_resource_id="",
+        version=100,
+        value=decision.memory_value(people.record),
+    )
+    people.m.edges.clear()
+    sha = write.served_sha256(op.head)
+    read = dr.live_writer_record
+
+    async def moved(*args: Any, **kw: Any) -> WriterRecord | None:
+        op.world.heads[MID] = op.head.model_copy(update={"version": 101})
+        people.record["owner"] = "Bob"
+        return await read(*args, **kw)
+
+    async def save(row: Any) -> None:
+        state = write._SetWrite(
+            input=row, existing=op.head, version=102, retyped_from="", expires_at=None
+        )
+        await write._set_check_if_match(state)
+        pytest.fail("a correction reached the insert over a newer owner")
+
+    async def checked(*args: Any, **kw: Any) -> tuple[str, list[str]]:
+        return "low", []
+
+    async def no(*args: Any, **kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(dr, "live_writer_record", moved)
+    monkeypatch.setattr(dr, "rewrite_decision", decision.rewrite_decision)
+    monkeypatch.setattr(decision, "live_writer_record", read)
+    monkeypatch.setattr(decision, "set_kind_row", save)
+    monkeypatch.setattr(decision, "checked_text", checked)
+    monkeypatch.setattr(decision, "ensure_kind_schema", no)
+    monkeypatch.setattr(decision.decision_gates, "revision_ready", no)
+    with pytest.raises(PreconditionFailedError):
+        await _review(
+            BEN,
+            "correct",
+            if_match_sha256=sha,
+            if_version="100",
+            fields=CorrectFields(owner="Carol"),
+        )
+    assert people.record["owner"] == "Bob" and not op.world.records
+    assert write.served_sha256(op.head) == sha
+
+
 async def test_a_correction_links_a_person_named_verifiably(
     people: _People, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -287,6 +462,38 @@ async def test_the_same_owner_changes_nothing(people: _People) -> None:
 
 
 # confirm: the people fields no person confirmed
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+async def test_a_versioned_confirm_holds_the_record_until_it_restamps_the_owner(
+    people: _People, monkeypatch: pytest.MonkeyPatch, repeat: bool
+) -> None:
+    from server.memory.store.key_write_lock import record_lock_name
+
+    op = people.m.op
+    if repeat:
+        people.moves = True
+        await _review(BEN)
+        people.moves = False
+        assert not people.restamps
+    active, stamp = dr.active_decision_records, dr.restamp_records
+    name = record_lock_name(op.head.org, op.head.namespace, "decision", op.head.memory_key)
+    held: list[str] = []
+
+    async def read(*args: Any, **kw: Any) -> Any:
+        held.append(op.world.leases[-1])
+        return await active(*args, **kw)
+
+    async def restamp(*args: Any, **kw: Any) -> Any:
+        held.append(op.world.leases[-1])
+        return await stamp(*args, **kw)
+
+    monkeypatch.setattr(dr, "active_decision_records", read)
+    monkeypatch.setattr(dr, "restamp_records", restamp)
+    await _review(BEN, if_version=str(op.head.version))
+    assert len(held) >= 2 and set(held) == {f"take {name}"}
+    assert f"release {name}" in op.world.leases
+    assert len(people.restamps) == len(op.world.records) == 1
 
 
 async def test_a_persons_confirm_turns_the_people_leads_reviewed(people: _People) -> None:
@@ -589,6 +796,7 @@ async def test_a_participant_decides_a_per_item_revision_under_the_collection_an
     reader take a writer's action."""
     people.m.op.writers.clear()
     people.m.op.facts = _facts()  # the quoted item records nobody: only the governing item counts
+    people.record_id, people.version = "r1", 1  # the governing item's active record
     per_item.participants = {GOVERNING: (frozenset({"ana@acme.com"}), frozenset())}
     for pid, action in (("p1", "accept"), ("p2", "decline")):
         people.propose(proposal_id=pid, base="r1")  # over the active record `per_item` holds
