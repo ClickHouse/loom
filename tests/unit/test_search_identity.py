@@ -14,6 +14,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import identity as identity_app
 from server.memory.app.search import computed, context, output, scope, side_legs
+from tests.unit._own_row_readers import OWN_MODES, own_reader
 from tests.unit.ch_fake import RecordingCH, identity_has_time
 from tests.unit.test_identity import _ch, _decision
 
@@ -409,7 +410,7 @@ async def test_a_search_entry_lists_the_names_its_legs_bound(
     assert thomas.members_total == 2
 
 
-@pytest.mark.parametrize("own", ["own_only", "per_item_under_own"])
+@pytest.mark.parametrize("own", OWN_MODES)
 async def test_row_entities_reads_a_shadow_the_reader_reads_on_its_own_rows(
     monkeypatch: pytest.MonkeyPatch, own: str
 ) -> None:
@@ -419,31 +420,15 @@ async def test_row_entities_reads_a_shadow_the_reader_reads_on_its_own_rows(
     rows (`own`). The fact leg serves the reader's row, so its names are read, and the
     other writer's are not. Fails when the condition is rendered for no table, where a set
     read on the reader's own rows reads as none."""
-    from contextlib import nullcontext
-
-    from server.core import label_scope, naming, per_item_scope
+    from server.core import label_scope, naming
     from server.core.label_scope import LabelScope
-    from server.core.per_item_scope import Items, PerItemScope, Rows
     from server.memory.store.entities import row_entities
     from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, ddl_less_vector_codec
 
     if CLICKHOUSE is None:
         pytest.skip("clickhouse binary not installed")
     shadow = naming.shadow_of("n")
-    if own == "own_only":
-        reader = LabelScope(
-            targets=("n",), org="o", own_only={shadow: frozenset({7})}, own_actor="me"
-        )
-        rows: Any = nullcontext()
-    else:
-        reader = LabelScope(
-            targets=("n",),
-            org="o",
-            shadows={shadow: (7,)},
-            per_item={shadow: frozenset({7})},
-            own_actor="me",
-        )
-        rows = per_item_scope.bound(PerItemScope(Items.NONE, Rows.OWN, own_actor="me"))
+    reader, rows = own_reader(own)
 
     async def read_scope(org: str, targets: Any) -> LabelScope:
         assert list(targets) == ["n"]

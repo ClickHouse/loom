@@ -23,6 +23,7 @@ from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.naming import named
 from server.core.principals import in_org, subject_in
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import scope_and
 from server.memory.api.models_crud import MemoryGetInput, MemoryListInput, MemorySetInput
 from server.memory.api.models_procedure import (
     ProcedureAddInput,
@@ -504,20 +505,23 @@ async def _load_key_embeddings(
     """Key-axis vectors of the candidate procedure rows (memory.set writes them), by the
     namespace a hit names (`label_scope.present`: the target of a row stored in its
     shadow) and key. One read, bounded by top_k, of the rows the request's label
-    condition admits, as the search that found the candidates read them: a key's vector
-    is its newest such row's, and a row the reader's labels hide answers for none. A key
-    whose rows hold no key vector is missing from the result."""
+    condition and read scope admit, as the search that found the candidates read them: a
+    key's vector is its newest such row's, and a row the reader's labels hide, or another
+    user's row under a token bound to one user, answers for none. A key whose rows hold
+    no key vector is missing from the result."""
     from server.core.ch import get_client
 
     keys = sorted({k for ks in keys_by_ns.values() for k in ks})
     params: dict[str, Any] = {"org": org, "keys": keys}
+    # The read scope tests a row's identity, the same for every version of it.
+    scoped = scope_and(request_scope(), params)
     sql = await label_scope.filled(
-        """
+        f"""
         SELECT namespace, memory_key,
                memory_key_embedding     AS key_embedding,
                memory_key_embedding_dim AS key_dim
         FROM loom.memory_embeddings FINAL
-        PREWHERE org = {org:String} AND /*key*/ AND memory_key IN {keys:Array(String)}
+        PREWHERE org = {{org:String}} AND /*key*/ AND memory_key IN {{keys:Array(String)}}{scoped}
         WHERE /*label*/
           AND memory_type = 'procedural'
           AND tombstoned_at IS NULL

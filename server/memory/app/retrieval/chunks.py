@@ -33,6 +33,7 @@ from server.memory.domain.search_sql import (
     read_bounds,
 )
 from server.memory.domain.search_types import (
+    RowKey,
     SearchHit,
     SearchQuery,
     _CHClient,
@@ -45,7 +46,6 @@ from server.memory.domain.sensitivity import reads_high
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.store import pg_memory
 from server.memory.store.lookups import held_by_copied_turns
-from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 from server.settings import settings
 
@@ -675,11 +675,11 @@ def _spellings(value: str) -> tuple[str, ...]:
     return ("", "-") if value == "-" else (value,)
 
 
-def _stored(org: str, parent: _Parent) -> list[IdentityKey]:
-    """The keys a head of `parent` may be stored under in `org`."""
+def _stored(parent: _Parent) -> list[RowKey]:
+    """The rows a head of `parent` may be stored as."""
     namespace, agent, user, session, key = parent
     return [
-        (org, namespace, agent, u, s, key) for u in _spellings(user) for s in _spellings(session)
+        RowKey(namespace, agent, u, s, key) for u in _spellings(user) for s in _spellings(session)
     ]
 
 
@@ -696,12 +696,11 @@ class _ParentHeads:
     They decide what `NOT IN loom.memory FINAL` decides on ClickHouse, by the parent's
     whole identity in the namespace the chunk is stored in: a chunk whose parent has a
     head there the read would not serve is dropped, and one whose parent has none there
-    (session-only evidence, a memory.set chunk) stays. A
-    chunk takes the classes of its parent key's live heads under any identity, whether one
-    of them is an `external` head no attestation covers, and, when its session has no
-    digest, their newest dates, as ClickHouse's parent-date join gives them. A chunk whose
-    parent key has no live head takes no class and repeats no such head, as one the join
-    finds no row for."""
+    (session-only evidence, a memory.set chunk) stays. A chunk takes the classes of its
+    parent key's live heads under any identity, whether one of them is an `external` head
+    no attestation covers, and, when its session has no digest, their newest dates, as
+    ClickHouse's parent-date join gives them. A chunk whose parent key has no live head
+    takes no class and repeats no such head, as one the join finds no row for."""
 
     def __init__(self, q: SearchQuery) -> None:
         self._q = q
@@ -721,12 +720,11 @@ class _ParentHeads:
         return [r for r in rows if self._served[_parent_of(r)]]
 
     async def _read_heads(self, parents: Sequence[_Parent]) -> None:
-        org = self._q.org
-        keys = [k for p in parents if p[4] for k in _stored(org, p)]
+        keys = [k for p in parents if p[4] for k in _stored(p)]
         new_keys = sorted({p[4] for p in parents if p[4]} - self._keys.keys())
-        read = await pg_memory.parent_heads(org, self._q.namespace, keys, new_keys)
+        read = await pg_memory.parent_heads(self._q.org, self._q.namespace, keys, new_keys)
         for parent in parents:
-            found = [h for k in _stored(org, parent) if (h := read.heads.get(k)) is not None]
+            found = [h for k in _stored(parent) if (h := read.heads.get(k)) is not None]
             self._served[parent] = all(not h.deleted and h.status in self._statuses for h in found)
         for key in new_keys:
             self._keys[key] = read.key_heads.get(key, _UNREAD)

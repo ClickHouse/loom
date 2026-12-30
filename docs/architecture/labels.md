@@ -721,11 +721,10 @@ and the decision extractors, which continue a record, read every version
 `memory.get`, `memory.get_by_id` and `memory.list` take them) reads the version history
 (`server.memory.store.past_time`) under the condition too, as the list below describes.
 
-A Postgres head read puts the request's condition (`where_pg`, or `pg_namespaces` over a
-scope it loaded) beside its other terms, the search reads of the heads (`live_versions`,
-`chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`) included; a read that
-loads heads by id or by key and filters them in Python (`heads_by_ids`, the conflict
-check's peer heads) applies `admits` to each head.
+A Postgres head read puts `where_pg` beside its other terms, the search reads of the heads
+(`live_versions`, `chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`)
+included; a read that loads heads by id or by key and filters them in Python
+(`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
 `live_heads` judges the heads of the namespaces it is given under their scope: in the
 `WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
 in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it

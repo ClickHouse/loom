@@ -91,8 +91,8 @@ async def test_under_postgres_the_read_takes_the_candidates_the_parent_heads_kep
     monkeypatch.setattr(pg, "enabled", lambda: True)
     heads = _Heads(
         {
-            ("bot", "v", "memory.set:lesson_b", "lesson_b"): _head("superseded"),
-            ("bot", "u", "s1", "live"): _head(),
+            ("ns", "bot", "v", "memory.set:lesson_b", "lesson_b"): _head("superseded"),
+            ("ns", "bot", "u", "s1", "live"): _head(),
         }
     )
     monkeypatch.setattr(pg_memory, "parent_heads", heads)

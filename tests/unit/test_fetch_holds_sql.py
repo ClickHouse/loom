@@ -4,15 +4,14 @@ the boost decays."""
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 import pytest
 
-from server.core import label_scope, naming, per_item_scope
+from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
-from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.store.reads import Hold, HoldKey, fetch_holds, hold_key
+from tests.unit._own_row_readers import OWN_MODES, own_reader
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -100,7 +99,7 @@ async def test_a_row_reads_the_hold_of_its_own_namespace_not_its_shadow(tmp_path
     assert [holds.get(hold_key(r)) for r in rows] == [FREE, FREE, HELD]
 
 
-@pytest.mark.parametrize("own", ["own_only", "per_item_under_own"])
+@pytest.mark.parametrize("own", OWN_MODES)
 async def test_a_shadow_read_on_the_readers_own_rows_reads_their_holds(
     tmp_path: Path, own: str
 ) -> None:
@@ -114,25 +113,10 @@ async def test_a_shadow_read_on_the_readers_own_rows_reads_their_holds(
     kept = KeptCH(tmp_path, ddl("memory"))
     columns = {"pinned": "1", "label_set_id": "7", "actor": "'me'"}
     await _write(kept, "mine", 1, columns, at=(shadow, "-"))
-    reader, rows = _own_reader(own, shadow)
+    reader, rows = own_reader(own)
     row = {"namespace": shadow, "agent": "a", "user_id": "-", "session_id": "-"}
     asked = hold_key({**row, "memory_key": "mine"})
     with rows:
         assert await fetch_holds("o", reader, [asked], ch=kept) == {
             asked: Hold(pinned=True, held=False)
         }
-
-
-def _own_reader(own: str, shadow: str) -> tuple[LabelScope, AbstractContextManager[None]]:
-    """A reader of `shadow`'s set 7 on its own rows alone, writer `me`, and the block its
-    request reads in: its set read on those rows alone (`own_only`), or a set that carries
-    items read under `own`."""
-    if own == "own_only":
-        return (
-            LabelScope(targets=("n",), own_only={shadow: frozenset({7})}, own_actor="me"),
-            nullcontext(),
-        )
-    reader = LabelScope(
-        targets=("n",), shadows={shadow: (7,)}, per_item={shadow: frozenset({7})}, own_actor="me"
-    )
-    return reader, per_item_scope.bound(PerItemScope(Items.NONE, Rows.OWN, own_actor="me"))

@@ -40,25 +40,24 @@ class _Stored(NamedTuple):
 
 
 class _Heads:
-    """`pg_memory.parent_heads` over a fixed set of heads, recording the keys read, each
-    as (namespace, agent, user_id, session_id, memory_key): each exact key's head, and each
-    key's newest dates, its classes and whether one is an `external` head that does not
-    attest its content, over its live heads. A head keyed by (agent, user_id, session_id,
-    memory_key) alone is in `namespace`. A head the reader's labels hide is stored deleted,
-    as the read answers it."""
+    """`pg_memory.parent_heads` over a fixed set of heads, each keyed by (namespace, agent,
+    user_id, session_id, memory_key), recording the keys read: each exact key's head, and
+    each key's newest dates, its classes and whether one is an `external` head that does
+    not attest its content, over its live heads. A head the reader's labels hide is stored
+    deleted, as the read answers it."""
 
-    def __init__(self, heads: dict[tuple[str, ...], _Stored], namespace: str = "ns") -> None:
-        self.heads = {(namespace, *k) if len(k) == 4 else k: h for k, h in heads.items()}
+    def __init__(self, heads: dict[tuple[str, str, str, str, str], _Stored]) -> None:
+        self.heads = heads
         self.reads: list[list[tuple[str, ...]]] = []
         self.dated: list[list[str]] = []
 
     async def __call__(self, org: str, namespace: str, keys: Any, memory_keys: Any) -> Any:
-        self.reads.append(sorted(k[1:] for k in keys))
+        self.reads.append(sorted(tuple(k) for k in keys))
         self.dated.append(sorted(memory_keys))
         found = {
             k: pg_memory.ParentHead(h.status, h.deleted)
             for k in keys
-            if (h := self.heads.get(k[1:])) is not None
+            if (h := self.heads.get(tuple(k))) is not None
         }
         dates = {}
         for key in memory_keys:
@@ -191,11 +190,11 @@ async def test_an_unserved_parent_drops_its_chunks_and_a_headless_parent_stays(
 ) -> None:
     heads = _Heads(
         {
-            ("bot", "u", "s1", "gone"): _head("superseded"),
-            ("bot", "u", "s2", "deleted"): _head(deleted=True),
-            ("bot", "u", "s3", "live"): _head(),
+            ("ns", "bot", "u", "s1", "gone"): _head("superseded"),
+            ("ns", "bot", "u", "s2", "deleted"): _head(deleted=True),
+            ("ns", "bot", "u", "s3", "live"): _head(),
             # an anonymous user stored blank: the chunk's '-' matches it
-            ("bot", "", "s5", "rejected"): _head("rejected"),
+            ("ns", "bot", "", "s5", "rejected"): _head("rejected"),
         }
     )
     monkeypatch.setattr(pg_memory, "parent_heads", heads)
@@ -226,7 +225,7 @@ async def test_stage_one_runs_again_at_double_its_limit_reading_new_parents_only
     # top_k 1: stage 2's LIMIT is 3 and stage 1's 6
     gone = [_cand(f"g{i}", 0, f"gone{i}", 0.01 * i) for i in range(4)]
     live = [_cand(f"l{i}", 0, f"live{i}", 0.1 + 0.01 * i) for i in range(6)]
-    heads = _Heads({("bot", "u", f"g{i}", f"gone{i}"): _head("superseded") for i in range(4)})
+    heads = _Heads({("ns", "bot", "u", f"g{i}", f"gone{i}"): _head("superseded") for i in range(4)})
     monkeypatch.setattr(pg_memory, "parent_heads", heads)
     ch = StubCH()
     ch.query_all_returns += [(gone + live)[:6], gone + live, []]
@@ -246,7 +245,9 @@ async def test_stage_one_stops_running_again_at_eight_times_its_limit(
 ) -> None:
     # every chunk of the scope is under a retired parent; top_k 1: stage 1's LIMIT is 6
     gone = [_cand(f"g{i}", 0, f"gone{i}", 0.001 * i) for i in range(100)]
-    heads = _Heads({("bot", "u", f"g{i}", f"gone{i}"): _head("superseded") for i in range(100)})
+    heads = _Heads(
+        {("ns", "bot", "u", f"g{i}", f"gone{i}"): _head("superseded") for i in range(100)}
+    )
     monkeypatch.setattr(pg_memory, "parent_heads", heads)
     ch = StubCH()
     ch.query_all_returns += [gone[:6], gone[:12], gone[:24], gone[:48], gone[:96]]
@@ -260,7 +261,7 @@ async def test_stage_one_stops_running_again_at_eight_times_its_limit(
 async def test_a_short_stage_one_does_not_run_again(
     postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    heads = _Heads({("bot", "u", "g", "gone"): _head("superseded")})
+    heads = _Heads({("ns", "bot", "u", "g", "gone"): _head("superseded")})
     monkeypatch.setattr(pg_memory, "parent_heads", heads)
     ch = StubCH()
     ch.query_all_returns += [[_cand("g", 0, "gone", 0.1), _cand("l", 0, "live", 0.2)], []]
@@ -276,8 +277,8 @@ async def test_window_rows_are_judged_in_one_read_after_the_windows(
 ) -> None:
     heads = _Heads(
         {
-            ("bot", "u", "s1", "live"): _head(anchor=datetime(2025, 1, 2, 3, 4, 5)),
-            ("bot", "u", "s1", "gone"): _head("superseded"),
+            ("ns", "bot", "u", "s1", "live"): _head(anchor=datetime(2025, 1, 2, 3, 4, 5)),
+            ("ns", "bot", "u", "s1", "gone"): _head("superseded"),
         }
     )
     monkeypatch.setattr(pg_memory, "parent_heads", heads)
@@ -307,14 +308,16 @@ async def test_a_chunk_is_dated_by_its_session_digest_else_its_parent_key(
 ) -> None:
     heads = _Heads(
         {
-            ("bot", "u", "s1", "p"): _head(anchor=datetime(2025, 1, 2, 3, 4, 5)),
+            ("ns", "bot", "u", "s1", "p"): _head(anchor=datetime(2025, 1, 2, 3, 4, 5)),
             # another session's copy of the key is newer, a deleted one newer still
-            ("bot", "u", "s3", "p"): _head(
+            ("ns", "bot", "u", "s3", "p"): _head(
                 "superseded", anchor=datetime(2025, 2, 1), valid=datetime(2025, 2, 2)
             ),
-            ("bot", "u", "s4", "p"): _head(deleted=True, anchor=datetime(2026, 1, 1)),
+            ("ns", "bot", "u", "s4", "p"): _head(deleted=True, anchor=datetime(2026, 1, 1)),
             # the memory.set row whose value was cut into the chunks of memory.set:k
-            ("bot", "u", "s1", "k"): _head(anchor=datetime(2025, 3, 1), valid=datetime(2025, 3, 2)),
+            ("ns", "bot", "u", "s1", "k"): _head(
+                anchor=datetime(2025, 3, 1), valid=datetime(2025, 3, 2)
+            ),
         }
     )
     monkeypatch.setattr(pg_memory, "parent_heads", heads)
@@ -351,14 +354,16 @@ async def test_a_chunk_names_the_copied_class_of_its_parent_key_s_live_heads(
     heads = _Heads(
         {
             # an attested external head beside an unattested head of Loom's own
-            ("bot", "u", "s1", "p"): _head(),
-            ("bot", "u", "s3", "p"): _head("superseded", source_class="external", attested=True),
-            ("bot", "u", "s4", "p"): _head(deleted=True, source_class="external"),
+            ("ns", "bot", "u", "s1", "p"): _head(),
+            ("ns", "bot", "u", "s3", "p"): _head(
+                "superseded", source_class="external", attested=True
+            ),
+            ("ns", "bot", "u", "s4", "p"): _head(deleted=True, source_class="external"),
             # an unattested external head beside an attested imported one
-            ("bot", "u", "s1", "k"): _head(source_class="imported", attested=True),
-            ("bot", "u", "s2", "k"): _head(source_class="external"),
-            ("bot", "u", "s1", "own"): _head(source_class="extracted"),
-            ("bot", "u", "s5", "gone"): _head(deleted=True),
+            ("ns", "bot", "u", "s1", "k"): _head(source_class="imported", attested=True),
+            ("ns", "bot", "u", "s2", "k"): _head(source_class="external"),
+            ("ns", "bot", "u", "s1", "own"): _head(source_class="extracted"),
+            ("ns", "bot", "u", "s5", "gone"): _head(deleted=True),
         }
     )
     monkeypatch.setattr(pg_memory, "parent_heads", heads)
@@ -1212,7 +1217,7 @@ def either_mode(request: Any, monkeypatch: pytest.MonkeyPatch) -> bool:
     """Each authority in turn; under Postgres the parent `live` has a head."""
     if request.param:
         monkeypatch.setattr(pg, "enabled", lambda: True)
-        heads = _Heads({("bot", "u", "s1", "live"): _head()})
+        heads = _Heads({("ns", "bot", "u", "s1", "live"): _head()})
         monkeypatch.setattr(pg_memory, "parent_heads", heads)
     return bool(request.param)
 
