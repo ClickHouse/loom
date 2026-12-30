@@ -786,3 +786,54 @@ def test_passage_cache_stays_bounded_when_spellings_change(monkeypatch: pytest.M
     monkeypatch.setattr(file_passage_terms, "_MEMO_WORDS", 2)
     assert list(file_passage_terms._tokens(line, memo)) == expected
     assert len(memo) <= 2
+
+
+@pytest.mark.parametrize("extension", [".js", ".ts"])
+def test_a_method_declaration_cannot_confirm_a_role_call(extension: str) -> None:
+    files = {
+        "src/tax" + extension: "class Tax { Calculator() {} }\n",
+        "src/bill" + extension: "function charge(x) { return new Calculator(x) }\n",
+    }
+    docs, _ = file_passage_terms.build(_catalog(files), files, _digest)
+    calls = {d.path: d.routines for d in docs}
+    assert not calls["src/tax" + extension]
+    assert calls["src/bill" + extension][0].role_calls == {(_digest("calculator"), 0)}
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("tax.py", b"def charge():\n    return tax.Calculator(amount())\n"),
+        ("tax.ts", b"function charge() {\n return new tax.Calculator(amount()) }\n"),
+        ("tax.go", b"package tax\nfunc charge() { pricing.Calculator(amount()) }\n"),
+        ("Tax.java", b"class Tax { void charge() {\n new Calculator(amount()); } }\n"),
+        ("Tax.java", b"class Tax { void charge() { new billing.Calculator(amount()); } }"),
+        ("Tax.java", b"class Tax { void charge() { new Calculator<>(amount()); } }"),
+        ("Tax.java", b"class Tax { void charge() { new billing.Calculator<Fee>(amount()); } }"),
+    ],
+)
+def test_a_role_call_and_nested_call_share_a_routine(path: str, source: bytes) -> None:
+    (routine,) = file_passage_terms._role_evidence(path, source, _digest)
+    assert routine.role_calls == {(_digest("calculator"), 0)}
+    assert routine.action_uses == {(_digest("amount"), 0, "call")}
+
+
+@pytest.mark.parametrize("name", ["Other<Calculator>", "Calculator<Fee>.Other"])
+def test_a_type_argument_or_qualifier_is_not_the_constructor(name: str) -> None:
+    source = f"class Tax {{ void charge() {{ new {name}(amount()); }} }}".encode()
+    assert not file_passage_terms._role_evidence("Tax.java", source, _digest)
+
+
+def test_only_role_candidates_need_a_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = b"def charge(): return Calculator(amount)"
+    assert not file_passage_terms._role_evidence("tax.py", source + b"\nif (", _digest)
+    requested = []
+
+    def unavailable(extension: str) -> None:
+        requested.append(extension)
+
+    monkeypatch.setattr(file_passage_terms, "_parser", unavailable)
+    docs, _ = file_passage_terms.build(_catalog(_TEXT), _TEXT, _digest)
+    assert docs and not requested
+    assert not file_passage_terms._role_evidence("tax.py", source, _digest)
+    assert requested == [".py"]

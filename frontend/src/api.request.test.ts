@@ -241,6 +241,24 @@ describe("a refused sign-in token", () => {
     setPageOwner(null);
   });
 
+  it("sends the token it checked even if another tab changes storage during the owner check", async () => {
+    await setToken(ALICE_1);
+    setPageOwner({
+      authenticated: true,
+      org: "o",
+      get subject() {
+        // A tab still using the separate token key signs in while this call checks its owner.
+        localStorage.setItem("loom_token_v1", ALICE_2);
+        return "alice";
+      },
+    });
+    const fetchMock = stubFetch(401, "{}");
+    const err = await rejection(post("/v1/memory.list", { org: "o" }));
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("Authorization")).toBe(`Bearer ${ALICE_1}`);
+    expect(err.code).toBe("SIGNED_IN_ELSEWHERE");
+    expect(storedToken()).toBe(ALICE_2);
+  });
+
   it("ends the session on a 401 for the stored token, and still rejects the call", async () => {
     const ended = vi.fn(() => clearToken());
     onSignInRejected(ended);
@@ -330,8 +348,11 @@ describe("a refused sign-in token", () => {
   it("does nothing for a request sent without a stored token", async () => {
     const ended = vi.fn();
     onSignInRejected(ended);
-    stubFetch(401, "{}");
-    await rejection(post("/v1/memory.list", { org: "o" }));
+    const fetchMock = stubFetch(401, '{"detail":{"code":"AUTH_REQUIRED"}}');
+    const err = await rejection(post("/v1/memory.list", { org: "o" }));
+    expect(err).toMatchObject({ status: 401, code: "AUTH_REQUIRED" });
+    expect(err.sessionEnded).toBeFalsy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(ended).not.toHaveBeenCalled();
   });
 });

@@ -228,7 +228,11 @@ async def test_a_refresh_reads_the_org_admin_row_once_at_its_mint(
 
 
 async def test_a_failed_role_read_at_a_mint_saves_no_demotion(
-    clock: _Clock, cell_writes: _Cell, tokens: MemoryOAuthStore, monkeypatch: pytest.MonkeyPatch
+    clock: _Clock,
+    cell_writes: _Cell,
+    tokens: MemoryOAuthStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The refresh grant would carry writer for its whole chain: the mint raises, as for a
     failed revocation read, and its caller puts the credential back."""
@@ -242,6 +246,8 @@ async def test_a_failed_role_read_at_a_mint_saves_no_demotion(
     assert tokens.refresh == {}
     # A sign-in still goes on as writer, the lesser role.
     assert (await login.roles_at_issue("ann", "acme", ["org_admin"]))[0] == ["writer"]
+    warnings = [r for r in caplog.records if r.name == login.__name__ and r.levelname == "WARNING"]
+    assert [r.getMessage() for r in warnings] == ["Org admin lookup failed. Signing in as writer."]
 
 
 async def test_a_dashboard_sign_in_reads_the_role_after_its_issue_time(

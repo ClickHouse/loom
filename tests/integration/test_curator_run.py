@@ -498,3 +498,135 @@ async def test_convert_a_month_old_active_pin(
         else guide
     )
     assert (await admin.call("namespace.guide_get"))["content"] == expected
+
+
+async def test_scheduled_team_maintenance(
+    team: tuple[Agent, Agent], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker previews a scoped rule, applies it once and obeys a pause."""
+    from server.core.ch import get_client
+    from server.memory.app.curator_maintenance import maintain
+    from server.settings import settings
+
+    admin, writer = team
+    monkeypatch.setattr(settings, "auth_required", True)
+    rule = {
+        "key_prefix": "logs/",
+        "actions": ["episodic", "preference", "direct", "reject_preferences"],
+        "expiry_days": 16,
+    }
+
+    async def save(mode: str) -> None:
+        await admin.call(
+            "namespace.register",
+            {"owner_email": "admin", "proposal_policy": {"maintenance": {**rule, "mode": mode}}},
+        )
+        saved = (await admin.call("namespace.get"))["proposal_policy"]["maintenance"]
+        assert saved["mode"] == mode and saved["key_prefix"] == "logs/"
+
+    async def run_once() -> dict[str, int]:
+        return await maintain(admin.org, admin.namespace, 90, lambda: None)
+
+    await save("preview")
+    for key, kind in (
+        ("logs/log", "episodic"),
+        ("logs/style", "preference"),
+        ("logs/fact", "fact"),
+        ("other/log", "episodic"),
+        ("logs/pending", "preference"),
+    ):
+        await writer.call(
+            "memory.set",
+            {
+                "memory_key": key,
+                "value": "Distinct lesson about " + key,
+                "memory_type": kind,
+                "proposed": key == "logs/pending",
+            },
+        )
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        preview = await run_once()
+        assert preview == {"preview": 1, "matched": 4, "changed": 0, "skipped": 0, "incomplete": 0}
+        assert not (await admin.call("memory.get", {"memory_key": "logs/log"}))["expires_at"]
+        await save("apply")
+        report = await run_once()
+        assert report["changed"] == 4, report
+        assert (await run_once())["matched"] == 0
+        for key in ("logs/log", "logs/style", "logs/fact"):
+            assert (await admin.call("memory.get", {"memory_key": key}))["expires_at"]
+        assert not (await admin.call("memory.get", {"memory_key": "other/log"}))["expires_at"]
+        assert not (await admin.call("memory.proposals"))["proposals"]
+        await save("paused")
+        assert await run_once() == {}
+    finally:
+        await ch.disconnect()
+
+
+async def test_scheduled_pin_rotation(
+    team: tuple[Agent, Agent], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full list can replace only an agent pin with a busier verified fact."""
+    from server.core.ch import get_client
+    from server.memory.app.curator_maintenance import maintain
+    from server.settings import settings
+
+    admin, writer = team
+    monkeypatch.setattr(settings, "auth_required", True)
+    rule = {
+        "key_prefix": "tips/",
+        "mode": "apply",
+        "actions": ["pin", "rotate"],
+        "pin_sessions": 2,
+        "pin_cap": 1,
+    }
+    await admin.call(
+        "namespace.register", {"owner_email": "admin", "proposal_policy": {"maintenance": rule}}
+    )
+
+    async def serve(key: str, count: int) -> None:
+        proposal = await writer.call(
+            "memory.set",
+            {
+                "memory_key": key,
+                "value": "The release follows the checks described in " + key,
+                "proposed": True,
+            },
+        )
+        await admin.call(
+            "memory.proposal_decide",
+            {
+                "memory_keys": [key],
+                "decision": "accept",
+                "approved_sha256": {key: proposal["content_sha256"]},
+            },
+        )
+        for index in range(count):
+            rid = (
+                await writer.call(
+                    "run.begin", {"goal": "check release details", "session_id": f"read-{index}"}
+                )
+            )["run_id"]
+            await writer.call("memory.get", {"memory_key": key, "run_id": rid})
+            await writer.call(
+                "run.complete", {"run_id": rid, "status": "completed", "memories_used": [key]}
+            )
+
+    async def apply() -> dict[str, int] | None:
+        result = await maintain(admin.org, admin.namespace, 90, lambda: None)
+        return result if result.get("changed") else None
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        await serve("tips/old", 2)
+        assert await eventually(apply, description="Curator pins the verified fact")
+        assert (await admin.call("memory.get", {"memory_key": "tips/old"}))["pinned"]
+        await serve("tips/new", 3)
+        assert await eventually(apply, description="Curator replaces its older pin")
+        assert (await admin.call("memory.get", {"memory_key": "tips/new"}))["pinned"]
+        assert not (await admin.call("memory.get", {"memory_key": "tips/old"}))["pinned"]
+    finally:
+        await ch.disconnect()
