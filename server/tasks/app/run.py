@@ -2342,6 +2342,11 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         run_progress.run_story(ch, existing, input),
         _private_signals("run.get", input.org, input.namespace, [input.run_id]),
     )
+    if recalled:
+        # A trace row lists every key its search served, whoever searched: the caller is
+        # served, and counts, only those its label scope reads a row of.
+        hidden = await key_holders.keys_hidden(input.org, input.namespace, recalled)
+        recalled = [k for k in recalled if k not in hidden]
     # The keys the plugin's hooks saw served under this session join the trace-derived
     # set (MCP reads are ledgered under the connection's own run and never reach the
     # trace query above).

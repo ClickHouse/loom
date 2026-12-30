@@ -526,9 +526,9 @@ class MemoryGetOutput(
     # For a decision row, how to use it: follow, validate as a lead or recheck its source,
     # with the reasons. Left out for a row that is no decision.
     use_guidance: UseGuidance | None = None
-    # For a `status='superseded'` row, the memory_id of the row
-    # that replaced it ('' otherwise) — the bundle turns it into a
-    # `supersedes` edge on the newer row.
+    # For a `status='superseded'` row, the memory_id of the row that replaced it, while
+    # the caller may read that row, live or deleted ('' otherwise) — the bundle turns it
+    # into a `supersedes` edge on the newer row.
     superseded_by: str = ""
     # The row this one duplicates (status='duplicate'), and the
     # verdict the row shows on read, derived from `status` (active → clear,

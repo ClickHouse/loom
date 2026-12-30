@@ -67,7 +67,6 @@ class _ClickHouse:
 
 _READERS = (
     "active_heads_by_ids",
-    "keys_by_ids",
     "successor_heads",
     "successor_ids",
     "superseded_heads",
@@ -123,14 +122,17 @@ async def test_canonicals_under_postgres_are_the_active_heads_read_in_scope(
 
 
 @pytest.mark.asyncio
-async def test_live_ids_under_postgres_are_the_ids_keyed_in_scope(
+async def test_read_ids_under_postgres_are_the_ids_with_a_head_in_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = _postgres(monkeypatch, keys_by_ids={("n", _mid(1)): "k1", ("m", _mid(2)): "k2"})
+    """A deleted head in scope counts: a reply may name a deleted successor's id."""
+    heads = {("n", _mid(1)): ("k1", True), ("m", _mid(2)): ("k2", False)}
+    calls = _postgres(monkeypatch, successor_heads=heads)
     ids = [_mid(2), _mid(1), "junk"]
-    got = await dedup.live_ids_in_scope("o", ["n", "m"], ids, scope=OWN_SESSION, ch=_NoClickHouse())
+    got = await dedup.read_ids_in_scope("o", ["n", "m"], ids, scope=OWN_SESSION, ch=_NoClickHouse())
     assert got == {_mid(1), _mid(2)}
-    assert calls == [("keys_by_ids", "o", ["m", "n"], [_mid(1), _mid(2)], ("scope", OWN_SESSION))]
+    asked = ("successor_heads", "o", ["m", "n"], [_mid(1), _mid(2)], ("scope", OWN_SESSION))
+    assert calls == [asked]
 
 
 @pytest.mark.asyncio
@@ -223,7 +225,7 @@ async def test_each_reader_under_clickhouse_reads_loom_memory_final(
     ch = _ClickHouse()
     ids = [_mid(1)]
     await dedup.canonical_rows_by_ids("o", ["n"], ids, scope=OWN_SESSION, ch=ch)
-    await dedup.live_ids_in_scope("o", ["n"], ids, scope=OWN_SESSION, ch=ch)
+    await dedup.read_ids_in_scope("o", ["n"], ids, scope=OWN_SESSION, ch=ch)
     await dedup.superseded_successors(
         "o", [RowKey("n", "a", "u", "s", "k")], scope=OWN_SESSION, ch=ch
     )

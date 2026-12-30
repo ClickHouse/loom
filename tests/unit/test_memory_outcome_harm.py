@@ -21,11 +21,13 @@ class _FakeCH:
         self.one: list[dict[str, Any] | None] = []
         self.all: list[list[dict[str, Any]]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_one(self, sql, params=None):
         return self.one.pop(0) if self.one else None
 
     async def query_all(self, sql, params=None):
+        self.calls.append((sql, params or {}))
         return self.all.pop(0) if self.all else []
 
     async def insert(self, table, rows, settings=None):
@@ -179,8 +181,9 @@ def test_an_outcome_of_recalled_keys_names_a_memory_carrying_a_removal_only_to_i
 ) -> None:
     """memory.outcome_run notes each row it reads that the caller's label scope admits: an
     audit row that names the key of one carrying a removal carries its label, and one that
-    names only a plain row's carries none. Its read leaves no row out, so a row the scope
-    leaves out is noted for none: the caller's own audit row stays listed to it."""
+    names only a plain row's carries none. Each row the read returns is judged again, so
+    a row the scope leaves out is noted for none: the caller's own audit row stays listed
+    to it."""
     from server.core import label_scope, request_work
     from server.memory.app.ops import handle_memory_outcome_run
 
@@ -221,3 +224,42 @@ def test_an_outcome_of_recalled_keys_names_a_memory_carrying_a_removal_only_to_i
         named, unnamed = _stored("memory.outcome_run", both), _stored("memory.outcome_run", plain)
     assert named.get("row_labels") == ([_LABEL] if admitted else None), named
     assert "row_labels" not in unnamed, unnamed
+
+
+def test_an_outcome_of_a_runs_keys_credits_and_counts_only_what_the_caller_reads(
+    env, monkeypatch
+) -> None:
+    """Fails when memory.outcome_run counts in `keys_matched` a key the run's trace lists
+    that the caller's label scope reads no row of, or reads the recalled rows under the
+    namespace's name alone: a labelled row the run recalled, stored in the derived shadow,
+    would take no credit, and a hidden row of the namespace would."""
+    from server.core import label_scope
+    from server.memory import store as memory_repo
+    from server.memory.app.ops import handle_memory_outcome_run
+    from server.memory.store import HiddenKeys
+
+    async def load(org, targets):
+        return label_scope.LabelScope(targets=tuple(targets), shadows={"n~derived": (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    asked: list[list[str]] = []
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
+        asked.append(sorted(keys))
+        return HiddenKeys({"secret"}, set(keys))
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    fake, events = env
+    fake.all.append([{"memory_key": "k1"}, {"memory_key": "secret"}])  # the run's trace
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n~derived"}])
+    out = asyncio.run(
+        handle_memory_outcome_run(
+            MemoryOutcomeRunInput(org="o", namespace="n", outcome="positive", run_id="r1")
+        )
+    )
+    assert (out.applied, out.keys_matched) == (1, 1)
+    assert asked == [["k1", "secret"]]
+    sql, params = fake.calls[-1]
+    assert "namespace = {ns:String}" not in sql and params["keys"] == ["k1"]
+    assert "n~derived" in json.dumps(params)
+    assert [e["memory_id"] for e in events] == ["id-a"]

@@ -52,8 +52,8 @@ class _FakeCH:
 
 @pytest.fixture(autouse=True)
 def keys_asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, list[str]]]:
-    """The label read of the keys the rows list (`hidden_keys`), which hides none; each
-    call's org, namespace and keys."""
+    """The label read of the keys the rows list (`hidden_keys`), whose label scope reads a
+    row of each; each call's org, namespace and keys."""
     import server.memory.store as memory_repo
     from server.memory.store import HiddenKeys
 
@@ -61,7 +61,7 @@ def keys_asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, list[str
 
     async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
         asked.append((org, namespace, sorted(keys)))
-        return HiddenKeys(set(), set(keys))
+        return HiddenKeys(set(), set(keys), {k: [{"memory_key": k}] for k in keys})
 
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     return asked
@@ -143,7 +143,7 @@ async def test_a_row_lists_no_key_the_readers_labels_hide(monkeypatch, keys_aske
 
     async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
         keys_asked.append((org, namespace, sorted(keys)))
-        return HiddenKeys({"k2"}, set(keys))
+        return HiddenKeys({"k2"}, set(keys), {k: [{"memory_key": k}] for k in keys if k != "k2"})
 
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     other = {**_ROW, "returned_keys": ["k2", "k3"], "returned_scores": [0.8, 0.7]}
@@ -155,6 +155,29 @@ async def test_a_row_lists_no_key_the_readers_labels_hide(monkeypatch, keys_aske
         (["k3"], [0.7], 1),
     ]
     assert keys_asked == [("o", "n", ["k1", "k2", "k3"])]
+
+
+async def test_a_row_lists_no_key_no_memory_row_holds(monkeypatch, keys_asked):
+    """A chunk's key names no memory row, so nothing says whom it may be served to: a row
+    lists only the keys at which the reader's label scope reads a row, and the page is
+    ordered before any key is judged, by columns other than the keys and their scores."""
+    import server.memory.store as memory_repo
+    from server.memory.store import HiddenKeys
+
+    async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
+        keys_asked.append((org, namespace, sorted(keys)))
+        return HiddenKeys(set(), {"k1"}, {"k1": [{"memory_key": "k1"}]})
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    chunk = {**_ROW, "returned_keys": ["k1", "chunk:s1:3"], "returned_scores": [0.9, 0.6]}
+    fake = _FakeCH([chunk])
+    monkeypatch.setattr(ms, "get_client", lambda: fake)
+    out = await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
+    assert [(r.returned_keys, r.returned_scores, r.result_count) for r in out.rows] == [
+        (["k1"], [0.9], 1)
+    ]
+    order = fake.sql.split("ORDER BY", 1)[1].split("LIMIT", 1)[0]
+    assert "returned_keys" not in order and "returned_scores" not in order
 
 
 async def test_a_reader_sees_only_the_rows_stamped_for_it(monkeypatch):

@@ -191,21 +191,24 @@ async def reader_actors(org: str, me: str) -> list[str]:
 
 
 async def _served_keys(org: str, namespace: str, rows: list[Any]) -> list[Any]:
-    """`rows` less each key the request's label scope does not serve in `namespace` or its
-    derived shadow (`hidden_keys`), with its score, and their counts less those keys: one
-    label read of every key the rows list, none for rows that list none. A read that
-    fails raises: no row is served from one."""
+    """`rows` with only the keys the request's label scope reads a row of in `namespace` or
+    its derived shadow (`HiddenKeys.read`), each with its score, and their counts less the
+    keys left out: one label read of every key the rows list, none for rows that list
+    none. It fails closed: a key no memory row holds, such as a chunk's, is left out, since
+    nothing says whom it may be served to. A read that fails raises: no row is served from
+    one."""
     keys = {str(k) for r in rows for k in r.get("returned_keys") or ()}
     if not keys:
         return rows
-    hidden = (await memory_repo.hidden_keys(org, namespace, keys)).hidden
-    if not hidden:
-        return rows
+    read = (await memory_repo.hidden_keys(org, namespace, keys)).read
     out = []
     for r in rows:
         listed = list(r.get("returned_keys") or ())
         scores = list(r.get("returned_scores") or ())
-        kept = [i for i, k in enumerate(listed) if str(k) not in hidden]
+        kept = [i for i, k in enumerate(listed) if str(k) in read]
+        if len(kept) == len(listed):
+            out.append(r)
+            continue
         out.append(
             {
                 **r,
@@ -236,9 +239,11 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     LOOM_SEARCH_TRACE_LOG_ENABLED; an empty answer says why in `empty_reason`.
 
     A row records the keys its search served under the namespace searched, a labelled
-    row's too, whoever asked: each row lists only the keys the reader's label scope serves
-    now (`_served_keys`), so neither an admin reading another principal's searches nor a
-    reader whose label lapsed is served a key its labels hide."""
+    row's too, whoever asked: each row lists only the keys at which the reader's label
+    scope reads a row now (`_served_keys`), so neither an admin reading another
+    principal's searches nor a reader whose label lapsed is served a key its labels hide,
+    and a key no memory row holds, a chunk's, is not listed. The page is ordered and cut
+    before the keys are judged, by columns other than the keys and their scores."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -271,8 +276,9 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
         where.append("run_id = {rid:String}")
         params["rid"] = input.run_id
     # `ts` counts whole seconds, and searches often share one, as the legs of one call do.
-    # Rows of one second are ordered by every column served, so a `cut.next` that replays
-    # the call serves them in the order the first page did.
+    # Rows of one second are ordered by every column served but the keys and their scores,
+    # which may name rows the reader's labels hide, so a `cut.next` that replays the call
+    # serves them in the order the first page did.
     rows = await get_client().query_all(
         f"""
         SELECT ts, agent, query, returned_keys, returned_scores, top_k,
@@ -280,9 +286,8 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
                latency_ms, run_id, operation, source_class
         FROM loom.search_trace_log
         WHERE {" AND ".join(where)}
-        ORDER BY ts DESC, agent, query, returned_keys, returned_scores, top_k,
-                 result_count, abstain, retrieval_risk, embedding_model,
-                 latency_ms, run_id, operation, source_class
+        ORDER BY ts DESC, agent, query, top_k, result_count, abstain, retrieval_risk,
+                 embedding_model, latency_ms, run_id, operation, source_class
         LIMIT {{lim:UInt32}}
         """,
         params=params,

@@ -412,6 +412,34 @@ def test_run_reads_of_no_per_item_decision_read_no_holder(env, monkeypatch) -> N
     assert asked == []
 
 
+def test_run_get_serves_no_traced_key_the_callers_labels_hide(env, monkeypatch) -> None:
+    """Fails when run.get serves, or counts in `recalled`, a key the trace log recorded
+    under the run that the caller's label scope reads no row of: a trace row lists every
+    key its search served, whoever searched. The keys the run's row stores still join."""
+    from server.memory import store as memory_repo
+    from server.memory.store import HiddenKeys
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "search_trace_log_enabled", True)
+    fake, _, h = env
+    asked: list[list[str]] = []
+
+    async def traced(ch: Any, org: str, ns: str, run_id: str) -> list[str]:
+        return ["ci:flaky", "secret", "ci:retry"]
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
+        asked.append(sorted(keys))
+        return HiddenKeys({"secret"}, set(keys))
+
+    monkeypatch.setattr(h.runs_store, "traced_recall_keys", traced)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    fake.one.append(_run_row(metadata=json.dumps({"recalled_keys": ["ci:stashed"]})))
+    out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+    assert out.recalled_keys == ["ci:flaky", "ci:retry", "ci:stashed"]
+    assert out.recalled == 3
+    assert asked == [["ci:flaky", "ci:retry", "secret"]]
+
+
 def test_run_reads_whose_holder_read_fails_answer_nothing(env, monkeypatch) -> None:
     """Fails when run.get or run.list answers once the read of whether the namespace holds
     a per-item decision's key a run's row names fails: that read decides which of those

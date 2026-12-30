@@ -1309,8 +1309,8 @@ other memory's value predates it; a new value of either is judged afresh.
 #### Restore from the memory inspector
 
 The memory inspector's **Restore** on a superseded row sends `only_if_superseded`, and
-`if_superseded_by` when it can see the successor: a read narrowed below the namespace
-shows none for a successor outside its scope, and either way a delete since is never
+`if_superseded_by` when it can see the successor: a read shows none for a successor
+outside its scope or one its labels hide, and either way a delete since is never
 undone. When it finds nothing to restore, the inspector re-reads the row and shows it as
 it is now. Either way the list behind the drawer is refreshed, even if the drawer has
 moved to another memory; a failed re-read is reported and leaves the restore's own

@@ -7,6 +7,7 @@ status, and the wire shape when nothing was asked."""
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -285,8 +286,10 @@ async def test_successor_statement_scopes_both_reads() -> None:
     assert sql.count("session_id = {scope_sid:String}") == 2
     assert params["scope_uid"] == "u" and params["scope_sid"] == "s"
     # the successors' FINAL read takes the keys that hold a named id, found without FINAL
-    successors = sql.split("LEFT JOIN", 1)[1]
-    keys, judged = successors.split("PREWHERE", 1)[1].split("\n            WHERE", 1)
+    successors = sql.split("LEFT JOIN", 1)[1].split("PREWHERE", 1)[1]
+    # The successors' own WHERE is the last: the key set holds subqueries with theirs.
+    at = [m.start() for m in re.finditer(r"\bWHERE\b", successors)][-1]
+    keys, judged = successors[:at], successors[at:]
     assert "FINAL" not in keys and "memory_id IN (SELECT toUUIDOrZero(superseded_by)" in keys
     assert "superseded_by != ''" in keys  # a version that names nothing adds no id to look for
     assert "{scope_uid:String}" not in keys and "{scope_uid:String}" in judged

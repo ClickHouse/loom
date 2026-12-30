@@ -197,8 +197,9 @@ def _folded_by_key(folded: Mapping[FoldKey, Folded]) -> dict[tuple[str, str], Fo
     return out
 
 
-def _stored_in(row: Mapping[str, Any]) -> str:
-    """The namespace `row` is stored in, which keys its fold: '' for a row that names none."""
+def stored_in(row: Mapping[str, Any]) -> str:
+    """The namespace `row` is stored in, which keys its fold: '' for a row that names none,
+    which takes no fold and is read under no name (`fetch_reinforcement`)."""
     return str(row.get("namespace") or "")
 
 
@@ -216,9 +217,9 @@ def _plan_rows(
         # The fold's keys have no session.
         agent, user, _session, key = ident = hold_key(r)
         if _row_plane(r) == PLANE_CHUNK:
-            hit = by_key.get((_stored_in(r), str(r.get("parent_memory_key") or "")))
+            hit = by_key.get((stored_in(r), str(r.get("parent_memory_key") or "")))
         else:
-            hit = folded.get((_stored_in(r), agent, user, key))
+            hit = folded.get((stored_in(r), agent, user, key))
         base_count = int(r.get("reinforcement_base") or 1)
         base_last = r.get("last_reinforced_base")
         last: datetime | None = base_last if isinstance(base_last, datetime) else None
@@ -323,4 +324,5 @@ __all__ = [
     "fetch_reinforcement",
     "insert_reinforcement_rows",
     "reinforcement_lookup_sql",
+    "stored_in",
 ]

@@ -694,7 +694,7 @@ async def _lost_versions(
         input.memory_key,
         [
             (
-                r.namespace or input.namespace,
+                r.namespace,
                 r.memory_id,
                 r.agent,
                 r.user_id,

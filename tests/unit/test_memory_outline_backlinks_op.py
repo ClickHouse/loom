@@ -296,6 +296,73 @@ async def test_the_evidence_count_takes_the_sources_of_the_versions_the_caller_r
 
 @needs_clickhouse
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("link_ends_asked")
+async def test_the_evidence_count_judges_each_sources_newest_link_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A link's newest version says which memory it names: a source first linked to a row
+    the caller reads and then to one it does not is not counted, and a source linked under
+    both the target and its shadow is counted once."""
+    shadow = "n~derived"
+    a, b, c = (str(uuid.UUID(int=n)) for n in (1, 2, 3))
+
+    def version(ns: str, agent: str, mid: str, label: int) -> str:
+        return f"('o', '{ns}', '{agent}', '-', '-', 'k', 1, '{mid}', {label}, '2026-01-05')"
+
+    def source(ns: str, mid: str, n: int, day: int = 5) -> str:
+        return f"('o', '{ns}', 'k', '{mid}', '{uuid.UUID(int=100 + n)}', '2026-01-0{day}')"
+
+    links = (
+        "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id, "
+        "evidence_id, created_at) VALUES "
+    )
+    local = LocalCH(
+        "USE loom",
+        ddl("memory_versions"),
+        ddl("memory_belief_sources"),
+        # Each link version stays in the part it was written to, as before a merge.
+        "SYSTEM STOP MERGES loom.memory_belief_sources",
+        "INSERT INTO loom.memory_versions (org, namespace, agent, user_id, session_id, "
+        "memory_key, version, memory_id, label_set_id, created_at) VALUES "
+        + ", ".join(
+            [version("n", "a", a, 0), version(shadow, "b", b, 7), version(shadow, "c", c, 8)]
+        ),
+        links
+        + ", ".join(
+            [
+                source("n", a, 1),
+                source(shadow, b, 2),
+                source(shadow, c, 3),
+                source(shadow, b, 4),
+                source("n", a, 5),
+                source(shadow, b, 5),
+            ]
+        ),
+        links + source(shadow, c, 4, day=6),
+    )
+    routed = _RoutedCH({})
+
+    class _CH:
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            if "loom.memory_belief_sources" in sql:
+                return list(await local.query_all(sql, params))
+            return await routed.query_all(sql, params)
+
+    async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
+        return LabelScope(targets=tuple(targets or ()), shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    out = await cur.handle_memory_backlinks(
+        MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="k", limit=5)
+    )
+    assert out.evidence_count == 3  # sources 101, 102 and 105
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
 async def test_a_key_names_the_class_of_a_version_a_revision_in_loom_replaced() -> None:
     """An imported version that a write in Loom replaced at the same identity lent the
     graph its names, which the graph keeps once `loom.memory` merges the identity into its

@@ -1226,20 +1226,24 @@ async def key_evidence_count(
     `namespace` and its derived shadow, each version judged by its own label columns, as
     `history.key_versions` judges it. A source sits under the name its row is stored in, or
     under the target, where a consolidation links a summary's sources. The link table
-    holds no label column, so the memory id says which row a source is of: none of a
-    version the scope leaves out is counted, whichever identity of the key holds it."""
+    holds no label column, so the memory id a link's newest version names says which row
+    a source is of: none of a version the scope leaves out is counted, whichever identity
+    of the key holds it, and a source is counted once."""
     params: dict[str, Any] = {"o": org, "k": memory_key}
     in_label, in_names = await label_scope.terms(params, org=org, targets=[namespace])
     # The link table is ReplacingMergeTree(created_at): a tombstone is a newer version of
-    # the same link, so only the latest version says whether it is live.
+    # the same link, so only the latest version says whether it is live and which memory
+    # it names. A source linked under both names counts once.
     rows = await (ch or _default_client()).query_all(
-        "SELECT count() AS c FROM ("
-        "  SELECT evidence_id, argMax(tombstoned_at, created_at) AS tomb_latest "
+        "SELECT count(DISTINCT evidence_id) AS c FROM ("
+        "  SELECT namespace, evidence_id, argMax(memory_id, created_at) AS mid_latest, "
+        "         argMax(tombstoned_at, created_at) AS tomb_latest "
         "  FROM loom.memory_belief_sources "
         f"  WHERE org = {{o:String}} AND {in_names} AND memory_key = {{k:String}} "
-        "    AND memory_id IN (SELECT memory_id FROM loom.memory_versions "
-        f"      WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}}) "
-        "  GROUP BY evidence_id HAVING tomb_latest IS NULL)",
+        "  GROUP BY namespace, evidence_id "
+        "  HAVING tomb_latest IS NULL AND mid_latest IN (SELECT memory_id "
+        "    FROM loom.memory_versions "
+        f"    WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}}))",
         params,
     )
     return int((rows or [{}])[0].get("c") or 0)
@@ -2651,11 +2655,12 @@ async def _judged[K](
     (`label_scope.judged_rows`): a tombstone carries the label of the row it replaced. It
     reads every row of the namespace and its derived shadow under the plain filter, a
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
-    authority, as memory.keys does. The request's read scope is not tested: both callers,
-    memory.export_evidence and memory.backlinks, refuse a request bound below the
-    namespace, as the transports do first. Each row is judged under the rows the request
-    serves (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's
-    own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
+    authority, as memory.keys does. The request's read scope is not tested: every op that
+    reads through it (memory.export_evidence, memory.backlinks, memory.search_trace_log,
+    memory.outcome_run and run.get) refuses a request bound below the namespace, as the
+    transports do first (`read_scope.honours_read_scope`). Each row is judged under the
+    rows the request serves (`per_item_scope.rows_served`), by its writer too, so `own`
+    admits the caller's own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
     label = await label_scope.scope(org, [namespace])
     # `admits` compares a shadow row's writer with the scope's alone.
     params.update(suffix=SHADOW_SUFFIX, own_actor=label.own_actor)

@@ -3962,7 +3962,8 @@ async def _newest_in_scope(
     heads of a set read on those heads alone by `actor`: a namespace is scoped by its
     target (`naming.target_of`), as a read by id scopes its row. The filters run before the
     pick, as ClickHouse's `LIMIT 1 BY` reads do: a newer copy of the id under another key
-    that fails them hides no older one. `deleted` reads a deleted head too."""
+    that fails them hides no older one. `deleted` reads a deleted head too, picked only
+    when the id has no live head there."""
     nss = {target_of(n) for n in namespaces if not pg.unstorable(n)}
     if not memory_ids or not nss or pg.unstorable(org):
         return []
@@ -3974,24 +3975,12 @@ async def _newest_in_scope(
         + _live_sql(include_tombstoned=deleted, include_expired=True)
         + where
     )
+    live_first = "row->>'tombstoned_at' IS NOT NULL, " if deleted else ""
     return await pg.fetch(
         f"SELECT DISTINCT ON (namespace, memory_id) {columns} FROM loom.memory_current c "
-        f"WHERE {filters} ORDER BY namespace, memory_id, version DESC",
+        f"WHERE {filters} ORDER BY namespace, memory_id, {live_first}version DESC",
         *args,
     )
-
-
-async def keys_by_ids(
-    org: str, namespaces: Sequence[str], memory_ids: Sequence[str], *, scope: Any
-) -> dict[tuple[str, str], str]:
-    """The key of the newest live head of each id under each of `namespaces`' targets
-    inside `scope` (`_newest_in_scope`), whatever its status, keyed by (namespace, id): the
-    ids a scoped read may name and a superseded row's successor
-    (`dedup.live_ids_in_scope`, `superseded_successors`)."""
-    rows = await _newest_in_scope(
-        "namespace, memory_id, memory_key", org, namespaces, memory_ids, scope=scope
-    )
-    return {(r["namespace"], str(r["memory_id"])): r["memory_key"] for r in rows}
 
 
 async def successor_heads(
@@ -4000,7 +3989,8 @@ async def successor_heads(
     """The key of the newest head of each id under each of `namespaces`' targets inside
     `scope` (`_newest_in_scope`), a deleted one too, and whether it is live, keyed by
     (namespace, id): a superseded row's successor, whose id a reply names only to a caller
-    who may read it (`dedup.superseded_successors`)."""
+    who may read it (`dedup.superseded_successors`, `dedup.read_ids_in_scope`). Of an id
+    held under two keys, the live head is picked before a deleted one."""
     rows = await _newest_in_scope(
         "namespace, memory_id, memory_key, row->>'tombstoned_at' IS NULL AS live",
         org,

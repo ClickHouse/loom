@@ -756,6 +756,10 @@ name no conflicting peer the caller may not read, not even by its id, under any 
 A superseded hit names its successor's key while the condition admits the successor's
 live row, and its id while it admits the successor's deleted row
 (`dedup.superseded_successors`); otherwise it names none, as for a successor no row holds.
+Of a successor id held under two keys, the live row is read before a deleted one.
+`memory.get` and `memory.bulk_get` name a superseded row's successor by id under the same
+rule (`served_superseded.shown_successors`, `dedup.read_ids_in_scope`), on every read,
+narrowed or not.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
@@ -973,7 +977,9 @@ only the keys it serves. `memory.backlinks` checks the asked key before any othe
 and when the caller is not served it, answers as for a key nothing names: `found` false,
 and nothing listed or counted. Its `evidence_count` counts the evidence of the key's
 versions the condition admits, read under the namespace and the shadows `read_names` names
-(`reads.key_evidence_count`), so a hidden version's evidence counts for nothing.
+(`reads.key_evidence_count`): a link's newest version names the memory it is judged by, so
+a hidden version's evidence counts for nothing, and a source linked under both names
+counts once.
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
 describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
@@ -2164,12 +2170,22 @@ A read beside a served row reads under the namespace that row is stored in, or u
 target for what only the target holds. A search's reinforcement, `include_usage` and the
 instructions' order read the use counts the usage fold wrote under each row's own namespace
 (`reinforcement.fetch_reinforcement`), so a shadow row and a target row of one key and
-writer each keep their own count. `with_entity_types` types a shadow row from the target's
-vote under the request's scope (`handlers._read_entity_types`): the shadow registers no
-type. A row of `memory.search_trace_log` lists only the returned keys the request's scope
-serves in the namespace or its shadow (`reads.hidden_keys`), and its `result_count` leaves
-the others out, so neither an admin reading another caller's searches nor a reader whose
-entry lapsed is served a key its labels hide.
+writer each keep their own count, and `include_usage` takes a fold only when it was written
+for a memory the rows read serves, so another label set's writer of the key raises no hit.
+`with_entity_types` types a shadow row from the target's vote under the request's scope
+(`handlers._read_entity_types`): the shadow registers no type.
+
+The search trace log records the keys each search served, whoever asked, so each read of
+it judges them. A row of `memory.search_trace_log` lists only the returned keys at which
+the request's scope reads a row in the namespace or its shadow (`reads.hidden_keys`, its
+`read`), and its `result_count` leaves the others out, so neither an admin reading another
+caller's searches nor a reader whose entry lapsed is served a key its labels hide. It
+fails closed: a key no memory row holds, a chunk's, is not listed. The page is ordered and
+cut by its other columns before any key is judged. `run.get` leaves out of `recalled_keys`,
+and of its `recalled` count, each key of the run's trace the scope reads no row of
+(`key_holders.keys_hidden`), and `memory.outcome_run` neither credits nor counts in
+`keys_matched` such a key, and credits only the rows at the run's keys the scope reads,
+the shadow's included.
 
 ### Audit rows of labelled rows
 

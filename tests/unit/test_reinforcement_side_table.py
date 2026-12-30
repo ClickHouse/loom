@@ -133,6 +133,7 @@ def test_apply_takes_the_greater_of_the_fold_and_the_write_time_base() -> None:
 
 def _fact_hit(key: str, rank: float) -> dict[str, Any]:
     return {
+        "namespace": "ns",
         "memory_key": key,
         "memory_type": "preference",
         "content_excerpt": key,
@@ -161,6 +162,7 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
     ch.query_all_returns.append(
         [  # the keyed read: b was folded to 6
             {
+                "namespace": "ns",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "b",
@@ -188,6 +190,7 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
         assert col in fact_sql
     side_sql, side_params = ch.query_all_calls[1]
     assert f"FROM {R.TABLE}" in side_sql and side_params["keys"] == ["a", "b"]
+    assert side_params["nss"] == ["ns"]  # the namespace the rows are stored in
     by_key = {h.memory_key: h for h in out}
     # pool_centred (the default): the folded row gains, the unfolded
     # row loses the same amount — the pool's net lift is zero.

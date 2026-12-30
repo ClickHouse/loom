@@ -427,19 +427,23 @@ async def test_heads_by_ids_reads_every_id_in_one_statement(
 
 
 @pytest.mark.asyncio
-async def test_keys_by_ids_filter_every_namespace_before_the_pick(fake: _PG) -> None:
+async def test_successor_heads_filter_every_namespace_before_a_live_head_is_picked(
+    fake: _PG,
+) -> None:
+    """Of an id held under two keys, the live head is picked before a deleted one, newer
+    or not: the scope and the label condition run before DISTINCT ON picks."""
     a = str(uuid.uuid4())
-    fake.rows = [{"namespace": "m", "memory_id": uuid.UUID(a), "memory_key": "k"}]
-    found = await pg_memory.keys_by_ids("o", ["n", NUL, "m"], [a], scope=OWN_SESSION)
-    assert found == {("m", a): "k"}
+    fake.rows = [{"namespace": "m", "memory_id": uuid.UUID(a), "memory_key": "k", "live": True}]
+    found = await pg_memory.successor_heads("o", ["n", NUL, "m"], [a], scope=OWN_SESSION)
+    assert found == {("m", a): ("k", True)}
     sql, args = fake.only()
     assert args == ([uuid.UUID(a)], "o", ["m", "n"], "u", "s")
-    # The scope and the tombstone filter run before DISTINCT ON picks a copy of the id.
     assert sql == (
-        "SELECT DISTINCT ON (namespace, memory_id) namespace, memory_id, memory_key "
+        "SELECT DISTINCT ON (namespace, memory_id) namespace, memory_id, memory_key, "
+        "row->>'tombstoned_at' IS NULL AS live "
         "FROM loom.memory_current c WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
         "AND (namespace = ANY($3::text[])) AND user_id = $4 AND session_id = $5 "
-        "AND row->>'tombstoned_at' IS NULL ORDER BY namespace, memory_id, version DESC"
+        "ORDER BY namespace, memory_id, row->>'tombstoned_at' IS NOT NULL, version DESC"
     )
 
 
@@ -490,8 +494,8 @@ async def test_active_heads_by_ids_pick_among_the_active_copies(fake: _PG) -> No
 @pytest.mark.asyncio
 async def test_heads_by_ids_in_scope_send_nothing_they_cannot_store(fake: _PG) -> None:
     mid = str(uuid.uuid4())
-    assert await pg_memory.keys_by_ids(NUL, ["n"], [mid], scope=WHOLE_NAMESPACE) == {}
-    assert await pg_memory.keys_by_ids("o", [NUL], [mid], scope=WHOLE_NAMESPACE) == {}
+    assert await pg_memory.successor_heads(NUL, ["n"], [mid], scope=WHOLE_NAMESPACE) == {}
+    assert await pg_memory.successor_heads("o", [NUL], [mid], scope=WHOLE_NAMESPACE) == {}
     assert await pg_memory.active_heads_by_ids("o", ["n"], [], scope=WHOLE_NAMESPACE) == []
     assert await pg_memory.high_entities_by_ids(NUL, "n", [mid]) == {}
     assert await pg_memory.head_sensitivities([("o", "n", "a", "u", "s", NUL)]) == {}

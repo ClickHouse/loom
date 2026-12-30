@@ -566,7 +566,7 @@ def _canonical_row(head: Mapping[str, Any]) -> CanonicalRow:
     )
 
 
-async def live_ids_in_scope(
+async def read_ids_in_scope(
     org: str,
     namespaces: list[str],
     memory_ids: list[str],
@@ -574,17 +574,19 @@ async def live_ids_in_scope(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The ids among `memory_ids` whose row is live (not tombstoned) inside `scope` and the
-    request's label scope (the caller's own rows by the writer column, as in
-    `status_by_rows`), whatever its status: a successor that was itself superseded or
-    conflicted still names a row this read may see. Each namespace is scoped by its target
-    (`naming.target_of`). Malformed ids are skipped rather than bound."""
+    """The ids among `memory_ids` whose newest row, live or deleted, is inside `scope` and
+    the request's label scope (the caller's own rows by the writer column, as in
+    `status_by_rows`), whatever its status: the successors a read may name by id, as a
+    search names a superseded hit's (`superseded_successors`). A tombstone carries the
+    label of the row it replaced, so a deleted row stays hidden from a caller who could
+    not read it. Each namespace is scoped by its target (`naming.target_of`). Malformed
+    ids are skipped rather than bound."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
         return set()
     if pg.enabled():
-        return {mid for _, mid in await pg_memory.keys_by_ids(org, nss, ids, scope=scope)}
+        return {mid for _, mid in await pg_memory.successor_heads(org, nss, ids, scope=scope)}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     in_label = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
@@ -595,8 +597,7 @@ async def live_ids_in_scope(
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {in_label}
-          AND memory_id IN {{ids:Array(UUID)}}
-          AND tombstoned_at IS NULL{in_scope}
+          AND memory_id IN {{ids:Array(UUID)}}{in_scope}
         SETTINGS select_sequential_consistency = 0
         """,
         params=params,
@@ -623,7 +624,8 @@ async def superseded_successors(
 
     The successors are read keys first, as in `canonical_rows_by_ids` and with its settings:
     `FINAL` merges only the keys that hold, in any version, an id that a version of a pooled
-    row names. The join then keeps only a link between two newest versions."""
+    row names. The join then keeps only a link between two newest versions. Of a successor
+    id held under two keys, the live row is joined before a deleted one, then the newest."""
     wanted = sorted({r for r in rows if r.memory_key})
     if not wanted:
         return []
@@ -669,6 +671,8 @@ async def superseded_successors(
             FROM loom.memory FINAL
             PREWHERE org = {{org:String}} AND {in_keys}
             WHERE {in_label}{in_scope}
+            ORDER BY isNotNull(deleted_at), version DESC
+            LIMIT 1 BY namespace, mid
         ) AS s ON s.namespace = m.namespace AND s.mid = m.superseded_by
         SETTINGS select_sequential_consistency = 0, enable_shared_storage_snapshot_in_query = 1,
             use_query_condition_cache = 0

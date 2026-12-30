@@ -91,10 +91,19 @@ async def test_a_successor_that_is_gone_is_unnamed() -> None:
     assert await _named(*deleted) == await _named(*rebound) == [("old", "")]
 
 
-async def test_an_id_that_two_keys_hold_names_both() -> None:
-    """A restore that rebinds the agent writes the id under a second key."""
-    versions = (_version("old", 1, by=_id(2)), _version("new", 2), _version("new", 2, agent="b"))
-    assert await _named(*versions) == [("old", "new"), ("old", "new")]
+async def test_an_id_that_two_keys_hold_names_one_the_live_one_first() -> None:
+    """A restore that rebinds the agent writes the id under a second key: the successor is
+    named once, by its live row before a deleted one, though the deleted one is newer."""
+    old = _version("old", 1, by=_id(2))
+    both = (old, _version("new", 2), _version("new", 2, agent="b"))
+    deleted = (
+        old,
+        _version("kept", 2),
+        _version("gone", 2, 1, agent="b"),
+        _version("gone", 2, 2, agent="b", tombstoned=True),
+    )
+    assert await _named(*both) == [("old", "new")]
+    assert await _named(*deleted) == [("old", "kept")]
 
 
 async def test_a_successor_the_labels_hide_is_unnamed() -> None:
