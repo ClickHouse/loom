@@ -61,6 +61,7 @@ from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.provenance import SOURCE_CLASSES
+from server.memory.domain.search_sql import user_session_bounds
 from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -3071,6 +3072,17 @@ _LIST_ORDER = {
 }
 
 
+def _list_order(order_by: str) -> str:
+    """The ORDER BY of a list's `order_by`; an unknown one is refused."""
+    order_clause = _LIST_ORDER.get(order_by)
+    if order_clause is None:
+        raise ValueError(
+            f"unknown order_by: {order_by!r}; use 'created_at_desc', 'created_at_asc' "
+            "or 'memory_key_asc'",
+        )
+    return order_clause
+
+
 # The keyword filter of a list: the value or the key holds the text, any case. A scan of
 # the namespace's values (no text index on `value`), so it is offered on the namespace-scoped
 # list only, where the primary key bounds the read to one namespace.
@@ -3310,9 +3322,11 @@ async def list_by_namespace(
     line: ServeLine | None = None,
     repo_tags: Collection[str] | None = None,
     own_kept: OwnKept | None = None,
+    session_ids: Sequence[str] = (),
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session); with
     `own_kept`, a user it names takes the caller's own kept rows beside it (`user_sql`).
+    `session_ids` keeps the rows of those sessions alone, as a search bounds a session set.
 
     A key read in two live versions under one identity, a person's kept one and the shared
     one, lists the one memory.get serves (`_one_version_per_key`); `kept_sets` lists each.
@@ -3400,6 +3414,7 @@ async def list_by_namespace(
         where.append(fact_scope.SAME_REPOSITORY_SQL)
         params["repo_tags"] = list(repo_tags)
     own_kept = _identity_where(identity, where, params, own_kept, label)
+    where.extend(user_session_bounds(None, None, list(session_ids), params, alias=""))
     where.extend(scope_where(scope, params))
     where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
     _content_where(
@@ -3435,12 +3450,7 @@ async def list_by_namespace(
         params["xmt"] = list(exclude_memory_types)
 
     tail = INDEX_SET_CAP if pinned_only else ""
-    order_clause = _LIST_ORDER.get(order_by)
-    if order_clause is None:
-        raise ValueError(
-            f"unknown order_by: {order_by!r}; use 'created_at_desc', 'created_at_asc' "
-            "or 'memory_key_asc'",
-        )
+    order_clause = _list_order(order_by)
 
     # A list reads the stored 2 KB preview and the value's length, never the value column
     # (54 MB per page of 100 on a namespace of large values); a caller that needs the whole

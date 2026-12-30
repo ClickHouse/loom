@@ -435,7 +435,9 @@ async def test_a_parentless_chunk_that_stores_external_is_held_with_no_link_read
         {"memory_key": "chunk:s:1", "parent_memory_key": "", "source_class": "extracted"},
     ]
     with probation.holding_out(True):
-        rows = await memory_repo.with_parent_classes(chunks, org="o", namespace="n", ch=ch)
+        rows = await memory_repo.with_parent_classes(
+            chunks, org="o", namespace="n", ch=ch, session_id=None, session_ids=[]
+        )
     assert [r["parent_unattested_external"] for r in rows] == [True, False]
     assert ch.answers == []
     hits = _injected_hits([{**r, "content_excerpt": "t"} for r in rows], [])
@@ -485,7 +487,9 @@ async def test_a_chunk_that_stores_extracted_is_kept_though_a_link_names_an_exte
         {"memory_key": "chunk:s:0", "parent_memory_key": "", "source_class": "", **_WRITER},
     ]
     with probation.holding_out(True):
-        rows = await memory_repo.with_parent_classes(chunks, org="o", namespace="n", ch=ch)
+        rows = await memory_repo.with_parent_classes(
+            chunks, org="o", namespace="n", ch=ch, session_id=None, session_ids=[]
+        )
     assert [r["parent_unattested_external"] for r in rows] == [False, True]
 
 
@@ -595,14 +599,21 @@ async def test_a_written_chunk_is_read_back_with_its_class_and_held_by_it(
     )
     await kept.insert("loom.memory_chunks", [written])
     (read,) = await memory_repo.find_chunks_by_identifier(
-        org="o", namespace="n", identifiers=["harbor pilot"], ch=kept
+        org="o",
+        namespace="n",
+        identifiers=["harbor pilot"],
+        ch=kept,
+        session_id=None,
+        session_ids=[],
     )
     assert read["memory_key"] == "chunk:s:0"
     assert (read["agent"], read["user_id"]) == ("a", "u")
     assert read["source_class"] == written["source_class"] == (declared or "extracted")
     assert read["content_excerpt"] == written["content"]
     with probation.holding_out(True):
-        (judged,) = await memory_repo.with_parent_classes([read], org="o", namespace="n", ch=kept)
+        (judged,) = await memory_repo.with_parent_classes(
+            [read], org="o", namespace="n", ch=kept, session_id=None, session_ids=[]
+        )
     assert judged["parent_unattested_external"] is held
 
 

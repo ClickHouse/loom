@@ -271,6 +271,8 @@ async def pending_requests(
     *,
     agent: str | None,
     user_id: str | None,
+    session_id: str | None,
+    session_ids: Sequence[str],
     scope: ReadFilters,
     reach: Reach,
     held_out: bool,
@@ -285,11 +287,18 @@ async def pending_requests(
     Choosing compares what a job's payload holds, the owner stamped in it and the class
     its request declared: for a caller who reads only its own sessions in the namespace,
     and for every caller under the hold, that decompresses the payload of every open job
-    of the identity it tests, not of the chosen ones alone. A name Postgres cannot store
-    names no job, and such a writer owns none."""
-    if pg.unstorable((org, namespace, agent, user_id, scope.user_id, scope.session_id)):
+    of the identity it tests, not of the chosen ones alone. `session_id` and
+    `session_ids` keep the jobs to a session and a set of sessions (None / empty = every
+    session; both required). A name Postgres cannot store names no job, such a writer
+    owns none, and a set none of whose sessions it can store names no job."""
+    names = (org, namespace, agent, user_id, session_id, scope.user_id, scope.session_id)
+    sessions = pg.storable(session_ids)
+    if pg.unstorable(names) or (session_ids and not sessions):
         return []
     where = _identity(org, namespace, agent, user_id)
+    where.eq("session_id", session_id)
+    if sessions:
+        where.parts.append(f"j.session_id = ANY({where.bind(sessions)}::text[])")
     in_scope = pg_scope_and(scope, where.args)
     in_reach = pg_reach_sql(
         dataclasses.replace(reach, mine=tuple(pg.storable(reach.mine))),

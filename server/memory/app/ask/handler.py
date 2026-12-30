@@ -882,6 +882,10 @@ async def ask_shape_sha256(
     # stores the answer of an ask that read a raw turn may have written one from a turn
     # this ask's caller does not read, and a stored answer names no caller's reach.
     shape["read_no_turn"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build whose
+    # ask read rows beside its searches outside the bounds of the read may have written
+    # one from a row this ask does not read, and a stored answer names no row it read.
+    shape["side_reads_in_bounds"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
