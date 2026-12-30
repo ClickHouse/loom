@@ -416,8 +416,6 @@ async def test_append_default_on_overflow_remains_error(monkeypatch) -> None:
 
 def _labelled_head(content: str, char_limit: int) -> dict[str, Any]:
     """A block's head whose label names a namespace, stored in the shadow of `n`."""
-    from server.core import naming
-
     return _head_row(
         content,
         char_limit=char_limit,
@@ -431,7 +429,6 @@ def _labelled_head(content: str, char_limit: int) -> dict[str, Any]:
 
 def _admit_labelled_head(monkeypatch: pytest.MonkeyPatch) -> None:
     """Have the request read the head `_labelled_head` builds, whose set carries no item."""
-    from server.core import label_scope, naming
     from server.core.label_scope import LabelScope
 
     shadow = naming.shadow_of("n")
@@ -1608,8 +1605,6 @@ async def test_caller_summary_cannot_drop_item_attribution(monkeypatch: pytest.M
 
 @pytest.mark.asyncio
 async def test_a_narrow_token_can_keep_the_block_but_cannot_archive_it(monkeypatch):
-    from server.core.errors import AuthInsufficientError
-
     ch = StubCH()
     ch.block_rows = [[_head_row("older " * 50, char_limit=320)]]
     _patch_ch(monkeypatch, ch)
