@@ -9,7 +9,11 @@ Docker, no database to run, and no API key needed to start.
 
 ## Run it
 
-Both the Python and npm commands install the embedded engine (`chdb-core`)
+`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm yet.
+A final Loom release publishes both after the install checks pass.
+Use the installer in the [repository README](../README.md#try-it).
+
+Once both packages are published, these commands install the embedded engine (`chdb-core`)
 automatically. A fresh install takes the newest compatible Pillow wheel, at least
 13.0.0, for the local text embedder. Reinstall Lite to pick up a later wheel.
 

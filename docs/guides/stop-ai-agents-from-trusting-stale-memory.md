@@ -94,7 +94,7 @@ A skill package is text a reviewer can read: a `SKILL.md` and files beside it. T
 
 A team runs the [self-hosted server](../use-cases/self-hosted-clickhouse.md) on ClickHouse.
 
-For one person on one machine, [ClickHouse Loom Lite](../use-cases/loom-lite.md) is the local memory server, with no Docker and no separate database. The package is not on PyPI yet. A final release publishes it to PyPI and npm once the Pillow release Lite pins is on PyPI, and a release candidate does not. Until then, run the [full server](../getting-started/quickstart.md).
+For one person on one machine, [ClickHouse Loom Lite](../use-cases/loom-lite.md) is the local memory server, with no Docker and no separate database. The package is not on PyPI yet. A final release publishes it to PyPI and npm after the install checks pass. Until then, run the [full server](../getting-started/quickstart.md).
 
 ## FAQ
 

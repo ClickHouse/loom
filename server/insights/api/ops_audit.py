@@ -53,8 +53,8 @@ audit_reads = Operation(
 
 
 # A platform admin's read of the purges in a namespace's mirrors, which name documents by a
-# sha256 of their address, for purging backups: decided by platform_admin alone, as it reads
-# none of the namespace's own rows.
+# keyed hash of their address in the mirror, for purging backups: decided by platform_admin
+# alone, as it reads none of the namespace's own rows.
 audit_mirror_purges = Operation(
     name="audit.mirror_purges",
     maturity="experimental",
