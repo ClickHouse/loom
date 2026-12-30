@@ -757,8 +757,9 @@ ingestion by its number and is not combined with a time
 document's original file. It reads the passages of the namespace and of its derived
 shadow that the caller's label condition admits, and judges each ingestion by the
 retirements filed under the name it is stored under, so a labelled document deleted or
-replaced by then is not served. `knowledge.inspect` dates each revision's retirement
-the same way.
+replaced by then is not served; `knowledge.inspect` dates each revision's retirement
+the same way. The records `knowledge.restore` writes are read under the same names
+(deleted and restored, below).
 
 | Operation          | Answers at `known_as_of`                                  | Block              |
 | ------------------ | --------------------------------------------------------- | ------------------ |
@@ -832,9 +833,12 @@ the same way.
   cut at its bound.
 - **Deleted and restored.** A document deleted at the time asked answers
   `found: false`, and so does one whose delete was undone later: the record a
-  `knowledge.restore` writes holds the delete time and the version it restored. A
-  document deleted since is read by its address (`since: "deleted"`) and is not found
-  by a search.
+  `knowledge.restore` writes holds the delete time and the version it restored. The
+  record is filed under the name the restored document is stored under, the namespace
+  or its derived shadow, and leaves out only the passages stored under that name: a
+  document at the same address under the other name that was live then is still
+  served. A document deleted since is read by its address (`since: "deleted"`) and is
+  not found by a search.
 - **Erasure.** A chunk an erasure stamped is never returned, and while an erasure that
   may cover a document is unfinished the document answers as one that does not exist.
 - **Withheld copies.** A copy of an assigned source nobody verified within the bound is

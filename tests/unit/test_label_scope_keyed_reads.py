@@ -357,7 +357,7 @@ async def test_a_search_at_a_past_time_keeps_no_hit_of_a_hidden_head(
         at,  # type: ignore[arg-type]
         "m",
         [hit],
-        SimpleNamespace(absent=set()),  # type: ignore[arg-type]
+        past_time._Restores([]),
     )
     assert (kept, set(heads)) == (([], set()) if unheld else ([hit], {URI}))
 

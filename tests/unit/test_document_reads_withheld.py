@@ -298,7 +298,7 @@ async def test_a_search_at_a_past_time_drops_a_hit_whose_source_passed_the_bound
     listed: list[list[str]] = []
 
     async def ingestions_at(
-        org: str, namespace: str, model: str, uris: list[str], *_: Any
+        org: str, namespace: str, model: str, uris: list[str], *_: Any, **__: Any
     ) -> list[dict[str, Any]]:
         listed.append(uris)
         return [

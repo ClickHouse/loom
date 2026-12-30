@@ -9,12 +9,13 @@ since answers the passages of then with today's title, description, tags and met
 (`identified`): the full text of an earlier ingestion is not stored.
 
 What such a read never returns: a chunk an erasure stamped, a document an unfinished
-erasure may cover (the ledger fence), a document a restore's record says was deleted at
-the time asked, a mirrored or companion copy, a copy of an assigned source nobody
-verified within the bound or a document of a native source withheld past its deletion
-bound (`copy_freshness`: it is withheld now, whatever it served then), or the original
-file. It stores, caches and credits nothing but the receipt a
-present-time read leaves. Access is the caller's access now.
+erasure may cover (the ledger fence), an ingestion of a document a restore's record says
+was deleted at the time asked, stored under the name the record is filed under, a
+mirrored or companion copy, a copy of an assigned source nobody verified within the bound
+or a document of a native source withheld past its deletion bound (`copy_freshness`: it
+is withheld now, whatever it served then), or the original file. It stores, caches and
+credits nothing but the receipt a present-time read leaves. Access is the caller's access
+now.
 """
 
 from __future__ import annotations
@@ -223,14 +224,23 @@ async def _fenced(org: str, namespace: str, user_id: str, oldest: datetime) -> b
 
 
 class _Restores:
-    """The restores recorded after a time, by document."""
+    """The restores recorded after a time under the names a read at a past time takes
+    chunks from (`store.restores_after`)."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.absent = {str(r["source_uri"]) for r in rows if int(r["absent"])}
-        # Absent by a delete stamped in the very second asked: the restore removed the
-        # retirement rows that second is counted from. Counted only for the records the
-        # request is served (`store.restores_after`).
+        # Each document, as (namespace, source_uri), a restore's record says was deleted at
+        # the time asked. A record is filed under the name its document is stored under,
+        # so the ingestions of the address under another name stay live.
+        self.absent = frozenset(
+            (str(r["namespace"]), str(r["source_uri"])) for r in rows if int(r["absent"])
+        )
+        # The addresses of those deleted in the very second asked: the restore removed the
+        # retirement rows that second is counted from. By address, as the retirements of
+        # that second count documents (`store.retired_in_second`), and only for the records
+        # the request is served.
         self.in_second = {str(r["source_uri"]) for r in rows if int(r["in_second"])}
+        # The addresses of a restore that recorded no delete time, under any name read: the
+        # document there may have been deleted at the time asked.
         self.unrecorded = {str(r["source_uri"]) for r in rows if int(r["unrecorded"])}
         self.cut = any(int(r["records"]) > store.RESTORES_BOUND for r in rows)
 
@@ -238,11 +248,16 @@ class _Restores:
     async def after(cls, org: str, namespace: str, asked: _Asked) -> _Restores:
         return cls(await store.restores_after(org, namespace, asked.k, asked.k_s))
 
+    def gone(self, uris: list[str]) -> list[tuple[str, str]]:
+        """The documents of `absent` at `uris`, as a statement binds them."""
+        at = set(uris)
+        return sorted(key for key in self.absent if key[1] in at)
+
 
 async def history_start(org: str, namespace: str) -> datetime | None:
     """The record time the stored ingestions the caller may read start at, in the
-    namespace or its derived shadow (`store.retained_from`); None when it stores none. No
-    text is read."""
+    namespace or its derived shadow (`store.retained_from`); None when the caller may read
+    none there, where `store.retained_from` answers 0. No text is read."""
     first = await store.retained_from(org, namespace)
     return bound_time(first) if first else None
 
@@ -339,15 +354,26 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
         return await _exact(input, head, asked)
     # The head row was written after the time asked: the passages of then answer.
     restores = await _Restores.after(org, ns, asked)
-    found = _Found(cut=restores.cut, in_second=int(uri in restores.in_second))
-    if uri in restores.absent:
-        return await _missing(input, asked, found)
-    # Whatever embedding model an ingestion live then is stored under, it is read.
+    # Whatever embedding model an ingestion live then is stored under, it is read; none of
+    # a document a restore's record, filed under the name it is stored under, says was
+    # deleted then.
     rows = await store.passages_at(
-        org, ns, get_embedder().model_name, uri, asked.k, asked.k_s, newest_only=pg.enabled()
+        org,
+        ns,
+        get_embedder().model_name,
+        uri,
+        asked.k,
+        asked.k_s,
+        gone=restores.gone([uri]),
+        newest_only=pg.enabled(),
     )
-    found.unrecorded = int(uri in restores.unrecorded)
-    found.in_second = await store.retired_in_second(org, ns, asked.k_s, source_uri=uri)
+    # A delete a restore undid in the second asked left no retirement row to count.
+    undone = int(uri in restores.in_second)
+    found = _Found(
+        cut=restores.cut,
+        unrecorded=int(uri in restores.unrecorded),
+        in_second=undone or await store.retired_in_second(org, ns, asked.k_s, source_uri=uri),
+    )
     return await _identified(input, head, rows, asked, found)
 
 
@@ -569,12 +595,13 @@ def check_search(input: KnowledgeSearchInput) -> None:
 async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     """`knowledge.search` with `known_as_of`: the legs of the present-time search over
     the chunks live at that time in `namespace` alone, ranked, narrowed and reranked
-    with today's model and statistics. Before the page is cut, a hit is dropped when its
-    document was deleted at the time asked by a restore's record, when its document is
-    deleted now or has no row (a document deleted since is read by address, never found
-    by meaning), and when an unfinished erasure may cover it. The legs read the chunks
-    stored under today's embedding model: when an ingestion under another model would
-    have passed the same filters and the same drops, the block lists `cut` (`_left_out`)."""
+    with today's model and statistics. Before the page is cut, a hit is dropped when a
+    restore's record filed under the name it is stored under says its document was
+    deleted at the time asked, when its document is deleted now or has no row (a
+    document deleted since is read by address, never found by meaning), and when an
+    unfinished erasure may cover it. The legs read the chunks stored under today's
+    embedding model: when an ingestion under another model would have passed the same
+    filters and the same drops, the block lists `cut` (`_left_out`)."""
     from server.knowledge.app import hit_copies, hit_evidence
     from server.knowledge.app import knowledge_search as live
 
@@ -755,11 +782,13 @@ async def _kept(
     *,
     unread: bool = False,
 ) -> tuple[list[Any], dict[str, RevisionHead]]:
-    """`hits` without the documents absent at the time asked (`restores`), deleted now,
-    left out by the label condition now (as at every time, `_head`), withheld or fenced,
-    and the live heads of the hits' documents. `model` is the embedding model the search
-    legs read. `unread` judges ingestions found under another model (`_left_out`): one
-    with chunks under `model` too is dropped, as the legs read it."""
+    """`hits` without the ingestions of a document a restore's record says was deleted at
+    the time asked under the name they are stored under (`restores`), and without the
+    documents deleted now, left out by the label condition now (as at every time,
+    `_head`), withheld or fenced; and the live heads of the hits' documents. `model` is
+    the embedding model the search legs read. `unread` judges ingestions found under
+    another model (`_left_out`): one with chunks under `model` too is dropped, as the
+    legs read it."""
     org, ns = input.org, input.namespace
     # A source can pass the bound after the legs ranked its copies: such a hit has no
     # head here, so it leaves with the documents that have no row.
@@ -767,12 +796,14 @@ async def _kept(
     if not uris:
         return [], {}
     heads = await documents_repo.revision_heads(org, ns, uris)
-    ingestions = await store.ingestions_at(org, ns, model, uris, asked.k, asked.k_s)
+    ingestions = await store.ingestions_at(
+        org, ns, model, uris, asked.k, asked.k_s, gone=restores.gone(uris)
+    )
     writer = {(str(r["source_uri"]), int(r["doc_version"])): r for r in ingestions}
     kept = []
     for h in hits:
         row = writer.get((h.source_uri, h.doc_version))
-        if row is None or h.source_uri in restores.absent or h.source_uri not in heads:
+        if row is None or h.source_uri not in heads:
             continue
         if unread and int(row["read_by_legs"]):
             continue
