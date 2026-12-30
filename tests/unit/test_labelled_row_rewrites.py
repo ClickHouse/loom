@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -296,10 +297,11 @@ async def _set(
     session_id: str = "-",
     trace: str = "",
     memory_type: str = "semantic",
+    tags: Sequence[str] = (),
 ) -> str:
     """A write of `value` at `key` under `agent`, `user_id` and `session_id`, of
-    `memory_type`, stored with `label` and, when given, the server's `trace` (a move's
-    marker); its memory id."""
+    `memory_type` with `tags`, stored with `label` and, when given, the server's `trace`
+    (a move's marker); its memory id."""
     body = MemorySetInput(
         org=ORG,
         namespace=NS,
@@ -310,6 +312,7 @@ async def _set(
         user_id=user_id,
         session_id=session_id,
         memory_type=memory_type,
+        tags=list(tags),
     )
     body._label = label
     if trace:
@@ -1780,8 +1783,10 @@ async def test_a_redirect_whose_vectors_cannot_be_retired_fails_the_move_its_chu
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a move whose narrowed redirect's vectors could neither be restamped nor
-    retired answers as done, or leaves the row's verbatim chunks searchable: the move
-    fails, its chunks are tombstoned first, and what it wrote stands, the new row and the
+    retired answers as done, leaves the row's verbatim chunks searchable, or leaves the
+    old key's edges in place beside their copies at the new key, which no retry of the
+    redirected row moves: the move fails with the vectors' error once its chunks are
+    tombstoned and its edges moved, and what it wrote stands, the new row and the
     redirect."""
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch, READ_S)
@@ -1802,12 +1807,16 @@ async def test_a_redirect_whose_vectors_cannot_be_retired_fails_the_move_its_chu
     monkeypatch.setattr(mr, "restamp_embedding_rows", unwritten)
     monkeypatch.setattr(mr, "tombstone_embeddings_for_key", unwritten)
     monkeypatch.setattr(mv._set_chunks, "tombstone_row_chunks_fail_open", tombstone_chunks)
-    with pytest.raises(RuntimeError):
+    links = _edge_reads(monkeypatch, store)
+    with pytest.raises(RuntimeError, match="memory_embeddings insert failed"):
         await mv.handle_memory_move(_move(value=REWRITTEN))
     assert chunks == [str(source["memory_id"])]
     (dest,) = _live(store, NEW).values()
     (redirect,) = _live(store, OLD).values()
     assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", dest["memory_id"])
+    # The old key's edge is removed as after any redirect, its copy at the new key.
+    moved = [(r["from_key"], r["tombstoned_at"] is None) for r in links]
+    assert moved == [(NEW, True), (OLD, False)]
 
 
 async def test_under_postgres_the_redirect_is_committed_over_a_deleted_version_in_the_shadow(
@@ -2270,21 +2279,31 @@ async def test_a_kind_rows_move_with_a_value_stays_in_its_namespace_or_is_refuse
     assert recorded.counted == []
 
 
+# Kind rows: a decision, another kind's type, and a row of no kind's type tagged a decision.
+KINDS = [("decision", ()), ("requirement", ()), ("semantic", ("decision",))]
+
+
 @pytest.mark.parametrize("value", [None, REWRITTEN], ids=["no-value", "value"])
 @pytest.mark.parametrize("served", [LABELLED, ITEMS_ONLY], ids=["labelled", "items-only"])
+@pytest.mark.parametrize(("kind", "tags"), KINDS, ids=["decision", "requirement", "tagged"])
 async def test_a_decision_moved_over_a_labelled_version_is_refused_as_a_kind_row_apart(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, served: LabelSet, value: str | None
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    served: LabelSet,
+    value: str | None,
+    kind: str,
+    tags: tuple[str, ...],
 ) -> None:
-    """Fails when a decision of the namespace, moved with or without a value onto a key
-    whose version the caller is served is labelled, or apart only by restricted items,
-    lands in the derived shadow apart from its record: memory.set joins that version's
-    label into the new row's and refuses the final label, 422 `label_too_wide`, cause
-    `record`, naming its namespaces, none for items alone; nothing is stored, and the
-    refusal is counted `rejected` once."""
+    """Fails when a decision of the namespace, a requirement, or a row tagged a decision,
+    moved with or without a value onto a key whose version the caller is served is
+    labelled, or apart only by restricted items, lands in the derived shadow apart from
+    its record: memory.set joins that version's label into the new row's and refuses the
+    final label, 422 `label_too_wide`, cause `record`, naming its namespaces, none for
+    items alone; nothing is stored, and the refusal is counted `rejected` once."""
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch)
     await _set("Freezes start at noon.", key=NEW, label=served)
-    await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
+    await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type=kind, tags=tags)
     counted = _outcomes(monkeypatch)
     before = list(store.versions)
     with pytest.raises(LabelTooWideError) as refused:
@@ -2297,16 +2316,18 @@ async def test_a_decision_moved_over_a_labelled_version_is_refused_as_a_kind_row
 
 
 @pytest.mark.parametrize("value", [None, REWRITTEN], ids=["no-value", "value"])
+@pytest.mark.parametrize("label", [LABELLED, ITEMS_ONLY], ids=["labelled", "items-only"])
 async def test_a_kind_row_already_in_the_shadow_is_refused_when_moved(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, value: str | None
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, label: LabelSet, value: str | None
 ) -> None:
-    """Fails when a decision an older build stored in the derived shadow is moved, with or
-    without a value, and stays there, apart from the record a decision keeps in its
-    namespace: its label, carried or joined, is stored apart, so the move is refused 422
-    `label_too_wide`, cause `record`, nothing stored, counted `rejected` once."""
+    """Fails when a decision an older build stored in the derived shadow, labelled or
+    apart only by restricted items, is moved, with or without a value, and stays there,
+    apart from the record a decision keeps in its namespace: its label, carried or joined,
+    is stored apart, so the move is refused 422 `label_too_wide`, cause `record`, naming
+    its namespaces, none for items alone, nothing stored, counted `rejected` once."""
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch)
-    await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED)
+    await _set("Deploys freeze on Friday.", key=OLD, label=label)
     (source,) = _live(store, OLD).values()
     source["memory_type"] = "decision"
     counted = _outcomes(monkeypatch)
@@ -2315,13 +2336,90 @@ async def test_a_kind_row_already_in_the_shadow_is_refused_when_moved(
         await mv.handle_memory_move(_move(value=value))
     assert store.versions == before
     assert counted == ["rejected"]
-    detail = refused.value.to_detail()
-    assert (detail["cause"], detail["limit"], detail["namespaces"]) == (
-        "record",
-        0,
-        list(LABELLED.names),
-    )
+    text = write.KIND_ROW_LABEL_TEXT if label.names else write.KIND_ROW_ITEMS_TEXT
+    expected = labels.not_carried(text, label.names, cause="record").to_detail()
+    assert refused.value.to_detail() == expected
     assert _live(store, OLD) == {SHADOW: source}
+
+
+@pytest.mark.parametrize("keep_redirect", [True, False], ids=["redirect", "no-redirect"])
+async def test_a_retype_away_from_a_decision_is_refused_while_its_redirect_would_be_apart(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, keep_redirect: bool
+) -> None:
+    """Fails when a decision moved as a semantic row with a value after a read of `s`
+    stores its redirect, a version of the decision with its type and tags, in the derived
+    shadow beside the new row, apart from its record: the move is refused 422
+    `label_too_wide`, cause `record`, nothing stored, counted `rejected` once. Without a
+    redirect the decision is deleted as `keep_redirect: false` deletes it, its record with
+    it, and the new row, no kind's, lands in the shadow."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
+    move = _move(value=REWRITTEN, memory_type="semantic", keep_redirect=keep_redirect)
+    if not keep_redirect:
+        out = await mv.handle_memory_move(move)
+        assert out.redirected is False
+        dest = _live(store, NEW)
+        assert list(dest) == [SHADOW]
+        assert dest[SHADOW]["memory_type"] == "semantic"
+        assert _live(store, OLD) == {}
+        return
+    counted = _outcomes(monkeypatch)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await mv.handle_memory_move(move)
+    assert store.versions == before
+    assert counted == ["rejected"]
+    expected = labels.not_carried(write.KIND_ROW_LABEL_TEXT, ("s",), cause="record")
+    assert refused.value.to_detail() == expected.to_detail()
+
+
+async def test_a_retype_to_a_decision_is_refused_where_its_label_is_stored_apart(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a semantic row moved as a decision with a value after a read of `s`
+    lands in the derived shadow, a decision apart from its record: refused 422
+    `label_too_wide`, cause `record`, nothing stored, counted `rejected` once."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    counted = _outcomes(monkeypatch)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await mv.handle_memory_move(_move(value=REWRITTEN, memory_type="decision"))
+    assert store.versions == before
+    assert counted == ["rejected"]
+    expected = labels.not_carried(write.KIND_ROW_LABEL_TEXT, ("s",), cause="record")
+    assert refused.value.to_detail() == expected.to_detail()
+
+
+@pytest.mark.parametrize("narrowed_by", ["value", "new-key"])
+async def test_a_kind_rows_move_beside_a_kept_version_is_refused_as_a_kind_row_apart(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, narrowed_by: str
+) -> None:
+    """Fails when a decision's move, whose label a value read after `s` or the new key's
+    version narrows, is refused for x's kept version of the old key, which the caller
+    does not read (422 `row_key_held`, or 423 for a `no_delete` row): the move would store
+    a decision apart, refused 422 `label_too_wide`, cause `record`, whatever the old key
+    holds, nothing stored."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, *((READ_S,) if narrowed_by == "value" else ()))
+    if narrowed_by == "new-key":
+        await _set("Deploys freeze on Thursday.", key=NEW, label=ITEMS)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
+    (source,) = _live(store, OLD).values()
+    if narrowed_by == "new-key":
+        source = _lock_no_delete(store, source)
+    kept = _kept_beside(store, source)
+    _reads(monkeypatch, *((ITEMS.label_set_id,) if narrowed_by == "new-key" else ()))
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await mv.handle_memory_move(_move(value=REWRITTEN if narrowed_by == "value" else None))
+    assert store.versions == before
+    detail = refused.value.to_detail()
+    names = ["s"] if narrowed_by == "value" else list(ITEMS.names)
+    assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, names)
+    assert _live(store, OLD) == {NS: source, SHADOW: kept}
 
 
 async def test_under_postgres_a_moves_value_for_one_person_is_refused_before_its_commit(

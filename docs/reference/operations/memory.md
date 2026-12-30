@@ -2189,7 +2189,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `entities` | `list[str] \| None` | `None` | Default: the source's. |
 | `valid_at` | `datetime \| None` | `None` | Default: the source's. |
 | `source_resource_id` | `str` | `''` | Default: the source's. |
-| `keep_redirect` | `bool` | `True` | true: the old key redirects to the new row (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true` serves the new row), only for the new row's readers where its label is narrower, and is tombstoned where… |
+| `keep_redirect` | `bool` | `True` | true: the old key redirects to the new row for the new row's readers (`memory.get(from_key)` returns the old row with `canonical_key = to_key`; `follow: true` serves the new row); false: the old key is tombstoned instead. |
 | `if_match_sha256` | `str` | `''` | Precondition on the SOURCE row's content hash (409 PRECONDITION_FAILED on mismatch), the memory.set semantics. |
 | `dry_run` | `bool` | `False` | Report what would happen — destination key, type, value preview, redirect or tombstone — without writing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |

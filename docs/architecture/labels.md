@@ -188,15 +188,17 @@ beside a row of its namespace, so the move's `memory.set` refuses such a row, mo
 or without a value, a kind row already in the shadow included, whose label, joined with
 that of the version of the new key the caller is served, would store it in the shadow:
 422 `label_too_wide` with cause `record` (`MemorySetInput._kind_row`), naming the label's
-namespaces, or none where restricted documents' items alone store it apart. The op takes
-no declaration, so, as an ingest op, it stands on an implicit `labels: []` when no run of
-the request recorded a read: a bot that read nothing is not refused `derivation_required`,
-and its text takes the row's label alone. A stored label's counters
-(`labels.count_stored`) name `memory.move`: `loom.write.label_declared_empty` for such a
-move, and `loom.write.token_run_excluded` for a bot's move whose label left out what only
-its token run read. A `tags` or `entities` override without a `value` is stored under the
-row's label. Either way a rename that adds no namespace is held to its row's width, not to
-a lower `write_label_max_namespaces` set since the row was stored
+namespaces, or none where restricted documents' items alone store it apart, whatever a
+kept version of the old key would answer. A move that retypes such a row is refused the
+same while it keeps a redirect, which keeps the row's type. The op takes no declaration,
+so, as an ingest op, it stands on an implicit `labels: []` when no run of the request
+recorded a read: a bot that read nothing is not refused `derivation_required`, and its
+text takes the row's label alone. A stored label's counters (`labels.count_stored`) name
+`memory.move`: `loom.write.label_declared_empty` for such a move, and
+`loom.write.token_run_excluded` for a bot's move whose label left out what only its token
+run read. A `tags` or `entities` override without a `value` is stored under the row's
+label. Either way a rename that adds no namespace is held to its row's width, not to a
+lower `write_label_max_namespaces` set since the row was stored
 (`MemorySetInput._renamed_label`). The move removes an edge from the old key only when no
 other live row there rests on it: another writer's, the writer's own other version (its
 version under the target's other name, a kept version beside its shared one), or a row its

@@ -28131,8 +28131,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ledger_keyed_args.py` the marks; the mixed-version gate does not
       check this rule.
 
-1099. **A `memory.move` with a `value` stores the mover's label joined with its row's** (no
-      migration, setting or wire field; the label a destination row stores, the move's
+1099. **A `memory.move` with a `value` stores the mover's label joined with its row's**
+      (no migration, setting or wire field; the label a destination row stores, the move's
       audit receipt, its refusals and the counters they reach differ by build). On N the
       destination of a move that sends a `value` is labelled as `memory.set` labels a
       revision of the source row (`write.rewritten_label`): the mover's label, computed
@@ -28142,17 +28142,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       in the namespace, without the source's `derived_from_run`, and the move is refused
       as `memory.set` refuses that label (422 `label_too_wide`, `person_entry_user` or
       `per_item_label_over_limit`, 503 `derivation_pending` or `rollout_incomplete`), with
-      nothing stored and the refusal counted in the write outcomes. A move whose row
-      would hold other kept entries than the source's, which the move retires, or land
-      under another user, is refused 422 `renamed_readers`
-      (`labels.refuse_renamed_readers`). On N a move of a kind's or a decision's row,
-      with or without a `value`, one already in the shadow included, is refused where its
-      final label, joined with that of the version of the new key it is served, would
-      store it in the shadow, by namespaces or by restricted documents' items alike (422
-      `label_too_wide`, cause `record`, `MemorySetInput._kind_row`); N-1 stores such a
-      row in the shadow, and N reads it as before. Where the row the old key's redirect names, the destination or the row
-      a merge went into, is labelled more narrowly than the source, the redirect takes
-      that row's label columns (`move._redirect_source`): in the shadow, over the
+      nothing stored and the refusal counted in the write outcomes. A move whose row would
+      hold other kept entries than the source's, which the move retires, or land under
+      another user, is refused 422 `renamed_readers` (`labels.refuse_renamed_readers`). On
+      N a move of a kind's or a decision's row, with or without a `value`, one already in
+      the shadow included, is refused where its final label, joined with that of the
+      version of the new key it is served, would store it in the shadow, by namespaces or
+      by restricted documents' items alike (422 `label_too_wide`, cause `record`,
+      `MemorySetInput._kind_row`); so is a move that retypes such a row and keeps a
+      redirect, which keeps the row's type. N-1 stores such a row in the shadow, and N
+      reads it as before. Where the row the old key's redirect names, the destination or
+      the row a merge went into, is labelled more narrowly than the source, the redirect
+      takes that row's label columns (`move._redirect_source`): in the shadow, over the
       identity's version there, a deleted one included, with the source's version under
       the target tombstoned with `labels.SUPERSEDED_TRACE` in the same insert and no
       webhook, so a reader of the source who does not read that row finds the old key

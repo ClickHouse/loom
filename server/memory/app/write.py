@@ -663,8 +663,10 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     named. The stored label adds the served version's label and items to the write's own
     (`labels.stored_label`) and settles it again over them (`labels.with_revised_items`),
     refused `label_too_wide` where that widens it past the limit
-    (`labels.held_to_width`), and, for memory.move's new text, refused where it would not
-    land under its row's user with its row's kept entries
+    (`labels.held_to_width`), and, with cause `record`, for a kind's or a decision's row
+    (`MemorySetInput._kind_row`) whose label, settled beside a kept version, is stored
+    apart. For memory.move's new text it is refused where it would not land under its
+    row's user with its row's kept entries
     (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
     that name, whatever the label scope admits, a deleted one too, is what the row's
     version and commit are held to. One a blacklist sweep deleted has the pattern check that

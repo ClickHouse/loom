@@ -115,6 +115,16 @@ _SECOND = timedelta(seconds=1)
 MEMORY_MOVE = "memory.move"
 
 
+class _VectorsNotRetired(Exception):
+    """The redirect is stored, and the vectors of its narrowed row could be neither
+    restamped nor retired (`_restamp_redirect`): the move writes what follows the redirect,
+    then fails with `error`."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 def _refuse(status: int, code: str, message: str, **extra: Any) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message, **extra})
 
@@ -256,11 +266,7 @@ async def _destination_label(
     and, since the move retires the source for it, where the row would be read by other
     readers than the source (`MemorySetInput._renamed_user`): kept for one person or
     withheld for its writer where the source is not, shared where the source is kept, or
-    filed under another user, 422 `renamed_readers`. A kind row's record is kept only
-    beside a row of its namespace, so memory.set refuses a kind row, the moved one with
-    or without a value, whose final label, joined with that of the version of the new key
-    it is served, would store it apart, by namespaces or by restricted documents' items
-    alike (`MemorySetInput._kind_row`, 422 `label_too_wide`, cause `record`)."""
+    filed under another user, 422 `renamed_readers`."""
     if input.value is None:
         label = await _carried_label(source)
         return label, label is not None
@@ -665,13 +671,13 @@ async def _redirect_source(source: MemoryRow, dest_id: str, ch: Any, *, dest: An
     `duplicate_of` = the destination, every other column carried forward (the builder + the
     typed insert). The search mirror is re-emitted with the same status so the dense leg's own
     predicate hides the row before the sort (the `dedup_collapse` pattern); the source's
-    verbatim chunks are tombstoned. Both fail-open: the loom.memory version is the record of
+    verbatim chunks are tombstoned, failing open: the loom.memory version is the record of
     the move. Where `dest`, the row it names as stored, is read by fewer than the source
     (`_narrowed_home`), the redirect takes its read columns, so only the destination's
     readers are sent its id: under the source's name, its vectors relabelled with it, or
-    retired when that fails, which fails closed, or under the other name, as memory.set
-    leaves a key it stores there (`_redirect_apart`). Returns whether the old key
-    redirects."""
+    retired when that fails, and `_VectorsNotRetired` raised when that fails too, once the
+    chunks are tombstoned; or under the other name, as memory.set leaves a key it stores
+    there (`_redirect_apart`). Returns whether the old key redirects."""
     home = _narrowed_home(source, dest)
     columns: dict[str, Any] = {}
     if home is not None:
@@ -707,7 +713,8 @@ async def _restamp_redirect(
     and removals, so a redirect a search serves with `include_duplicates` reaches the
     readers memory.get serves it to. A failed restamp is logged, and the redirect stands;
     under the source's label a narrowed redirect's vector would reach readers who do not
-    read the row it names, so its vectors are then retired, or the move fails."""
+    read the row it names, so its vectors are then retired, or `_VectorsNotRetired` is
+    raised."""
     try:
         mirror = await memory_repo.embedding_mirror_for_keys(
             source.org, source.namespace, [source.memory_key], ch=ch
@@ -726,7 +733,9 @@ async def _restamp_redirect(
         log.warning(
             "%s: mirror restamp failed for %s (non-fatal): %s", MEMORY_MOVE, source.memory_key, e
         )
-        if columns:
+        if not columns:
+            return
+        try:
             await memory_repo.tombstone_embeddings_for_key(
                 source.org,
                 source.namespace,
@@ -738,6 +747,8 @@ async def _restamp_redirect(
                 version=row["version"],
                 ch=ch,
             )
+        except Exception as retire_error:
+            raise _VectorsNotRetired(retire_error) from retire_error
 
 
 async def _redirect_apart(
@@ -892,14 +903,21 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     set_input._renamed_label = label_rules.row_label(source)
     set_input._renamed_user = source.user_id if input.value is not None else None
     # A kind's or a decision's row, one already in the shadow too, is stored apart by no
-    # move: its record is kept beside a row of its namespace.
-    set_input._kind_row = labels.is_kind_row(set_input.memory_type, set_input.tags)
+    # move: its record is kept beside a row of its namespace. Nor is its redirect, which
+    # takes the destination's label where it is narrower and keeps the row's type: a
+    # retype away from a kind is stored apart only with `keep_redirect: false`.
+    set_input._kind_row = labels.is_kind_row(set_input.memory_type, set_input.tags) or (
+        input.keep_redirect and labels.is_kind_row(source.memory_type, source.tags)
+    )
     with write_mod.outcome_counted(set_input):  # a refused label is counted as memory.set's
         set_input._label, set_input._label_carried = await _destination_label(
             input, set_input, source
         )
-        lock_refuses_deletion = input.keep_redirect and await _refuse_redirect_beside(
-            set_input, source
+        # A kind row's label is never narrowed: memory.set refuses it first, 422 `record`.
+        lock_refuses_deletion = (
+            input.keep_redirect
+            and not set_input._kind_row
+            and await _refuse_redirect_beside(set_input, source)
         )
     if lock_refuses_deletion:
         # The source may be deleted with no redirect: its lock refuses that as it refuses
@@ -939,13 +957,20 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     if edges.copies:
         await _ops.link_edge(*edges.copies)
     redirected = False
+    unretired: _VectorsNotRetired | None = None
     if input.keep_redirect:
         dest = await _destination_row(set_out, set_input, dest_id)
-        redirected = await _redirect_source(source, dest_id, ch, dest=dest)
+        try:
+            redirected = await _redirect_source(source, dest_id, ch, dest=dest)
+        except _VectorsNotRetired as e:
+            # The redirect is stored: the old key's edges go as after any redirect.
+            unretired = e
     else:
         await _tombstone_source(source, dest_id)
     if edges.removals:
         await _ops.link_edge(*edges.removals)
+    if unretired is not None:
+        raise unretired.error
     return MemoryMoveOutput(
         from_key=input.from_key,
         to_key=input.to_key,
