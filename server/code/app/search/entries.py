@@ -86,10 +86,12 @@ async def entry_prior(
         return EntryPrior()
     budget = st.result.budget
     seconds = None if budget is None else (budget.left_ms() - _PAGE_RESERVE_MS) / 1000
-    if seconds is not None and seconds <= 0:
+    if budget is not None and seconds is not None and seconds <= 0:
+        budget.drop("package entries skipped")
         return EntryPrior()
+    bound = asyncio.timeout(seconds)
     try:
-        async with asyncio.timeout(seconds):
+        async with bound:
             entries, paths = await _indexed_entries(repo, org, ns, st.model)
             if not entries or not tour:
                 return EntryPrior(paths)
@@ -100,7 +102,10 @@ async def entry_prior(
             rows = await repo.chunks_for_paths(org, ns, st.model, missing, per_path=1)
             return EntryPrior(paths, entries, tuple(unit_from_chunk(r, score=0.0) for r in rows))
     except Exception as e:  # noqa: BLE001 — an optional prior never fails the search
-        degradations.partial("code_index", "entry_prior_dropped", e)
+        if budget is not None and bound.expired():
+            budget.drop("package entries cut at the deadline")
+        else:
+            degradations.partial("code_index", "entry_prior_dropped", e)
         log.debug("entry paths skipped: %s", type(e).__name__)
         return EntryPrior()
 

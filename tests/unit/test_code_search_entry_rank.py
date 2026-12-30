@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -14,6 +17,7 @@ from server.code.app.search.priors import (
     _noise_path,
     is_orientation_query,
 )
+from server.code.domain import deadline
 from server.code.domain.index.package_entries import (
     grouped_entry_candidates,
     ordered_lead_groups,
@@ -401,6 +405,43 @@ async def test_entry_lead_uses_the_selected_model_and_batches_manifests(
     degradations.begin()
     assert (await _tour(packages))[0] == "src/a.py"
     assert "code_index: entry_prior_dropped (RuntimeError)" in degradations.current()
+
+
+@pytest.mark.parametrize(
+    ("left_ms", "cut"),
+    [(100, "package entries cut at the deadline"), (20, "package entries skipped")],
+)
+async def test_entries_the_deadline_cuts_are_named_as_a_cut(
+    packages: _Packages, monkeypatch: pytest.MonkeyPatch, left_ms: int, cut: str
+) -> None:
+    async def stalled(*_a: Any) -> str:
+        await asyncio.sleep(30)
+        return ""
+
+    monkeypatch.setattr(packages, "get_state", stalled)
+    budget = deadline.Budget(ms=left_ms)
+    st = SimpleNamespace(result=SimpleNamespace(partial=False, budget=budget), model="twin")
+    degradations.begin()
+    prior = await entries.entry_prior(
+        cast(Any, packages), "acme", "code-entry", cast(Any, st), "where does this repo start?", []
+    )
+    assert prior == entries.EntryPrior()
+    assert budget.cut == [cut]
+    assert degradations.current() == []
+
+
+async def test_a_store_timeout_within_the_deadline_is_a_failed_read(
+    packages: _Packages, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(packages, "get_state", AsyncMock(side_effect=TimeoutError("store")))
+    budget = deadline.Budget(ms=60_000)
+    st = SimpleNamespace(result=SimpleNamespace(partial=False, budget=budget), model="twin")
+    degradations.begin()
+    await entries.entry_prior(
+        cast(Any, packages), "acme", "code-entry", cast(Any, st), "where does this repo start?", []
+    )
+    assert budget.cut == []
+    assert degradations.current() == ["code_index: entry_prior_dropped (TimeoutError)"]
 
 
 @pytest.mark.parametrize(
