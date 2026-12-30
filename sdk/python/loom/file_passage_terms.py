@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -269,18 +270,25 @@ class Document:
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
     type_only: bool = False
     routines: tuple[Routine, ...] = ()
+    header: bytes = b""
 
 
 def build(
     catalog: FileCatalog, verified: Mapping[str, str], digest: _Digest
 ) -> tuple[tuple[Document, ...], connections.Links]:
     masks: dict[str, bytearray] = {}
+    headers: dict[str, set[int]] = {}
     links = connections.build(
-        catalog, verified, digest, terms=lambda text: terms(text, digest), masks=masks
+        catalog,
+        verified,
+        digest,
+        terms=lambda text: terms(text, digest),
+        masks=masks,
+        headers=headers,
     )
     if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
         return (), MappingProxyType({})
-    docs = _build(verified, masks, digest)
+    docs = _build(verified, masks, headers, digest)
     return docs, links if docs else MappingProxyType({})
 
 
@@ -345,8 +353,22 @@ def _type_only(parser: Parser, source: bytes) -> bool:
     return True
 
 
+def _layout(
+    path: str, ends: list[int], code: bytearray, control: int, digest: _Digest
+) -> passages.Layout:
+    if not ends or ends[-1] != len(code):
+        ends.append(len(code))
+    title = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return passages.Layout(
+        tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
+    )
+
+
 def _build(
-    verified: Mapping[str, str], masks: dict[str, bytearray], digest: _Digest
+    verified: Mapping[str, str],
+    masks: dict[str, bytearray],
+    headers: dict[str, set[int]],
+    digest: _Digest,
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
@@ -364,6 +386,8 @@ def _build(
         reserved = _ACTIVE.get(path[path.rfind(".") :], _BRACES)
         active = bytearray()
         mask = masks[path]
+        declarations = headers.get(path)
+        header = bytearray()
         start = 0
         for n, line in enumerate(text.split("\n"), 1):
             if (n - 1) % passages.SECTION_LINES == 0:
@@ -390,16 +414,13 @@ def _build(
                     lexicon[term] = digest(term)
                 positions[lexicon[term]].append(len(code))
                 code.append(mask[start + i])
+                if declarations:
+                    header.append(start + i in declarations)
                 remaining -= 1
             start += len(line) + 1
             if n % passages.SECTION_LINES == 0:
                 ends.append(len(code))
-        if not ends or ends[-1] != len(code):
-            ends.append(len(code))
-        title = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
-        layout = passages.Layout(
-            tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
-        )
+        layout = _layout(path, ends, code, control, digest)
         postings = MappingProxyType({k: tuple(v) for k, v in positions.items()})
         source = text.encode()
         type_only = (
@@ -418,6 +439,7 @@ def _build(
                 bytes(active),
                 type_only,
                 _role_evidence(path, source, digest),
+                bytes(header),
             )
         )
     return tuple(docs)
@@ -436,6 +458,28 @@ def ranked(
         for term, _ in _tokens(part, {})
     }
     return passages.rank(docs, weights, code_only=code_only)
+
+
+def in_body(doc: Document, hit: passages.Match, words: set[bytes], *, active: bool) -> bool:
+    """A Python signature can match both questions even when the body is a stub."""
+    terms = words & hit.code_terms
+    if not terms:
+        return False
+    ends = doc.layout.ends
+    for start in hit.supported:
+        if active and not any(doc.active[start : start + 2]):
+            continue
+        if not doc.header:
+            return True
+        lo = ends[start - 1] if start else 0
+        hi = ends[min(start + 1, len(ends) - 1)]
+        for word in terms:
+            indexes = doc.positions.get(word, ())
+            for pos in range(bisect_left(indexes, lo), bisect_left(indexes, hi)):
+                i = indexes[pos]
+                if doc.layout.code[i] == 1 and not doc.header[i]:
+                    return True
+    return False
 
 
 def agreed_owner(docs: tuple[Document, ...], parts: tuple[str, str, str], digest: _Digest) -> str:
@@ -470,8 +514,7 @@ def agreed_owner(docs: tuple[Document, ...], parts: tuple[str, str, str], digest
         if (
             first.path != owner
             or first.score <= second.score
-            or not distinct & first.code_terms & support
-            or not any(any(doc.active[i : i + 2]) for i in first.supported)
+            or not in_body(doc, first, distinct & support, active=True)
         ):
             return ""
         if first.score > 1.5 * second.score:

@@ -314,6 +314,13 @@ def _ask(part: str) -> bool:
 
 def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str] | None:
     """Split a report and two questions while preserving the subject of each action."""
+    # The source command joins two location questions before checking the catalog.
+    if (
+        len(query) <= 256
+        and query.count("?") == 1
+        and re.search(r"\. where .+ and where ", query, re.I)
+    ):
+        query = re.sub(r" and (?=where )", "? ", query, count=1, flags=re.I)
     if (
         query.count("?") != 2
         or not query.endswith("?")

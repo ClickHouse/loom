@@ -27,6 +27,9 @@ def _leader(request: Assessment, part: str, other: str, observation: str) -> Mat
     # can stay in the comparison on the subject the question repeats.
     if lead.path not in request.preview:
         distinct -= terms.terms(observation, _digest)
+        doc = next(d for d in request.sources._passage_docs if d.path == lead.path)
+        if not terms.in_body(doc, lead, distinct, active=False):
+            return None
     return lead if distinct & lead.code_terms else None
 
 

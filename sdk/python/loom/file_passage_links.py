@@ -82,6 +82,17 @@ class _Regions:
     def __init__(self, text: str) -> None:
         self.mask = bytearray(b"\1") * len(text)
         self.starts = [0, *(m.end() for m in re.finditer("\n", text))]
+        self.headers: set[int] = set()
+        self._in_header = False
+
+    def signature(self, tok: tokenize.TokenInfo, depth: int) -> None:
+        # Keep declaration names in the ranking, but separate from body evidence.
+        if tok.string in ("def", "class"):
+            self._in_header = True
+        elif not depth and tok.string == ":":
+            self._in_header = False
+        elif self._in_header and tok.type == tokenize.NAME:
+            self.headers.add(self.starts[tok.start[0] - 1] + tok.start[1])
 
     def exclude(self, tok: tokenize.TokenInfo, kind: int = 0) -> None:
         i, j = tok.start, tok.end
@@ -99,6 +110,8 @@ def _python(text: str, regions: _Regions) -> Iterator[tuple[int, str, str, str]]
     statement = True
     depth = 0
     for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        if not strings:
+            regions.signature(tok, depth)
         kind = tokenize.tok_name[tok.type]
         if tok.type == tokenize.COMMENT:
             regions.exclude(tok)
@@ -379,6 +392,7 @@ def build(
     *,
     terms: Callable[[str], set[bytes]],
     masks: dict[str, bytearray],
+    headers: dict[str, set[int]] | None = None,
 ) -> Links:
     """Build only from the exact source strings accepted by the passage index."""
     if not covers(tuple(m.path for m in catalog._modules)):
@@ -444,6 +458,8 @@ def build(
                 if remaining < 0:
                     return MappingProxyType({})
             complete[path] = regions.mask
+            if headers is not None and regions.headers:
+                headers[path] = regions.headers
     except (tokenize.TokenError, SyntaxError, RecursionError, OverflowError):
         return MappingProxyType({})
     for a, b, left, right, name, weight in _states(writes, reads):

@@ -627,8 +627,10 @@ or it must support one and a second passage must support both.
 With two separate questions, a report can also describe an action
 the program skips. One file can answer both questions if it leads
 each one on code terms, leads the full report with and without prose,
-and has evidence of both actions near control flow. A request to skip
-files still limits the search.
+and has evidence of both actions near control flow. For Python, words
+in a function or class signature alone cannot establish either action.
+Two questions about where operations happen can share a file when
+the code supports both. A request to skip files still limits the search.
 
 When a question asks when a recipient from the
 observation gets a value, the same passage may call one helper to store
