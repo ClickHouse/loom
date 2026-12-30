@@ -44,6 +44,7 @@ from server.core import (
     naming,
     org_quota,
     pg,
+    request_work,
     rmt_carry,
 )
 from server.core.background import bounded_gather
@@ -154,6 +155,7 @@ from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.drafts import drafted_evidence
 from server.knowledge.domain.frontmatter import Refused, merge_decisions
 from server.knowledge.domain.legal_holds import (
+    HeldSet,
     HoldsUnreadable,
     source_names_of,
     unreadable_message,
@@ -712,21 +714,85 @@ def _original_of(prior: DocumentRow | None, author: dict[str, str]) -> DocumentR
 
 
 async def _holds_kept(
-    body: KnowledgeAddInput, stored: DocumentRow | None, seen: DocumentRow | None
+    body: KnowledgeAddInput,
+    stored: DocumentRow | None,
+    seen: DocumentRow | None,
+    *,
+    held: HeldSet | None = None,
 ) -> None:
     """Refuse a write of `body` that drops a held source tag of `stored`, the document it
     replaces at its address, under the holds of its target: a document stored in a shadow
     is held as one of the target's. A document the request's label scope does not admit
-    (`seen` is not `stored`, `_seen`) is replaced too, so its tags are kept as well, and
-    the refusal is worded as for a caller who reads no hold: it names nothing of that
-    document."""
+    (`seen` is not `stored`, `_seen`) is replaced too, so its tags are kept as well: the
+    held set the write read decides with the document's own source tags (`held`, read
+    under the claim, `_holds_under_claim`; before it, `_target_holds`), with no read of
+    either name's heads, so the write sends the same statements whatever tags that
+    document carries, and the refusal is 422 `row_key_held` (`_row_key_held`), which
+    names no hold."""
+    if stored is not None and seen is not stored:
+        if held is None:
+            held = await _target_holds(body.org, naming.target_of(body.namespace))
+        if source_tags(stored.tags) - source_tags(body.tags) and _covers(held, stored):
+            raise _row_key_held()
+        return
     await legal_holds.assert_tags_kept(
         body.org,
         body.namespace,
         {body.source_uri: (stored, body.tags)},
-        caller_is_admin=None if seen is stored else False,
         holds_of=naming.target_of(body.namespace),
     )
+
+
+def _row_key_held() -> ValidationError:
+    """422 `row_key_held`: the address holds a version of the document that the caller
+    does not read and the write may not land on or remove, as for a hidden kept version
+    (`labels.refuse_over_other_side`). One answer for every such version, held or kept,
+    so it names nothing of which."""
+    return ValidationError(write_labels.DOCUMENT_ROW_KEY_HELD_TEXT, reason="row_key_held")
+
+
+def _covers(held: HeldSet, doc: DocumentRow) -> bool:
+    """Whether `held`, the held set of the target of `doc`'s namespace, covers `doc`, by
+    its address or its own source tags: the target's holds cover a document under either
+    name."""
+    return bool(held.covers(source_names_of(doc.tags), doc.source_uri))
+
+
+# The held sets of the targets of a request's labelled writes, by (org, target).
+_TARGET_HOLDS = "knowledge.writes.target_holds"
+
+
+async def _target_holds(org: str, target: str) -> HeldSet:
+    """What `target`'s active holds cover, read once per request (`request_work.memo`).
+    Every labelled write reads it before it decides over the documents at its address,
+    whatever they are, so what a hold on a document the caller is not served decides is
+    decided from this set, after the statements a write at an empty address sends
+    (`_labelled`, `_holds_kept`): knowledge.upsert reads it beside the documents at its
+    address, and knowledge.bulk_add before its entries written alone run side by side, so
+    the call reads it once. Under the claim the write reads the holds again
+    (`_holds_under_claim`). 503 HOLDS_UNREADABLE, worded as the write's own hold check,
+    when the holds cannot be read, more active holds than this build takes included:
+    every labelled write answers it then."""
+    known: dict[tuple[str, str], HeldSet] = request_work.memo(_TARGET_HOLDS)
+    if (org, target) not in known:
+        try:
+            known[(org, target)] = await legal_holds.held_set(org, target)
+        except HoldsUnreadable as e:
+            raise HoldsUnreadableError(unreadable_message("retag")) from e
+    return known[(org, target)]
+
+
+async def _holds_under_claim(org: str, ns: str) -> HeldSet:
+    """The holds of `ns`'s target, read again under the address's claim by every write the
+    request's label scope decides (`commit_text`): one statement, whatever the address
+    holds, so a hold placed since `_target_holds` read them refuses the write, and the
+    removal of a head the caller is not served decides from this set too
+    (`_remove_document`). 503 HOLDS_UNREADABLE, worded as the write's own hold check,
+    when they cannot be read."""
+    try:
+        return await legal_holds.held_set(org, naming.target_of(ns))
+    except HoldsUnreadable as e:
+        raise HoldsUnreadableError(unreadable_message("retag")) from e
 
 
 def _original_names(
@@ -1895,7 +1961,11 @@ async def _replaced_now(org: str, ns: str, moved_from: DocumentRow | None) -> Do
 
 
 async def _seen_under_claim(
-    body: KnowledgeAddInput, head: DocumentRow | None, scope: LabelScope | None
+    body: KnowledgeAddInput,
+    head: DocumentRow | None,
+    scope: LabelScope | None,
+    *,
+    held: HeldSet | None = None,
 ) -> DocumentRow | None:
     """`_seen` of `head`, the row at the address a write of `body` read under its claim,
     in the order the steps run. The address is split once under `scope`
@@ -1908,7 +1978,10 @@ async def _seen_under_claim(
     the request is served a newer version under the other name (`_claim_rows`). No write
     removes or rewrites such a version in passing; the retry's read of the address
     refuses the write (422 `row_key_held` or `kept_beside_shared`). Last, a hold placed
-    since on a source tag the write drops refuses it (`_holds_kept`, 423)."""
+    since on a source tag the write drops refuses it (`_holds_kept`: 423, or 422
+    `row_key_held` over a head the request is not served, decided from `held`, the
+    target's holds the write read under the claim, or without them from the ones it read
+    before it)."""
     if head is None or scope is None:
         await _holds_kept(body, head, head)
         return head
@@ -1917,7 +1990,7 @@ async def _seen_under_claim(
     if write_labels.over_other_side(pair, head, kept=kept):
         raise HeadMoved(head.source_uri)
     seen = head if pair.admitted((head,)) else None
-    await _holds_kept(body, head, seen)
+    await _holds_kept(body, head, seen, held=held)
     return seen
 
 
@@ -1936,16 +2009,28 @@ async def _claim_rows(body: KnowledgeAddInput, head: DocumentRow, kept: bool) ->
 
 
 async def _head_after_removing_unserved(
-    org: str, ns: str, uri: str, head: DocumentRow
+    org: str, ns: str, uri: str, head: DocumentRow, held: HeldSet | None
 ) -> DocumentRow | None:
     """Removes `head`, another label's live document at `uri`, unannounced with its effects
-    and chunks; returns the address re-read as an own write: the tombstone, or what stays."""
+    and chunks; returns the address re-read as an own write: the tombstone, or what an
+    erasure of the document since left (`_remove_unserved`: the erasure took it, its marks
+    and edges with it). A removal that cannot finish refuses the write, which stores
+    nothing: a row above a document that stays would leave that document's open marks and
+    edges under it, served to readers who cannot read the document. A hold covering it in
+    `held`, the target's holds the write read under the claim (`_holds_under_claim`), or
+    one placed since, which the store's tombstone check meets, is 422 `row_key_held`, the
+    one answer for every version at the address the caller does not read and the write
+    may not land on. Holds the store cannot read are 503 HOLDS_UNREADABLE as the write's
+    own hold check words it, and a head moved since the claim's read, or one ClickHouse
+    does not hold, HeadMoved (409) as raised."""
     # not served: the row a write's version and revision go above; the write serves no text
     with own_write_reads():
         try:
-            await _remove_unserved(org, head)
-        except STORE_REFUSALS as e:  # it stays, and the row lands above it
-            log.info("knowledge: another label's document was left: %s", error_summary(e))
+            await _remove_unserved(org, head, held=held)
+        except LegalHoldError:
+            raise _row_key_held() from None
+        except HoldsUnreadableError as e:
+            raise HoldsUnreadableError(unreadable_message("retag")) from e
         return await documents_repo.get_one(org, ns, uri, include_superseded=True)
 
 
@@ -1992,14 +2077,18 @@ async def commit_text(
     takes none when it is no longer a live document of the same writer. A live head
     keeps its own, and nothing is read. A head the request is not served under its label
     scope (`p.scope`) is decided over as none (`_seen_under_claim`); once the write is
-    decided, a live one is removed under the claim, unannounced (`_remove_unserved`: one a
-    hold keeps stays), and the row lands above what the address then holds, its revision
-    numbered past it. A head stored since the address was read that the write's read
-    would have refused (`labels.over_other_side`) is never removed or rewritten in
-    passing: a person's kept version the request is not served, a shared version under a
-    kept write, the caller's own kept version beside a newer version it is served. The
-    write is HeadMoved (409), and its retry's read of the address refuses it (422
-    `row_key_held` or `kept_beside_shared`, `labels.refuse_over_other_side`). A write
+    decided, a live one is removed under the claim, unannounced, and the row lands above
+    what the address then holds, its revision numbered past it. A write with a scope
+    reads the target's holds again under the claim, whatever the address holds
+    (`_holds_under_claim`): the hold checks over such a head and its removal decide from
+    them. A removal that cannot finish stores nothing (`_head_after_removing_unserved`):
+    a hold keeping the document refuses the write 422 `row_key_held`, and a head moved
+    since is answered as one the commit meets. A head stored since the address was read
+    that the write's read would have refused (`labels.over_other_side`) is never removed
+    or rewritten in passing: a person's kept version the request is not served, a shared
+    version under a kept write, the caller's own kept version beside a newer version it
+    is served. The write is HeadMoved (409), and its retry's read of the address refuses
+    it (422 `row_key_held` or `kept_beside_shared`, `labels.refuse_over_other_side`). A write
     committed but not yet published retires the document it replaces under the other name
     (`_retire_beside`) and runs its effects, both within the claim's time, then raises
     PublicationPending with its result (`pg_lease.answered`) and, when the `derived_from`
@@ -2011,7 +2100,10 @@ async def commit_text(
     # `head` is the address's row, which the version goes above; `seen` the one the
     # write decides over (`_seen_under_claim`).
     head = heads.rows[uri]
-    seen = await _seen_under_claim(body, head, p.scope)
+    # A hold placed since the write's read refuses it here: a write the label scope decides
+    # reads the holds again whatever the address holds, and the removal decides from them.
+    holds = None if p.scope is None else await _holds_under_claim(org, ns)
+    seen = await _seen_under_claim(body, head, p.scope, held=holds)
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
@@ -2045,7 +2137,12 @@ async def commit_text(
     if not _keyed_alike(p.plan, plan):
         raise HeadMoved(uri)
     if seen is None and head is not None and _live_id(head):
-        head = await _head_after_removing_unserved(org, ns, uri, head)
+        try:
+            head = await _head_after_removing_unserved(org, ns, uri, head, holds)
+        except HeadMoved:  # nothing removed or stored: answered as `_store_text`'s below
+            if body.expected_revision is None:
+                raise
+            return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
         over = documents_repo.version_of(head)
         plan = replace(plan, revision=next_revision(head))
     replaced = None if _live_id(seen) else await _replaced_now(org, ns, moved_from)
@@ -2107,24 +2204,34 @@ async def commit_text(
         return await _settled_after_head_moved(org, ns, uri, scope=p.scope)
     except (PublicationPending, documents_repo.OlderNotRetired) as e:  # the row is in
         unfinished = e
-    metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
-    await discussion_writes.record_turn_map(doc_row, turn_map)
-    await screening.after_stored(org, ns, {uri: (p.screened, head)})
+    await _after_text_row_in(p, doc_row, turn_map, head)
     if isinstance(unfinished, documents_repo.OlderNotRetired):
         raise unfinished  # a repeat of the write runs the rest
-    if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
-        hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
-    await _retire_beside(body, unfinished)
-    ctx = _stored_context(p, doc_row, seen)
-    anchors = await _effects_beside(document_effects.after_publish(ctx), [ctx], unfinished)
+    anchors = await _text_effects(p, doc_row, seen, unfinished)
     result = CommitResult(
         revision=plan.revision,
         version=int(doc_row["version"]),
         doc_id=str(doc_row["doc_id"]),
         chunk_hashes=[str(r["content_sha256"]) for r in chunk_rows],
-        anchors=anchors or AnchorOutcome(deferred=True),
+        anchors=anchors,
     )
     return answered(result, unfinished)
+
+
+async def _text_effects(
+    p: PreparedText,
+    doc_row: DocumentInsertRow,
+    seen: DocumentRow | None,
+    unpublished: PublicationPending | None,
+) -> AnchorOutcome:
+    """The effects of a text write's stored row, decided over `seen`; one not yet published
+    first retires the document it replaces under the other name (`_retire_beside`)."""
+    if p.hidden is not None:  # an extraction's or a bundle's, not the head's kept again
+        hidden_reads.count_marked(p.hidden.spans, seen.hidden_visible if seen else ())
+    await _retire_beside(p.body, unpublished)
+    ctx = _stored_context(p, doc_row, seen)
+    anchors = await _effects_beside(document_effects.after_publish(ctx), [ctx], unpublished)
+    return anchors or AnchorOutcome(deferred=True)
 
 
 # What the work beside the refusal of a commit not yet published leaves of the source's
@@ -2191,6 +2298,19 @@ async def _retire_beside(body: KnowledgeAddInput, unpublished: PublicationPendin
             await _supersede_other_name(body.org, body.namespace, body.source_uri)
     except TimeoutError:
         log.warning("knowledge.upsert: the other name's document was left: out of time")
+
+
+async def _after_text_row_in(
+    p: PreparedText, doc_row: DocumentInsertRow, turn_map: TurnMap | None, head: DocumentRow | None
+) -> None:
+    """What follows a text write's stored row, published or not: its window counts, its
+    turn map at the revision it landed as, and its screening's after-store step."""
+    assert p.text is not None  # a write that stores a row has its text
+    metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
+    await discussion_writes.record_turn_map(doc_row, turn_map)
+    await screening.after_stored(
+        p.body.org, p.body.namespace, {p.body.source_uri: (p.screened, head)}
+    )
 
 
 def _stored_context(
@@ -2651,21 +2771,27 @@ async def _labelled(
     (`_judge_removed`), so a write stored apart from a protected or mirrored document is
     refused as a write over it is, but a kept write removes none and no write removes a
     kept document (`Pair.others`), and a write that would land on the other side of the
-    address under its own name is refused (`labels.refuse_over_other_side`); a label that
-    names a namespace addresses the body to the target's derived shadow (`_apart`, which
-    refuses `replaces`), and the label's columns go on the body (`_label_columns`), with
-    the documents judged here (`_replaced`): the write stores no weaker class than a
-    copied class one of them names for the same text, and text one of them holds under
-    no class Loom knows stays copied (`_stored_class`). They are read before the
-    address's claim, so a write under the other name between that read and the claim is
-    not among them and its class sets no floor."""
+    address under its own name is refused (`labels.refuse_over_other_side`), as is one
+    over a live document there the caller is not served that a hold keeps, decided from
+    the target's holds, which every write reads first (`_target_holds`), so it sends the
+    statements a write at an empty address sends; a label that names a namespace
+    addresses the body to the target's derived shadow (`_apart`, which refuses
+    `replaces`), and the label's columns go on the body (`_label_columns`), with the
+    documents judged here (`_replaced`): the write stores no weaker class than a copied
+    class one of them names for the same text, and text one of them holds under no class
+    Loom knows stays copied (`_stored_class`). They are read before the address's claim,
+    so a write under the other name between that read and the claim is not among them
+    and its class sets no floor."""
     stamp = authorship(input)
     if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
         stamp["user_id"] = person
         label = write_labels.stored_under(label, person)
     store_in = write_labels.store_namespace(input.namespace, label)
+    held = await _target_holds(input.org, naming.target_of(store_in))
     # A kept document leaves the shared one as it was, and no document removes a kept one.
     head = next((d for d in pair.live if d.namespace == store_in), None)
+    if head is not None and not pair.admitted((head,)) and _covers(held, head):
+        raise _row_key_held()
     write_labels.refuse_over_other_side(pair, head, label, document=True)
     elsewhere = pair.others(store_in, kept=write_labels.is_kept(label))
     served = pair.admitted(elsewhere)
@@ -2751,7 +2877,8 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     those the caller is served is judged first, as this write over it (`_judge_removed`);
     once the write is published, they go (`_supersede_other_name`, which reads them again
     under the claim). A document under the name the write lands in that the caller is not
-    served is written over as none (`commit_text`)."""
+    served is written over as none (`commit_text`). The target's legal holds are read
+    beside the address's documents (`_target_holds`), whatever the address holds."""
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
@@ -2765,7 +2892,11 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     # The document the caller is served at the address, under the namespace or its derived
     # shadow: a revision keeps every namespace its text came from, and every item it was
     # drawn from (`labels.with_revised_items`).
-    pair = await source_claims.document_pair(input.org, input.namespace, input.source_uri)
+    # The target's holds, which `_labelled` decides over, are read beside the documents.
+    pair, _ = await asyncio.gather(
+        source_claims.document_pair(input.org, input.namespace, input.source_uri),
+        _target_holds(input.org, naming.target_of(input.namespace)),
+    )
     label = await write_labels.label_for_write(
         ctx,
         write_labels.Declared.of(input, _refs(input.namespace, input.derived_from)),
@@ -3248,7 +3379,7 @@ async def _remove_hidden(org: str, docs: Sequence[DocumentRow]) -> None:
             )
 
 
-async def _remove_unserved(org: str, doc: DocumentRow) -> None:
+async def _remove_unserved(org: str, doc: DocumentRow, *, held: HeldSet | None = None) -> None:
     """Delete `doc`, a live document at an address under a target or its derived shadow
     that a write or delete of the address leaves behind (under the other name than the one
     it acted on, or not served to its caller), under the address's claim, which the caller
@@ -3258,28 +3389,33 @@ async def _remove_unserved(org: str, doc: DocumentRow) -> None:
     it, HoldsUnreadableError (503) for unread holds, HeadMoved (409) for a head moved since
     its read, its subclass HeadUnpublished for a head ClickHouse does not hold, and any
     other failure as raised. A caller that may leave the document catches
-    `STORE_REFUSALS`: reads resolve the two names by the served one."""
+    `STORE_REFUSALS`: reads resolve the two names by the served one. `held`: the holds of
+    the document's target as the caller read them under the claim, read here without."""
     # not served: a write's prior rows; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     try:
         # No audit row of the request takes the label of a document left behind.
         with audit_label.unnoted():
-            await _remove_document(org, doc, now)
+            await _remove_document(org, doc, now, held=held)
     except DocumentErased:
         pass  # gone with its erasure
 
 
-async def _remove_document(org: str, doc: DocumentRow, now: datetime) -> None:
+async def _remove_document(
+    org: str, doc: DocumentRow, now: datetime, *, held: HeldSet | None = None
+) -> None:
     """One document of `_remove_unserved`, refused as the store refuses a tombstone
     (`STORE_REFUSALS`), and before anything is written when a hold of its target covers
-    it, by its address or its own source tags, or those holds cannot be read: the
-    target's holds cover a document under either name."""
+    it, by its address or its own source tags (`_covers`), or those holds cannot be read:
+    the target's holds cover a document under either name. `held`, the caller's read of
+    them under the claim, is not read again."""
     target = naming.target_of(doc.namespace)
-    try:
-        held = await legal_holds.held_set(org, target)
-    except HoldsUnreadable as e:
-        raise HoldsUnreadableError(unreadable_message("delete")) from e
-    if held.covers(source_names_of(doc.tags), doc.source_uri):
+    if held is None:
+        try:
+            held = await legal_holds.held_set(org, target)
+        except HoldsUnreadable as e:
+            raise HoldsUnreadableError(unreadable_message("delete")) from e
+    if _covers(held, doc):
         raise LegalHoldError(
             "A namespace admin has preserved this document, so it can't be deleted or moved now.",
             namespace=target,
@@ -5555,11 +5691,13 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     `skipped_checks_required` take in the entries written alone, in request order, and
     `labels_applied` counts the entries whose `labels` were applied. The batch leaves one
     audit row (`_audit_batch`), each entry written alone its own. A failed read refuses
-    the whole call before any write; a 5xx of an entry written alone fails the call once
-    the batch and every other entry written alone have ended, which a retry restates. A
-    write committed but not yet published stops no other: once every entry has ended and
-    none failed, the call answers its refusal, which names the entries refused. Links of
-    an entry that failed to apply beside it are such a failure."""
+    the whole call before any write, the target's holds that every entry written alone
+    decides over included (`_target_holds`, read once for them); a 5xx of an entry
+    written alone fails the call once the batch and every other entry written alone have
+    ended, which a retry restates. A write committed but not yet published stops no
+    other: once every entry has ended and none failed, the call answers its refusal, which
+    names the entries refused. Links of an entry that failed to apply beside it are such
+    a failure."""
     _refuse_access_lists(input.entries)
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
@@ -5586,18 +5724,9 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
             )
             for e in input.entries
         ]
-    outcomes: dict[str, _KnowledgeBulkEntryOutcome] = {}
-    plain: list[tuple[_KnowledgeBulkEntry, LabelSet]] = []
-    apart: list[tuple[_KnowledgeBulkEntry, LabelSet]] = []
-    for e, f in zip(input.entries, found, strict=True):
-        if isinstance(f, ValidationError):
-            outcomes[e.source_uri] = _refused_as_alone(e.source_uri, f)
-        else:
-            (apart if write_labels.carries_label(f) else plain).append((e, f))
-    past = write_labels.past_alone_max()
-    for e, _ in apart[write_labels.ALONE_MAX :]:
-        outcomes[e.source_uri] = _refused_as_alone(e.source_uri, past)
-    apart = apart[: write_labels.ALONE_MAX]
+    outcomes, plain, apart = _split_bulk_entries(input.entries, found)
+    if apart:  # once, before any write: the entries written alone run side by side
+        await _target_holds(input.org, naming.target_of(input.namespace))
     batch = input.model_copy(update={"entries": [e for e, _ in plain]})
     out, unpublished = await _write_batch(batch, [f for _, f in plain])
     # A label that carries items is stored apart, so a batch entry's `written` row answers
@@ -5642,6 +5771,30 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     )
     out.applied = write_labels.per_item_applied(f for f in found if isinstance(f, LabelSet))
     return out
+
+
+def _split_bulk_entries(
+    entries: Sequence[_KnowledgeBulkEntry], found: Sequence[LabelSet | ValidationError]
+) -> tuple[
+    dict[str, _KnowledgeBulkEntryOutcome],
+    list[tuple[_KnowledgeBulkEntry, LabelSet]],
+    list[tuple[_KnowledgeBulkEntry, LabelSet]],
+]:
+    """The refused entries' outcomes, the entries written with the batch, and the first
+    `labels.ALONE_MAX` entries whose label stores them alone; each one past those is
+    refused `labelled_entries_over_limit`."""
+    outcomes: dict[str, _KnowledgeBulkEntryOutcome] = {}
+    plain: list[tuple[_KnowledgeBulkEntry, LabelSet]] = []
+    apart: list[tuple[_KnowledgeBulkEntry, LabelSet]] = []
+    for e, f in zip(entries, found, strict=True):
+        if isinstance(f, ValidationError):
+            outcomes[e.source_uri] = _refused_as_alone(e.source_uri, f)
+        else:
+            (apart if write_labels.carries_label(f) else plain).append((e, f))
+    past = write_labels.past_alone_max()
+    for e, _ in apart[write_labels.ALONE_MAX :]:
+        outcomes[e.source_uri] = _refused_as_alone(e.source_uri, past)
+    return outcomes, plain, apart[: write_labels.ALONE_MAX]
 
 
 async def _write_batch(
@@ -5853,7 +6006,10 @@ _BULK_ENTRY_FIELDS: Final[set[str]] = set(KnowledgeUpsertInput.model_fields) & s
 
 
 async def handle_knowledge_bulk_delete(
-    input: KnowledgeBulkDeleteInput, *, review_route: str = "knowledge.bulk_delete"
+    input: KnowledgeBulkDeleteInput,
+    *,
+    review_route: str = "knowledge.bulk_delete",
+    over: Mapping[str, int] | None = None,
 ) -> KnowledgeBulkDeleteOutput:
     """Delete the listed sources: one tombstone row per live document in a single
     commit, whose publication retires each source's chunks up to its tombstone, as
@@ -5866,7 +6022,13 @@ async def handle_knowledge_bulk_delete(
     `knowledge.delete` holds one, and every read is sequentially consistent, as
     `knowledge.delete`'s. A document under legal hold refuses the whole call first, and
     an agent's call naming a protected document is refused whole before anything goes
-    (423, naming up to ten refused sources); `review_route` as `knowledge.delete`'s."""
+    (423, naming up to ten refused sources); `review_route` as `knowledge.delete`'s.
+    `over` is, for an in-process deleter that decided on a read of its own before the
+    call, the version of each source's newest row it read, a deleted one included, as
+    `insert_many`'s `over` names it; a source `over` does not name counts 0, as one with
+    no row does. A source whose newest row under the claim is at another version refuses
+    the call (`HeadMoved`, 409, the least such address) before anything is recorded,
+    retired or deleted. Never a field of the op."""
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     writer = writer_actor()
     for uri in uris:  # a live source's schema card refuses the whole call
@@ -5874,11 +6036,14 @@ async def handle_knowledge_bulk_delete(
     await legal_holds.assert_not_held(input.org, input.namespace, uris, verb="delete")
     with own_write_reads():
         async with source_claims.holding_sources(input.org, input.namespace, uris):
-            return await _bulk_delete(input, uris, review_route)
+            return await _bulk_delete(input, uris, review_route, over)
 
 
 async def _bulk_delete(
-    input: KnowledgeBulkDeleteInput, uris: list[str], review_route: str
+    input: KnowledgeBulkDeleteInput,
+    uris: list[str],
+    review_route: str,
+    over: Mapping[str, int] | None,
 ) -> KnowledgeBulkDeleteOutput:
     # not served: a write's prior row; the write serves no text
     # Each source's latest row before this delete, superseded or not: the datasets
@@ -5892,6 +6057,9 @@ async def _bulk_delete(
     # Every source of the call, live ones too: a head over an older live row would
     # refuse the tombstones only after the retirements and the record below.
     read = dict.fromkeys(uris, 0) | {d.source_uri: d.version for d in latest}
+    if over is not None and (moved := [u for u in uris if read[u] != over.get(u, 0)]):
+        # At another version than its caller read: the call deletes and records nothing.
+        raise HeadMoved(min(moved))
     if kept := await unpublished_head(input.org, input.namespace, read):
         # A head above the row this delete read: the call deletes and records nothing.
         raise await head_refusal(input.org, input.namespace, kept)
