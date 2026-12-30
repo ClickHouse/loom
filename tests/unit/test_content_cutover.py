@@ -1,0 +1,224 @@
+"""The content tier's cutover copy of one document, pure
+(server/knowledge/domain/content_cutover.py): the source it is sealed under, the version its
+head serves and each version's state, its segments cut from its text or rebuilt from its
+chunks with its hidden passages kept, its vector of record cut from the provider's vector,
+its head's plain columns and sealed metadata, main's content hash, and the verify's
+checksum."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from server.core.hashing import sha256_document_text
+from server.knowledge.domain import content_cutover as cc
+from server.knowledge.domain import segments
+from server.knowledge.domain.content_seal import DIRECT
+from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
+from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
+
+AT = datetime(2026, 3, 4, 5, 6, 7)
+
+
+def _chunks(text: str, *, starts: bool = True) -> list[cc.OldChunk]:
+    out, at = [], 0
+    for i, line in enumerate(text.splitlines(keepends=True)):
+        out.append(cc.OldChunk(i, line, start=at if starts else None))
+        at += len(line)
+    return out
+
+
+def test_the_head_is_live_or_deleted_and_every_earlier_version_superseded() -> None:
+    assert cc.copied_versions([1, 5, 9, 12], 9, None, deleted=False) == {
+        1: ("superseded", 1),
+        5: ("superseded", 5),
+        9: ("live", 9),
+    }
+    assert cc.copied_versions([5, 9], 9, 9, deleted=True) == {
+        5: ("superseded", 5),
+        9: ("deleted", 9),
+    }
+    # A head with no chunk rows still has its head, holding none.
+    assert cc.copied_versions([], 3, None, deleted=False) == {3: ("live", None)}
+
+
+def test_a_head_holds_the_chunks_its_commit_recorded_else_the_newest_below_it() -> None:
+    """Fails when a metadata edit, a list refresh or a delete's tombstone, which commit a
+    version that keeps an earlier one's chunks, is copied as a head with no chunks."""
+    # Recorded for the head's revision: that version, even below a newer one with chunks.
+    assert cc.served([5, 9, 12], 15, 9) == 9
+    # A commit at 15 that recorded none serves the newest at or below it.
+    assert cc.served([5, 9, 20], 15, None) == 9
+    # Main keeps none of the recorded version, or none at all: no chunks.
+    assert cc.served([5], 15, 9) is None
+    assert cc.served([], 15, None) is None
+    # A metadata edit at 15 over the chunks of 9: the head keeps its own version and holds
+    # 9's chunks; 9 is no head of its own, and 12, never served, is left out.
+    assert cc.copied_versions([5, 9, 12], 15, 9, deleted=False) == {
+        5: ("superseded", 5),
+        15: ("live", 9),
+    }
+    # A tombstone at 15 over the chunks of 9: the deleted head holds them.
+    assert cc.copied_versions([5, 9], 15, 9, deleted=True) == {
+        5: ("superseded", 5),
+        15: ("deleted", 9),
+    }
+
+
+def test_a_document_is_sealed_under_the_source_its_tags_or_address_name() -> None:
+    """Fails when a mirrored copy, tagged `source-id:<id>` in its namespace's mirror, or an
+    inactive source's document is filed under the direct writes' source."""
+    wiki, drive, crawl = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    sources = cc.Sources(
+        by_name={"wiki": (wiki, False), "crawl": (crawl, False)},
+        by_id={str(wiki): (wiki, False), str(drive): (drive, True), str(crawl): (crawl, False)},
+    )
+    assert cc.source_of([source_tag("wiki")], "doc://a", sources) == (wiki, False)
+    copy = mirror_uri("gdrive://file/1", str(drive))
+    assert cc.source_of([source_id_tag(str(drive)), "kb"], copy, sources) == (drive, True)
+    # A copy with no tag is known by its address's end.
+    assert cc.source_of([], copy, sources) == (drive, True)
+    assert cc.source_of([source_tag("gone")], "doc://b", sources) == (DIRECT, False)
+    assert cc.source_of([source_id_tag(str(uuid.uuid4()))], "doc://c#x", sources) == (
+        DIRECT,
+        False,
+    )
+    assert cc.source_of([], "doc://d", sources) == (DIRECT, False)
+
+
+def test_segments_are_cut_from_the_text_by_the_chunks_windows() -> None:
+    text = "alpha line\nbeta line\ngamma\n"
+    found = cc.version_segments(_chunks(text), text)
+    assert segments.join(found) == text
+    assert [(s.window_start, s.window_end) for s in found] == [(0, 11), (11, 21), (21, 27)]
+    # Chunks with no stored start are found in the text in order.
+    assert segments.join(cc.version_segments(_chunks(text, starts=False), text)) == text
+
+
+def test_a_version_without_its_text_is_rebuilt_from_its_chunks() -> None:
+    text = "one\ntwo\nthree\n"
+    assert segments.join(cc.version_segments(_chunks(text))) == text
+    # Chunks the text does not hold rebuild the version from the chunks too.
+    assert segments.join(cc.version_segments(_chunks(text), "other text")) == text
+    # Overlapping windows at their starts; a gap before a chunk reads as spaces.
+    overlapping = [cc.OldChunk(0, "abcdef", start=0), cc.OldChunk(1, "defgh", start=3)]
+    assert cc.rebuilt(overlapping) == ("abcdefgh", [0, 3])
+    assert cc.rebuilt([cc.OldChunk(0, "ab", start=0), cc.OldChunk(1, "cd", start=4)]) == (
+        "ab  cd",
+        [0, 4],
+    )
+    # Blocks with no start are joined a line apart, as main joins a file's blocks.
+    blocks = [cc.OldChunk(0, "first block"), cc.OldChunk(1, "second block")]
+    assert cc.rebuilt(blocks) == ("first block\nsecond block", [0, 12])
+
+
+def test_a_hidden_passage_stays_hidden() -> None:
+    secret = "the code is 1234"
+    text = f"intro\n{secret}\noutro\n"
+    mark = ChunkMark("secret", passage_sha256(secret), 1)
+    chunks = _chunks(text)
+    chunks[1] = cc.OldChunk(1, chunks[1].text, start=chunks[1].start, mark=mark)
+    start = text.index(secret)
+    span = HiddenSpan(passage_sha256(secret), "secret", "", start, start + len(secret))
+    with_text = cc.version_segments(chunks, text, [span])
+    assert [s.hidden for s in with_text] == [0, 1, 0]
+    assert with_text[1].spans == (span,)
+    # Rebuilt, the hidden chunk's passage covers its whole window.
+    rebuilt = cc.version_segments(chunks)
+    [kept] = rebuilt[1].spans
+    assert (kept.passage_sha256, kept.start, kept.end) == (mark.passage, 6, 23)
+    # Two hidden chunks in a row keep their passages apart.
+    both = [
+        cc.OldChunk(0, "abcdef", start=0, mark=ChunkMark("secret", passage_sha256("p0"), 1)),
+        cc.OldChunk(1, "defgh", start=3, mark=ChunkMark("secret", passage_sha256("p1"), 1)),
+    ]
+    spans = [(h.start, h.end) for s in cc.version_segments(both) for h in s.spans]
+    assert spans == [(0, 3), (3, 8)]
+
+
+def test_the_vector_of_record_is_the_renormalised_prefix_as_int8() -> None:
+    assert cc.vector_of_record((), 4) is None
+    vector = cc.vector_of_record([3.0, 4.0, 100.0], 2)
+    assert vector is not None
+    assert vector.values.tolist() == [95, 127]
+    assert math.isclose(vector.scale, 0.8 / 127, rel_tol=1e-6)
+    with pytest.raises(ValueError):
+        cc.vector_of_record([1.0], 2)
+
+
+def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
+    passage = passage_sha256("seen")
+    row = {
+        "title": "T",
+        "tags": ["a", "b"],
+        "user_id": "ana",
+        "retention_days": 7,
+        "hidden_visible": [passage],
+        "protected_at": datetime(2026, 1, 1, 12, tzinfo=timezone(timedelta(hours=2))),
+        "hidden_checked": True,
+        "access_json": "{}",
+        "content": "the text",
+        "metadata": '{"k": 1}',
+        "superseded_at": AT,
+        "format": "md",
+        "description": "what this doc is",
+        "change_note": "fixed typo",
+        "hidden_json": "[]",
+    }
+    plain = cc.head_columns(row)
+    assert plain == {
+        "title": "T",
+        "tags": ["a", "b"],
+        "user_id": "ana",
+        "retention_days": 7,
+        "hidden_visible": [segments.passage_id(passage)],
+        "protected_at": datetime(2026, 1, 1, 10),
+        "hidden_checked": 1,
+    }
+    # The description and the change note, which no segment holds, are sealed too.
+    assert cc.sealed_fields(row) == {
+        "metadata": '{"k": 1}',
+        "superseded_at": AT.isoformat(),
+        "format": "md",
+        "description": "what this doc is",
+        "change_note": "fixed typo",
+    }
+    assert cc.head_columns({"protected_at": "2026-01-01T10:00:00+00:00"}) == {
+        "protected_at": datetime(2026, 1, 1, 10)
+    }
+
+
+def test_the_content_hash_is_mains_of_the_title_and_text() -> None:
+    assert cc.text_hash({"title": "T"}, "body\n") == sha256_document_text("T\nbody\n")
+    assert cc.text_hash({}, "") == sha256_document_text("\n")
+
+
+def test_a_head_hashes_its_copied_text_only_where_it_is_mains() -> None:
+    """Fails when a live head with no chunks or one rebuilt from its chunks gets a hash, or
+    when a purged tombstone or a head stored without a hash is hashed from its segments."""
+    copied = sha256_document_text("T\nbody\n")
+    row = {"title": "T", "content": "body\n", "content_sha256": copied}
+    assert cc.head_hash(row, "body\n", purged=False) == copied
+    # Segments that hold main's text are hashed as copied, so a stored hash of other text
+    # shows as a verify difference.
+    assert cc.head_hash({**row, "content_sha256": "f" * 64}, "body\n", purged=False) == copied
+    assert cc.head_hash({**row, "content_sha256": ""}, "body\n", purged=False) == ""
+    # A purged tombstone keeps main's hash as stored.
+    assert cc.head_hash({**row, "content_sha256": "f" * 64}, "", purged=True) == "f" * 64
+    # Any other head whose segments are not main's text gets none: no chunks, or rebuilt.
+    assert cc.head_hash(row, "", purged=False) is None
+    assert cc.head_hash(row, "body\nrebuilt\n", purged=False) is None
+    assert cc.head_hash({**row, "content_sha256": ""}, "", purged=False) is None
+
+
+def test_the_checksum_sums_each_rows_digest() -> None:
+    row = (b"k" * 16, 7, "live", "sha")
+    digest = hashlib.sha256(b"k" * 16 + b"\x1f7\x1flive\x1fsha").digest()
+    one = int.from_bytes(digest[:8], "little")
+    assert cc.checksum([row]) == one
+    assert cc.checksum([row, row]) == (2 * one) % 2**64
+    assert cc.checksum([]) == 0
