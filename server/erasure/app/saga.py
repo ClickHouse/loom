@@ -48,7 +48,7 @@ from server.erasure.api.erasure import (
     _ErasureStepResult,
 )
 from server.erasure.app import backends as erasure_backends
-from server.erasure.app import label_reach, owner_notices, speaker_saga
+from server.erasure.app import import_guard, label_reach, owner_notices, speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_PEOPLE_STEP,
@@ -659,14 +659,24 @@ async def run_saga(
     if left is None and input.scope_type == "speaker":
         left = speaker_saga.SPEAKER_RUN_S + handoff
     if left is not None and left <= handoff:
+        if resumes_abandoned:
+            return _not_resumed(run, residue)
         return await _handed_off(run)  # not started
     stop = asyncio.timeout(None if left is None else left - handoff)
+    waiting_for_import = True
     try:
         async with stop:
+            if not await import_guard.drained(input.org):
+                if resumes_abandoned:
+                    return _not_resumed(run, residue)
+                return _in_progress(run)
+            waiting_for_import = False
             error = await _run_steps(run, residue)
     except TimeoutError:
         if not stop.expired():
             raise  # the saga's own, not the hand-off
+        if waiting_for_import and resumes_abandoned:
+            return _not_resumed(run, residue)
         return await _handed_off(run)
     if error is None:
         return await _record_completed(run)
@@ -676,6 +686,21 @@ async def run_saga(
         )
         return _in_progress(run)
     return await _record_failed(run, error)
+
+
+def _not_resumed(run: _Run, residue: Mapping[str, Any] | str | None) -> ErasureRequestOutput:
+    # Recovery cannot pick up an abandonment before the reopening checkpoint.
+    counts = erasure_census.parse_residue(residue)
+    return ErasureRequestOutput(
+        erasure_id=run.erasure_id,
+        status="failed",
+        failure_reason="Erasure remains abandoned. Retry --resume when the import lease clears.",
+        steps=[],
+        requested_at=run.requested_at,
+        steps_completed=sorted(run.completed),
+        residue=counts,
+        residue_count=sum(counts.values()),
+    )
 
 
 def _in_progress(run: _Run) -> ErasureRequestOutput:

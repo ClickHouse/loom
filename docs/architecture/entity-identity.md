@@ -686,23 +686,42 @@ names its two ends only: no read joins A and C from decisions on (A, B) and (B, 
 
 The dry run reads the `mentions` links of the affected addresses (the mention's, or both records'
 and the live aliases they own) from `item_link_ends` in its sort-key order, in blocks of one
-granule, at most 1,001 rows, under the caller's label condition over the namespaces its links read
-reads: each link carries its owner head's label columns, so a row of a namespace, a label set or a
-removal the caller does not read never takes a place in the read. The owners' heads and the links
-read's visibility rule (`item_links_read.visible`) leave out what else the caller may not read.
-The readable links resolve twice (`entity_read.preview_links`), now and with the
-decision assumed, its pair's suggestion row as the commit leaves it, settled or open again, so the
-preview and the read after the commit are one code path. The preview lists the first 50 whose
+granule, under the caller's label condition over the namespaces its links read reads: each link
+carries its owner head's label columns, so a row of a namespace, a label set or a removal the
+caller does not read is never read. It reads until it holds the first 1,001 links whose items the
+caller may read, by the owners' heads and the links read's visibility rule
+(`item_links_read.visible`), or the rows end. The first page is 1,001 rows; while the links
+admitted fall short and the rows go on, the next page starts past the last row read, at the
+granule that holds it, and reads the links still wanting times the rows read per link admitted so
+far, between 64 and 16,384 rows (`entity_link_reads.mention_ends`). Once the access plan failed or
+could not be read, a later page reads no mirror, where the rule then admits no copy. A link the
+rule refuses, such as a mirrored copy whose access list leaves the caller out, takes no place: the
+answer is the one a read where it does not exist gives. A read whose first page holds no refused
+or repeated link costs one statement; each later page costs one more, beside the head reads and
+access checks of its items. Each page's statement and check run as private work, the op named in
+their `log_comment` and their records logged once the page ends (`audit_pages.unseen`), so the
+pages a refused link costs count in no part of the request's work, its ledger row or its cost;
+only its time grows. A check that refused an item because a read it needed failed still marks
+the answer the server's. The pages run within the time one caller-shaped read may run
+(`ch_caller_shaped_max_execution_s`): a read whose next page would start past it leaves the
+preview unread, `re_resolved` and `re_resolved_total` null, and notes
+`identity: mention_preview_unread` in `degraded`. The commit and revoke of an entity address read
+the same preview before they write; none of it decides the write, so an unread preview leaves the
+write as it is and its answer degraded the same way. The readable
+links resolve twice (`entity_read.preview_links`), now and with the decision assumed, its pair's
+suggestion row as the commit leaves it, settled or open again, so the preview and the read after
+the commit are one code path. The preview lists the first 50 whose
 resolution changes, named as a links read names its item (a labelled document under its target,
-for a reader of its label set), and counts them, a lower bound when the read reached its limit.
-Each mentioning item it read that the caller may read is noted on the run's record of the caller's
-reads with its label columns, as is the item `entity.suggestions` shows a name-only end by
-([labels](labels.md#recording-the-labelled-rows-a-run-read)). `re_resolved_capped` is set
-only when that read reached its limit and every row it read is one the caller may read: a flag set
-from the raw count would tell the caller that links it cannot read exist. The preview counts
-nothing in `loom.entity.resolution`, which counts served links. A revoke opens the pair's
-suggestion again only while no other decision holds the pair, so a stale revoke of a decision
-another one replaced leaves the suggestion settled.
+for a reader of its label set), and counts them up to 1,000, a lower bound when the caller may
+read 1,001 or more. Each mentioning item it read that the caller may read is noted on the run's
+record of the caller's reads with its label columns, as is the item `entity.suggestions` shows a
+name-only end by ([labels](labels.md#recording-the-labelled-rows-a-run-read)).
+`re_resolved_capped` is set when the read holds 1,001 links the caller may read, so more may
+follow, and is false when `re_resolved` is null; a link it may not read moves neither the count
+nor the flag. The preview counts nothing
+in `loom.entity.resolution`, which counts served links. A revoke opens the pair's suggestion again
+only while no other decision holds the pair, so a stale revoke of a decision another one replaced
+leaves the suggestion settled.
 
 `entity.suggestions` lists a namespace's suggestion rows by when they opened, with an anti-join
 against the decisions in force; its counts and the worklist's `entity_suggestion` kind read the
@@ -711,7 +730,15 @@ pair. Each reads with sequential consistency while the namespace's identity key 
 read-your-writes window. What each end of a page is takes one record read per kind, one read of
 the first three mentioning items of each name-only end under the same label condition (one
 `UNION ALL` arm per end, so an end many items mention is read only to its own limit), and one
-head read per namespace those items sit in, filtered by the same visibility rule. An admin read
+head read per namespace those items sit in, filtered by the same visibility rule. An end none of
+whose three items the rule admits reads on past them, 64 rows of its arm on the first page past
+them and twice the page before on each page after, up to 1,024, until an item the caller may read
+or the end's rows run out (`entity_link_reads.mention_examples`), so a refused item never stands
+in for the example a reader of the rest would see. Its pages run as private work within the same
+deadline: an end whose read is still going when the next page would start past it shows no
+example, and the page notes `identity: mention_examples_unread` in `degraded` and answers the rest,
+cursor included. The first page of `entity.history` to an admin names its suggestion rows' ends the
+same way (`suggested_pairs`). An admin read
 under the caller's access, it keeps no replay of its answer.
 `entity.history` with an address pages the decision rows that name it, newest first, in the read
 (`entity_pairs.history_rows`: the left end on the sort key, the right on `idx_right`, ordered and

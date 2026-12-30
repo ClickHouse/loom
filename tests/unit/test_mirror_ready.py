@@ -418,7 +418,7 @@ async def test_a_history_reads_clone_wait_is_capped_by_the_ops_budget(
             "",
             "no_git_mirror: cloning o/code-r",
         )
-        assert clock.t - t0 < 0.4 and calls == [cfg.git_dir]
+        assert clock.t - t0 <= 0.1 and calls == [cfg.git_dir]
 
 
 @pytest.mark.asyncio
