@@ -421,16 +421,20 @@ check whose read fails answers 503 and stores no report: a count it did not take
 read as a refusal. A copy past its source's recheck age that gets no live answer from its
 source is neither counted nor refused. The answer leaves out each per-item item drawn
 from it, each sampled decision governed from it, and each per-item item quoted by a
-per-item decision governed from it, whose gold then reads neither as found nor as missed.
-`caller_unchecked` counts the items a figure might count: a precision item whatever its
-review, since the review of a decision the mirror stores is read only for a caller the
-lists admit; and a labelling item not marked drifted whose gold holds a decision recall
-counts, whether or not its document is still live. An item left out for its own copy has
-no name in its text read, so its labels settle as they would were every name they compare
-the same person's: two labels that mark its owner at different spans count it. A `get`
-counts in `caller_unchecked` the precision items whose review in the mirror its progress
-left out and on which no review it read stands, as one the namespace holds may; a read
-after the source syncs again counts them all. No reply names a per-item item's address.
+per-item decision governed from it, whose gold then reads neither as found nor as missed,
+unless the namespace's read keeps that decision too under its key and id, as while a move
+holds it in both stores. `caller_unchecked` counts the items a figure might count: a
+precision item whatever its review, since the review of a decision the mirror stores is
+read only for a caller the lists admit; and a labelling item whose gold holds a decision
+recall counts. One quoted by an unchecked decision is an item the report scores, live at
+its pinned revision. One left out for its own copy counts while it is not marked
+drifted, whether or not its document is still live, since its head is not read; no name
+in its text is read either, so its labels settle as they would were every name they
+compare the same person's: two labels that mark its owner at different spans count it. A
+`get` counts in `caller_unchecked` the precision items whose review in the mirror its
+progress left out and on which no review it read stands, as one the namespace holds may;
+a read after the source syncs again counts them all. No reply names a per-item item's
+address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose
 per-item decisions a read of the namespace folds in, and per-item decisions only from
@@ -472,7 +476,9 @@ $ loom suites decisions sample --namespace <ns> --status
 
 Without `--apply`, the draw prints the rule it would send, each field left out marked as
 its default; with it, the task's id and `rule_text`. `--status` prints the task's state,
-its rule, each origin's progress and when it was last reported.
+its rule, each origin's progress and when it was last reported, and how many decision
+reviews could not be read because an access check could not be made now
+(`caller_unchecked`), to read the task again after the source syncs.
 
 A labeller claims sets, writes an item's label file, edits it and submits it:
 
@@ -518,7 +524,9 @@ $ loom suites decisions sample --namespace <ns> --close --apply
 
 `report` prints a table per origin, each figure with its counts, value, interval and
 state, then the figures per source, the origins below the gate and the origins Loom's
-public stratum passed. It changes no setting, so it takes no `--apply`. Against a server
+public stratum passed. A report that left items out because a copy's access could not
+be checked now says how many (`caller_unchecked`), to run the report again after the
+source syncs. It changes no setting, so it takes no `--apply`. Against a server
 that does not have these operations, each command that calls the server prints "This
 server does not have decision labelling yet." and exits 1.
 
@@ -533,9 +541,9 @@ it needs.
 - **Draw and close.** An admin of the namespace draws a task with **Draw a sample** in
   either place. The dialog starts at the defaults above, every source a draw takes and
   no seed, and after the draw shows the rule's sentence. Both places show each origin's
-  progress and **Close task**, which asks first. Progress that left reviews unread
-  because a copy's access could not be checked now says how many, to read the task again
-  after the source syncs.
+  progress and **Close task**, which asks first. Progress that left decision reviews
+  unread because an access check could not be made now says how many, to read the task
+  again after the source syncs.
 - **Review sampled decisions.** In Sample mode a writer takes sampled decisions with
   **Take 5 decisions**. A meeting or chat decision opens the tab's own decision row with
   its review actions; a decision the queue does not list (an email, issue or document

@@ -96,7 +96,8 @@ export interface DecisionSample {
   /** On a `report` answer, the items it left out because a copy's access could not be
    *  checked now, that a figure might count: the item's own copy, or that of the item its
    *  decision, or a per-item decision quoting it, governs from. On a `get` answer, the
-   *  precision items whose review `precision_reviewed` left out for that reason. */
+   *  precision items whose review in the mirror `precision_reviewed` left out for that
+   *  reason and on which no review it read stands. */
   caller_unchecked: number;
   /** The origins whose public stratum passed the gate, on every answer. */
   public_default_origins: string[];

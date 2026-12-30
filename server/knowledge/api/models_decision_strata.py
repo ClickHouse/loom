@@ -183,16 +183,8 @@ class DecisionSampleOutput(BaseModel):
     # On a `report` answer: the items it left out because a copy's access could not be
     # checked now, that a figure might count; on a `get` answer: the precision items whose
     # review in the mirror `precision_reviewed` left out for that reason. A get counts only
-    # those on which no review it read stands, as one the namespace holds may. The copy is
-    # the item's own, or that of the item its decision, or a per-item decision quoting it,
-    # governs from. A precision item counts in a report whatever its review, which is read
-    # where the mirror stores its decision only for a caller the lists admit. A labelling
-    # item counts while its gold holds a decision recall counts, whether or not its document
-    # is still live: as its labels settle, or, where its own copy went unchecked and so no
-    # name in its text was read, as they would settle were every name they compare the same
-    # person's; one left out by its own copy counts only while it is not marked drifted.
-    # Such a copy is past its source's recheck age with no live answer from the source: a
-    # read after the source syncs again counts it.
+    # those on which no review it read stands, as one the namespace holds may. Which items
+    # a figure might count: docs/features/memory/decision-strata.md#per-item-items.
     caller_unchecked: int = 0
     # The origins Loom ships decision mining on for, whose public stratum passed the gate.
     public_default_origins: list[str] = Field(default_factory=list)

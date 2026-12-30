@@ -1166,7 +1166,7 @@ describe("Decision labelling, admin", () => {
     await screen.findByRole("table", { name: "Progress by origin" });
     expect(
       screen.getByText(
-        "1 item is left out because an access check could not be made now. Read the task again after the source syncs.",
+        "1 decision review could not be read because an access check could not be made now. Read the task again after the source syncs.",
       ),
     ).toBeInTheDocument();
     // The stored report counts none of them: no report note reads them as its own.

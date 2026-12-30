@@ -33,7 +33,6 @@ import {
   strataGap,
   strataStale,
   taskMoved,
-  UncheckedNote,
   useStrata,
   wholeIn,
 } from "./DecisionSample";
@@ -72,6 +71,7 @@ function bySet(items: LabelItem[]): LabelItem[][] {
 function StoredReport({ sample, computed }: { sample: DecisionSample; computed: boolean }) {
   if (!sample.reported_at) return <p className="m-0 text-sm text-text-muted">No report yet.</p>;
   const added = sample.caller_counted;
+  const unchecked = sample.caller_unchecked;
   return (
     <div className="space-y-3">
       <p className="m-0 text-sm text-text-muted">
@@ -82,7 +82,11 @@ function StoredReport({ sample, computed }: { sample: DecisionSample; computed: 
           {`These figures also count ${added.toLocaleString()} ${added === 1 ? "item or decision" : "items and decisions"} your access admits that not every admin reads. The stored report, which other admins and the alert read, leaves them out.`}
         </p>
       )}
-      {computed && <UncheckedNote count={sample.caller_unchecked} again="Run the report again" />}
+      {computed && unchecked > 0 && (
+        <p className="m-0 text-sm text-text-muted">
+          {`${unchecked.toLocaleString()} ${unchecked === 1 ? "item is" : "items are"} left out because an access check could not be made now. Run the report again after the source syncs.`}
+        </p>
+      )}
       <DecisionStrataReport sample={sample} />
     </div>
   );

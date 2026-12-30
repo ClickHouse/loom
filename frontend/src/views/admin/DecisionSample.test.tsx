@@ -378,6 +378,20 @@ describe("Sample mode on the picked namespace", () => {
     }
   });
 
+  it("an admin's progress says how many decision reviews it could not read now", async () => {
+    seed("admin");
+    vi.mocked(decisionSample).mockResolvedValue(sample({ caller_unchecked: 2 }));
+    show();
+    await screen.findByRole("table", { name: "Progress by origin" });
+    // The decisions still count as drawn: only their reviews were not read.
+    expect(
+      screen.getByText(
+        "2 decision reviews could not be read because an access check could not be made now. Read the task again after the source syncs.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/left out/)).toBeNull();
+  });
+
   it("an admin follows each origin's progress, and Close task asks before it closes", async () => {
     seed("admin");
     const user = userEvent.setup();

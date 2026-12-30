@@ -202,20 +202,22 @@ export function DrawButton({ shut, onDraw }: { shut: string | null; onDraw: () =
   );
 }
 
-/** How many items an answer left out because a copy's access could not be checked now
- *  (`caller_unchecked`), and `again`, what to do once the source syncs; nothing for none. */
-export function UncheckedNote({ count, again }: { count: number; again: string }) {
-  if (count <= 0) return null;
+/** How many decision reviews a `get` answer's progress could not read because an access
+ *  check could not be made now (`caller_unchecked`); nothing for none. The decisions still
+ *  count as drawn. */
+function UnreadReviews({ count }: { count: number }) {
+  if (!(count > 0)) return null;
   return (
     <p className="m-0 text-sm text-text-muted">
-      {`${count.toLocaleString()} ${count === 1 ? "item is" : "items are"} left out because an access check could not be made now. ${again} after the source syncs.`}
+      {`${count.toLocaleString()} decision ${count === 1 ? "review" : "reviews"} could not be read because an access check could not be made now. Read the task again after the source syncs.`}
     </p>
   );
 }
 
-/** Each drawn origin's progress, in the order the origins are listed, and how many reviews
- *  a `get` answer's progress left unread because a copy's access could not be checked now.
- *  `reported`: `sample` is a report's answer, whose report section says so instead. */
+/** Each drawn origin's progress, in the order the origins are listed, and how many
+ *  decision reviews a `get` answer's progress could not read (`UnreadReviews`).
+ *  `reported`: `sample` is a report's answer, whose report section says what it left out
+ *  instead. */
 export function SampleProgress({ sample, reported = false }: { sample: DecisionSample; reported?: boolean }) {
   return (
     <>
@@ -246,7 +248,7 @@ export function SampleProgress({ sample, reported = false }: { sample: DecisionS
           };
         })}
       />
-      {!reported && <UncheckedNote count={sample.caller_unchecked} again="Read the task again" />}
+      {!reported && <UnreadReviews count={sample.caller_unchecked} />}
     </>
   );
 }
