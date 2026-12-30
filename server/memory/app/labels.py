@@ -449,7 +449,8 @@ class Declared:
 
     @classmethod
     def implicit_empty(cls) -> Declared:
-        """An ingest op's declaration: `labels: []` while its runs recorded no read."""
+        """An ingest op's declaration, and memory.move's for a `value`, which takes no
+        declaration field: `labels: []` while its runs recorded no read."""
         return cls(labels=(), implicit=True)
 
 

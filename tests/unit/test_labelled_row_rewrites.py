@@ -1139,6 +1139,28 @@ async def test_a_moves_value_takes_the_label_of_what_its_run_read(
     assert _changed(source, dest[SHADOW]) == REWRITE_CHANGES | relabelled
 
 
+async def test_a_bots_move_with_a_value_after_no_recorded_read_keeps_its_rows_label(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
+) -> None:
+    """Fails when a bot's move that rewrites the value after its runs recorded no read is
+    refused `derivation_required`, whose remedy names declarations a move does not take,
+    or is stored with any label but its row's: a move stands on an implicit `labels: []`,
+    as an ingest write does, so its text takes the label of the row it rewrites, and its
+    receipt says so."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch)
+    await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED)
+    (source,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    await mv.handle_memory_move(_move(value=REWRITTEN))
+    dest = _live(store, NEW)
+    assert list(dest) == [SHADOW]
+    assert {c: dest[SHADOW][c] for c in LABEL_COLUMNS} == {c: source[c] for c in LABEL_COLUMNS}
+    (stored,) = recorded.labels
+    assert (stored.writer_rule, stored.declaration) == ("bot", "implicit")
+    assert _changed(source, dest[SHADOW]) == REWRITE_CHANGES
+
+
 async def test_a_move_without_a_value_keeps_its_rows_label_whatever_its_run_read(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1231,6 +1253,7 @@ async def test_a_persons_move_with_a_value_over_an_item_is_kept_as_memory_set_ke
     )
     assert dest["reach_removed"] == source["reach_removed"]
     (stored,) = recorded.labels
+    assert stored.resolved is not None
     assert (stored.entries, stored.items, stored.resolved.outcome) == (
         kept.entries,
         kept.items,

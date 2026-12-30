@@ -122,18 +122,35 @@ key takes the defaults, but a document written with `moved_from` takes the label
 document it replaces, which is in the same org and namespace, and the new key of a
 `memory.move` takes the label of the row it renames, its item set included, so a row of a
 derived shadow is renamed within that shadow and served to no reader the old key did not
-have. A build that knows the columns therefore keeps a label a later build wrote through
+have; a move with a `value` joins the mover's label to it (below). A build that knows the columns therefore keeps a label a later build wrote through
 its own appends, replacements and deletes. A working-memory write instead stores the label
 it computes, with its head's added when it keeps the head's text
 ([working memory](#working-memory)).
 
-Over a version of the new key whose label carries items, the moved row keeps the outcome
-of the row it renames, never the one the mover's own reads would settle: kept for that
-row's person when it was kept, labelled otherwise. A move whose row would then hold
-another kept entry, or none in place of one, is refused 422 and stores nothing
-(`labels.CARRIED_OUTCOME_TEXT`). A rename adds no namespace, so its label is held to its
-row's width, not to a lower `write_label_max_namespaces` set since the row was stored. The
-move removes an edge from the old key only when no other live row there rests on it:
+A move without a `value` writes the row's own text. Over a version of the new key whose
+label carries items, it keeps the outcome of the row it renames, never the one the mover's
+own reads would settle: kept for that row's person when it was kept, labelled otherwise. A
+move whose row would then hold another kept entry, or none in place of one, is refused 422
+and stores nothing (`labels.CARRIED_OUTCOME_TEXT`), and its outcome is counted nowhere
+(`labels.record_carried`). A move with a `value` writes the mover's text, which can hold
+what the mover's runs read, so it is labelled as `memory.set` labels a revision of the row
+(`write.rewritten_label`): the mover's label, computed from those reads, with the row's
+entries, removals and items joined and the outcome settled again over both labels' items
+for the mover, then settled over the version of the new key it is served as any labelled
+`memory.set` is, and counted as a write its own reads settled. A person's text over a row
+whose items not every reader of the target is admitted by is so kept for that person and
+filed under their user, while the row stays at the old key as the redirect. The label
+leaves out the row's `derived_from_run`, since the text is the mover's, and is refused as
+`memory.set` refuses it: 422 `label_too_wide` where the mover's reads widen the row past
+the limit, `person_entry_user` for a row of another user than a person entry names,
+`kept_beside_shared` or `row_key_held` at the new key, `per_item_label_over_limit` past
+`kept_label_max_items`. The op takes no declaration, so, as an ingest op, it stands on an
+implicit `labels: []` when no run of the request recorded a read: a bot that read nothing
+is not refused `derivation_required`, and its text takes the row's label alone. A `tags` or
+`entities` override without a `value` is stored under the row's label. Either way a rename
+that adds no namespace is held to its row's width, not to a lower
+`write_label_max_namespaces` set since the row was stored (`MemorySetInput._renamed_label`).
+The move removes an edge from the old key only when no other live row there rests on it:
 another writer's, the writer's own other version (its version under the target's other
 name, a kept version beside its shared one), or a row its caller cannot read, which it
 reads with no label condition as private work (`move._old_key_held`). A kept version and
@@ -3201,8 +3218,9 @@ upload, which store no content of their own, refuse a label that names a mirror,
 set is stored, before the checks that follow it (a precondition, a quota, a conflict), so
 a write they refuse is counted too, and each refusal past `kept_label_max_items` as it is
 refused, unless the write is a dry run (`loom.write.derived_from_mirror`). A `memory.move`
-over a version with items is counted neither way: it stores the outcome of the row it
-renames, which no read of the move settled (`labels.record_carried`).
+without a `value` over a version with items is counted neither way: it stores the outcome
+of the row it renames, which no read of the move settled (`labels.record_carried`). One
+with a `value` is counted as the write its reads settled.
 
 ## Tasks and the run board
 

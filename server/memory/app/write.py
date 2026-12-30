@@ -718,13 +718,18 @@ async def _label_over(
 async def rewritten_label(input: MemorySetInput, row: Any) -> LabelSet:
     """The label of `input`, new text written in place of `row`, a stored row its request
     is served, under another key (memory.move with a `value`): the write's own label as
-    memory.set computes it (`_write_label`, which files a row whose label names a person
-    under that person), with `row`'s joined and settled again over both labels' items, as
-    memory.set stores a revision of a version of its key it is served (`_label_over`):
-    refused 422 `label_too_wide` where the join widens past the limit and past `row`'s
-    label, and as memory.set refuses its label. The write then stores it over the version
-    of its own key it is served, as any labelled memory.set does."""
-    label = await _write_label(input, MEMORY_SET)
+    memory.set computes it from what its runs read (`labels.label_for_write`), a person's
+    entry filing the row under that person (`labels.file_under_person`), with `row`'s
+    joined and settled again over both labels' items, as memory.set stores a revision of a
+    version of its key it is served (`_label_over`): refused as memory.set refuses that
+    label, 422 `label_too_wide` where the join widens past the limit and past `row`'s
+    label among them. The op takes no declaration, so it stands on an implicit
+    `labels: []` when no run of the request recorded a read (`Declared.implicit_empty`):
+    its text then takes `row`'s label alone. The write then stores it over the version of
+    its own key it is served, as any labelled memory.set does."""
+    ctx = _write_context(input, MEMORY_SET)
+    label = await labels.label_for_write(ctx, labels.Declared.implicit_empty())
+    label = await labels.file_under_person(ctx, label, input)
     stored = await _label_over(input, _write_context(input, MEMORY_SET), label, row)
     assert stored is not None  # a computed label is joined, never dropped
     return stored
