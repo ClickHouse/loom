@@ -1458,7 +1458,7 @@ def _forked(monkeypatch: pytest.MonkeyPatch) -> tuple[GenerationState, int, list
     first = domain.list_id(1, 0)
     tops = [TopNode(0, [100, 0], 0.01), TopNode(1, [14, 99], 0.01)]
     mids = [MidNode(0, 0, first, 1, [100, 0], 0.01), MidNode(1, 1, first + 1, 2, [14, 99], 0.01)]
-    g = _generation(lists=3, top=tops, mid=mids)
+    g = _generation(lists=3, dim=2, top=tops, mid=mids)
     state = OrgState(ORG, {("m", 1): g}, {SHARD: 1000})
     centres = np.asarray([[1.0, 0.0], [0.8, 0.6], [-0.6, 0.8]])
     asked: list[list[int]] = []
