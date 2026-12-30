@@ -1669,7 +1669,7 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   the decision's whole key (`after_key`). Before then a narrowing, as an earlier build's,
   moves a decision whole under its own key and copies a part at a key with a second
   suffix, so a mirror may hold decisions at keys of the whole namespace and such copies
-  (rolling-upgrade rule 1094), but for a move and a split begun once every live server
+  (rolling-upgrade rule 1095), but for a move and a split begun once every live server
   wrote those forms, which go on at the keys they began at if that stops holding. A new
   decision of the whole namespace, from the extractor
   or from `decision.record`, takes the key it derives with no read of a mirror's
@@ -2226,7 +2226,7 @@ reader still reads, so it is split by version rather than moved whole.
   dropped the source's edges, after it purged versions whose copies stay or stripped
   versions whose copies keep their words, is finished by the next run. A split begun at
   the other key form, before or after the mark changed, goes on from its copy there (rule
-  1094). The mining of the item's copy derives the same key when the copy's list names no
+  1095). The mining of the item's copy derives the same key when the copy's list names no
   origin, so a split run after the copies retired (an owed one, below) can find there the
   decision the mirror mined from that copy, with its edge and no copy of the part, served
   or retired by the cascade, which keeps its records and turns its edges `retired`: the
