@@ -1259,7 +1259,25 @@ The other labelled tables follow the same placement:
   there, though a cut the ladder made under that name before the history holds the head
   still stands. A statement that only names keys or versions, or reads a fact of a key's
   whole history (its newest version, whether any version is `high`), reads the names
-  alone, and the text of a version is read again under the whole condition.
+  alone, and the text of a version is read again under the whole condition. Where the
+  namespace's history starts, which a read at a past time reports as
+  `before_retained_history` and `retained_from`, is read under the whole condition on
+  each version (`past_time.oldest_version`, `before_retained_history`), and a read that
+  found only versions the condition leaves out at the bound asks it as a read that found
+  none. Those statements pass over the versions the condition leaves out, so they run as
+  private work under the op's name and count in no `Server-Timing`. The statements that
+  read the versions of a key a read asks for (`past_time.versions_at`), its bounds
+  (`past_time.bounds_and_heads`) and the identity a read by key widens to
+  (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
+  judge the version that decides whatever the caller may read: the bytes read that
+  `Server-Timing` sums for such a key grow with its hidden versions by design. A read by
+  key at a past time widens past the caller's own identity when that identity's newest
+  version at the bound under each of the namespace's names is one the condition leaves
+  out (`past_time._holds`), as `past_time.holders_at` judges every other identity and as
+  a read with no time field falls back past a hidden head of its own.
+  `namespace.rollback` is bounded by the oldest version of the namespace and the oldest
+  of its derived shadow, each read by its own name with no label condition
+  (`history.earliest_version_in_namespace`).
   The upstream notes and the marks of a replaced decision read a served shadow row under
   the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
   shadow holds none of its label sets and reads every row of it, and the row's edges are

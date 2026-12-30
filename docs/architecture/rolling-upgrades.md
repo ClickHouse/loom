@@ -28284,25 +28284,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       payload, or for a failure N-1 recorded from its source name
       (`memory.set_from_messages:<session>:<run>`) when that name splits into exactly
       those three parts. Otherwise it reads and writes nothing and gives the failure up
-      as `unread_session`: the source name does not tell the session apart, and the
-      repair gives it up rather than guess. So a failure N-1 recorded for a capture
-      whose session or run id holds `:` is given up. A chunk write's repair reads the
-      source's turns under the capture's session alone. N links the turns of a
-      `memory_belief_sources` failure to the live rows of its keys under the capture's
-      agent, user and session, one row a key. N-1 reads no `session_id` there: it
-      replays every `memory_belief_sources` failure, N's too, by linking every live row
-      of its keys under the agent, across users and sessions, and it reads the session
-      of a chunk write's failure from the text between the first two `:` of its source
-      name. So on N-1 a row the capture did not write takes the capture's turns as its
-      evidence, and since those links share the table's sort key (`org`, `namespace`,
-      `memory_key`, `evidence_id`) and their `created_at`, the table keeps one of them
-      under FINAL and after a merge, which can name another user's row in place of the
-      capture's; and the chunks of a capture whose session id holds `:` are stored again
-      under part of that id, or under `-`. While an N-1 replica runs the repair, a
-      failure it replays can still do so; once only N replays, each failure is replayed
-      under its capture's session or given up. No pass removes a link or a chunk an
-      earlier repair wrote. A rollback restores N-1's replay, which reads N's failures
-      as its own and leaves a failure N gave up abandoned, and needs no step.
+      as `unread_session`, since the name does not tell the session apart. So a failure
+      N-1 recorded for a capture whose session or run id holds `:` is given up. A chunk
+      write's repair reads the source's turns under the capture's session alone. N links
+      the turns of a `memory_belief_sources` failure to the live rows of its keys under
+      the capture's agent, user and session, one row a key. N-1 reads no `session_id`
+      there: it replays every `memory_belief_sources` failure, N's too, by linking every
+      live row of its keys under the agent, across users and sessions, and it reads the
+      session of a chunk write's failure from the text between the first two `:` of its
+      source name, and reads every turn stored under that name as the capture's. So on
+      N-1 a row the capture did not write takes the capture's turns as its evidence, and
+      since those links share the table's sort key (`org`, `namespace`, `memory_key`,
+      `evidence_id`) and their `created_at`, the table keeps one of them under FINAL and
+      after a merge, which can name another user's row in place of the capture's; the
+      chunks of a capture whose session id holds `:` are stored again under part of that
+      id, or under `-`; and two captures whose session and run ids spell the same name
+      share their turns. While an N-1 replica runs the repair, a failure it replays can
+      still do so; once only N replays, each failure is replayed under its capture's
+      session or given up. No pass removes a link or a chunk an earlier repair wrote. A
+      rollback restores N-1's replay, which reads N's failures as its own and leaves a
+      failure N gave up abandoned, and needs no step.
       `tests/unit/test_belief_source_retry_scope.py`,
       `tests/unit/test_projection_failures.py` and
       `tests/unit/test_model_call_recovery.py` check N's side; the mixed-version gate
@@ -28444,11 +28445,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reports as `retained_from`, over the versions the caller's label condition admits,
       after `FINAL` when it reads a label column, less the versions of each active record
       whose writer's memory row carries a removal the caller does not hold, which the read
-      drops after it; N-1 reads it over every version of the namespace itself. So while
-      both builds serve, one request can get records, a gap or a start time from N that
-      N-1 does not give. The change stores nothing, so a rollback needs no step.
-      `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      drops after it; N-1 reads it over every version of the namespace itself. Under the
+      Postgres memory authority, for a caller whose label condition leaves out a removal,
+      N first waits at the namespace's delivery barrier for memory rows, and answers 503
+      `PROJECTION_BEHIND` when the wait runs out or a memory delivery of the namespace is
+      parked, where N-1 answers. So while both builds serve, one request can get records,
+      a gap, a start time or that 503 from N that N-1 does not give. The change stores
+      nothing, so a rollback needs no step. `tests/unit/test_record_query_per_writer.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 1108. **An answer files each item's read receipt by the name the item is stored under**
       (no migration, no setting, no wire field; no stored row changes shape;
@@ -28735,24 +28739,88 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_reads_session_bound.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1117. **`memory.search`'s evidence support counts the links of the memories its hits name**
+1117. **A failed evidence link is linked again to the memories its capture adopted** (no
+      migration, no setting, no wire field; the payload of a `memory_belief_sources`
+      failure also holds `adopted`, and a repair gives a failure up as `no_rows_named`). N
+      records in the payload of a failed `memory_belief_sources` link the key and id of
+      each stored undecided memory the capture adopted (`adopted`): a row of the capture's
+      agent and user that keeps the session it was written in. N's repair links each such
+      row that is live under that agent and user, by its key and id, beside the rows of
+      the failure's keys under the capture's session, and links neither when that session
+      does not read (`unread_session`). It links each row to every turn of the capture, as
+      it does the rows the capture wrote. N links the rows of a `memory_belief_sources` or
+      `memory_belief_sources_apart` failure that `loom.memory` holds live, and keeps the
+      failure active, those rows linked again on each pass, while a row it names that
+      `loom.memory` does not show is a live head or the read of it fails: by id, a row of
+      its `memory_ids` or an adopted row, and under the Postgres memory authority, the
+      capture's row of one of its keys under its session (a deleted row's restore or
+      rollback not published yet, or a ClickHouse restored from a backup before
+      `loom reconcile` publishes the head again). With no row of it live, a failure that
+      names a row by id, in `memory_ids` or `adopted`, is done: a row deleted since is
+      waited for no longer. One that finds no row and names none by id fails its retry on
+      every pass and stays active, on both builds. A delete leaves a row's links in place,
+      so a `memory.restore` or `namespace.rollback` that brings the row back under its id
+      once the failure is done brings it back without the capture's turns as its evidence.
+      N-1 waits only for the rows a failure names in `memory_ids`: it resolves a failure
+      once it linked the rows `loom.memory` shows while a row of one of its keys, or an
+      adopted row, is live only in the authority, and fails its retry, on every pass, of a
+      failure whose adopted rows are all deleted and that names no `memory_ids` and has no
+      row of its keys live, which N is done with. A failure N-1 recorded names no adopted
+      row: N links what it names, the rows of its keys, and the rows its capture adopted
+      stay without that link, as they do on N-1. One that names no key either, from a
+      capture that only adopted, N gives up as `no_rows_named` before any read, since no
+      pass can tell which rows its capture adopted; N-1 fails its retry on every pass and
+      leaves it active. N-1 reads no `adopted`: it replays N's failure by its keys alone,
+      so an adopted row stays without that link when an N-1 replica resolves the failure,
+      and an N failure from a capture that only adopted fails N-1's retry and stays active
+      until an N replica links it. No pass removes a link an earlier repair wrote. A
+      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N gave
+      up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1118. **A read of memory at a past time dates the namespace's history from the oldest
+      version the caller may read, and widens past an identity that holds none** (no
+      migration, no setting, no wire field; `past_time.oldest_version`,
+      `before_retained_history`, `_holds`). A read of memory at a past time,
+      `memory.changes` and `namespace.history_coverage` report `before_retained_history`,
+      and `retained_from` where they report it. N reads both over the versions of the
+      namespace and its readable derived shadow that the caller's label condition admits,
+      runs those statements as private work, and treats a read that found only versions
+      the condition leaves out at the time asked as one that found none. N-1 reads them
+      over every version under those names and counts them in `Server-Timing`. A
+      `memory.get` at a past time whose own identity's newest version at the record time
+      under each of the namespace's names is one the caller may not read widens on N to
+      another identity of the same user, as a read with no time field does; N-1 stays on
+      that identity and answers from its versions there, where a hidden version that
+      decides answers as a key never written. So while both builds serve, a caller who may
+      not read an older version gets a gap or a later start from N that N-1 does not give,
+      and may get another agent's version from N where N-1 answers from the caller's own
+      identity; a reader of every version gets the same answer from both.
+      `namespace.rollback` bounds `as_of` by the same version on both builds. The change
+      stores nothing, so a rollback needs no step.
+      `tests/unit/test_memory_history_start_readable.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1119. **`memory.search`'s evidence support counts the links of the memories its hits name**
       (no migration, no setting, no wire field; no stored row changes shape;
       `evidence_support._evidence_support_count`). N counts the live links of each memory
       a hit names whose newest version the caller's label condition and read scope admit,
       stored under the name the hit's row is stored in and, for a derived shadow, the
-      target; a shared hit names the memory its copy was promoted from, while that
-      memory's newest version is no tombstone, and a link is judged by the latest row of
-      its key and turn. N-1 counts every live link stored at a hit's namespace and key:
-      those of another writer's row of the key, of another person's kept version, of a
-      labelled row under a set the caller does not read and of a row that carries a
-      removal the caller does not hold, and for a shared hit those stored at the copy's
-      own key, a deleted source's included. While both serve, a search whose hits share a
-      key with such a row reads a larger `evidence_support` in `calibration_explanation`
-      from N-1, and can read a higher `retrieval_confidence` and `route_agreement`, a
-      lower `retrieval_risk` or no abstain where N abstains. N-1 also counts no link of a
-      labelled revision's earlier versions in the target, which N counts for a reader of
-      the revision, nor of a shared hit's source stored under another key than the copy's,
-      which N counts where the caller reads the source. Both count nothing for a
+      target; a shared hit names the memory its copy was promoted from while that memory's
+      newest version is no tombstone, whatever earlier versions carry, and a link is
+      judged by the latest row of its key and turn, a tombstone there or not. N-1 counts
+      every live link stored at a hit's namespace and key: those of another writer's row
+      of the key, of another person's kept version, of a labelled row under a set the
+      caller does not read and of a row that carries a removal the caller does not hold,
+      and for a shared hit those stored at the copy's own key, a deleted source's
+      included. While both serve, a search whose hits share a key with such a row reads a
+      larger `evidence_support` in `calibration_explanation` from N-1, and can read a
+      higher `retrieval_confidence` and `route_agreement`, a lower `retrieval_risk` or no
+      abstain where N abstains. N-1 also counts no link of a labelled revision's earlier
+      versions in the target, which N counts for a reader of the revision, nor of a shared
+      hit's source stored under another key than the copy's, which N counts where the
+      caller reads the source, and counts a link written again after its tombstone only
+      once a merge drops the tombstone, which N counts before. Both count nothing for a
       conversation chunk or an observation. The count writes nothing, so a rollback needs
       no step, and no operator step is needed.
       `tests/unit/test_evidence_support_readable.py` checks N's side; the mixed-version
