@@ -1602,9 +1602,9 @@ def timeline_items(input: Any, out: Any) -> list[Item]:
 
 
 def related_items(input: Any, out: Any) -> list[Item]:
-    """memory.related: each related row, in the namespace read, at the version its read
-    noted."""
-    return keyed_items((input.namespace, hit.memory_key) for hit in out.results)
+    """memory.related: each related row, in the namespace it is stored in (`hit_row`, a
+    derived shadow's included), at the version its read noted."""
+    return keyed_items(hit_row(hit, input.namespace) for hit in out.results)
 
 
 def inspect_items(input: Any, out: Any) -> list[Item]:
