@@ -28758,28 +28758,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its `memory_ids` or an adopted row, and under the Postgres memory authority, the
       capture's row of one of its keys under its session (a deleted row's restore or
       rollback not published yet, or a ClickHouse restored from a backup before
-      `loom reconcile` publishes the head again). With no row of it live, a failure that
-      names a row by id, in `memory_ids` or `adopted`, is done: a row deleted since is
-      waited for no longer. One that finds no row and names none by id fails its retry on
-      every pass and stays active, on both builds. A delete leaves a row's links in place,
-      so a `memory.restore` or `namespace.rollback` that brings the row back under its id
-      once the failure is done brings it back without the capture's turns as its evidence.
-      N-1 waits only for the rows a failure names in `memory_ids`: it resolves a failure
-      once it linked the rows `loom.memory` shows while a row of one of its keys, or an
-      adopted row, is live only in the authority, and fails its retry, on every pass, of a
-      failure whose adopted rows are all deleted and that names no `memory_ids` and has no
-      row of its keys live, which N is done with. A failure N-1 recorded names no adopted
-      row: N links what it names, the rows of its keys, and the rows its capture adopted
-      stay without that link, as they do on N-1. One that names no key either, from a
-      capture that only adopted, N gives up as `no_rows_named` before any read, since no
-      pass can tell which rows its capture adopted; N-1 fails its retry on every pass and
-      leaves it active. N-1 reads no `adopted`: it replays N's failure by its keys alone,
-      so an adopted row stays without that link when an N-1 replica resolves the failure,
-      and an N failure from a capture that only adopted fails N-1's retry and stays active
-      until an N replica links it. No pass removes a link an earlier repair wrote. A
-      rollback restores N-1's replay, which ignores `adopted` and leaves a failure N gave
-      up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      `loom reconcile` publishes the head again). With no row of it live, a failure is
+      done: a row deleted since is waited for no longer, whether the failure names it by
+      id, in `memory_ids` or `adopted`, or by key alone. A delete leaves a row's links in
+      place, so a `memory.restore` or `namespace.rollback` that brings the row back under
+      its id once the failure is done brings it back without the capture's turns as its
+      evidence. N-1 waits only for the rows a failure names in `memory_ids`: it resolves a
+      failure once it linked the rows `loom.memory` shows while a row of one of its keys,
+      or an adopted row, is live only in the authority, and fails its retry, on every
+      pass, of a failure that names no `memory_ids` and has no row of its keys live, which
+      N is done with. A failure N-1 recorded names no adopted row: N links what it names,
+      the rows of its keys, and the rows its capture adopted stay without that link, as
+      they do on N-1. One that names no key either, from a capture that only adopted, N
+      gives up as `no_rows_named` before any read, since no pass can tell which rows its
+      capture adopted; N-1 fails its retry on every pass and leaves it active. N-1 reads
+      no `adopted`: it replays N's failure by its keys alone, so an adopted row stays
+      without that link when an N-1 replica resolves the failure, and an N failure from a
+      capture that only adopted fails N-1's retry and stays active until an N replica
+      links it. No pass removes a link an earlier repair wrote. A rollback restores N-1's
+      replay, which ignores `adopted` and leaves a failure N gave up abandoned, and needs
+      no step. `tests/unit/test_belief_source_adopted_retry.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 1118. **A read of memory at a past time dates the namespace's history from the oldest
       version the caller may read, and widens past an identity that holds none** (no
