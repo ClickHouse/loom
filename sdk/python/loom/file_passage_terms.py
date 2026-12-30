@@ -15,6 +15,8 @@ from loom import file_passage_links as connections
 from loom import file_passages as passages
 from loom.file_behaviors import _parser
 from loom.file_intent import coordinated_actions
+from loom.file_options import _nodes as _descendants
+from loom.file_options import _text
 from loom.file_selection import _ordered_anchors
 
 if TYPE_CHECKING:
@@ -176,20 +178,22 @@ def _invocation(node: Node) -> Node | None:
     return parent if parent.child_by_field_name(field) == node else None
 
 
-def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[Node]:
-    # Parsing is unnecessary when no name has the requested suffix.
-    if not candidates.search(source):
-        return
+def _root(path: str, source: bytes) -> Node | None:
     extension = path[path.rfind(".") :]
     if extension in (*_TYPESCRIPT, ".js", ".mjs", ".cjs"):
         extension = ".ts"
     if not (parser := _parser(extension)):
-        return
+        return None
     try:
         root = parser.parse(source).root_node
     except (ValueError, OverflowError):
-        return
-    if root.has_error or root.descendant_count > 30_000:
+        return None
+    return None if root.has_error or root.descendant_count > 30_000 else root
+
+
+def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[Node]:
+    # Parsing is unnecessary when no name has the requested suffix.
+    if not candidates.search(source) or not (root := _root(path, source)):
         return
     for match in candidates.finditer(source):
         node = root.descendant_for_byte_range(*match.span())
@@ -206,6 +210,24 @@ def _routine(node: Node) -> Node | None:
             break
         node = parent
     return None
+
+
+def _nested(fn: Node) -> bool:
+    # Even a method on a local class can capture an enclosing parameter.
+    parent = fn.parent
+    while parent:
+        if parent.type in _ROUTINES:
+            return True
+        parent = parent.parent
+    return False
+
+
+def _sole_use(scope: Node, name: str) -> Node | None:
+    """A parameter or local binding can hide even a unique function."""
+    names = _descendants(scope, "identifier", "shorthand_property_identifier_pattern")
+    matches = (node for node in names if _text(node) == name)
+    first = next(matches, None)
+    return first if next(matches, None) is None else None
 
 
 def _local_write(node: Node) -> bool:

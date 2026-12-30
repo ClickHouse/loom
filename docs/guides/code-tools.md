@@ -344,18 +344,19 @@ If neither has enough evidence, it returns `(None, ())`. It reuses
 the passage scores during this call and discards them when it returns.
 A preview containing only tests can suggest lines but cannot establish a call.
 
-For two questions about one observed problem, the SDK can suggest a caller
-and a helper whose name matches the report. The strongest passages must
-contain the call and its target. Each side also needs code matching a
-distinct action from the questions.
+With the optional parsers in the Python SDK's `scip` extra, two questions
+about one observed problem can identify a caller and a helper whose name
+matches the report. A passage near the call and one near the helper's
+declaration must each score more than half their file's score. Each
+function body must match a distinct action from the questions.
 
-Two indexed calls can identify a helper even when the report omits its
-name. For example, two nearby functions might both test the helper's
-return value. The SDK checks both conditions in the supplied source. For
-a question about what happens before or after an operation, the functions
-can instead pass opposite values for a boolean parameter. The SDK checks
-the arguments and the condition that tests the parameter. Inspect the
-suggested files to confirm which branches run.
+With the same parsers, two indexed calls can identify a helper even when
+the report omits its name. For example, two nearby functions might both
+test the helper's return value. The SDK checks both conditions in the
+supplied source. For a question about what happens before or after an
+operation, the functions can instead pass opposite values for a boolean
+parameter. The SDK checks the arguments and the condition that tests the
+parameter. Inspect the suggested files to confirm which branches run.
 
 For a Go report that contrasts two outcomes, `inspect_preview` can
 connect a struct to the default check for a callback field. The preview

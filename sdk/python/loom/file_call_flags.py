@@ -69,17 +69,16 @@ def _function(root: Node, row: _Declaration) -> Node | None:
             fn.start_point.row + 1 == row.start
             and fn.end_point.row + 1 == row.end
             and _child(fn, "name") == row.name
+            and not terms._nested(fn)
         ):
             return fn
     return None
 
 
 def _arguments(fn: Node, target: str) -> tuple[list[str], str] | None:
-    # Requiring a single use rules out a parameter or local rebinding.
-    uses = [n for n in _nodes(fn, "identifier") if _text(n) == target]
-    if len(uses) != 1:
+    if not (use := terms._sole_use(fn, target)):
         return None
-    call = terms._invocation(uses[0])
+    call = terms._invocation(use)
     if not call or _child(call, "function") != target or terms._routine(call) != fn:
         return None
     args = _items(call.child_by_field_name("arguments"))
@@ -154,12 +153,8 @@ def _used(fn: Node, size: int, query: str) -> bool:
     body = fn.child_by_field_name("body")
     if not body:
         return False
-    uses = [
-        n
-        for n in _nodes(body, "identifier", "shorthand_property_identifier_pattern")
-        if _text(n) == flag
-    ]
-    return len(uses) == 1 and _condition(uses[0], fn)
+    use = terms._sole_use(body, flag)
+    return use is not None and _condition(use, fn)
 
 
 def _verified_flag(
@@ -200,6 +195,7 @@ def suggest(
     request: Assessment,
     head: str,
     observation: str,
+    intent: str,
     texts: Mapping[str, str],
     openings: dict[str, dict[str, Any]],
 ) -> LinkedPair | None:
@@ -210,7 +206,7 @@ def suggest(
     docs = request.sources._passage_docs
     pair_docs = tuple(d for d in docs if d.path in (head, target.path))
     if (
-        not _locations(request.query, (head, target.path))
+        not _locations(intent, (head, target.path))
         or any(d.type_only for d in pair_docs)
         or not terms.observed_names(pair_docs, observation, _digest)
         or len(request.sources.catalog._owners.get(target.name, ())) != 1

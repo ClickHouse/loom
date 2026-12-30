@@ -10,8 +10,8 @@ from loom import file_passage_terms as terms
 from loom.file_candidate_lines import _verified
 from loom.file_catalog import _Declaration
 from loom.file_linked_preview import Assessment, _in_code
-from loom.file_options import _child, _nodes, _text
-from loom.file_passage_links import Link, _language, _span
+from loom.file_options import _child, _items, _nodes, _text
+from loom.file_passage_links import Link, _language, _Ranges, _span
 from loom.file_passage_pairs import competing_caller
 from loom.file_passages import SECTION_LINES, Match, action_text
 from loom.file_selection import LinkedPair, _locations
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 class _Plan(NamedTuple):
     edge: Link
     neighbors: tuple[_Declaration, ...] = ()
+    actions: tuple[tuple[set[bytes], set[bytes]], ...] = ()
 
 
 def _parallel(parts: tuple[str, str, str]) -> bool:
@@ -74,12 +75,13 @@ def _shared_name(request: Assessment, head: str, parts: tuple[str, str, str]) ->
     # contain code that matches a question beside the link.
     docs = {d.path: d for d in request.sources._passage_docs}
     a, b = (terms.terms(action_text(part), _digest) - edge.terms for part in parts[1:])
-    for first_words, second_words in ((a - b, b - a), (b - a, a - b)):
-        if _in_code(docs[edge.a], edge.left, first_words, body_only=True) and _in_code(
-            docs[edge.b], edge.right, second_words, body_only=True
-        ):
-            return _Plan(edge)
-    return None
+    actions = tuple(
+        (left_words, right_words) if edge.from_left else (right_words, left_words)
+        for left_words, right_words in ((a - b, b - a), (b - a, a - b))
+        if _in_code(docs[edge.a], edge.left, left_words)
+        and _in_code(docs[edge.b], edge.right, right_words)
+    )
+    return _Plan(edge, actions=actions) if actions else None
 
 
 def _nearby_call(request: Assessment, head: str, peak: int) -> Link | None:
@@ -143,6 +145,46 @@ def _neighbors(request: Assessment, head: str, parts: tuple[str, str, str]) -> _
 _CALL = re.compile(rb"[\w$](?=[ \t]*\()")
 
 
+def _body_words(fn: Node, spans: _Ranges) -> set[bytes]:
+    """Count identifiers in the routine's own body within the matched passages."""
+    words = set()
+    stack = _items(fn.child_by_field_name("body"))
+    while stack:
+        node = stack.pop()
+        if node.type in terms._ROUTINES or node.type in (
+            "class_definition",
+            "class_declaration",
+            "import_statement",
+            "import_from_statement",
+        ):
+            continue
+        if node.type in (
+            "identifier",
+            "field_identifier",
+            "property_identifier",
+            "shorthand_property_identifier",
+        ):
+            section = node.start_point.row // SECTION_LINES
+            if any(start <= section <= stop for start, stop in spans):
+                words.update(terms.terms(_text(node), _digest))
+        else:
+            stack.extend(_items(node))
+    return words
+
+
+def _target_words(edge: Link, path: str, source: str) -> set[bytes]:
+    root = terms._root(path, source.encode())
+    if not root:
+        return set()
+    spans = edge.right if edge.from_left else edge.left
+    matches = [
+        fn
+        for fn in _nodes(root, *terms._ROUTINES)
+        if _digest(_child(fn, "name")) == edge.symbol and not terms._nested(fn)
+    ]
+    return _body_words(matches[0], spans) if len(matches) == 1 else set()
+
+
 def _predicate(call: Node) -> bool:
     # A caller can forward a value without ever testing it.
     node = call
@@ -171,9 +213,14 @@ def _predicate(call: Node) -> bool:
 
 def _called(plan: _Plan, checked: dict[str, str]) -> bool:
     edge = plan.edge
-    caller = _ends(edge)[0]
+    caller, target = _ends(edge)
     source = checked[caller].encode()
     spans = edge.left if edge.from_left else edge.right
+    if plan.actions:
+        target_words = _target_words(edge, target, checked[target])
+        needed = {word for a, b in plan.actions if b & target_words for word in a}
+        if not needed:
+            return False
     found = False
     used = set()
     for node in terms._nodes(caller, source, _CALL):
@@ -185,12 +232,10 @@ def _called(plan: _Plan, checked: dict[str, str]) -> bool:
         ):
             continue
         call = terms._invocation(node)
-        if not call or not (fn := terms._routine(call)):
+        if not call or not (fn := terms._routine(call)) or terms._nested(fn):
             continue
         if node.parent == call:
-            # A parameter with the same spelling can hide even a unique function.
-            name = _text(node)
-            if any(other != node and _text(other) == name for other in _nodes(fn, "identifier")):
+            if terms._sole_use(fn, _text(node)) != node:
                 continue
         elif plan.neighbors:
             # A call on an object cannot verify a free function with the
@@ -199,6 +244,10 @@ def _called(plan: _Plan, checked: dict[str, str]) -> bool:
         elif edge.kind == "named" and (
             not node.parent or _child(node.parent, "object") not in ("self", "this")
         ):
+            continue
+        if plan.actions:
+            if needed & _body_words(fn, spans):
+                return True
             continue
         if _span(n, n) in spans:
             found = True
@@ -238,7 +287,7 @@ def suggest(
     if not plan:
         from loom import file_call_flags
 
-        return file_call_flags.suggest(request, head, parts[0], texts, openings)
+        return file_call_flags.suggest(request, head, parts[0], intent, texts, openings)
     edge = plan.edge
     caller, target = _ends(edge)
     docs = request.sources._passage_docs

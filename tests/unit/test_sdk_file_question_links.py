@@ -117,6 +117,80 @@ async def test_a_parameter_can_shadow_a_unique_name() -> None:
     assert not await _pair(files=files, linked=False)
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    return (lambda: tariff(parcel.handling_charge))()\n",
+        "    def cost():\n        return tariff(parcel.handling_charge)\n    return cost()\n",
+        "    class Price:\n        def cost(self):\n"
+        "            return tariff(parcel.handling_charge)\n    return Price().cost()\n",
+    ],
+)
+async def test_a_nested_call_can_capture_a_parameter(body: str) -> None:
+    files = _FILES | {_ORIGIN: "def submit(parcel, tariff):\n" + body}
+    assert not await _pair(files=files, linked=False)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    return tariff(1)\n\ndef other(parcel):\n    return parcel.handling_charge\n",
+        "    return tariff(lambda: parcel.handling_charge)\n",
+    ],
+)
+async def test_a_nearby_routine_cannot_supply_the_callers_action(body: str) -> None:
+    files = _FILES | {_ORIGIN: "def submit(parcel):\n" + body}
+    assert not await _pair(files=files, linked=False)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("ext", ["go", "ts"])
+@pytest.mark.parametrize(
+    "value,result,expected",
+    [
+        ("1", "roundAmount", False),
+        ("handlingCharge", "1", False),
+        ("handlingCharge", "roundAmount", True),
+    ],
+)
+async def test_the_actions_must_appear_in_both_bodies(
+    ext: str, linked: bool, value: str, result: str, expected: bool
+) -> None:
+    origin, target, spare = (f"src/{name}.{ext}" for name in ("submit", "collect", "spare"))
+    if ext == "go":
+        files = {
+            origin: f"func submit(handlingCharge int) int {{\n    return tariff({value})\n}}\n",
+            target: (
+                "func tariff(roundAmount int) int {\n"
+                "    if isClosed() { return 0 }\n"
+                f"    return {result}\n}}\n"
+            ),
+            spare: "func history() int {\n    return 42\n}\n",
+        }
+    else:
+        files = {
+            origin: f"function submit(handlingCharge: number) {{\n    return tariff({value});\n}}\n",
+            target: (
+                "function tariff(roundAmount: number) {\n"
+                "    if (isClosed()) return 0;\n"
+                f"    return {result};\n}}\n"
+            ),
+            spare: "function history() {\n    return 42;\n}\n",
+        }
+    rows = [
+        dict(
+            _row(previous),
+            path=path,
+            end_line=len(files[path].splitlines()),
+            body="1\t" + files[path].splitlines()[0] + "\n",
+        )
+        for previous, path in ((_TARGET, target), (_SPARE, spare))
+    ]
+    pair = await _pair(files=files, linked=linked, results=rows)
+    match = LinkedPair(origin, target, "indexed_call" if linked else "unique_name")
+    assert pair == (match if expected else None)
+
+
 _REPORT = (
     "Our normal export succeeds but the strict export complains about unsafe input. "
     "Why does an export complain about unsafe input? How are both modes handled?"
@@ -351,6 +425,22 @@ async def _phase(
 
 async def test_opposite_values_of_the_same_parameter_explain_two_stages() -> None:
     assert await _phase() == LinkedPair(_ROUTER, _CHECK, "indexed_call")
+
+
+async def test_a_contrast_in_the_observation_does_not_exclude_a_stage() -> None:
+    query = _PHASE.replace("after checkout.", "after checkout but not when output is saved.")
+    assert await _phase(query=query) == LinkedPair(_ROUTER, _CHECK, "indexed_call")
+    assert not await _phase(query=query.replace("output is saved", "the module is excluded"))
+
+
+async def test_a_destructured_parameter_can_shadow_a_stage_call() -> None:
+    from loom.file_call_flags import _arguments
+    from loom.file_passage_terms import _root
+
+    source = b"function first({perform}, item: Item) { return perform(item, true); }"
+    root = _root("src/executor.ts", source)
+    assert root
+    assert not _arguments(root.named_children[0], "perform")
 
 
 async def test_two_stages_cannot_explain_an_unrelated_question() -> None:
