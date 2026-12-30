@@ -98,11 +98,11 @@ def _cut(row: Mapping[str, Any]) -> bool:
 
 async def note_remote(cfg: Any, repo: Any) -> None:
     """Mark the ledger with a differently named remote before the first read from it, and
-    again when the entry has another such remote: the time of the mark is where its history
-    starts. A "1" names no remote and stands."""
-    if cfg.remote_repo == cfg.repo:
-        return
+    again when a marked entry has another remote, the original included: the time of the
+    mark is where the history of a remote starts. A "1" names no remote and stands."""
     held = await repo.get_state(cfg.org, cfg.namespace, REMOTE_HISTORY)
+    if cfg.remote_repo == cfg.repo and not held:
+        return
     if held != "1" and held.lower() != cfg.remote_repo.lower():  # GitHub's names have no case
         await repo.set_state(cfg.org, cfg.namespace, REMOTE_HISTORY, cfg.remote_repo)
 

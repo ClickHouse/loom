@@ -543,3 +543,21 @@ async def test_a_forks_rows_count_from_the_first_read_of_its_own_remote(
     await closing.note_remote(dataclasses.replace(cfg, git_remote=moved), CodeRepo())
     assert await merged() == [] and await warned() == 1
     assert await by_commit() == [[], {}]
+
+    async def originals(_cfg: Any, _since: Any) -> list[Any]:
+        at = _ago(1).replace(tzinfo=None)
+        return [MergedPR(7, "t", "a", [], "e" * 40, at, at, head_ref="feat/x")]
+
+    async def nothing(_cfg: Any, _since: Any) -> list[Any]:
+        return []
+
+    # Then to the original, whose pull request is read, and back to that same fork.
+    for remote, answer, want in ((REMOTE, originals, ["e" * 40]), (moved, nothing, [])):
+        entries[1]["git_remote"] = remote
+        monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+        monkeypatch.setattr(worker, "_merged_prs", answer)
+        await asyncio.sleep(1.1)
+        now = dataclasses.replace(cfg, git_remote=remote)
+        await worker._sync_repo(now, CodeRepo(), worker.CodePrHistoryResult(), KeepOut(now, "test"))
+        assert await merged() == want
+    assert await by_commit() == [[], {}]
