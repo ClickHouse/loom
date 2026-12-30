@@ -326,6 +326,7 @@ from server.memory.store import (
     label_heads_by_keys,
     label_item_sets,
     label_sets,
+    label_sets_by_keys,
     publication_requests,
     record_query,
     review_gate,
@@ -4754,6 +4755,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The heads of the memories and documents a write cites decide its label.
     "label heads of cited memories": lambda c: label_heads_by_keys(
         Identity(org="acme", namespace="team", agent="*", user_id="*", session_id="*"),
+        ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The label sets the cited memories' heads carry pick the sets a write's label checks.
+    "label sets of cited memories": lambda c: label_sets_by_keys(
+        "acme",
+        "team~derived",
         ["k1", "k2"],
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]

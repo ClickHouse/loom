@@ -2191,18 +2191,19 @@ async def readable_heads(
     documents `knowledge.get` serves the caller at `source_uris`, read together and without
     noting them as served (a write's label reads them, `server.memory.app.labels`): the
     namespace's own, which is the newest head under the namespace or its derived shadow
-    that the request's label scope admits, as `source_claims.served_document` picks it,
+    that the writer's label scope admits, as `source_claims.served_document` picks it,
     else the admitted copy of a mirror the namespace marks (`_admitted_copy_heads`); an
     address that holds neither is left out. So a document stored under a label passes that
-    label on, and one the scope leaves out reads as a missing one. The shadow is read only
-    when the scope may read a row there (`label_scope.reads_shadows`), as private work:
-    under the Postgres authority a head found there can take more statements
-    (`documents._newest`), and a hidden one must not show in the call's counted work.
+    label on, and one the scope leaves out reads as a missing one. The shadow is read when
+    it holds a label set (`namespace_labels.cited_shadow`), as private work: under the
+    Postgres authority a head found there can take more statements (`documents._newest`),
+    and a hidden one must not show in the call's counted work. Of the sets that carry
+    items, the scope checks those the shadow's heads carry alone (`namespace_labels.citing`).
     Raises `StampsUnread` when what the namespace withholds could not be read
-    (`copy_freshness.served` with `strict`), and `LabelStateUnavailable` when the scope
-    could not read the namespace's label sets whole (`namespace_labels.whole_scope`) or a
-    mirror's check could not be read, so a document the caller may read is never answered
-    as missing."""
+    (`copy_freshness.served` with `strict`), `LabelStateUnavailable` when that scope could
+    not be read whole or a mirror's check could not be read, so a document the caller may
+    read is never answered as missing, and `LabelSetsPastBound` when the heads' sets are
+    past a bound of that scope."""
     # not served: the label reads the rows' namespace and label columns
     from server.auth import namespace_labels
     from server.knowledge.app import source_access
@@ -2214,17 +2215,19 @@ async def readable_heads(
             return await documents_repo.head_reach(org, name, uris)
 
     served = await copy_freshness.served(org, namespace, source_uris, strict=True)
-    scope = await namespace_labels.whole_scope(org, [namespace])
-    shadows = label_scope.reads_shadows(scope, [namespace])
-    found: dict[str, dict[str, Any]] = {}
-    for heads in await asyncio.gather(
+    shadow = await namespace_labels.cited_shadow(org, namespace)
+    read = await asyncio.gather(
         documents_repo.head_reach(org, namespace, served),
-        *(shadow_heads(name, served) for name in shadows),
-    ):
-        for uri, row in heads.items():
-            newer = uri not in found or int(row["version"]) > int(found[uri]["version"])
-            if newer and label_scope.admits(row, scope):
-                found[uri] = row
+        *([] if shadow is None else [shadow_heads(shadow, served)]),
+    )
+    cited = {int(row["label_set_id"] or 0) for heads in read[1:] for row in heads.values()}
+    found: dict[str, dict[str, Any]] = {}
+    async with namespace_labels.citing(org, namespace, cited) as scope:
+        for heads in read:
+            for uri, row in heads.items():
+                newer = uri not in found or int(row["version"]) > int(found[uri]["version"])
+                if newer and label_scope.admits(row, scope):
+                    found[uri] = row
     missing = [u for u in source_uris if u not in found]
     if missing:
         plan = await source_access.prepare(org, [namespace])

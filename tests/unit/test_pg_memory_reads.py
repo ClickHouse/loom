@@ -10,6 +10,7 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal
 from operator import itemgetter
 from typing import Any
 
@@ -1135,6 +1136,22 @@ async def test_live_keys_stop_at_the_first_head_of_each_key(
     assert await pg_memory.live_keys("o", ["n"], [NUL], deleted=deleted) == set()
     assert await pg_memory.live_keys(NUL, ["n"], ["a"], deleted=deleted) == set()
     assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_cited_keys_label_sets_are_read_from_the_authoritys_live_heads(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the label sets a write's cited keys carry in a shadow are read from
+    ClickHouse under the Postgres authority, where the newest heads live, or include a
+    deleted head's set, which no read serves."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    fake.rows = [{"label_set_id": Decimal(2**64 - 1)}]
+    got = await reads.label_sets_by_keys("o", "n~derived", ["k"], scope=WHOLE_NAMESPACE)
+    assert got == frozenset({2**64 - 1})
+    sql, args = fake.only()
+    assert args == ("o", "n~derived", ["k"]) and "FROM loom.memory_current" in sql
+    assert "tombstoned_at' IS NULL" in sql and "<> 0" in sql
 
 
 @pytest.mark.asyncio

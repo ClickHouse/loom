@@ -76,10 +76,12 @@ def _reach(monkeypatch: pytest.MonkeyPatch, answers: dict[str, bool | None]) -> 
     monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
 
 
-async def _whole() -> LabelScope:
-    """`whole_scope` over `t`, with `request_scope` the process's loader."""
+async def _cited() -> LabelScope:
+    """The scope a write that cites rows of `t` reads them under (`citing`), with
+    `request_scope` the process's loader."""
     namespace_labels.install(bot_of=run_reads.bot_family)
-    return await namespace_labels.whole_scope(ORG, ("t",))
+    async with namespace_labels.citing(ORG, "t", ()) as scope:
+        return scope
 
 
 async def test_an_entry_of_an_erased_incarnation_is_unheld_by_a_caller_who_holds_the_name(
@@ -113,19 +115,19 @@ async def test_a_lapsed_entry_is_held_only_where_the_gate_says_yes(
 ) -> None:
     """Fails when a lapsed entry is held by a caller the gate refuses, or could not
     verify (`_gate_reads` None), or is left out for a caller the gate admits; or when a
-    check that could not verify leaves the scope as one a refusal leaves, which a read
-    that must find every row the caller may read (`whole_scope`) takes as whole."""
+    check that could not verify leaves the scope as one a refusal leaves, which a write's
+    citation of the target's rows (`citing`) takes as whole."""
     _removals(monkeypatch, LAPSED)
     _reach(monkeypatch, {"s": None})
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert (scope.unheld, scope.removals_unverified) == ({"t": (LAPSED.entry,)}, True)
     with pytest.raises(namespace_labels.LabelStateUnavailable):
-        await _whole()
+        await _cited()
     set_current_auth(_caller())  # a new request
     _reach(monkeypatch, {"s": False})
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert (scope.unheld, scope.removals_unverified) == ({"t": (LAPSED.entry,)}, False)
-    assert await _whole() is scope
+    assert await _cited() == scope
     set_current_auth(_caller())  # a new request
     _reach(monkeypatch, {"s": True})
     assert (await namespace_labels.request_scope(ORG, ("t",))).unheld == {}
@@ -162,9 +164,8 @@ async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a request whose read of the removals failed reads anything but the
-    fail-closed scope, or one a read that must find every row the caller may read
-    (`whole_scope`) takes as whole: the rows it hides may carry an entry the caller
-    holds."""
+    fail-closed scope, or one a write's citation of the target's rows (`citing`) takes as
+    whole: the rows it hides may carry an entry the caller holds."""
 
     async def down(org: str) -> tuple[Removal, ...]:
         raise ConnectionError("the read failed")
@@ -174,7 +175,7 @@ async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
     assert scope == LabelScope(targets=("t",), summary_unread=True, removals_unverified=True)
     assert "empty(reach_removed)" in label_scope.namespaces_sql(scope, {})
     with pytest.raises(namespace_labels.LabelStateUnavailable):
-        await _whole()
+        await _cited()
 
 
 async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later(
@@ -234,10 +235,9 @@ async def test_an_org_past_the_bound_hides_every_row_that_carries_an_entry(
     ch = RecordingCH().on("FROM loom.label_removals", [row] * 101)
     ch.install(monkeypatch)
     scope = await namespace_labels.request_scope(ORG, ("t",))
-    # Every read hides those rows: a read that must find every row the caller may read
-    # takes the scope as whole.
+    # Every read hides those rows: a write's citation takes the scope as whole.
     assert (scope.summary_unread, scope.removals_unverified) == (True, False)
-    assert await _whole() is scope
+    assert await _cited() == scope
     (read,) = ch.statements("FROM loom.label_removals", kind="query_all")
     assert "FINAL" in read.sql and read.params == {"org": ORG, "cap": 101}
 

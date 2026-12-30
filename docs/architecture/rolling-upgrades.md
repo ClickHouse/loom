@@ -27727,18 +27727,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       cites such a document carries its label and is stored in the target's derived shadow
       on N, while on N-1 it carries none of it and is stored in the target, read by every
       reader of the target, until N-1 stops serving. A writer whose scope does not admit
-      the document is labelled alike on both builds, as for a missing document. N refuses
-      a write that cites a memory or a document 503 `derivation_pending` when the cited
-      namespace's label scope may leave out a row the writer reads (its label sets, a
-      grant one names, the removals or the gate check that holds a lapsed removal unread;
-      a set of items refused unchecked, or past the item rows the request's other reads
-      spent), where N-1 reads under that scope and labels the write without an item the
-      scope leaves out. Both builds store and read labelled rows, so a rollback leaves N's
-      rows readable as stored and needs no step. No pass labels again a row written before
-      the rollout or by N-1. `tests/unit/test_readable_heads_mirrors.py`,
-      `tests/unit/test_label_for_write.py`, `tests/unit/test_namespace_labels_items.py`
-      and `tests/unit/test_request_scope.py` check N's side; the mixed-version gate does
-      not check this rule.
+      the document is labelled alike on both builds, as for a missing document. N reads a
+      cited memory or document under a scope that checks the items of the label sets the
+      cited heads carry alone. N-1 reads a cited memory under the request's own scope,
+      whose bounds on every set of the shadow may leave out a set a read of the writer's
+      own rows served: such a memory labels the write on N and adds nothing on N-1. N
+      refuses a write that cites a memory or a document 503 `derivation_pending` when that
+      scope may leave out a cited row (its label sets, a grant one names, an item's check,
+      the removals or the gate check that holds a lapsed removal unread), and 503
+      `label_state_unavailable` when the cited sets are past a bound of one read, where
+      N-1 labels the write without the item the scope leaves out. Both builds store and
+      read labelled rows, so a rollback leaves N's rows readable as stored and needs no
+      step. No pass labels again a row written before the rollout or by N-1.
+      `tests/unit/test_readable_heads_mirrors.py`, `tests/unit/test_label_for_write.py`,
+      `tests/unit/test_namespace_labels_items.py` and `tests/unit/test_request_scope.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

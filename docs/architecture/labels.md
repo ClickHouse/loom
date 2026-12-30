@@ -1282,14 +1282,20 @@ The label is gathered from:
   namespace or its derived shadow that the writer's label scope admits, else a copy that a
   mirror the namespace marks holds and the writer's access admits
   (`document_reads.readable_heads`). So a document stored under a label passes that label
-  on, and one whose label the scope does not admit adds what a missing one does. An
-  address left out only because what its namespace withholds could not be read refuses the
-  write, as an item that cannot be read does, and so does a memory or document read under
-  a label scope that may leave out a row the writer reads: the namespace's label sets, a
-  grant one names, the removals or the gate check that holds a lapsed removal went unread,
-  a set that carries items was refused before every item was checked, or the request's
-  other reads spent the item rows a set would have fit with its namespace's own sets alone
-  (`namespace_labels.whole_scope`);
+  on, and one whose label the scope does not admit adds what a missing one does. Of the
+  label sets that carry items, that scope checks only those the cited heads carry in the
+  derived shadow, read under any label, as a read that serves rows checks them under no
+  collection limit (`namespace_labels.citing`): whether a cited row is read never depends
+  on the shadow's other sets or on what the request's other reads loaded, which decide
+  the bounds of a read's own check, so a row a read of the writer's own rows served is
+  read here too. An address left out only because what its namespace withholds could not
+  be read refuses the write, as an item that cannot be read does, and so does a memory or
+  document read under a scope that may leave out a cited row: the namespace's label sets,
+  a grant one names, an item's check, the removals or the gate check that holds a lapsed
+  removal went unread (503 `derivation_pending`). Cited sets that carry more item rows
+  together than one read loads, or that a shadow past the label sets one read loads did
+  not load, refuse the write 503 `label_state_unavailable`, which the same write meets
+  again;
 - the namespaces `labels` names, with those their default labels name when the writer
   reads the namespace. One it does not read adds only itself, and no removal drops it, so
   neither a refusal nor the width says what its settings or grants hold. `labels: []`
@@ -1370,10 +1376,13 @@ it, that bot's row, never from a cache (`run_reads.companion_of`). A person's wr
 target that labels people's writes also reads its run's incomplete markers
 (`run_reads.marked_reads`), since a run that lost reads refuses it. The heads of the items
 of each namespace the write cites are read together, eight namespaces at a time, as
-decision statements; a namespace's documents take one read more, for its derived shadow,
-when the writer's label scope reads a row there. That read runs as private work, counted
-in no part of `Server-Timing` or of the request's ledger row, so a hidden document there
-changes no count the writer is served. The incarnations of the namespaces `labels`
+decision statements. Where the namespace's derived shadow holds a label set, its
+memories take one read more, of the label sets the cited heads carry there, and its
+documents one read of the shadow's heads, and the scope the heads are read under checks
+the items of those sets alone. Those reads and that check run as private work, the check
+with memos of its own, counted in no part of `Server-Timing` or of the request's ledger
+row and taken by no later read of the request, so a hidden row there changes no count the
+writer is served. The incarnations of the namespaces `labels`
 declares and of the cited items' namespaces are read in one statement, and one more only
 when a default label names a namespace outside them. The target's default label, whether
 it labels people's writes, and the grants to everyone in the org come from the org's

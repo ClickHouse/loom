@@ -3486,6 +3486,25 @@ async def heads_for_identity(
     return {r["memory_key"]: _counted(r) for r in rows}
 
 
+async def cited_label_sets(
+    org: str, shadow: str, memory_keys: Sequence[str], *, scope: Any
+) -> frozenset[int]:
+    """The label sets the live heads of `memory_keys` in the derived shadow `shadow` carry,
+    under any identity `scope` reads and under any label (`reads.label_sets_by_keys`)."""
+    memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
+    if not memory_keys or pg.unstorable(org) or pg.unstorable(shadow):
+        return frozenset()  # Postgres holds no such text, so no such key
+    args: list[Any] = [org, shadow, memory_keys]
+    rows = await pg.fetch(
+        "SELECT DISTINCT (row->>'label_set_id')::numeric AS label_set_id "
+        "FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+        "AND memory_key = ANY($3::text[]) AND (row->>'label_set_id')::numeric <> 0"
+        f"{pg_scope_and(scope, args)}{_live_sql(include_tombstoned=False, include_expired=True)}",
+        *args,
+    )
+    return frozenset(int(r["label_set_id"]) for r in rows)
+
+
 async def head_versions(keys: Sequence[IdentityKey]) -> dict[IdentityKey, int]:
     """The head version of each exact key, a deleted head's too; a key with none (erased)
     is absent."""

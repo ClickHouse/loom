@@ -76,7 +76,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast,
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
-from server.auth.namespace_labels import LabelStateUnavailable
+from server.auth.namespace_labels import LabelSetsPastBound, LabelStateUnavailable
 from server.core import (
     audit_label,
     grant_cache,
@@ -88,6 +88,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     RUN_INCOMPLETE_NEXT_STEP,
@@ -633,6 +634,8 @@ async def _read_label(
         raise ValidationError(DECLARES_DERIVATION_TEXT, reason="declares_derivation_required")
     try:
         ev, facts, found = await _evidence(ctx, p, declared, items=per_item)
+    except LabelSetsPastBound:
+        raise  # the same write meets it again: no derivation is pending
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     if found.cited and not per_item:
@@ -2200,24 +2203,32 @@ async def _items(
     org: str, kind: str, namespace: str, keys: list[str]
 ) -> Sequence[Mapping[str, Any]]:
     """The items at `keys` of one namespace as the writer reads them, by their namespace
-    and label columns; none when it may not read the namespace. Raises
-    `LabelStateUnavailable` when its reach on the namespace could not be verified, when the
-    request's label scope could not read the namespace's label sets whole
-    (`namespace_labels.whole_scope`, which the document read takes too), or when the items
-    could not be read: an item it may have read is never left out of the label."""
+    and label columns; none when it may not read the namespace. A memory is read under
+    the scope that checks the items of the label sets its heads carry in the namespace's
+    derived shadow alone (`namespace_labels.citing`), as a document is
+    (`document_reads.readable_heads`). Raises `LabelStateUnavailable` when its reach on
+    the namespace could not be verified, when that scope could not be read whole, or when
+    the items could not be read, and `LabelSetsPastBound` when the cited sets are past a
+    bound of that scope: an item it may have read is never left out of the label."""
     if not await _reaches(org, namespace):
         return ()
     try:
         if kind == "memory":
             import server.memory.store as memory_repo
 
-            # The read below takes this scope from the request's memo.
-            await namespace_labels.whole_scope(org, [namespace])
+            sets: frozenset[int] = frozenset()
+            if (shadow := await namespace_labels.cited_shadow(org, namespace)) is not None:
+                # Under any label: a hidden head here must add to no count the writer is served.
+                with private_work():
+                    sets = await memory_repo.label_sets_by_keys(
+                        org, shadow, keys, scope=request_scope()
+                    )
             # The keys under any agent, user and session the request's own scope reads.
             identity = memory_repo.Identity(
                 org=org, namespace=namespace, agent="*", user_id="*", session_id="*"
             )
-            return await memory_repo.label_heads_by_keys(identity, keys, scope=request_scope())
+            async with namespace_labels.citing(org, namespace, sets):
+                return await memory_repo.label_heads_by_keys(identity, keys, scope=request_scope())
         from server.knowledge.app import document_reads
 
         return await document_reads.readable_heads(org, namespace, keys)

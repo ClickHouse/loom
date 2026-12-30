@@ -1,8 +1,9 @@
 """`document_reads.readable_heads`, which a write's label reads the documents it cites
-through: the newest head under the namespace or its derived shadow that the request's
-label scope admits, else the newest admitted copy of a mirror the namespace marks, every
-copy checked from metadata together and each mirror's heads read once, with no text read
-and no mirror noted as served."""
+through: the newest head under the namespace or its derived shadow, read when it holds a
+label set, that the writer's label scope admits, a scope that checks the items of the sets
+the shadow's heads carry alone; else the newest admitted copy of a mirror the namespace
+marks, every copy checked from metadata together and each mirror's heads read once, with
+no text read and no mirror noted as served."""
 
 from __future__ import annotations
 
@@ -12,8 +13,14 @@ from typing import Any
 
 import pytest
 
-from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import label_scope, naming, request_work
+from server.auth import namespace_labels
+from server.auth.namespace_labels import (
+    LabelSetsPastBound,
+    LabelStateUnavailable,
+    ShadowSet,
+    ShadowSets,
+)
+from server.core import label_scope, naming, per_item_scope, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness, document_reads, source_access, source_documents
 from server.knowledge.app.source_access import Admitted
@@ -41,6 +48,8 @@ def _head(namespace: str, uri: str, **label: Any) -> dict[str, Any]:
 
 # The columns of a document stored in the shadow under label set 7, which names `hr`.
 LABELLED = {"label_set_id": 7, "input_namespaces": ["hr#0"], "version": 2}
+# The shadow's live label sets: 7, and 8, which names `fin`.
+SETS = (ShadowSet(7, ("hr#0",)), ShadowSet(8, ("fin#0",)))
 
 
 def _copy(mirror: str, uri: str, at: int) -> Admitted:
@@ -58,6 +67,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         # The columns of a head that differ from `_head`'s defaults, by (namespace, address).
         "labelled": {},
         "scope": LabelScope(targets=(NS,)),
+        # The shadow's live label sets, none by default, and the sets each scope checked.
+        "sets": (),
+        "checked": [],
         "admitted": [],
         "checks": [],
         "head_reads": [],
@@ -94,7 +106,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def scope(org: str, names: Any) -> LabelScope:
         assert list(names) == [NS]
+        state["checked"].append(per_item_scope.current().checked_sets)
         return state["scope"]
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(state["sets"] if s == SHADOW else ()) for s in shadows}
 
     async def prepare(org: str, names: Any) -> Any:
         return plan
@@ -110,6 +126,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(copy_freshness, "served", served)
     monkeypatch.setattr(documents_repo, "head_reach", head_reach)
     monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(source_documents, "admitted_copies", admitted_copies)
     monkeypatch.setattr(source_documents, "get", no_get)
@@ -162,47 +179,52 @@ async def test_an_unread_mirror_check_refuses(world: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize(
-    "scope",
+    ("scope", "refused"),
     [
-        pytest.param(LabelScope(targets=(NS,), shadows_unread=True), id="label sets unread"),
-        pytest.param(LabelScope(targets=(NS,), items_unchecked=True), id="items unchecked"),
         pytest.param(
-            LabelScope(targets=(NS,), items_past_bound=True, items_past_shared_bound=True),
-            id="item rows spent by other reads",
+            LabelScope(targets=(NS,), shadows_unread=True),
+            LabelStateUnavailable,
+            id="label sets unread",
+        ),
+        pytest.param(
+            LabelScope(targets=(NS,), items_unchecked=True),
+            LabelStateUnavailable,
+            id="items unchecked",
         ),
         pytest.param(
             LabelScope(targets=(NS,), summary_unread=True, removals_unverified=True),
+            LabelStateUnavailable,
             id="removals unread",
         ),
         pytest.param(
             LabelScope(targets=(NS,), unheld={NS: ("s#1",)}, removals_unverified=True),
+            LabelStateUnavailable,
             id="lapsed removal unverified",
+        ),
+        pytest.param(
+            LabelScope(targets=(NS,), items_past_bound=True),
+            LabelSetsPastBound,
+            id="cited sets past a bound",
         ),
     ],
 )
-async def test_a_scope_that_could_not_read_the_label_sets_whole_refuses(
-    world: dict[str, Any], scope: LabelScope
+async def test_a_scope_that_may_leave_out_a_cited_document_refuses(
+    world: dict[str, Any], scope: LabelScope, refused: type[Exception]
 ) -> None:
-    """Fails when a scope that may leave out a row the caller reads answers it as
-    missing: a labelled document the caller may read, or one carrying a removal the caller
+    """Fails when a scope that may leave out a document another read of the caller serves
+    answers it as missing: a labelled document, or one carrying a removal the caller
     holds, would label the write with nothing. That is a scope whose label sets, a grant
-    one names, its removals or a lapsed removal's gate check went unread, or whose set of
-    items was refused unchecked or past item rows the request's other reads spent. It
-    refuses before any head is read."""
+    one names, its removals or a lapsed removal's gate check went unread, or whose cited
+    set of items was refused unchecked, each refused as a read a retry may pass, or past a
+    bound, which the same write meets again. No mirror is read for the address."""
     world["scope"] = scope
+    world["sets"] = SETS
     world["heads"][SHADOW] = {ONE}
     world["labelled"][(SHADOW, ONE)] = LABELLED
-    with pytest.raises(LabelStateUnavailable):
+    with pytest.raises(LabelStateUnavailable) as e:
         await document_reads.readable_heads(ORG, NS, [OWN, ONE])
-    assert world["head_reads"] == [] and world["checks"] == []
-
-
-async def test_a_set_past_its_own_bound_reads_as_before(world: dict[str, Any]) -> None:
-    """Fails when a set past a bound the namespace's own sets pass refuses the read: every
-    read refuses it again, so its rows are ones the caller may not read, and a refusal
-    would stop every write that cites the namespace for good."""
-    world["scope"] = LabelScope(targets=(NS,), items_past_bound=True)
-    assert await document_reads.readable_heads(ORG, NS, [OWN]) == [_head(NS, OWN)]
+    assert type(e.value) is refused
+    assert world["checks"] == []
 
 
 async def test_a_document_stored_in_the_derived_shadow_is_read_with_its_label(
@@ -213,6 +235,7 @@ async def test_a_document_stored_in_the_derived_shadow_is_read_with_its_label(
     reader without that label would read what was drawn from it. Found there, the address
     reads no mirror."""
     world["scope"] = LabelScope(targets=(NS,), shadows={SHADOW: (7,)})
+    world["sets"] = SETS
     world["heads"][SHADOW] = {ONE}
     world["labelled"][(SHADOW, ONE)] = LABELLED
     got = await document_reads.readable_heads(ORG, NS, [OWN, ONE])
@@ -224,10 +247,27 @@ async def test_a_document_stored_in_the_derived_shadow_is_read_with_its_label(
     assert world["checks"] == []
 
 
+async def test_the_scope_checks_the_items_of_the_sets_the_shadows_heads_carry_alone(
+    world: dict[str, Any],
+) -> None:
+    """Fails when the scope checks the items of the shadow's other sets, whose bounds would
+    then decide whether a cited document is read, or when a shadow that holds no label set
+    is read: no read admits a row of it."""
+    world["heads"][SHADOW] = {ONE}
+    world["labelled"][(SHADOW, ONE)] = LABELLED
+    await document_reads.readable_heads(ORG, NS, [OWN, ONE])
+    assert world["head_reads"] == [(NS, sorted([OWN, ONE]))]
+    assert world["checked"] == [frozenset()]
+    world["sets"] = SETS
+    await document_reads.readable_heads(ORG, NS, [OWN, ONE])
+    assert world["checked"][1:] == [frozenset({(SHADOW, 7)})]
+
+
 async def test_the_newer_head_under_either_name_is_read(world: dict[str, Any]) -> None:
     """Fails when the read answers an address held under both names by another head than
     the newer one the scope admits, which `knowledge.get` serves."""
     world["scope"] = LabelScope(targets=(NS,), shadows={SHADOW: (7,)})
+    world["sets"] = SETS
     world["heads"][SHADOW] = {OWN}
     world["labelled"][(SHADOW, OWN)] = LABELLED
     assert await document_reads.readable_heads(ORG, NS, [OWN]) == [_head(SHADOW, OWN, **LABELLED)]
@@ -259,6 +299,7 @@ async def test_a_shadow_head_the_scope_does_not_admit_reads_as_a_missing_one(
     shadow holds nothing, so nothing the caller sees depends on a document its labels
     hide."""
     world["scope"] = scope
+    world["sets"] = SETS
     world["heads"][SHADOW] = set()
     missing = await document_reads.readable_heads(ORG, NS, [OWN, ONE])
     calls = (list(world["head_reads"]), list(world["checks"]))
@@ -279,6 +320,7 @@ async def test_the_shadows_statements_count_in_no_work_of_the_request(
     a hidden one would change the call's `Server-Timing` counts and bytes. The
     namespace's own read counts as before."""
     world["scope"] = LabelScope(targets=(NS,), shadows={SHADOW: (8,)})
+    world["sets"] = SETS
 
     async def counted(shadow: set[str]) -> tuple[int, int, int, int]:
         world["heads"][SHADOW] = shadow

@@ -2262,6 +2262,46 @@ async def label_heads_by_keys(
         return await _located(ch or _default_client(), body, params, memory_keys, strong=True)
 
 
+# The label set each head of the cited keys carries in a derived shadow, under every
+# identity the request reads and under any label.
+_CITED_SETS_SQL = """
+        SELECT DISTINCT label_set_id
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND namespace = {shadow:String}
+          AND memory_key IN {keys:Array(String)}
+          AND tombstoned_at IS NULL
+          AND label_set_id != 0
+          /*scope*/
+    """
+
+
+async def label_sets_by_keys(
+    org: str,
+    shadow: str,
+    memory_keys: list[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> frozenset[int]:
+    """The label sets the heads of `memory_keys` in the derived shadow `shadow` carry, under
+    any identity `scope` reads and under any label: the sets whose items a write's label
+    checks when it cites those keys (`namespace_labels.citing`). Located with sequential
+    consistency in a decision statement, as `label_heads_by_keys` locates the heads; under
+    the Postgres authority from the authority's heads."""
+    if not memory_keys:
+        return frozenset()
+    with query_step_tag("cited_label_sets"), decision_reads():
+        if pg.enabled():
+            return await pg_memory.cited_label_sets(org, shadow, memory_keys, scope=scope)
+        params: dict[str, Any] = {"org": org, "shadow": shadow, "keys": memory_keys}
+        sql = _CITED_SETS_SQL.replace("/*scope*/", scope_and(scope, params))
+        if read_your_writes_enabled():
+            sql = _sequential(sql)
+        rows = await (ch or _default_client()).query_all(sql, params=params)
+    return frozenset(int(r["label_set_id"]) for r in rows)
+
+
 def _keys_locate(
     identity: Identity,
     memory_keys: list[str],
