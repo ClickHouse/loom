@@ -806,17 +806,21 @@ class _Audit:
                    memory_key, memory_id, age_seconds
             FROM (SELECT a.memory_key AS memory_key, toString(a.memory_id) AS memory_id,
                          dateDiff('second', a.updated_at, now()) AS age_seconds
-                  FROM (SELECT agent, user_id, session_id, memory_key, memory_id, updated_at
+                  FROM (SELECT namespace, agent, user_id, session_id, memory_key, memory_id,
+                               updated_at
                         {self.live} AND {_SEARCHABLE} AND sensitivity != 'high'
                           AND value_len > 0) AS a
                   -- reached: a vector, or an error of its own the worker gave up on (a held,
-                  -- unbilled or still-retrying model call is the deployment's, and waiting)
-                  LEFT ANTI JOIN (SELECT agent, user_id, session_id, memory_key
+                  -- unbilled or still-retrying model call is the deployment's, and waiting).
+                  -- Both sides read the target and its readable shadows: a row is reached
+                  -- only by a vector of its own namespace.
+                  LEFT ANTI JOIN (SELECT namespace, agent, user_id, session_id, memory_key
                                   {self.vectors}
                                     AND (embedding_dim > 0 OR ({_GIVEN_UP}))
                                  ) AS b
-                    ON a.agent = b.agent AND a.user_id = b.user_id
-                   AND a.session_id = b.session_id AND a.memory_key = b.memory_key)
+                    ON a.namespace = b.namespace AND a.agent = b.agent
+                   AND a.user_id = b.user_id AND a.session_id = b.session_id
+                   AND a.memory_key = b.memory_key)
             ORDER BY age_seconds DESC, memory_key
             LIMIT {{lim:UInt32}}
             """

@@ -13,7 +13,7 @@ import json
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core import label_scope, naming, pg, pg_lease
 from server.core.datetimes import naive_utc_now
@@ -37,7 +37,12 @@ from server.memory.app import after_write, labels, pin_guard
 from server.memory.app.provenance import acting_actor
 from server.memory.domain import labels as label_rules
 from server.memory.domain import lock, protection, trust
-from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
+from server.memory.domain.copy_outcome import (
+    Outcome,
+    deciding_copy,
+    outcome_with,
+    source_exclusion,
+)
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
@@ -215,6 +220,20 @@ async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
     return published
 
 
+class Proposed(NamedTuple):
+    """What a copy rule's call did with one candidate, an evaluation or a write
+    (`copy_one`): its outcome, and the source's copy it was judged beside
+    (`deciding_copy`), or the locked copy a write would replace, with the name it is
+    stored under and its label columns, which decided the outcome unless it is a
+    collision; None for an outcome no copy decided, a proposal written included.
+    `everyone` holds when the proposal written is stored under the destination's own name
+    with no label set and no removal entry, so every reader of the destination reads it."""
+
+    outcome: Outcome
+    decided_by: Mapping[str, Any] | None = None
+    everyone: bool = False
+
+
 async def copy_one(
     read: MemoryRow,
     *,
@@ -227,10 +246,10 @@ async def copy_one(
     trigger: str,
     now: datetime,
     ch: Any,
-) -> Outcome:
+) -> Proposed:
     """Propose `read`, a source memory an evaluation judged new, as `namespace`'s copy of
     it under the trace `origin`: `applied` with the copy's id, or the outcome that wrote
-    nothing.
+    nothing (`Proposed`).
 
     The run's caller names who it runs for and reads no request state here: the source
     is read in `scope`, the proposal is stored under `actor`, the rule's owner, and the
@@ -243,11 +262,11 @@ async def copy_one(
     label is computed from the source as the owner's copy (`labels.label_for_copy`): a copy
     that names a namespace is stored in the destination's derived shadow, its label
     entries first. The heads at the copy's identity under both names are read with
-    sequential consistency and judged again (`destination_outcome`), and the insert holds
+    sequential consistency and judged again (`copy_outcome.outcome_with`), and the insert holds
     the key to the head under the name it is stored in, so two runs at once write one
-    copy; a live version under the other name is superseded. The destination's blacklist,
-    a label that cannot be stored, a lock on a row the copy would replace and the fences
-    of the insert funnel refuse by raising."""
+    copy; a live version under the other name is superseded. A lock on a row the copy would
+    replace answers `refused` with `held` beside that row. The destination's blacklist, a
+    label that cannot be stored and the fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -265,13 +284,13 @@ async def copy_one(
     # derived shadow at the same identity, which the read picks over the namespace's
     # own. That row was never this proposal's source.
     if src is None or (src.memory_id, src.namespace) != (read.memory_id, read.namespace):
-        return Outcome("refused", "changed", "")
+        return Proposed(Outcome("refused", "changed", ""))
     if (
         src.content_sha256 != read.content_sha256
         or source_exclusion(src, now=now) is not None
         or not selects(src)
     ):
-        return Outcome("refused", "changed", "")
+        return Proposed(Outcome("refused", "changed", ""))
     label = await labels.label_for_copy(src.org, src, namespace, trust.subject_of(actor))
     store = labels.store_namespace(namespace, label)
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
@@ -281,9 +300,10 @@ async def copy_one(
     )
     head, other = heads.get(keys[0]), heads.get(keys[1])
     at_key = [h.model_dump() for h in (head, other) if h is not None]
-    outcome = destination_outcome(src, at_key)
+    copy = deciding_copy(src, at_key)
+    outcome = outcome_with(src, at_key, copy)
     if outcome.status != "would_apply":
-        return outcome
+        return Proposed(outcome, copy)
     value = json.dumps(src.value)
     await enforce_on_insert(org=src.org, namespace=namespace, value=value)
     # A live head the copy replaces, under either name, is this source's undecided or
@@ -291,8 +311,11 @@ async def copy_one(
     # resets the lock columns, so it never lands over a locked row.
     live = [h for h in (head, other) if h is not None and h.tombstoned_at is None]
     replaced = live[0] if live else None
-    for held in live:
-        lock.assert_unlocked(held, "value", op="memory.copy_rule.run")
+    # A lock on the copy the write would replace decides the outcome, as the copy's state
+    # does: the write is `held`, beside that row.
+    locked = next((h for h in live if lock.refuses(h, "value")), None)
+    if locked is not None:
+        return Proposed(Outcome("refused", "held", str(locked.memory_id)), locked.model_dump())
     memory_id = str(replaced.memory_id) if replaced is not None else str(uuid.uuid4())
     if labels.carries_label(label):
         await labels.record_write(src.org, namespace, label, actor=actor)
@@ -341,7 +364,8 @@ async def copy_one(
         },
         request_id=memory_id,
     )
-    return Outcome("applied", "", memory_id)
+    everyone = store == namespace and not label.label_set_id and not label.reach_removed
+    return Proposed(Outcome("applied", "", memory_id), everyone=everyone)
 
 
 async def handle_memory_cross_promote(
