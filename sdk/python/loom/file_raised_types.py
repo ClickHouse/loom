@@ -6,7 +6,6 @@ import ast
 import builtins
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from itertools import chain
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_local_calls import _mutations, source_tree
@@ -153,17 +152,15 @@ class _Module:
 def _imports(nodes: Iterable[ast.AST], path: str | None) -> dict[str, list[_Import]]:
     imports: dict[str, list[_Import]] = {}
     for item in nodes:
-        if (
-            isinstance(item, ast.ImportFrom)
-            and item.level == 1
-            and item.module
-            and item.module.isidentifier()
-        ):
-            target = path.rpartition("/")[0] + "/" + item.module + ".py" if path else None
-            for alias in item.names:
-                imports.setdefault(alias.asname or alias.name, []).append(
-                    (alias.name, None if alias.asname else target, item.lineno)
-                )
+        if not isinstance(item, ast.ImportFrom) or not item.level:
+            continue
+        target = None
+        if path and item.level == 1 and item.module and item.module.isidentifier():
+            target = path.rpartition("/")[0] + "/" + item.module + ".py"
+        for alias in item.names:
+            imports.setdefault(alias.asname or alias.name, []).append(
+                (alias.name, None if alias.asname else target, item.lineno)
+            )
     return imports
 
 
@@ -182,6 +179,22 @@ def _module_scope(tree: ast.Module) -> Iterator[ast.ImportFrom | _Function]:
             )
 
 
+def _origins(expr: ast.expr, *scopes: dict[str, list[_Import]]) -> Iterator[_Import]:
+    """Wildcard imports and qualified raises can only count against a unique match."""
+    ref = expr.func if isinstance(expr, ast.Call) else expr
+    if isinstance(ref, ast.Name):
+        for scope in scopes:
+            yield from scope.get(ref.id, ())
+            if "*" in scope:
+                yield ref.id, None, 0
+    elif isinstance(ref, ast.Attribute):
+        root = ref.value
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if isinstance(root, ast.Name) and any(root.id in s or "*" in s for s in scopes):
+            yield ref.attr, None, 0
+
+
 def _raises(tree: ast.Module, path: str) -> Iterator[tuple[_Function, str, str | None, bool]]:
     """A local import or a longer body can compete, but cannot select a pair."""
     items = list(_module_scope(tree))
@@ -198,33 +211,24 @@ def _raises(tree: ast.Module, path: str) -> Iterator[tuple[_Function, str, str |
         local_imports = _imports(relevant, None)
         bindings = None
         for step in relevant:
-            match step:
-                case ast.Raise(ast.Name(local) | ast.Call(ast.Name(local)) as expr, cause):
-                    if (
-                        local not in imports
-                        and local not in local_imports
-                        and local not in conditional
-                    ):
-                        continue
-                    if bindings is None:
-                        bindings = _bindings(fn)
-                    direct = (
-                        len(body) == 1
-                        and body[0] is step
-                        and cause is None
-                        and (isinstance(expr, ast.Name) or not expr.args and not expr.keywords)
-                    )
-                    for name, source, line in chain(
-                        imports.get(local, ()),
-                        local_imports.get(local, ()),
-                        conditional.get(local, ()),
-                    ):
-                        target = (
-                            source
-                            if fn in top and line < fn.lineno and not bindings[local]
-                            else None
-                        )
-                        yield fn, name, target, direct
+            if not isinstance(step, ast.Raise) or not (expr := step.exc):
+                continue
+            direct = (
+                len(body) == 1
+                and body[0] is step
+                and step.cause is None
+                and (
+                    isinstance(expr, ast.Name)
+                    or isinstance(expr, ast.Call)
+                    and not expr.args
+                    and not expr.keywords
+                )
+            )
+            for name, source, line in _origins(expr, imports, local_imports, conditional):
+                if bindings is None:
+                    bindings = _bindings(fn)
+                target = source if fn in top and line < fn.lineno and not bindings[name] else None
+                yield fn, name, target, direct
 
 
 def _exposed(

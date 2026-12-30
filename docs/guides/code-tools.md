@@ -937,9 +937,11 @@ several raises match, the check leaves the choice open. A matching
 raise in an async function or package initializer can block a suggestion.
 So can a function that imports the class locally or does other work before
 raising. The suggested function must have a single raise after any
-docstring. The package must have an initializer, though a relative
-import in a namespace package can still block a suggestion. This check
-covers up to 64 Python files, 1 MiB of source and 32 candidate raises.
+docstring. The package must have an initializer. A relative import in
+a namespace package or a wildcard import can still block a suggestion.
+This check compares names from relative imports in up to 64 Python
+files, 1 MiB of source and 32 candidate raises. Check absolute imports
+and any runtime changes to the exception classes separately.
 
 For example, “Where does Board group its jobs and where does Bundle
 aggregate exceptions into a single error?” can locate the method or

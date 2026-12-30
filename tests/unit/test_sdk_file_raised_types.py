@@ -139,6 +139,24 @@ def test_a_more_complex_function_can_block_but_not_select_a_raise(action: str) -
     _check(_FILES | {_ACTION: action + "\n"}, _QUERY, (), links=())
 
 
+@pytest.mark.parametrize(
+    ("statement", "expression"),
+    [
+        ("from .errors import *", "ReservedKeyError"),
+        ("from .errors import *", "ReservedKeyError()"),
+        ("if enabled:\n    from .errors import *", "ReservedKeyError"),
+        ("from . import errors", "errors.ReservedKeyError"),
+        ("from . import errors as local", "local.ReservedKeyError()"),
+        ("from . import ReservedKeyError", "ReservedKeyError"),
+        ("from ..lib.errors import ReservedKeyError", "ReservedKeyError()"),
+    ],
+)
+def test_an_indirect_relative_import_cannot_decide_a_tie(statement: str, expression: str) -> None:
+    source = f"{statement}\ndef forbid(): raise {expression}\n"
+    _check(_FILES | {"lib/deletes.py": source}, _QUERY, (), links=())
+    _check(_FILES | {_ACTION: source}, _QUERY, (), links=())
+
+
 @pytest.mark.parametrize("declaration", ["class Worker", "def other()"])
 def test_an_import_in_another_scope_does_not_supply_a_module_name(declaration: str) -> None:
     source = (
