@@ -559,10 +559,12 @@ async def _walk(
     `limit`. On the why side a start's current version (`current`) joins the hop past its
     start unplaced, so its links are read there, and is placed, taking its room, with the
     first end it reaches; with none it is left out. A version is reached only from the one
-    that replaces it, so that end is one no other node reached first. Each link kept notes
-    the row of each item asserting it that is no decision (`_asserting_items`) on the
-    run's record of the reader's reads, so a write drawn from the chain carries a labelled
-    row's label set."""
+    that replaces it, so that end is one no other node reached first. The side is cut
+    where an end finds no room or a node holds a decision link past those its read kept
+    (`item_links_read.holds_more`), never for a read that held every one. Each link kept
+    notes the row of each item asserting it that is no decision (`_asserting_items`) on
+    the run's record of the reader's reads, so a write drawn from the chain carries a
+    labelled row's label set."""
     direction = _LINK_DIRECTION[side]
     pairs = [(relation, direction) for relation in CHAIN_RELATIONS]
     terms = item_links_read.authority_terms(scope, "strong")
@@ -575,6 +577,7 @@ async def _walk(
     waiting: dict[NodeId, ChainEnd] = {}  # current versions read and not yet placed
     found: dict[tuple[NodeId, NodeId, str], ChainLink] = {}
     drawn: dict[tuple[NodeId, NodeId, str], tuple[item_links_read.ServedRow, ...]] = {}
+    bounded: list[tuple[SeedRef, NodeLinks]] = []
     cut = False
     # Hop by hop up to `depth`, while a node is left to read: a hop with none reads nothing.
     while frontiers and (hop := min(frontiers)) < depth:
@@ -606,8 +609,8 @@ async def _walk(
         reached_from: dict[NodeId, set[NodeId]] = defaultdict(set)
         for ref, links in read.items():
             node = refs[ref]
-            # A read that stopped before its rows ended may hold more ends than it served.
-            cut = cut or links.degree_bounded
+            if links.degree_bounded:  # its node may hold links past the ones it kept
+                bounded.append((ref, links))
             for link in links.links:
                 end = links.resolved.get(link.link)
                 other = None if end is None else _node_of(end)
@@ -633,6 +636,14 @@ async def _walk(
             placed |= {version: waiting.pop(version) for version in joined}
             placed[node] = reached[node]
             frontiers[hop + 1].append(node)
+    # A bounded read keeps one link more than it wants, which may be every one its node
+    # holds: the chain is cut where one more lies past them.
+    for ref, links in bounded:
+        if cut:
+            break
+        cut = await item_links_read.holds_more(
+            scope, ref, links, pairs, terms, hub_degree=hub_degree, skip=(), direction=direction
+        )
     shown = {*starts, *placed}
     kept = {k: x for k, x in found.items() if x.from_node in shown and x.to_node in shown}
     item_links_read.note_served(r for k in kept for r in drawn[k])

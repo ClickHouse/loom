@@ -1533,10 +1533,14 @@ statement sent them in, so a link asserted by more owners than a page holds stil
 advances. A link is whole once every key that has not
 ended has read past its `(relation, direction, other_key)`; a page carries a link that
 is not whole into the next, and a link's rows are checked only once it is whole, every
-row of it at hand. A read stops when it holds more than `want` whole links, and keeps
-the first `want + 1` of them in key order, or when its keys end. Since each link is
-checked with all its rows and its other end is resolved from them alone, which links a
-read serves does not move with the size of its pages.
+row of it at hand. A read stops when it holds more than `want` whole links, or when its
+keys end. One that holds more is bounded and keeps the first `want + 1` in key order,
+each joined of the address forms up to the last of them alone, as is what each other end
+names: how far past that link its last page reached follows the rows the checks dropped.
+Since each link is checked with all its rows and its other end is resolved from them
+alone, which links a read serves does not move with the size of its pages. A bounded read
+keeps `want + 1` links whether or not more follow, so a caller that says more exist reads
+once past the last one it kept (`holds_more`), for a link that is no form of one kept.
 
 ### Resolution and visibility
 
@@ -1629,8 +1633,10 @@ answer served. `knowledge.get` notes the rows of the links its fitted graph keep
 (`LinkWalk.note`), and a search with `expand` those of each hit's served links. A node's
 degree, the remainder of its cut and its state count links the answer need not serve,
 which tell what links exist, so for each node a graph lists with them it notes the rows
-of every link the node's read gathered (`counted_rows`), and an expansion its limit cuts
-those of every link its hit's read gathered. A read that keeps each other end as stored
+of every link the node's read gathered (`counted_rows`). A page that replays the walk
+notes the same for each node it reads and does not list, whose hub flag and cut decide
+what the next hop serves, and an expansion its limit cuts those of every link its hit's
+read gathered. A read that keeps each other end as stored
 notes the rows of the items asserting a link whose end it serves (`asserting_rows`): the
 code plane's closure, each link that adds a change
 or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes, each
@@ -1939,7 +1945,9 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   item, and an item with more is a hub no path continues through, so raising the setting
   also lets rules pass busier items. A step from more items than a links read starts
   from, `knowledge_links_traverse_max_seeds`, stops the walk. Each item a rule reaches
-  costs one node of the budget, however many paths reach it. Rules run four at a time;
+  costs one node of the budget, however many paths reach it. The budget stops the walk
+  (`nodes`) when an item finds no place left, or when the item read, which keeps one link
+  more than the budget left, holds a link past those it kept. Rules run four at a time;
   each wave splits what is left evenly and takes back what its rules did not use.
 - **The answer.** Each item where a path ends is an edge from the item read under the
   rule's name, with `derived: true`, `basis: inferred`, `hop` the length of the path,

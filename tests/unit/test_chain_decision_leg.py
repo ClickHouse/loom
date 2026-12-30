@@ -75,8 +75,10 @@ class _Store:
     the refusal policy matches (`refused`); and per namespace the key's current life as
     `memory.history` lists it: begun `began` days ago (40 by default), with the newest
     memory version an expiry anonymized (`anonymized`), `high` in some version in the
-    namespaces of `high`, a namespace absent from `marked` listing none. Records the seeds
-    of each links read, each version read and each refusal probe."""
+    namespaces of `high`, a namespace absent from `marked` listing none. A links read
+    holding more than it wants keeps the first `want + 1` in key order past `after`, as
+    `node_links` does. Records the seeds of each links read, each version read and each
+    refusal probe."""
 
     def __init__(
         self,
@@ -84,7 +86,6 @@ class _Store:
         titles: Mapping[str, str],
         records: Mapping[str, Sequence[tuple[str, int, bool]]] | None = None,
         *,
-        bounded: bool = False,
         refused: Collection[str] = (),
         anonymized: Mapping[str, int] | None = None,
         began: Mapping[str, int] | None = None,
@@ -94,7 +95,6 @@ class _Store:
         self.links = list(links)
         self.titles = dict(titles)
         self.records = {ns: list(of_ns) for ns, of_ns in (records or {}).items()}
-        self.bounded = bounded
         self.refused = set(refused)
         self.anonymized = dict(anonymized or {})
         self.began = dict(began or {})
@@ -151,6 +151,8 @@ class _Store:
         hub_degree: int,
         skip: Sequence[str],
         direction: str = "both",
+        after: tuple[str, int, int] | None = None,
+        **_: Any,
     ) -> dict[SeedRef, NodeLinks]:
         self.reads.append(([s.address for s in seeds], direction))
         relations = {relation for relation, _ in pairs}
@@ -181,9 +183,14 @@ class _Store:
                     valid_to=None,
                     asserted_at=_AT.replace(tzinfo=None),
                 )
-                links.append(link)
-                resolved[link.link] = self._resolved(other)
-            out[s] = NodeLinks(links, len(links), self.bounded, None, resolved, {})
+                if after is None or link.link > after:
+                    links.append(link)
+                    resolved[link.link] = self._resolved(other)
+            links.sort(key=lambda x: x.link)
+            bounded = len(links) > want
+            links = links[: want + 1]
+            last = links[-1].link if bounded else None
+            out[s] = NodeLinks(links, len(links), bounded, last, resolved, {})
         return out
 
     async def resolve(
@@ -577,7 +584,7 @@ async def test_a_lone_current_version_takes_no_room(monkeypatch: pytest.MonkeyPa
 
 async def test_the_limit_and_a_full_read_cut_the_leg(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a side places more ends than its limit, or does not say it was cut past
-    it, or when a read that stopped before its rows ended does not say so."""
+    it, or when a node holding a link past those its read kept does not say so."""
     other = "elsewhere"
     links = [(_at(TEAM), _at(COMPANY), "revises"), (_at(TEAM), _at(other), "restates")]
     titles = {**_TEAM_READ, _at(COMPANY): "Use the stream", _at(other): "Use the stream"}
@@ -588,9 +595,28 @@ async def test_the_limit_and_a_full_read_cut_the_leg(monkeypatch: pytest.MonkeyP
     assert _nodes(found) == [(COMPANY, "", 1, "why")] and found.cut
     assert [x.to_node[0] for x in found.links] == [COMPANY]
 
-    _Store(links, titles, bounded=True).install(monkeypatch)
-    full = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=200)
-    assert len(full.ends) == 2 and full.cut
+    # The read wants one link and keeps the first two in key order, both to the company,
+    # which takes the one place: the link past them cuts the side.
+    twice = [(_at(TEAM), _at(COMPANY), "restates"), (_at(TEAM), _at(COMPANY), "revises")]
+    _Store([*twice, (_at(TEAM), _at(other), "revises")], titles).install(monkeypatch)
+    past = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=1)
+    assert _nodes(past) == [(COMPANY, "", 1, "why")] and len(past.links) == 2 and past.cut
+
+
+async def test_a_read_that_kept_every_link_of_its_node_cuts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read that holds one link more than it wants says the side was cut
+    though its node holds no other: both links reach the company, which takes the one
+    place, and nothing lies past them."""
+    twice = [(_at(TEAM), _at(COMPANY), "restates"), (_at(TEAM), _at(COMPANY), "revises")]
+    store = _Store(twice, {**_TEAM_READ, _at(COMPANY): "Use the stream"})
+    store.install(monkeypatch)
+
+    found = await decision_history.chain_ends(ORG, _SEED, depth=3, limit=1)
+
+    assert _nodes(found) == [(COMPANY, "", 1, "why")] and len(found.links) == 2
+    assert not found.cut
 
 
 async def test_no_chain_past_the_depth_or_before_the_link_tables(

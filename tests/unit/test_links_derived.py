@@ -318,6 +318,38 @@ async def test_the_node_cap_the_links_read_left_bounds_the_rules(
     assert derived.calls[0][2] == 1
 
 
+async def test_the_budget_stops_the_item_read_only_where_a_link_lies_past_it(
+    world: LinkWorld, derived: Derived, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the item read, holding one link more than the budget left, says the
+    budget stopped the walk though the item holds no other link: the deleted issue it
+    keeps is never walked through, and the live one takes the one place left. A third
+    issue past both stops it."""
+    world.doc(ISSUE_2, deleted=True)
+    derived.defs = [rule("touches", FIXES)]
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 4)
+
+    graph = await derived.get()
+
+    assert derived.calls[0][2] == 1
+    assert set(edges(graph)) == {("touches", ISSUE_1)}
+    assert graph["derived_warnings"] == [] and graph["truncated"] is False
+
+    # The issue sorts past the two the read keeps.
+    issue_3 = "docs/issue-3.md"
+    world.doc(issue_3)
+    world.link(SEED, SEED, issue_3, relation="fixes")
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 5)
+    derived.calls.clear()
+
+    graph = await derived.get()
+
+    assert derived.calls[0][2] == 1
+    assert set(edges(graph)) == {("touches", ISSUE_1)}
+    assert graph["derived_warnings"] == [{"rule": "touches", "reason": "nodes", "relation": ""}]
+    assert graph["truncated"] is True
+
+
 async def test_a_step_past_the_frontier_bound_stops_the_walk(
     derived: Derived, monkeypatch: pytest.MonkeyPatch
 ) -> None:

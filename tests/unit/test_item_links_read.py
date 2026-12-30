@@ -1396,6 +1396,9 @@ async def test_links_past_the_block_follow_in_key_order(
     tail = served(pages[3:])
     by_key = sorted(tail, key=lambda t: key(ORG, t))
     assert tail == by_key  # the tail in key order
+    # The first tail page reads up to the hub degree past its cursor, as an expansion
+    # does, so it counts the 150 links past the block and names those it leaves.
+    assert pages[3]["nodes"][0]["cut"]["remaining"] == 110
     # A tail page counts from its position, so it names no degree, the last one included.
     assert all(not {"degree", "degree_bounded"} & p["nodes"][0].keys() for p in pages[3:]), [
         p["nodes"][0] for p in pages[3:]

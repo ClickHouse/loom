@@ -47,6 +47,7 @@ from server.knowledge.app.item_links_read import (
     ServedRow,
     authority_terms,
     disjoint,
+    holds_more,
     link_proofs,
     node_links,
     served_rows,
@@ -320,8 +321,6 @@ async def _step(
         nl = got[ref]
         at, path = walk.frontier[(ref.namespace, ref.source_uri)]
         assert nl.degree is not None  # each item is read from its first link
-        if i == 0 and nl.degree_bounded:  # the item read has links past the budget
-            walk.reasons["nodes"] = None
         if i > 0 and (nl.degree > hub_degree or nl.degree_bounded):
             walk.reasons["hub"] = None
             continue
@@ -341,6 +340,22 @@ async def _step(
                 proofs = (*path.proofs, *link_proofs(nl, link))
                 rows = (*path.rows, *served_rows(ref, nl, link))
                 reached[stored] = (end, _Path(via, lead, proofs, rows))
+    # The item read keeps one link more than the budget left, which may be every one the
+    # item holds: the budget stops the walk where one more lies past them.
+    if i == 0 and "nodes" not in walk.reasons:
+        seed = walk.seed
+        if await holds_more(
+            seeded.scope,
+            seed,
+            got[seed],
+            [(step.relation, step.direction)],
+            terms,
+            hub_degree=hub_degree,
+            skip=(),
+            at=seeded.at,
+            valid_at=seeded.valid_at,
+        ):
+            walk.reasons["nodes"] = None
     return reached
 
 
