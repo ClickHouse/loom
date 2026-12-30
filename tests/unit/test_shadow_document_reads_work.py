@@ -12,8 +12,8 @@ below note, one for each read the store sends, each ClickHouse one with the
 `log_comment` the client would send (`ch.query_settings`).
 
 The target's own read counts, and takes its row at an address whatever label columns it
-carries, and a namespace's derived shadow sorts right after it, so a granule of the target
-can hold the shadow's first rows. So a request whose `source_claims.served_document`,
+carries, and `loom.documents` sorts by namespace name, so a granule at the edge of the
+target's rows can hold rows of a derived shadow sorted beside it. So a request whose `source_claims.served_document`,
 `served_heads` (sized or not) or `served_documents` reads under a scope whose condition
 reads a label column (a removal entry its caller does not hold, removals it could not
 read, a set of the shadow), or under the plain filter in an org that may hold a labelled
@@ -554,9 +554,10 @@ async def test_the_plain_filter_keeps_its_figures_only_where_no_labelled_row_may
     """Fails when a caller under the plain filter, which reads every row of the target and
     no shadow, keeps its store figures in an org that may hold a labelled row, or loses
     them in one that holds none. Its read names the target alone, but once the parts
-    merge, the granule that holds the target's last rows holds the shadow's first rows,
-    and the read takes their bytes whatever address it asks. In an org with no label set
-    and no removal entry no shadow holds a row. The answer is the document either way."""
+    merge, a granule at the edge of the target's rows can hold rows of a derived shadow
+    sorted beside it, and the read takes their bytes whatever address it asks. In an org
+    with no label set and no removal entry no shadow holds a row. The answer is the
+    document either way."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     _scope_is(monkeypatch, PLAIN)
     asked = _org_labels(monkeypatch, possible)
