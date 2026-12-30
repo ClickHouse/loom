@@ -175,7 +175,7 @@ def _listed(rows: Sequence[Any]) -> set[tuple[str, str]]:
     return {(r["namespace"], r["source_uri"]) for r in rows}
 
 
-async def test_the_list_leaves_out_what_a_document_no_label_hides_replaces() -> None:
+async def test_the_list_leaves_out_only_what_a_document_no_label_hides_replaces() -> None:
     """Fails when the filter matches the replaced documents under the targets' names alone
     (a shadow document a served one replaces stays), or counts an edge whose declaring
     document the scope hides under either name, or one of another namespace's shadow (the
