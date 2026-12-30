@@ -1778,10 +1778,11 @@ each namespace of the scope that has a directory row, its shadow and mirrors amo
    `active` one, read back: no head of the old id lands from here, and no read serves it.
 4. Under the claim again, one Postgres transaction reads the holds again, gives the name a
    fresh `ns_id`, `active`, with released lease rows and `key_step` cleared (`renumber`),
-   for the scope's last namespace records the step in the erasure's ledger row, and deletes
-   the namespace's source keys, last. The fresh id's `active` `placement` rows go in after
-   it; a write that comes first is refused by the head-insert guard and retried. The
-   namespace is writable and empty at once.
+   for the scope's last namespace records the step in the erasure's ledger row, deletes the
+   namespace's [permission feed](document-sources.md#permission-feeds) rows, and deletes its
+   source keys, last. The fresh id's `active` `placement` rows go in after it; a write that
+   comes first is refused by the head-insert guard and retried. The namespace is writable
+   and empty at once.
 
 The old id's rows, sealed and unsealed, stay under its `dropping` row until the masking pass
 drops them ([the masking pass](#the-masking-pass)), and so do its lease rows. A namespace
@@ -1790,14 +1791,20 @@ ledger row in the transaction that deletes the last namespace's keys, or alone w
 namespace of the scope is on a shard, so a Postgres restore that keeps the mark keeps every
 namespace's drop, and its replay runs the step again only for an erasure whose mark the
 restore lost.
-
-Until the hold reads on content shards exist, a step that would change a namespace with an
-active hold fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and
-the saga runs it again without counting the attempt. A namespace step that fails after it
-set `key_step`, under a hold or not, clears it in a transaction of its own under the same
-claim. A first hold read that finds a hold also clears a `key_step` left by an earlier
-attempt that stopped. So a hold can be placed while the step waits or after the saga stops
-retrying.
+Under an active hold the namespace step keeps the namespace's `ns_id` in place of steps 3
+and 4: its directory row turns `dropping`, so reads leave it out and writes answer
+`ERASURE_RUNNING`; the step re-wraps under the holds' keys what they keep, deletes the
+namespace's permission feed rows and its source keys, writes an `erased` head for each
+version no hold keeps, marks the namespace for the recount and turns the row `active` again.
+The user step skips each document an active hold names, with a `hold_waits` row per hold,
+and the release leg runs it once no hold names it ([holds on content
+shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be read hold everything:
+the step fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and the
+saga runs it again without counting the attempt. A namespace step that fails after it set
+`key_step` clears it in a transaction of its own under the same claim, and so does a first
+hold read that cannot read the holds, so a hold can be placed while the step waits or after
+the saga stops retrying; but not once step 3 turned the shards' rows `dropping`: from there
+no read serves the namespace, and only the unheld step can finish it.
 
 ## The masking pass
 
@@ -1807,8 +1814,9 @@ by default) and at start, on each shard's writer service, within
 `content_masking_pass_seconds`. A run of a shard reads every namespace's `placement` row. An
 `active` namespace whose directory row names it is masked from its `masking` watermark in
 `pass_marks`; a `dropping` one that no directory row names any more, the old id a namespace
-erasure renumbered, is dropped whole. A namespace with an active legal hold is left as it
-is, as the erasure steps refuse one.
+erasure renumbered, is dropped whole. The pass reads no legal holds: a hold never keeps an
+erased or withdrawn version, and a superseded or deleted version keeps its segments ([holds
+on content shards](legal-holds.md#holds-on-content-shards)).
 
 A run stages its keys in one `INSERT … SELECT` into `pass_sets` under a run number drawn at
 random, then reads them back by kind under sequential consistency:
@@ -1927,7 +1935,10 @@ run of a shard works on the namespaces the masking pass does:
    `content_compaction_group_page` a namespace, and the records the run read are dropped.
 4. The rows of each org list whose members were all erased, which no search probes, move to
    their nearest remaining lists ([org lists](#org-lists)).
-5. Each table with masked parts takes `ALTER TABLE … APPLY DELETED MASK`, but `segments`,
+5. Each user erasure's `hold_waits` rows whose done row is older than 90 days are deleted by
+   key, `content_hold_release_page` keys a read, every row of the wait written before then
+   ([holds on content shards](legal-holds.md#holds-on-content-shards)).
+6. Each table with masked parts takes `ALTER TABLE … APPLY DELETED MASK`, but `segments`,
    `document_blobs` and `held_keys`, whose masked rows are sealed and leave with merges. A
    part a patch part masks has no mask of its own, so on `heads`, `vectors` and
    `chunk_terms` the pass sends
@@ -1936,7 +1947,7 @@ run of a shard works on the namespaces the masking pass does:
    block, `content_compaction_part_batch` parts a statement: it applies the patches and
    drops the masked rows in one rewrite, and a rewrite of a whole table would run at the
    merge pool's pace.
-6. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
+7. The forced merge of `vector_codes` ([the vector leg](#the-vector-leg)).
 
 Each rewrite is waited for (`mutations_sync = 2`) before the next statement. A run cut short
 leaves its watermarks, and the next one repeats what it had not finished. The delete on
@@ -2106,7 +2117,10 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    before anything is read for it; a retired id's counts stay under it, where no search
    reads;
 2. unwraps the live versions' document keys from one Postgres key statement for the batch
-   (`source_keys.read_org_keys`); a version whose source key is gone has ended;
+   (`source_keys.read_org_keys`), a deleted source key an active [legal
+   hold](legal-holds.md#holds-on-content-shards) keeps included, and opens a version whose
+   source key is gone through the `held_keys` row a document hold keeps of it; a version
+   neither opens has ended;
 3. rebuilds each chunk's embedding input from its window's segments, the text and context
    its write embedded ([segments](#segments)), so its input digest is the write's, and sends
    each chunk once to each provider call its models need, in a call of each org
@@ -2573,8 +2587,14 @@ Each namespace, under its writer leases:
   have: an `erased` head for a version whose head is an erased user's, and `<erased>` in
   each person column that names an erased user.
 - Each bucket gets a `writer_epochs` row above every epoch the shard holds of the namespace
-  and every replayed head's, and the run's own heads go in that epoch, so the next holder's
-  heads outrank every replayed one.
+  and every replayed head's, and the heads the run writes for user erasures go in that
+  epoch, so the next holder's heads outrank every replayed one.
+- No batch log carries the `erased` heads of the [legal hold
+  rule](legal-holds.md#holds-on-content-shards), so a namespace whose holds' owner has a
+  hold record, active or released, gets them again: the rule runs on each of its buckets
+  with no placement guard, as the run's other inserts, and ends each version whose sealing
+  key is gone and that no active hold keeps with an `erased` head one head version above
+  that version's newest, below the next holder's epoch (`content_holds.rule_after_restore`).
 - Its masking, compaction and evidence watermarks start at the epoch, so the first masking
   pass looks at every head the restore left: an erasure whose earlier rows the backup caught
   before their mask is found by its erased head.

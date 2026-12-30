@@ -114,7 +114,7 @@ def _scope(
 
 def live_chunk_at_sql(
     *,
-    namespace: str,
+    namespaces: str,
     model: str = "",
     not_model: str = "",
     source_uri: str = "",
@@ -127,32 +127,36 @@ def live_chunk_at_sql(
     A chunk counts by `doc_version`, the stamp drawn just before its insert.
     `doc_superseded_at IS NULL` holds at every time: an erasure is its only writer, and
     what an erasure stamped is never read back. A retirement is recorded to the second,
-    so one stamped in the second asked counts as retired. `namespace` and `model` name
-    the statement's bound scope, as for `live_chunk_sql`, and the tuple leaves them out
-    as there; `not_model` names the bound embedding model of a statement that reads
-    every model but that one. A statement that reads the chunks of named documents alone
-    says so, and the subquery then reads those documents' retirements, not the
-    namespace's: `source_uri` names the bound address (a String) and `source_uris` the
-    bound addresses (an Array(String)). The tuple compares the address either way."""
-    return _live_at_sql(namespace, model, not_model, source_uri, source_uris, stamped=True)
+    so one stamped in the second asked counts as retired. `namespaces` names the bound
+    namespaces (an Array(String)) the statement reads chunks of: a namespace and the
+    derived shadows its reader may read (`label_scope.read_names`). A retirement is filed
+    under the name its ingestion is stored under, so the tuple compares the namespace, as
+    `live_chunk_sql(namespaces=...)` does. `model` names the statement's bound embedding
+    model, as for `live_chunk_sql`, and the tuple leaves it out as there; `not_model`
+    names the bound embedding model of a statement that reads every model but that one.
+    A statement that reads the chunks of named documents alone says so, and the subquery
+    then reads those documents' retirements, not the namespace's: `source_uri` names the
+    bound address (a String) and `source_uris` the bound addresses (an Array(String)).
+    The tuple compares the address either way."""
+    return _live_at_sql(namespaces, model, not_model, source_uri, source_uris, stamped=True)
 
 
-def live_copy_at_sql(*, namespace: str, model: str) -> str:
-    """`live_chunk_at_sql` for a statement on loom.chunk_ivf in one namespace and model:
-    the copy rows of the ingestions written by the stamp and not retired by the second.
-    A copy has no erasure stamp (`live_copy_sql`)."""
-    return _live_at_sql(namespace, model, "", "", "", stamped=False)
+def live_copy_at_sql(*, namespaces: str, model: str) -> str:
+    """`live_chunk_at_sql` for a statement on loom.chunk_ivf in one model: the copy rows
+    of the ingestions written by the stamp and not retired by the second. A copy has no
+    erasure stamp (`live_copy_sql`)."""
+    return _live_at_sql(namespaces, model, "", "", "", stamped=False)
 
 
 def _live_at_sql(
-    namespace: str, model: str, not_model: str, source_uri: str, source_uris: str, *, stamped: bool
+    namespaces: str, model: str, not_model: str, source_uri: str, source_uris: str, *, stamped: bool
 ) -> str:
     if model and not_model:
         raise ValueError("live_chunk_at_sql takes at most one of model and not_model")
     if source_uri and source_uris:
         raise ValueError("live_chunk_at_sql takes at most one of source_uri and source_uris")
-    scope = f"org = {{org:String}} AND namespace = {{{namespace}:String}}"
-    fixed = ["org", "namespace"]
+    scope = f"org = {{org:String}} AND namespace IN {{{namespaces}:Array(String)}}"
+    fixed = ["org"]
     if model:
         scope += f" AND embedding_model = {{{model}:String}}"
         fixed.append("embedding_model")

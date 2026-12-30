@@ -18,6 +18,6 @@ async def run_pass() -> dict[str, Any]:
 
 
 async def first_pass_due() -> bool:
-    """Always: an erasure's rows wait for no boot stagger, and a pass with nothing to mask
-    reads only each shard's `placement` and `pass_marks`."""
+    """Always: an erasure's rows are masked from boot on, not after a boot wait, and a pass
+    with nothing to mask reads only each shard's `placement` and `pass_marks`."""
     return True

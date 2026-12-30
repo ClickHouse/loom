@@ -31,6 +31,7 @@ from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import mirrors, source_controls
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_narrowing import SPLIT_OWED
+from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
@@ -40,6 +41,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.source_controls import ControlsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from server.memory.app import decision_moves, decision_narrowing
 from server.observability import degradations
@@ -365,6 +367,137 @@ def test_a_widening_whose_switch_meets_unreadable_controls_queues_nothing(
     assert (refusal["status"], refusal["reason"]) == (409, "retention_unreadable")
     assert registry.rows["notes"] == held and registry.queue == {}
     assert len(registry.written) == written and world.full == []
+
+
+def test_a_widening_reads_the_controls_of_its_switch_once_before_it_queues_the_retirement(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirmed widening that also sends `mine_decisions` reads its source's
+    controls again for the write, after the retirement of the mirror's copies is queued:
+    a read that answers once and fails after then refuses the call with the retirement
+    queued and the full turn asked for."""
+    held = _mirrored(registry, world)
+    confirmed = _preview(access="namespace").preview_sha256
+    queued: list[bool] = []  # at each read of the controls: whether a retirement is queued
+    written: list[controls_domain.Controls] = []
+
+    async def once(src: KnowledgeSource) -> controls_domain.StoredControls:
+        queued.append(bool(registry.queue))
+        if len(queued) > 1:
+            raise controls_domain.ControlsReadFailed("store down")
+        return controls_domain.StoredControls(controls_domain.defaults(src.kind, src.source_id), "")
+
+    async def write(src: KnowledgeSource, controls: controls_domain.Controls, **_: Any) -> None:
+        written.append(controls)
+
+    monkeypatch.setattr(source_controls, "stored_controls", once)
+    monkeypatch.setattr(source_controls, "write_controls", write)
+    out = _assign(access="namespace", mine_decisions=True, preview_sha256=confirmed)
+    assert queued == [False]
+    assert (out.changed, out.switch) == (True, "widen")
+    assert held.source_id in registry.queue and len(world.full) == 1
+    assert [json.loads(c.mining_json)["mine_decisions"] for c in written] == [True]
+
+
+@pytest.mark.parametrize("way", ["widen", "narrow"])
+def test_a_switch_over_controls_that_do_not_decode_names_the_step_the_held_source_takes(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """Fails when a switch that also sends `mine_decisions`, or its preview, over a
+    controls row this build does not decode names the step of the access it asks for: a
+    widening told to save retention, which the source refuses while it is mirrored, or a
+    narrowing told to wait for a build though a retention save rewrites its row. Also when
+    the refused call queues the retirement, asks for the full turn that marks a
+    narrowing's split owed, or runs that split."""
+    save, wait = "knowledge.source.set_retention", "once every Loom server runs the version"
+    confirm: dict[str, Any] = {}
+    if way == "widen":
+        _mirrored(registry, world)
+        to, step, other = "namespace", wait, save
+        confirm = {"preview_sha256": _preview(access=to).preview_sha256}
+    else:
+        _assign()
+        to, step, other = "mirrored", save, wait
+    held = registry.rows["notes"]
+
+    async def unreadable(src: KnowledgeSource) -> Any:
+        raise ControlsUnreadable("a later build's value")
+
+    monkeypatch.setattr(source_controls, "stored_controls", unreadable)
+    with pytest.raises(LoomServerError) as previewed:
+        _preview(access=to, mine_decisions=True)
+    refusals = [
+        previewed.value.to_detail(),
+        _refused(access=to, mine_decisions=True, **confirm),
+    ]
+    for detail in refusals:
+        assert detail["reason"] == "retention_unreadable"
+        assert step in detail["message"] and other not in detail["message"]
+    assert registry.rows["notes"] == held and registry.queue == {}
+    assert world.full == [] and world.asked_with == [] and world.narrowed == []
+
+
+def test_a_widening_that_turns_mining_on_under_bounded_terms_is_judged_as_the_source_it_leaves(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirmed widening that also sends `mine_decisions: true`, or its
+    preview, for a mirrored source whose worker declared terms that bound its copies is
+    refused as the per-item source it held: the call leaves a namespace source, which is
+    mined under a window, and the switch is stored."""
+    held = _mirrored(registry, world)
+    digest = decode_assigned_source(held)[0].profile_digest
+    week = {"storage": "bounded", "bounded_days": 7}
+    declared = {assigned.conformance.CONTRACT_KEY: {"digest": digest, "contract": {"terms": week}}}
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(declared)}
+    written: list[controls_domain.Controls] = []
+
+    async def stored(src: KnowledgeSource) -> controls_domain.StoredControls:
+        return controls_domain.StoredControls(controls_domain.defaults(src.kind, src.source_id), "")
+
+    async def write(src: KnowledgeSource, controls: controls_domain.Controls, **_: Any) -> None:
+        written.append(controls)
+
+    monkeypatch.setattr(source_controls, "stored_controls", stored)
+    monkeypatch.setattr(source_controls, "write_controls", write)
+    # While the source stays mirrored, the window refuses the switch.
+    assert _refused(mine_decisions=True)["message"] == assigned.mining.WINDOWED_NOT_MINED
+    preview = _preview(access="namespace", mine_decisions=True)
+    assert preview.switch == "widen"
+    out = _assign(access="namespace", mine_decisions=True, preview_sha256=preview.preview_sha256)
+    assert (out.changed, out.switch) == (True, "widen")
+    assert registry.rows["notes"].access == domain.NAMESPACE_ACCESS
+    assert [json.loads(c.mining_json)["mine_decisions"] for c in written] == [True]
+
+
+def test_a_switch_sent_with_terms_that_lift_the_bound_is_judged_under_the_terms_it_leaves(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later call that sends `mine_decisions: true` with the terms that lift
+    the bound a mirrored source's card puts on its copies, or its preview, is refused
+    under the window the stored card gives: the call leaves a source no window bounds,
+    so its preview accepts it and the switch is stored."""
+    _mirrored(registry, world)
+    week = json.dumps({"storage": "bounded", "bounded_days": 7})
+    written: list[controls_domain.Controls] = []
+
+    async def cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): {**catalog_store.CARD_DEFAULTS, "terms_override": week} for k in keys}
+
+    async def stored(src: KnowledgeSource) -> controls_domain.StoredControls:
+        return controls_domain.StoredControls(controls_domain.defaults(src.kind, src.source_id), "")
+
+    async def write(src: KnowledgeSource, controls: controls_domain.Controls, **_: Any) -> None:
+        written.append(controls)
+
+    monkeypatch.setattr(catalog_store, "read_cards", cards)
+    monkeypatch.setattr(source_controls, "stored_controls", stored)
+    monkeypatch.setattr(source_controls, "write_controls", write)
+    # Under the card's terms as stored, the window refuses the switch.
+    assert _refused(mine_decisions=True)["message"] == assigned.mining.WINDOWED_NOT_MINED
+    lifted = {"storage": "allowed"}
+    assert _preview(mine_decisions=True, terms=lifted).changed is True
+    assert _assign(mine_decisions=True, terms=lifted).changed is True
+    assert [json.loads(c.mining_json)["mine_decisions"] for c in written] == [True]
 
 
 def test_a_reassignment_keeps_the_reads_as_mapping_and_a_widening_drops_it(

@@ -278,8 +278,17 @@ async def test_a_batch_of_unknown_outcome_is_read_against_erasures_from_a_margin
     assert out.rows == 5 and out.batches == 4
 
 
-async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_hold_rule_follows_the_epochs_and_the_recount_the_rebuilt_bitmaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recount reads which chunks the bitmaps hold, so it comes after their rebuild. The
+    hold rule's heads, which no batch log carries, go in on the replayed buckets once the
+    replay and its epochs are in, before masking starts over, and count as rows. They go
+    in before the queue is settled too: the settle deletes the rows of versions whose newest
+    head is not `live`, the unembedded count reads live chunks and the document count live
+    heads, so each must see the rule's `erased` heads."""
     order: list[str] = []
+    ruled: list[tuple[Any, list[int]]] = []
 
     def step(name: str, value: Any = None) -> Any:
         async def run(*_a: Any, **_kw: Any) -> Any:
@@ -291,6 +300,13 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     leases = restore._Leases()
     monkeypatch.setattr(restore, "_replay", step("replay", restore._Replayed()))
     monkeypatch.setattr(restore, "_next_epochs", step("epochs"))
+
+    async def hold_rule(c: Any, _entry: Entry, buckets: Any) -> int:
+        order.append("hold_rule")
+        ruled.append((c, list(buckets)))
+        return 2
+
+    monkeypatch.setattr(restore.content_holds, "rule_after_restore", hold_rule)
     monkeypatch.setattr(restore.content_masking, "start_over", step("start_over"))
     monkeypatch.setattr(restore.mirrors, "stale_listings", step("listings"))
     monkeypatch.setattr(restore.permission_feeds, "mark_restored", step("feeds"))
@@ -310,7 +326,7 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     monkeypatch.setattr(content_directory, "end_restore", step("serves"))
     report = restore.Report("r", 5)
     await restore._bring_back(
-        object(),  # type: ignore[arg-type]
+        "shard",  # type: ignore[arg-type]
         _run(),
         _entry(),
         leases,
@@ -325,6 +341,10 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     assert order.index("epochs") < order.index("documents") < order.index("serves")
     # The feeds take their gap with the listings, before the namespace serves again.
     assert order.index("listings") < order.index("feeds") < order.index("serves")
+    assert order.index("epochs") < order.index("hold_rule") < order.index("start_over")
+    assert order.index("hold_rule") < order.index("queue")
+    assert order.index("hold_rule") < order.index("documents")
+    assert ruled == [("shard", [0, 1])] and report.rows == 2
 
 
 async def test_queue_rows_the_drain_has_nothing_to_send_for_are_deleted_a_page_at_a_time(
