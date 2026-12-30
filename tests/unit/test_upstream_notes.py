@@ -697,6 +697,97 @@ async def test_a_repoint_onto_a_successor_rested_on_already_keeps_its_newest_row
     assert moved["explanation"] == "the replica order rests on it"
 
 
+@pytest.mark.parametrize(
+    "removed", [timedelta(days=-1), timedelta(hours=1)], ids=["older", "newer"]
+)
+async def test_an_author_who_removed_the_edge_at_the_successor_is_not_moved_there(
+    store: Store, monkeypatch: pytest.MonkeyPatch, removed: timedelta
+) -> None:
+    # Fails when a moved row overrides, or races, an author's own removal of the edge at the
+    # successor: that author stated its position there, older or newer than the date the
+    # moved row would take, so it keeps its removal and loses its row at the old key.
+    _replaced_at_v2(store, monkeypatch)
+    newest = DECLARED + timedelta(days=2)
+    there = _edge_row("assumption/pg-v2", author="ana", created_at=newest, declared_at=newest)
+    gone = there | {"author": "bo", "created_at": newest + removed, "tombstoned_at": newest}
+    ana = _edge_row("assumption/pg", author="ana", created_at=DECLARED, declared_at=DECLARED)
+    bo = ana | {"author": "bo"}
+    stored = [there, gone, ana, bo]
+    plan = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key="assumption/pg-v2",
+    )
+    assert [(w["to_key"], w["author"], w["tombstoned_at"] is None) for w in plan.writes] == [
+        ("assumption/pg", "ana", False),
+        ("assumption/pg", "bo", False),
+    ]
+    live = [r for r in _kept(stored, plan.writes) if r["tombstoned_at"] is None]
+    assert [(r["to_key"], r["author"]) for r in live] == [("assumption/pg-v2", "ana")]
+
+
+async def test_two_replacements_take_every_authors_row_whatever_the_order_of_the_repoints(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The upstream's two rows were replaced at two keys. The first re-point keeps the old
+    # edge; the second moves it, and each replacement then takes the other author's row,
+    # dated below its newest live row, so which key was named last changes nothing.
+    from server.memory.domain.upstream import Successor
+
+    for mid, sha, to in (("up", "u2", "s2"), ("up2", "w1", "s3")):
+        head = ver("assumption/pg", mid, 6, sha, agent="b" if mid == "up2" else "a")
+        store.versions.append(replace(head, status="superseded", superseded_by=to))
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        return {
+            "s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-", "h2"), "human:a"),
+            "s3": (Successor("assumption/pg-v3", "s3", "b", "-", "-", "h3"), "human:b"),
+        }
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+    ana = _edge_row(
+        "assumption/pg",
+        author="ana",
+        created_at=DECLARED + timedelta(days=1),
+        declared_at=DECLARED,
+    )
+    bo = _edge_row("assumption/pg", author="bo", created_at=DECLARED, declared_at=DECLARED)
+    results = []
+    for order in (
+        ("assumption/pg-v2", "assumption/pg-v3"),
+        ("assumption/pg-v3", "assumption/pg-v2"),
+    ):
+        stored = [ana, bo]
+        plans = []
+        for successor_key in order:
+            plan = await _plan(
+                monkeypatch,
+                stored,
+                _edge_row("assumption/pg"),
+                reaffirm=True,
+                successor_key=successor_key,
+            )
+            plans.append(plan)
+            stored = _kept(stored, plan.writes)
+        assert plans[0].kept_old_edge is not None and plans[1].kept_old_edge is None
+        live = [r for r in stored if r["tombstoned_at"] is None]
+        assert sorted((r["to_key"], r["author"]) for r in live) == [
+            ("assumption/pg-v2", "ana"),
+            ("assumption/pg-v2", "bo"),
+            ("assumption/pg-v3", "ana"),
+            ("assumption/pg-v3", "bo"),
+        ]
+        edges = operator_edges.collapse(live)
+        assert {e["to_key"]: e["author"] for e in edges} == {
+            "assumption/pg-v2": "ana",
+            "assumption/pg-v3": "ana",
+        }
+        results.append(sorted((r["to_key"], r["author"], r["explanation"]) for r in live))
+    assert results[0] == results[1]
+
+
 async def test_a_removal_another_author_still_holds_settles_nothing(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

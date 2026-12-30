@@ -4632,10 +4632,14 @@ both tables (`server/memory/app/webhook_boot.py`).
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's
   author rows as one edge, live while any of them is (`operator_edges.collapse`). A
-  re-point that moves an edge off its old key moves every author's live row of it to the
-  row that replaced the upstream, each under its author, before it removes them from the
-  old key, so no author loses the row it wrote. A changed experiment outcome removes every
-  author's row of the outcome it replaces, as its writer asked for that outcome to go.
+  re-point that moves an edge off its old key writes each author's live row of it, under
+  that author, at every key that replaced the upstream, then removes every author's row
+  from the old key. An author who already holds a row of the edge at a replacement, live
+  or removed, the re-point's own copy included, keeps that row there and loses its row at
+  the old key. During a rolling upgrade a re-point the previous build serves still removes
+  the other authors' rows without moving them ([rule 1099](rolling-upgrades.md#the-rules)).
+  A changed experiment outcome removes every author's row of the outcome it replaces, as
+  its writer asked for that outcome to go.
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner
