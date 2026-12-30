@@ -9449,7 +9449,7 @@ describe("ReviewQueue", () => {
   });
 
   describe("a failed membership check", () => {
-    async function open() {
+    async function open(whoami = person) {
       const { listMine } = await import("../../api");
       const mine = vi.mocked(listMine);
       mine.mockClear().mockRejectedValueOnce(new Error("down"));
@@ -9458,7 +9458,7 @@ describe("ReviewQueue", () => {
       act(() => {
         useStore.setState({
           identity: { org: ORG, namespace: "ns-a", agent: "loom-ui" },
-          whoami: person,
+          whoami,
           myNamespaces: null,
         });
       });
@@ -9494,6 +9494,40 @@ describe("ReviewQueue", () => {
       }
       expect(readReviewWork).toHaveBeenCalledTimes(1);
     });
+
+    it("asks again after a delegated token gets an active row without a role answer", async () => {
+      const { mine, retry } = await open({ ...person, delegated: true });
+      const row = member("ns-a", "admin");
+      mine.mockResolvedValueOnce(Object.assign([{ ...row, token_role: null }], { token_roles_read: false }));
+      await userEvent.click(retry);
+      expect(retry).toBeInTheDocument();
+      expect(await screen.findByText(/still couldn't check/i, {}, WAIT)).toBeVisible();
+      expect(listMemoryDuplicates).not.toHaveBeenCalled();
+      expect(listDocumentDuplicates).not.toHaveBeenCalled();
+      expect(listMemoryAgents).not.toHaveBeenCalled();
+      mine.mockResolvedValueOnce(Object.assign([{ ...row, token_role: "admin" as const }], { token_roles_read: true }));
+      await userEvent.click(retry);
+      await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+      expect(mine).toHaveBeenCalledTimes(3);
+      expect(retry).not.toBeInTheDocument();
+    });
+
+    it.each(["pending", "missing", "none", "added"] as const)(
+      "does not retry a %s grant on a delegated token",
+      async (kind) => {
+        const { mine, retry } = await open({ ...person, delegated: true });
+        const row = member("ns-a", "admin");
+        if (kind === "pending") row.status = "pending";
+        if (kind === "added") row.added = true;
+        const rows = kind === "missing" ? [] : [row];
+        mine.mockResolvedValueOnce(Object.assign(rows, { token_roles_read: kind === "none" }));
+        await userEvent.click(retry);
+        await waitFor(() => expect(retry).not.toBeInTheDocument(), WAIT);
+        expect(mine).toHaveBeenCalledTimes(2);
+        expect(listMemoryDuplicates).not.toHaveBeenCalled();
+        expect(listDocumentDuplicates).not.toHaveBeenCalled();
+      },
+    );
 
     it("keeps the retry after another failure and leaves access closed", async () => {
       const { mine, retry } = await open();

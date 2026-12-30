@@ -340,6 +340,57 @@ describe("useNamespaceRoleRead", () => {
     expect(await recoverMemberships("dev")).toEqual([row("team", "viewer")]);
   });
 
+  it("does not restore a stale role when a separate answer fills the empty store first", async () => {
+    signIn();
+    listMine.mockResolvedValueOnce([row("team", "admin")]);
+    await sharedMine("dev");
+    expect(useStore.getState().myNamespaces).toBeNull();
+    useStore.getState().setMyNamespaces([row("team", "viewer")]);
+    listMine.mockResolvedValueOnce([row("team", "viewer")]);
+    expect(await recoverMemberships("dev")).toEqual([row("team", "viewer")]);
+    expect(useStore.getState().myNamespaces).toEqual([row("team", "viewer")]);
+    expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a pending stale role when another request fills the empty store", async () => {
+    signIn();
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    listMine.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const old = sharedMine("dev");
+    useStore.getState().setMyNamespaces([row("team", "viewer")]);
+    answer([row("team", "admin")]);
+    await expect(old).rejects.toThrow();
+    expect(useStore.getState().myNamespaces).toEqual([row("team", "viewer")]);
+  });
+
+  it("keeps a shared answer when the store merges in a reached namespace", async () => {
+    signIn();
+    const reached = { ...row("ops", "viewer"), added: true as const };
+    useStore.setState({ reachedNamespaces: [reached] });
+    try {
+      const rows = [row("team", "viewer")];
+      listMine.mockResolvedValueOnce(rows);
+      const both = await Promise.all([recoverMemberships("dev"), recoverMemberships("dev")]);
+      expect(both).toEqual([rows, rows]);
+      expect(await sharedMine("dev")).toBe(rows);
+      expect(useStore.getState().myNamespaces?.map((r) => r.namespace)).toEqual(["team", "ops"]);
+      expect(listMine).toHaveBeenCalledTimes(1);
+    } finally {
+      useStore.setState({ reachedNamespaces: [] });
+    }
+  });
+
+  it("keeps a shared answer current for both retries that fill the empty store", async () => {
+    signIn();
+    const rows = [row("team", "writer")];
+    listMine.mockResolvedValueOnce(rows);
+    const both = await Promise.all([recoverMemberships("dev"), recoverMemberships("dev")]);
+    expect(both).toEqual([rows, rows]);
+    expect(await sharedMine("dev")).toBe(rows);
+    expect(useStore.getState().myNamespaces).toEqual(rows);
+    expect(listMine).toHaveBeenCalledTimes(1);
+  });
+
   it("does not restore a stale role from a completed read after the store gets a newer list", async () => {
     signIn();
     listMine.mockResolvedValueOnce([row("team", "admin")]);

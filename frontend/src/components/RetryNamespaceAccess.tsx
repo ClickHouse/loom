@@ -1,5 +1,8 @@
 import { useCallback, useRef, useState } from "react";
+import type { MineRows } from "../api";
 import type { NamespaceRoleRead } from "../lib/namespaceRole";
+import { rolePerRow } from "../lib/role";
+import { forgetUnreadRoles } from "../lib/sharedReads";
 import { recoverMemberships } from "../lib/recoverMemberships";
 import { focusViewHeading } from "../lib/place";
 import { useIdentity, useStore } from "../lib/state";
@@ -8,20 +11,27 @@ import { BusyButton } from "./ui/BusyButton";
 /** A failed membership read can hide entire queues. Keep the current task open on retry. */
 export function RetryNamespaceAccess({ read, namespace }: { read: NamespaceRoleRead; namespace: string }) {
   const { org } = useIdentity();
-  const signedIn = useStore((s) => !!s.whoami);
+  const whoami = useStore((s) => s.whoami);
   const [phase, setPhase] = useState<"ready" | "checking" | "failed">("ready");
   const button = useRef<HTMLButtonElement | null>(null);
   const attach = useCallback((node: HTMLButtonElement | null) => {
     if (!node && button.current === document.activeElement) focusViewHeading();
     button.current = node;
   }, []);
-  if (!signedIn || !org || !namespace || read.role !== null || read.loading || read.rows !== null) return null;
+  const unreadRole = (rows: MineRows) =>
+    whoami &&
+    rolePerRow(whoami) &&
+    rows.token_roles_read === false &&
+    rows.some((r) => r.namespace === namespace && r.status === "active" && !r.added && !r.token_role);
+  if (!whoami || !org || !namespace || read.role !== null || read.loading || (read.rows && !unreadRole(read.rows)))
+    return null;
 
   async function retry() {
     setPhase("checking");
     try {
-      await recoverMemberships(org);
-      setPhase("ready");
+      forgetUnreadRoles(org);
+      const rows = await recoverMemberships(org);
+      setPhase(unreadRole(rows) ? "failed" : "ready");
     } catch {
       setPhase("failed");
     }

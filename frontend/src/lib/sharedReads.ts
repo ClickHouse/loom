@@ -27,7 +27,7 @@ import { readReviewWork, type ReviewWork } from "../api/reviewWork";
 import { readUpstreamProbe, type UpstreamProbe } from "../api/upstreamProbe";
 import { isRecord } from "./guards";
 
-const cache = new Map<string, { at: number; p: Promise<unknown>; current?: () => boolean }>();
+const cache = new Map<string, { at: number; p: Promise<unknown>; current?: () => boolean; memberships?: MineRows }>();
 
 export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>, current?: () => boolean): Promise<T> {
   const hit = cache.get(key);
@@ -52,8 +52,21 @@ export function forgetShared(key: string): void {
   cache.delete(key);
 }
 
-/** The caller's memberships: the store's copy when present, else one
- *  list_mine per org per 30 s shared by every asker. */
+/** A separate list can fill even an empty store. Keep only the request that
+ *  produced the rows being stored so callers joining that request can finish. */
+export function invalidateOtherMemberships(rows: MineRows | null): void {
+  for (const [key, hit] of cache) {
+    if (key.startsWith("mine:") && hit.memberships !== rows) cache.delete(key);
+  }
+}
+
+/** A retry replaces an incomplete answer, but still joins a pending refresh. */
+export function forgetUnreadRoles(org: string): void {
+  const key = `mine:${org}`;
+  if (cache.get(key)?.memberships?.token_roles_read === false) forgetShared(key);
+}
+
+/** One list_mine per org per 30 s shared by every asker. */
 export function sharedMine(org: string): Promise<MineRows> {
   // A second token for the same person may carry narrower roles. Check both an
   // answer already held and one that all the page's panels are still waiting for.
@@ -64,7 +77,9 @@ export function sharedMine(org: string): Promise<MineRows> {
     30_000,
     async () => {
       const rows = await listMine(org);
-      if (!currentMine(org, request)) throw new Error("The membership check is out of date.");
+      const hit = membershipEntry(org, request);
+      if (!hit) throw new Error("The membership check is out of date.");
+      hit.memberships = rows;
       return rows;
     },
     current,
@@ -74,8 +89,12 @@ export function sharedMine(org: string): Promise<MineRows> {
 
 /** An invalidated request must not refill the page's memberships. */
 export function currentMine(org: string, request: Promise<MineRows>): boolean {
+  return !!membershipEntry(org, request);
+}
+
+function membershipEntry(org: string, request: Promise<MineRows>) {
   const hit = cache.get(`mine:${org}`);
-  return hit?.p === request && !!hit.current?.();
+  return hit?.p === request && hit.current?.() ? hit : undefined;
 }
 
 /** The org's repositories (name, branch, classification, standing). */

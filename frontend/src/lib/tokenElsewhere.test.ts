@@ -9,17 +9,14 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   storedToken: () => "same-person",
   ownsToken: () => true,
+  listMine: async () => {
+    throw new Error("list_mine is down");
+  },
 }));
 vi.mock("./session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session")>()),
   whoamiWhenReady: async () => ({ authenticated: true, subject: "ada", org: "dev", roles: ["ADMIN"] }),
   sessionEndedNote: () => {},
-}));
-vi.mock("./sharedReads", () => ({
-  invalidateShared: () => {},
-  sharedMine: async () => {
-    throw new Error("list_mine is down");
-  },
 }));
 
 const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
