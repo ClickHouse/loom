@@ -820,12 +820,12 @@ async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceV
     _require_one_parameter(input.keys)
     rules = RuleLog()
     # The checks over the memory tables read what the request's label scope admits, in the
-    # target and its readable shadows: the reads wait for publication in each of them.
+    # target and its readable shadows: the reads wait for publication in each name the
+    # checks read, as `_filled` renders them, on loom.memory, which names its writer.
     label = await label_scope.scope(input.org, [input.namespace])
+    names = label_scope.read_names(label_scope.without_requested(label), table="loom.memory")
     published = pg_validation.published_reads(
-        input.org,
-        label_scope.read_names(label),
-        lambda reason: rules.skip(pg_validation.PROJECTION, reason),
+        input.org, names, lambda reason: rules.skip(pg_validation.PROJECTION, reason)
     )
     async with published:
         return await _validate(input, rules, label)

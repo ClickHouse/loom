@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from server.memory.domain.copy_rules import RULE_ID_PATTERN, CopyRuleConditions
 from server.operations.reply_shape import ReplyResume
@@ -46,7 +46,8 @@ class CopyRuleLastRun(BaseModel):
     applied: int
     # Memories whose write failed.
     failed: int
-    # The rule's undecided proposals the destination held when the run ended.
+    # The rule's undecided proposals every reader of the destination reads that the run
+    # found, plus the proposals it wrote.
     pending: int
 
 
@@ -264,8 +265,9 @@ class MemoryCopyRuleRunOutput(BaseModel):
     applied: int = 0
     # Memories whose write failed; the next run tries them again.
     failed: int = 0
-    # The rule's undecided proposals the destination held when the call read it; a
-    # run's `applied` are not among them.
+    # The rule's undecided proposals the caller reads in the destination, when the call
+    # read it; a run's `applied` are not among them. Where `source_counts` is
+    # `withheld`, those every reader of the destination reads.
     pending: int = 0
     # What a service account's run was recorded as: `ran`, `waiting` (the rule held its
     # bound of undecided proposals and nothing was proposed), `refused` or `failed`.
@@ -275,3 +277,7 @@ class MemoryCopyRuleRunOutput(BaseModel):
     # for `refused` or `failed`. Null for a preview, for the owner's run and where
     # `source_counts` is `withheld`.
     reason: str | None = None
+    # What the caller is answered in place of the counts, the reasons, the rows and
+    # `pending` of the whole answer an evaluation built (`copy_rules.served_answer`);
+    # never sent.
+    _served: dict[str, Any] = PrivateAttr(default_factory=dict)

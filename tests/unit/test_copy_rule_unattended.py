@@ -248,7 +248,9 @@ async def test_each_state_and_outcome_records_what_it_should(
     # A run finishes two seconds after it starts.
     monkeypatch.setattr(copy_rules, "naive_utc_now", lambda: NOW + timedelta(seconds=2))
     world.read = [_memory("a"), _memory("b")]
-    world.copies.update(undecided=4, pending=4)
+    # Of five undecided proposals the run, which has no caller, counts four under the
+    # destination's own name, and three of them every reader of it reads.
+    world.copies.update(undecided=5, pending=4, shared=3)
     first = await unattended(world)
     assert (first.state, first.outcome, first.reason, first.next_due) == (
         "recorded",
@@ -275,8 +277,10 @@ async def test_each_state_and_outcome_records_what_it_should(
         "reason": "",
         "version": 1,
     }
-    # `pending` is the count after the run: the four it found and the two it wrote.
-    assert _recorded(row) == ("ran", "", 2, 0, 6)
+    # `pending` is the count after the run: the three every reader reads and the two it
+    # wrote, the same whoever ran the rule.
+    assert _recorded(row) == ("ran", "", 2, 0, 5)
+    assert first.output.pending == 3
 
     # Inside the interval: not due, with the time, and neither a read nor a row.
     world.calls.clear()
@@ -312,14 +316,15 @@ async def test_each_state_and_outcome_records_what_it_should(
 
     # Each outcome inserts one row. A rule at its bound proposes nothing and waits.
     world.rules["runbooks"] = _scheduled()
-    world.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
+    # The count recorded leaves out the two of them some reader does not read.
+    world.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING, shared=MAX_PENDING - 2)
     waiting = await unattended(world, now=NOW + timedelta(days=2))
     assert (waiting.outcome, waiting.reason) == ("waiting", "deferred")
-    assert _recorded(world.runs[-1]) == ("waiting", "deferred", 0, 0, MAX_PENDING)
+    assert _recorded(world.runs[-1]) == ("waiting", "deferred", 0, 0, MAX_PENDING - 2)
     # Nothing new and nothing deferred: `ran`, with zeros.
     world.read = []
     idle = await unattended(world, now=NOW + timedelta(days=4))
-    assert _recorded(world.runs[-1]) == ("ran", "", 0, 0, MAX_PENDING)
+    assert _recorded(world.runs[-1]) == ("ran", "", 0, 0, MAX_PENDING - 2)
     assert (idle.output.matched, idle.output.rows) == (0, [])
     # The owner's standing: each verdict but `ok` is recorded and reads no memory.
     world.calls.clear()
@@ -761,7 +766,11 @@ async def test_a_requester_who_does_not_read_the_source_gets_applied_rows_only(w
         _memory("c", status="proposed"),
     ]
     world.copies.update(
-        undecided=2, pending=2, stopped=1, stopped_rows=[("z", "copy-of-z", mid("z"))]
+        undecided=3,
+        pending=3,
+        shared=2,
+        stopped=1,
+        stopped_rows=[("z", "copy-of-z", mid("z"))],
     )
     out = await requested()
     answer = out.model_dump(mode="json")
@@ -775,6 +784,7 @@ async def test_a_requester_who_does_not_read_the_source_gets_applied_rows_only(w
     )
     # The source is named only to a reader of it.
     assert answer["from_namespace"] == ""
+    # `pending` counts the undecided proposals every reader of the destination reads.
     assert (answer["applied"], answer["failed"], answer["pending"], answer["dry_run"]) == (
         1,
         0,
@@ -804,9 +814,13 @@ async def test_a_requester_who_does_not_read_the_source_gets_applied_rows_only(w
 
 async def test_a_requester_who_reads_the_source_gets_the_answer_whole(world: Any) -> None:
     world.read = [_memory("a", agent="planner"), _memory("b", sensitivity="high")]
+    world.copies.update(undecided=2, pending=2, shared=0)
     out = await requested(READER, limit=1)
     assert (out.source_counts, out.outcome, out.reason) == ("served", "ran", "")
     assert (out.matched, out.refused, out.applied, out.reasons) == (2, 1, 1, {"sensitive": 1})
+    # Its `pending` counts the undecided proposals it reads; the run record, those every
+    # reader of the destination reads, none, and the one it wrote.
+    assert (out.pending, world.runs[-1]["pending"]) == (2, 1)
     assert [(r.memory_key, r.agent, r.status) for r in out.rows] == [("a", "planner", "applied")]
     # A read of the source by this caller, noted as a manual run notes it.
     [(auth, noted)] = world.restricted
@@ -885,7 +899,7 @@ async def test_run_audit_subject_prefers_the_whole_subject_and_falls_back_to_the
     assert set(subject) <= set(RUN_SUBJECT_KEPT) | set(RUN_SUBJECT_WITHHELD)
     assert not {"outcome", "reason", "source_counts"} & set(subject)
 
-    # A later call that makes no run keeps no subject of the one before it.
+    # A later call that makes no run keeps its own subject, not the run's before it.
     with acting_as(ALICE):
         seen = await copy_rules.handle_copy_rule_run(
             MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks")
@@ -893,6 +907,7 @@ async def test_run_audit_subject_prefers_the_whole_subject_and_falls_back_to_the
         preview_subject = op.audit_subject(sent, seen.model_dump(mode="json"))
     assert (preview_subject["dry_run"], "trigger" in preview_subject) == (True, False)
     # With no subject kept, the withheld answer stores no null count.
+    copy_rules._RUN_SUBJECT.set(None)
     fallback = copy_rules.run_audit_subject(sent, answer)
     assert set(fallback) <= set(RUN_SUBJECT_KEPT)
     assert (fallback["applied"], fallback["applied_rows"]) == (1, subject["applied_rows"])

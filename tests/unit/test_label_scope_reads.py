@@ -537,7 +537,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.chunk_terms:_counts_sql",
             "server.knowledge.store.documents:highest_number",
-            "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
             "server.memory.app.procedure_plane_health:procedure_plane",
@@ -1354,11 +1353,19 @@ PLAIN_SCOPE: dict[str, str] = {
         "what a session sends to a team is compared with every note of its person and the "
         "matching sentences are cut, so a row it left out would reach the team; it serves none"
     ),
-    "server.memory.app.copy_rules:_evaluate": _WRITE,
+    "server.memory.app.copy_rules:_evaluate": (
+        "a copy rule decides each candidate on every row at its key, under the destination "
+        "and its derived shadow, so a run never writes over a copy blind; each row says "
+        "whether the request's scope admits it, and the answer tells the caller nothing of "
+        "a row it does not read"
+    ),
     "server.memory.store.copy_rules:copies": (
         "the bound of a rule's undecided proposals counts every one of them, under the "
-        "destination and its derived shadow, so a run never holds more than the bound; no "
-        "answer serves that count, and the counts and rows served take the request's scope"
+        "destination and its derived shadow, so a run never holds more than the bound: no "
+        "count of an answer serves it, though the outcomes show it when the bound is full, "
+        "as a write's draft limits do; the run record's count takes the destination's own "
+        "rows that carry no label set or removal entry, which every reader reads; the "
+        "counts and rows served take the request's scope"
     ),
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,

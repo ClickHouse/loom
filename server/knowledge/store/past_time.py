@@ -395,18 +395,18 @@ async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None
 
 
 async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether a document row of class `imported`, the class whose replaced versions the
-    retired-version purge deletes, is stored under the names a read at a past time takes
-    chunks from: the namespace and the derived shadows the request may read
-    (`label_scope.read_names`). A labelled write stores its document in the shadow, and
-    the purge deletes a retired version under whichever name it is stored. No `FINAL`: a
-    row of that class a later write replaced counts until a merge drops it, which only adds
-    a gap."""
-    names = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    """Whether a document of class `imported`, the class whose replaced versions the
+    retired-version purge deletes, is one the request's label condition admits, under the
+    namespace or a derived shadow it may read: the selection the purge makes, the
+    document's current row and its class (`retired_purge._PURGEABLE`), judged by the
+    condition the reads at a past time take. A labelled write stores its document in the
+    shadow, and the purge deletes a retired version under whichever name it is stored."""
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
-        f"SELECT 1 AS held FROM loom.documents WHERE {_NAMES} AND source_class = 'imported'"
-        " LIMIT 1",
-        params={"org": org, "nss": names},
+        f"SELECT 1 AS held FROM loom.documents FINAL WHERE org = {{org:String}} AND {names}"
+        " AND source_class = 'imported' LIMIT 1",
+        params=params,
     )
     return row is not None
 

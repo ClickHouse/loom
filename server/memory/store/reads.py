@@ -1799,6 +1799,7 @@ async def rows_at_keys(
     memory_keys: Sequence[str],
     *,
     label: LabelScope,
+    served: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """What the namespace holds at each of `memory_keys`, in at most one row a key per
@@ -1813,17 +1814,22 @@ async def rows_at_keys(
     free, whatever number of agents, users and sessions hold it, so the answer never
     exceeds that many rows a key. Only rows `label` admits: a write that asks whether a
     key is free passes the plain scope of the names it decides on, which leaves no row
-    out, and a read that serves a key passes the request's."""
+    out, and a read that serves a key passes the request's. A write that decides on every
+    row and answers its caller passes the caller's scope as `served` too: each row then
+    says in `served` whether that scope admits it."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
     sequential = read_your_writes_enabled() and not pg.enabled()
     params: dict[str, Any] = {"org": org, "keys": keys}
     per_key = len(label_scope.read_names(label)) + 1
+    admitted = ""
+    if served is not None:
+        admitted = f", {label_scope.namespaces_sql(served, params, prefix='sv')} AS served"
     sql = f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
                tombstoned_at, content_sha256, cross_promoted_from_memory_id,
-               cross_promoted_from_namespace
+               cross_promoted_from_namespace{admitted}
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND /*label*/
           AND memory_key IN {{keys:Array(String)}}
@@ -1836,6 +1842,8 @@ async def rows_at_keys(
     rows = await (ch or _default_client()).query_all(sql, params=params)
     for r in rows:
         r["content_sha256"] = hash_text(r.get("content_sha256"))
+        if served is not None:
+            r["served"] = bool(r["served"])
     return rows
 
 

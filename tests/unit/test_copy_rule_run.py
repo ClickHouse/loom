@@ -25,6 +25,7 @@ from server.core.errors import (
 )
 from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import copy_rules, labels
 from server.memory.app.copy_ops import copied_memory_row
@@ -252,10 +253,11 @@ async def test_a_persons_run_is_stored_as_the_rules_last_run(
     recorded as an unattended run's would be; or when a row that cannot be stored fails
     the run that wrote."""
     writes.read = [_memory("a"), _memory("b")]
-    writes.copies.update(undecided=1, pending=1)
+    # Of three undecided proposals the person reads two, and every reader reads one.
+    writes.copies.update(undecided=3, pending=2, shared=1)
     await run(ALICE)
     assert writes.run_rows == []
-    await real()
+    assert (await real()).pending == 2
     (row,) = writes.run_rows
     assert {k: row[k] for k in ("rule_id", "revision", "trigger", "started_at")} == {
         "rule_id": "runbooks",
@@ -263,7 +265,8 @@ async def test_a_persons_run_is_stored_as_the_rules_last_run(
         "trigger": "manual",
         "started_at": NOW,
     }
-    # After the run: the proposals it found undecided and the ones it wrote.
+    # After the run: the undecided proposals every reader reads, whoever ran it, and the
+    # ones it wrote.
     assert (row["outcome"], row["reason"], row["applied"], row["failed"], row["pending"]) == (
         "ran",
         "",
@@ -277,7 +280,7 @@ async def test_a_persons_run_is_stored_as_the_rules_last_run(
     assert [(r["outcome"], r["reason"], r["applied"]) for r in writes.run_rows[1:]] == [
         ("waiting", "deferred", 0)
     ]
-    writes.copies.update(undecided=0, pending=0)
+    writes.copies.update(undecided=0, pending=0, shared=0)
 
     # A row that cannot be stored is logged, and the run that wrote answers as made.
     async def unstored(*_: Any, **__: Any) -> None:
@@ -412,7 +415,6 @@ async def test_a_copy_whose_source_stopped_matching_is_reported_and_kept(writes:
 
 
 async def test_the_run_row_records_each_proposal_written(writes: Any) -> None:
-    from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
     from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
 
     writes.read = [_memory("a"), _memory("b", status="proposed")]
@@ -797,6 +799,7 @@ async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
     assert await read(100) == {
         "undecided": 2,
         "pending": 2,
+        "shared": 2,
         "stopped": 3,
         "stopped_rows": [
             (key, mid("copy/" + key), mid(key))
@@ -851,10 +854,54 @@ async def test_the_copies_read_serves_only_the_copies_the_caller_reads(
     assert got == {
         "undecided": 3,
         "pending": 2,
+        "shared": 1,
         "stopped": 1,
         "stopped_rows": [
             ("d/stopped-served", mid("copy/d/stopped-served"), mid("d/stopped-served"))
         ],
+    }
+
+
+@needs_clickhouse
+async def test_a_scheduled_runs_copies_read_counts_the_proposals_every_reader_reads() -> None:
+    """A scheduled run has no caller: with no loader the scope of the destination is its
+    own name, labelled rows of it included, and none of its shadow. The bound still counts
+    every undecided copy under both names; the count the run record keeps leaves out the
+    destination's rows that carry a label set or a removal entry. Fails when the shadow's
+    copies are left out of the bound, or when the kept count holds a row some reader of
+    the destination does not read."""
+    shadow = shadow_of(TEAM)
+    columns = (
+        "org, namespace, agent, user_id, session_id, memory_key, value, version, status, "
+        "memory_id, source_trace, cross_promoted_from_memory_id, "
+        "cross_promoted_from_namespace, label_set_id, reach_removed"
+    )
+
+    def row(key: str, status: str, namespace: str = TEAM, label: int = 0, removed: str = "") -> str:
+        return (
+            f"('{ORG}', '{namespace}', '-', '-', '-', '{key}', '\"v\"', 1, '{status}', "
+            f"'{mid('copy/' + key)}', 'copy_rule:runbooks@3', '{mid(key)}', '{SOURCE}', "
+            f"{label}, [{removed}])"
+        )
+
+    rows = [
+        row("a/pending-shared", "proposed"),
+        row("b/pending-labelled", "proposed", label=7),
+        row("c/pending-removed", "proposed", removed="'r9#0:default_label'"),
+        row("d/pending-in-the-shadow", "proposed", shadow, 7),
+        row("e/stopped", "active"),
+        row("f/stopped-in-the-shadow", "active", shadow, 7),
+    ]
+    setup = (ddl("memory"), f"INSERT INTO loom.memory ({columns}) VALUES " + ", ".join(rows))
+    got = await copy_rules.repo.copies(
+        ORG, TEAM, "runbooks", SOURCE, [], listed=100, ch=LocalCH(*setup)
+    )
+    assert got == {
+        "undecided": 4,
+        "pending": 3,
+        "shared": 1,
+        "stopped": 1,
+        "stopped_rows": [("e/stopped", mid("copy/e/stopped"), mid("e/stopped"))],
     }
 
 
@@ -865,15 +912,66 @@ async def test_the_bound_counts_the_proposals_the_caller_is_not_served(writes: A
     caller reads, so the rule would hold more than its bound, or when `pending` counts
     the ones it does not read."""
     writes.read = [_memory("a"), _memory("b")]
-    writes.copies.update(undecided=MAX_PENDING - 1, pending=0)
+    writes.copies.update(undecided=MAX_PENDING - 1, pending=0, shared=0)
     seen = await run(ALICE)
     assert (seen.would_apply, seen.noop, seen.pending, seen.reasons) == (1, 1, 0, {"deferred": 1})
     out = await real()
     assert [key for key, _, _ in writes.written] == ["a"]
     assert (out.applied, out.pending) == (1, 0)
     (row,) = writes.run_rows
-    # After the run: the proposals the caller reads, and the one it wrote.
+    # After the run: the proposals every reader reads, none, and the one it wrote.
     assert row["pending"] == 1
+
+
+def _hidden_copy(key: str) -> dict[str, Any]:
+    """The destination's removed copy of the source memory at `key`, of a text the source
+    no longer holds, in a row the caller does not read."""
+    return {
+        "memory_id": f"hidden-{key}",
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": key,
+        "status": "active",
+        "duplicate_of": None,
+        "tombstoned_at": NOW,
+        "content_sha256": H1,
+        "cross_promoted_from_memory_id": mid(key),
+        "cross_promoted_from_namespace": SOURCE,
+        "served": False,
+    }
+
+
+async def test_a_run_names_a_copy_the_caller_does_not_read_only_for_what_it_wrote(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sources were edited over removed copies the caller does not read, and the rule
+    has room for one more proposal: the run writes the first, on its copy, and the answer
+    names that copy; it defers the second, whose row names no id, while the audit row
+    keeps the whole answer. Fails when the deferred row names the hidden copy, or the
+    proposal written loses its id."""
+    writes.read = [_memory("a", content_sha256=H2), _memory("b", content_sha256=H2)]
+    writes.held = [_hidden_copy("a"), _hidden_copy("b")]
+    writes.copies.update(undecided=MAX_PENDING - 1)
+
+    async def onto_the_copy(row: Any, **named: Any) -> Outcome:
+        writes.written.append((row.memory_key, named["namespace"], named["origin"]))
+        return Outcome("applied", "", "")
+
+    monkeypatch.setattr(copy_rules, "copy_one", onto_the_copy)
+    out = await real()
+    assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
+        ("a", "applied", "", "hidden-a"),
+        ("b", "noop", "deferred", ""),
+    ]
+    assert "hidden-b" not in out.model_dump_json()
+    subject = copy_rules.run_audit_subject(
+        MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False),
+        out.model_dump(mode="json"),
+    )
+    assert subject["applied_rows"] == [
+        {"memory_key": "a", "target_memory_id": "hidden-a", "content_sha256": H2}
+    ]
 
 
 async def test_the_local_single_user_runs_its_rules(

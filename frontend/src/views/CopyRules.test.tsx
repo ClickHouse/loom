@@ -657,7 +657,11 @@ describe("CopyRules: schedule", () => {
     expect(vi.mocked(runCopyRule)).not.toHaveBeenCalled();
     await waitFor(async () => expect(await scheduleSwitch()).not.toBeChecked());
     // The save's answer carries no last run: the row keeps the one it listed, with no due time.
-    expect(await scheduleLines()).toEqual([HINT, `Last run ${listTime(AGO())}: proposed 3`, "Undecided: 7"]);
+    expect(await scheduleLines()).toEqual([
+      HINT,
+      `Last run ${listTime(AGO())}: proposed 3`,
+      "Undecided proposals every reader here sees: 7",
+    ]);
 
     // A refused save puts the row back and says why.
     cleanup();
@@ -713,7 +717,7 @@ describe("CopyRules: schedule", () => {
       "Runs daily; paused",
       HINT,
       `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided: 7",
+      "Undecided proposals every reader here sees: 7",
     ]);
     // A paused rule with no schedule says what its owner does first.
     const off = await scheduleSwitch("idle");
@@ -724,7 +728,7 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines("hourly")).toEqual([
       "Runs every 6 hours; paused",
       `Last run by hand ${listTime(AGO())}: proposed 3`,
-      "Undecided: 7",
+      "Undecided proposals every reader here sees: 7",
     ]);
     expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
     expect(await axeViolations(container)).toEqual([]);
@@ -754,7 +758,7 @@ describe("CopyRules: schedule", () => {
       "Runs daily",
       HINT,
       `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided: 7",
+      "Undecided proposals every reader here sees: 7",
       "Next run: due now",
     ]);
   });
@@ -776,18 +780,20 @@ describe("CopyRules: schedule", () => {
     expect((await scheduleLines("hourly"))[0]).toBe("Runs every hour");
   });
 
-  // Fails when a run that waited for room reads as one that stopped, or hides the count.
-  it("shows Waiting: 25 proposals undecided", async () => {
+  // Fails when a run that waited for room reads as one that stopped, hides the count, or
+  // words the record's count, which leaves out the proposals some readers do not see, as
+  // the rule's whole count, which is at its limit.
+  it("shows Waiting: the rule holds 25 undecided proposals beside the count every reader sees", async () => {
     const due = AHEAD();
-    const waiting = lastRun({ outcome: "waiting", reason: "deferred", applied: 0, pending: 25 });
+    const waiting = lastRun({ outcome: "waiting", reason: "deferred", applied: 0, pending: 23 });
     vi.mocked(listCopyRules).mockResolvedValue({ rules: [scheduledRule({ last_run: waiting, next_due: due })] });
     page();
     expect(await scheduleLines()).toEqual([
       "Runs daily",
       HINT,
       `Last run ${listTime(AGO())}: proposed 0`,
-      "Undecided: 25",
-      "Waiting: 25 proposals undecided. Decide some and the next run proposes more.",
+      "Undecided proposals every reader here sees: 23",
+      "Waiting: the rule holds 25 undecided proposals, its limit, counting those some readers do not see. Decide some and the next run proposes more.",
       `Next run ${listTime(due)}`,
     ]);
   });
@@ -803,7 +809,7 @@ describe("CopyRules: schedule", () => {
       "Runs daily",
       HINT,
       `Last run ${listTime(AGO())}: proposed 3, 1 could not be written`,
-      "Undecided: 7",
+      "Undecided proposals every reader here sees: 7",
       `Next run ${listTime(due)}`,
     ]);
     expect(await axeViolations(container)).toEqual([]);
@@ -823,7 +829,7 @@ describe("CopyRules: schedule", () => {
     expect(await scheduleLines()).toEqual([
       "Runs daily",
       `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided: 7",
+      "Undecided proposals every reader here sees: 7",
       `Next run ${listTime(due)}`,
     ]);
     // Pavel's own rule, paused and with no schedule, has his switch.
@@ -955,7 +961,7 @@ describe("CopyRules: schedule", () => {
       "Runs daily",
       HINT,
       `Last run ${listTime(AGO())}: proposed 3`,
-      "Undecided: 7",
+      "Undecided proposals every reader here sees: 7",
     ]);
     expect(await axeViolations(container)).toEqual([]);
     // The switch still takes a consent, which takes effect when runs are turned on.

@@ -327,12 +327,16 @@ async def copies(
     shadow, so both names are read.
 
     `undecided` counts the undecided ones under both names, whatever the caller may read:
-    the bound a run writes up to, which no answer serves. What is served counts only the
-    rows the request's label scope of `namespace` admits: `pending`, the undecided ones,
-    and `stopped`, the accepted ones whose source memory is not in `candidate_ids`, the ids
-    one evaluation selected, of which `stopped_rows` lists the first `listed` by key as
-    `(memory_key, memory_id, source memory id)`. Sequentially consistent: a run's bound is
-    judged from `undecided`. ClickHouse's rows under either authority."""
+    the bound a run writes up to, which no count of an answer serves; an outcome shows it
+    when the bound is full, as a write's draft limits do. `shared` counts the undecided
+    ones every reader of the namespace reads, whoever asks: under its own name, with no
+    label set and no removal entry, the count a run's record keeps. What the caller is
+    answered counts only the rows the request's label scope of `namespace` admits:
+    `pending`, the undecided ones, and `stopped`, the accepted ones whose source memory is
+    not in `candidate_ids`, the ids one evaluation selected, of which `stopped_rows` lists
+    the first `listed` by key as `(memory_key, memory_id, source memory id)`. Sequentially
+    consistent: a run's bound is judged from `undecided`. ClickHouse's rows under either
+    authority."""
     params: dict[str, Any] = {
         "org": org,
         "trace": copy_rule_trace(rule_id),
@@ -340,17 +344,20 @@ async def copies(
         "candidates": list(candidate_ids),
         "listed": listed,
     }
-    # The bound reads every row of both names; the condition of the rows served is the
-    # request's label scope of the namespace, which admits rows of no other name.
+    # The bound reads every row of both names, and `shared` those of the namespace's own
+    # name; the condition of the rows served is the request's label scope of the
+    # namespace, which admits rows of no other name.
     every = label_scope.namespaces_sql(
         label_scope.every_row(namespace, naming.shadow_of(namespace)), params, prefix="every"
     )
+    own = label_scope.namespaces_sql(label_scope.every_row(namespace), params, prefix="own")
     served = label_scope.namespaces_sql(await label_scope.scope(org, [namespace]), params)
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"""
             SELECT countIf(status = 'proposed') AS undecided,
                    countIf(status = 'proposed' AND served) AS pending,
+                   countIf(status = 'proposed' AND shared) AS shared,
                    countIf(gone AND served) AS stopped,
                    arraySlice(
                        arraySort(
@@ -362,7 +369,8 @@ async def copies(
                        ifNull(toString(cross_promoted_from_memory_id), '') AS source_id,
                        status NOT IN ('proposed', 'rejected')
                            AND NOT has({{candidates:Array(String)}}, source_id) AS gone,
-                       {served} AS served
+                       {served} AS served,
+                       {own} AND label_set_id = 0 AND empty(reach_removed) AS shared
                 FROM loom.memory FINAL
                 WHERE org = {{org:String}} AND {every}
                   AND agent = '-' AND user_id = '-' AND session_id = '-'
@@ -377,6 +385,7 @@ async def copies(
     return {
         "undecided": int(row.get("undecided") or 0),
         "pending": int(row.get("pending") or 0),
+        "shared": int(row.get("shared") or 0),
         "stopped": int(row.get("stopped") or 0),
         "stopped_rows": [tuple(str(v) for v in r) for r in row.get("stopped_rows") or []],
     }

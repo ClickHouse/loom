@@ -319,10 +319,10 @@ async def test_a_time_older_than_the_purge_window_lists_retention_window(
 
 
 @needs_clickhouse
-async def test_a_namespace_holds_imported_while_a_row_of_it_has_the_class() -> None:
-    """The statement on the real `loom.documents`: a row of class `imported` is found,
-    one a later write replaced too until a merge drops it, and another namespace's row
-    is not."""
+async def test_a_namespace_holds_imported_while_a_document_has_the_class() -> None:
+    """The statement on the real `loom.documents`: a document of class `imported` is
+    found, one a later write stored under another class is not, as the purge leaves its
+    versions, and another namespace's document is not."""
     insert = (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
         " source_class) VALUES "
@@ -331,7 +331,7 @@ async def test_a_namespace_holds_imported_while_a_row_of_it_has_the_class() -> N
         ddl("documents"),
         insert + f"('{ORG}', '{NS}', 'a.md', 'text', [], 1, 'asserted')",
         insert + f"('{ORG}', 'synced', 'b.md', 'text', [], 1, 'imported')",
-        # an import's row a caller's write replaced, not merged yet
+        # an import's row a caller's write replaced, merged or not
         insert + f"('{ORG}', 'both', 'c.md', 'text', [], 1, 'imported')",
         insert + f"('{ORG}', 'both', 'c.md', 'text', [], 2, 'asserted')",
     )
@@ -339,35 +339,35 @@ async def test_a_namespace_holds_imported_while_a_row_of_it_has_the_class() -> N
         ns: await past_store.holds_imported(ORG, ns, ch=ch)
         for ns in (NS, "synced", "both", "empty")
     }
-    assert held == {NS: False, "synced": True, "both": True, "empty": False}
+    assert held == {NS: False, "synced": True, "both": False, "empty": False}
 
 
 @needs_clickhouse
-async def test_an_imported_document_of_a_readable_shadow_is_held(
+async def test_an_imported_document_is_held_where_the_reader_is_served_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A `knowledge.upsert` that declares `imported` and whose label names another
     namespace stores its document in the derived shadow, where the purge deletes its
-    retired versions too. Fails when the read takes the namespace alone: a reader of the
-    shadow is answered from that document and told of no `retention_window` gap. A reader
-    who reads no set of the shadow takes no chunk from it, and the shadow's row counts for
-    none."""
+    retired versions too. The reader is served label set 7 of the shadow and not set 8.
+    Fails when the read takes the namespace alone, so a reader served the document of
+    set 7 is told of no `retention_window` gap, or when the document of set 8, which that
+    reader is never served, lists one."""
     shadow = naming.shadow_of(NS)
-    ch = LocalCH(
-        ddl("documents"),
+    insert = (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
-        f" source_class, label_set_id) VALUES ('{ORG}', '{shadow}', 'a.md', 'text', [], 1,"
-        " 'imported', 7)",
+        " source_class, label_set_id) VALUES "
     )
-    reads: dict[str, tuple[int, ...]] = {shadow: (7,)}
 
     async def load(_org: str, targets: Any) -> LabelScope:
-        return LabelScope(targets=targets, shadows=reads)
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    assert await past_store.holds_imported(ORG, NS, ch=ch) is True
-    reads.clear()
-    assert await past_store.holds_imported(ORG, NS, ch=ch) is False
+    for label_set_id, held in ((7, True), (8, False)):
+        ch = LocalCH(
+            ddl("documents"),
+            insert + f"('{ORG}', '{shadow}', 'a.md', 'text', [], 1, 'imported', {label_set_id})",
+        )
+        assert await past_store.holds_imported(ORG, NS, ch=ch) is held, label_set_id
 
 
 # A document stored with a label, in the namespace's derived shadow, and one of the

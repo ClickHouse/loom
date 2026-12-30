@@ -52,7 +52,8 @@ export interface CopyRuleLastRun {
   /** Proposals the run wrote, and memories whose write failed. */
   applied: number;
   failed: number;
-  /** The rule's undecided proposals when the run ended. */
+  /** The rule's undecided proposals the run found that every reader of the namespace
+   *  reads, and the ones it wrote. */
   pending: number;
 }
 
@@ -194,7 +195,7 @@ export interface CopyRuleRun {
   applied?: number;
   /** Memories whose write failed; the next run tries them again. */
   failed?: number;
-  /** The rule's undecided proposals before the call wrote. */
+  /** The rule's undecided proposals the caller reads, before the call wrote. */
   pending?: number;
   /** What a service account's run was recorded as (`ran`, `waiting`, `refused`,
    *  `failed`) and the code that says why; null for a preview and for the owner's run,

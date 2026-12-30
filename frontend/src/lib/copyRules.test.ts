@@ -528,7 +528,8 @@ describe("runWords", () => {
     }
     // The sentences, each under its outcome and code.
     expect(runWords("ran", "")).toBeNull();
-    const waiting = "Waiting: 25 proposals undecided. Decide some and the next run proposes more.";
+    const waiting =
+      "Waiting: the rule holds 25 undecided proposals, its limit, counting those some readers do not see. Decide some and the next run proposes more.";
     expect(runWords("waiting", "deferred")).toBe(waiting);
     // A viewer whose reason is withheld still reads why the run proposed nothing.
     expect(runWords("waiting", null)).toBe(waiting);
@@ -674,12 +675,18 @@ describe("a rule's schedule in words", () => {
     expect(models).toContain(`schedule_hours: int | None = Field(default=None, ge=0, le=${SCHEDULE_MAX_HOURS})`);
   });
 
-  // Fails when a write that failed is left out of the line, or a zero is printed for it.
+  // Fails when a write that failed is left out of the line, or a zero is printed for it;
+  // or when the count of undecided proposals, which every reader of the namespace reads
+  // alike, is worded as the rule's whole count, which a run that waits holds at its limit.
   it("says what the last run proposed and what is undecided", () => {
     expect(lastRunCounts({ applied: 3, failed: 0 })).toBe("proposed 3");
     expect(lastRunCounts({ applied: 1234, failed: 2 })).toBe("proposed 1,234, 2 could not be written");
     expect(lastRunCounts({ applied: 0, failed: 0 })).toBe("proposed 0");
-    expect(undecidedWords({ pending: 25 })).toBe("Undecided: 25");
+    expect(undecidedWords({ pending: 23 })).toBe("Undecided proposals every reader here sees: 23");
+    // A run that waited, with fewer than the limit counted on the line above it.
+    expect(runWords("waiting", "deferred")).toMatch(
+      /^Waiting: the rule holds 25 undecided proposals, its limit, counting those some readers do not see\./,
+    );
   });
 
   // Fails when a rule that selects more than a run covers, or an answer that does not say

@@ -369,6 +369,84 @@ async def _serves_set_7(org: str, targets: Any) -> label_scope.LabelScope:
     )
 
 
+def _labelled_copy(key: str, label_set_id: int, **over: Any) -> str:
+    """An INSERT of the destination's copy of the source memory at `key`, stored in the
+    destination's shadow under label set `label_set_id`."""
+    row = _copy(key, namespace=naming.shadow_of(TEAM), **over)
+    return f"INSERT INTO loom.memory ({_COLUMNS}, label_set_id) VALUES {row[:-1]}, {label_set_id})"
+
+
+async def _serves_team_set_7(org: str, targets: Any) -> label_scope.LabelScope:
+    """A caller served label set 7 of the destination's shadow and not set 8."""
+    shadows = {naming.shadow_of(TEAM): (7,)} if TEAM in (targets or ()) else {}
+    return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+
+@needs_clickhouse
+async def test_a_copy_the_caller_does_not_read_answers_as_a_collision(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The destination's shadow holds copies of label set 8, which the caller does not
+    read, and one of set 7, which it reads. Each copy still decides its candidate, and the
+    audit row keeps what it decided; the caller is answered a collision with no id for an
+    outcome a hidden copy decided, a write over a hidden copy names no id, and no reason
+    or count says what the hidden copy is. Fails when the answer names a hidden copy's id
+    or state, in a row, a reason or a count."""
+    from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
+
+    hidden = {
+        "a/pending": {"status": "proposed"},
+        "b/rejected": {"status": "rejected"},
+        "c/removed": {"tombstoned_at": _PAST},
+        "d/copied": {},
+        "e/diverged": {},
+        "g/edited-over-removed": {"tombstoned_at": _PAST},
+    }
+    edited = ("e/diverged", "g/edited-over-removed")
+    preview.ch = LocalCH(
+        *_setup(
+            *(_source(key, content_sha256=H2 if key in edited else H1) for key in hidden),
+            _source("f/served-pending"),
+        ),
+        *(_labelled_copy(key, 8, **over) for key, over in hidden.items()),
+        _labelled_copy("f/served-pending", 7, status="proposed"),
+    )
+    monkeypatch.setattr(label_scope, "_loader", _serves_team_set_7)
+    out = await run()
+    collision = ("refused", "collision", "")
+    assert {r.memory_key: (r.status, r.reason, r.target_memory_id) for r in out.rows} == {
+        "a/pending": collision,
+        "b/rejected": collision,
+        "c/removed": collision,
+        "d/copied": collision,
+        "e/diverged": collision,
+        "f/served-pending": (
+            "noop",
+            "pending",
+            str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/f/served-pending")),
+        ),
+        "g/edited-over-removed": ("would_apply", "", ""),
+    }
+    counts = (out.matched, out.would_apply, out.noop, out.refused, out.already_copied)
+    assert (counts, out.reasons) == ((7, 1, 1, 5, 0), {"collision": 5, "pending": 1})
+    text = out.model_dump_json()
+    for key in hidden:
+        assert str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{key}")) not in text
+    # The audit row keeps what each copy decided.
+    subject = op.audit_subject(
+        MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks"),
+        out.model_dump(mode="json"),
+    )
+    kept = ("would_apply", "noop", "refused", "already_copied", "reasons")
+    assert {name: subject[name] for name in kept} == {
+        "would_apply": 1,
+        "noop": 3,
+        "refused": 2,
+        "already_copied": 1,
+        "reasons": {"pending": 2, "rejected": 1, "removed": 1, "diverged": 1},
+    }
+
+
 def _others(key: str, *deleted: bool) -> list[str]:
     """The destination's rows at `key` under three identities that are not a copy's,
     each deleted where `deleted` says so. The first two sort before a copy's identity in
@@ -560,7 +638,7 @@ def stubbed(preview: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The handler over reads that answer `preview.read`, `preview.held` and
     `preview.copies`."""
     preview.read, preview.held, preview.calls = [], [], []
-    preview.copies = {"undecided": 0, "pending": 0, "stopped": 0, "stopped_rows": []}
+    preview.copies = {"undecided": 0, "pending": 0, "shared": 0, "stopped": 0, "stopped_rows": []}
 
     async def candidates(org: str, source: str, conditions: Any, **named: Any) -> list[Any]:
         preview.calls.append(("candidates", org, source, named["limit"], named["scope"].scope))
