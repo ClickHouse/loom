@@ -27970,13 +27970,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 lists no such decision. Its trust fields name no pending revision of it; they
       read the grants on the shadow's name, which no grant names, so N-1's `memory.get`
       refuses a writer every review action of it; and they read its edges, active record
-      and re-derivations under the shadow's key, where none is stored, so N-1 serves a
-      mined one with no source, no people fields and no re-derivation. N-1's
-      `decision.review` reads the grants there too, so it refuses a review that needs the
-      writer's role, and reads the edges, the re-derivations and the active record under
-      the shadow's key, where none is stored: it answers 409 `no_pending_revision` for a
-      revision that N's queue offers, with nothing written, so a reviewer whose review
-      reaches an N-1 replica sends it again; and it confirms or rejects a mined decision
+      and re-derivations under the shadow's key, where none is stored, so N-1 serves such
+      a decision, a person's kept version included, no people fields, and a mined one no
+      source and no re-derivation. N-1's `decision.review` reads the grants there too, so
+      it refuses a review that needs the writer's role, and reads the proposals, edges,
+      re-derivations and active record under the shadow's key, where none is stored: it
+      answers 409 `no_pending_revision` for a revision that N's queue offers, with nothing
+      written, so a reviewer whose review reaches an N-1 replica sends it again; and it
+      confirms or rejects, for a person who took part in its source, a mined decision
       stored in the shadow whose sources are being restated, which N refuses 409
       `rederiving` until the re-derivation ends. N's marked view counts and lists a mark
       only while the caller reads the rejected row it names, under the record's name and

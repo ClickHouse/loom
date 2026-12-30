@@ -19,7 +19,7 @@ from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
 from server.memory.api.models_trust import ReviewEntry
 from server.memory.app import decision_trust
 from server.memory.app.decision_trust import review_versions, trust_fields
-from server.memory.domain.review_state import ReviewRecord
+from server.memory.domain.review_state import BASE_ACTIONS, ReviewRecord
 from server.memory.store import decision_reviews
 from server.observability import degradations
 from server.operations.base import Role
@@ -1046,7 +1046,8 @@ async def test_a_persons_kept_version_of_a_decision_offers_and_refuses_no_action
     shared version alone, so an offer judged from the kept row's own facts and the records
     under its own name could offer what decision.review refuses, such as a confirm to a
     person whose confirmation of the shared version stands, and a correction of the shared
-    version replaces the owner."""
+    version replaces the owner. Fails too when the kept row is not served the people fields
+    of the key's active record and the lead they give, which the shared row is served."""
     _shadow_reads(monkeypatch, writes=True)
     row = _decision(tags=["decision:owner:k1"])
     body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
@@ -1062,6 +1063,8 @@ async def test_a_persons_kept_version_of_a_decision_offers_and_refuses_no_action
     assert (t.caller_participant, t.caller_review) == (False, "")
     assert (t.review_kinds, t.proposed_revision) == ([], None)
     assert t.confirmation.state == "unconfirmed"
+    assert t.lead and t.people is not None and t.people.owner is not None
+    assert t.people.owner.name == "Ann"
 
 
 @pytest.mark.asyncio
@@ -1074,7 +1077,8 @@ async def test_a_mined_decision_stored_in_the_shadow_is_judged_by_its_namespaces
     extractor writes them and decision.review reads them. The meeting that stated its text
     flags a number in it, a later meeting restates it, and a third source was folded past
     the lineage cap. Fails when the read looks for them under the shadow's key: it would
-    offer confirm and reject, which decision.review refuses as `rederiving`, serve no owner
+    offer confirm, correct and reject, which decision.review refuses as `rederiving`, as it
+    does for a decision stored in the namespace, serve no owner
     though the review queue lists the decision for it, and speak by no source; or, with
     the speaking edge found, when the text's check flags or the folded count are looked
     for there, which would serve no flag and no folded source."""
@@ -1099,7 +1103,7 @@ async def test_a_mined_decision_stored_in_the_shadow_is_judged_by_its_namespaces
     reads.rederiving[_key(row)] = {"r-beta-date"}
     t = await _one({**row, "namespace": SHADOW}, with_actions=True)
     assert (t.origin, t.rederiving, t.review_actions) == ("meeting", True, [])
-    assert t.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
+    assert t.review_refusals == dict.fromkeys(BASE_ACTIONS, "rederiving")
     assert t.people is not None and t.people.owner is not None and t.people.owner.name == "Ann"
     assert t.review_kinds == ["unconfirmed", "people_lead"]
     assert [(f.field, f.text) for f in t.check_flags] == [("outcome", "18")]

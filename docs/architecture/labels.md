@@ -789,16 +789,17 @@ decision's edges, active record, re-derivations and proposals under the namespac
 whichever name holds its row, as `decision.review` and the queue do. A caller not served
 the shadow's row is answered as for an id no namespace holds, before any read of the
 decision's record. `memory.get`, which serves a person their kept version of a decision
-when it is newer than the shared one, offers and refuses no review action on it, and
-names no kind or pending revision on it. It serves the kept version the people fields and
-`lead` of the key's active record, which the caller's label scope reads under the
-namespace's key as it does for the shared version, so the kept row shows nothing of the
-record the shared one does not. A caller that acts on the namespace's own rows reads them
-alone with `own_heads_by_ids`, under the scope's targets (`without_shadows`), so no shadow
-row is read or noted: the conflict mark, which flags no shadow row, a decision report,
-which reads none of the shadow's heads, the link suggestions and the kinds an accept
-writes on the namespace's own rows, and the team memory `memory.move_to_team` retires a
-note behind as one that holds its text. A change
+when it is newer than the shared one, offers and refuses no review action on it, and names
+no kind or pending revision on it. It serves the kept version the people fields of the
+key's active record, which the caller's label scope reads under the namespace's key as it
+does for the shared version, and the `use_guidance` reason `people_unconfirmed` they give
+(`DiscussionFacts.people_unconfirmed`), so the kept row shows nothing of the record the
+shared one does not. A caller that acts on the namespace's own rows reads them alone with
+`own_heads_by_ids`, under the scope's targets (`without_shadows`), so no shadow row is
+read or noted: the conflict mark, which flags no shadow row, a decision report, which
+reads none of the shadow's heads, the link suggestions and the kinds an accept writes on
+the namespace's own rows, and the team memory `memory.move_to_team` retires a note behind
+as one that holds its text. A change
 request reads a memory's shared heads under both names with no label check
 (`settling_heads_by_ids`), whoever may read them: it is settled by the memory's one shared
 head, and stays open while each name holds one, and it is filed, shown and decided on the

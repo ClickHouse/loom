@@ -42,7 +42,12 @@ from server.memory.app import review_queue as rq
 from server.memory.app.decision_trust import CallerIds
 from server.memory.domain.lineage import EXTRACTOR_AGENT, CheckFlag, LineageEdge, MemoryKey, Quote
 from server.memory.domain.redaction_lineage import Version
-from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS, ReviewRecord
+from server.memory.domain.review_state import (
+    BASE_ACTIONS,
+    DEFAULT_KINDS,
+    MINED_ORIGINS,
+    ReviewRecord,
+)
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
 from server.memory.store import reads as memory_reads
@@ -1252,8 +1257,8 @@ async def test_the_key_view_refuses_each_action_of_a_shadow_decision_its_sources
     """A decision whose row a labelled write stored in the derived shadow, while a privacy
     removal has its remaining sources stating its version again: the re-derivation is kept
     under the namespace's key. Fails when the `memory_key` view reads it under the shadow's
-    key, so the row offers confirm and reject that decision.review refuses as
-    `rederiving`."""
+    key, so the row offers confirm, correct and reject, which decision.review refuses as
+    `rederiving`, as it does for a decision stored in the namespace."""
     mid = _shadow_decision(queue, monkeypatch, READ_SET)
     row = queue.heads[mid]
     stored = (NS, row.agent, row.user_id, row.session_id, row.memory_key)
@@ -1265,7 +1270,7 @@ async def test_the_key_view_refuses_each_action_of_a_shadow_decision_its_sources
     queue.writer = True
     (served,) = (await _list(memory_key=row.memory_key)).rows
     assert served.review_actions == []
-    assert served.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
+    assert served.review_refusals == dict.fromkeys(BASE_ACTIONS, "rederiving")
 
 
 @pytest.mark.parametrize("read", ["records", "heads"])
