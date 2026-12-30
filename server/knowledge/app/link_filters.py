@@ -22,9 +22,9 @@ link with a mined decision at an end counts only where the decision resolves for
 reader (`decision_ends.resolve`, as a links read shows it); when the decisions cannot be
 read it counts for neither filter, and `degraded` names `knowledge: decisions_unread`. A
 copy of a source past the withhold bound or withheld for an acknowledgement, and a
-document a native withhold leaves out (`copy_freshness.Withheld.past_bound_only`), is no
-candidate, as no leg reads it; a copy whose stamps could not be read is, as a leg that
-reads them later may serve it. A later page of the search reads the links of the
+document a native withhold leaves out (`copy_freshness.Withheld.ahead_of_legs`), are no
+candidates, as no leg reads them; a copy whose stamps could not be read is one, as a leg
+that reads them later may serve it. A later page of the search reads the links of the
 documents it serves again alone.
 The filters read mirrored copies under the plan of their own links read
 (`item_links_read.scope_for`), and a `linked_to` item in a namespace outside it under a
@@ -468,10 +468,10 @@ async def _candidate_pages(
 
 async def _withheld(org: str, candidates: store.CandidateFilter) -> Callable[[dict[str, Any]], str]:
     """The term that leaves out of a candidate read what the withhold of its own
-    namespaces leaves out ahead of the legs (`Withheld.past_bound_only`), so the read of
+    namespaces leaves out ahead of the legs (`Withheld.ahead_of_legs`), so the read of
     mirrors carries no native withhold's term of the namespaces searched."""
     held = await copy_freshness.withheld(org, candidates.namespaces)
-    return held.past_bound_only().sql
+    return held.ahead_of_legs().sql
 
 
 def _refused(why: str) -> ValidationError:

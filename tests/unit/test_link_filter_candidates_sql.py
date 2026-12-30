@@ -187,11 +187,11 @@ async def test_the_documents_a_native_withhold_leaves_out_are_no_candidates() ->
     tagged = Withheld(
         org=ORG, tagged=frozenset({("pub", "source:tracker")}), unread=frozenset({"team"})
     )
-    assert await read(exclude=tagged.past_bound_only().sql) == kept
+    assert await read(exclude=tagged.ahead_of_legs().sql) == kept
     unread = Withheld(org=ORG, unread_native=frozenset({"pub"}))
-    assert await read(exclude=unread.past_bound_only().sql) == kept
+    assert await read(exclude=unread.ahead_of_legs().sql) == kept
     team = CandidateFilter(("team",))
-    assert await read(team, exclude=tagged.past_bound_only().sql) == [
+    assert await read(team, exclude=tagged.ahead_of_legs().sql) == [
         ("team", "docs/g.md"),
         ("team", COPY),
     ]

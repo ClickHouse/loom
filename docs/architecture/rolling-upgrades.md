@@ -29214,7 +29214,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1127. **A `not_linked` filter's candidates leave out what a native withhold leaves out**
       (no migration, no setting, no wire field; no stored row changes shape;
-      `copy_freshness.Withheld.past_bound_only`). N's read of the documents of the
+      `copy_freshness.Withheld.ahead_of_legs`). N's read of the documents of the
       namespaces searched leaves out, beside the copies of a source past the withhold
       bound or withheld for an acknowledgement, the documents of a native source
       withheld, past its deletion clock or an acknowledgement deadline, and, where the

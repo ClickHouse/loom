@@ -2095,7 +2095,7 @@ keeps no document.
 - `not_linked` reads all its candidates first, in two reads, each a page of 1,000 at a
   time in key order (`witness_candidates`). The first reads the live documents of the
   namespaces searched, under the label scope, the withhold (`copy_freshness.withheld`,
-  as `Withheld.past_bound_only` keeps it) and the filters a document row answers as its
+  as `Withheld.ahead_of_legs` keeps it) and the filters a document row answers as its
   chunks do. The withhold leaves out the copies of a source past the bound or withheld
   for an acknowledgement, and what a native withhold leaves out: the documents of a
   native source withheld, past its deletion clock or an acknowledgement deadline, and,
@@ -2112,10 +2112,12 @@ keeps no document.
   term), the tag filter and the URI prefixes are exact; a date bound passes a document
   dated by its write time, and one of the kinds an unset `date` compares by creation
   whose creation time passes, and a creation bound passes one that records no creation
-  time, so the candidates are never fewer than the legs read. A candidate past twenty
-  pages, read by a page of one, refuses before any mirror or link is read. The second
-  reads the mirrors holding copies of sources registered there, under the same scope,
-  bound and filters and the two terms a mirror's discovery statements take: the
+  time, so, but for that window, the candidates are never fewer than the legs read. A
+  candidate past twenty pages, read by a page of one, refuses before any mirror or link
+  is read. The second reads the mirrors holding copies of sources registered there,
+  under the same label scope and filters, the withhold of the mirrors, which a reserved
+  name answers with no statement and nothing left out, and the two terms a mirror's
+  discovery statements take: the
   `source-id:` tags of the sources the reader's plan binds and the source filter keeps,
   and, outside the Postgres authority, the stored keys that may admit the reader
   (`ReadPlan.discovery_keys`). Each page of it is checked as it is read

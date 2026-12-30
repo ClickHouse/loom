@@ -370,7 +370,7 @@ async def stamps(org: str, namespaces: Sequence[str], *, ch: Any = None) -> _Sta
 class Withheld:
     """What one request leaves out of the documents and chunks it reads. A caller asks
     `namespaces`, `hides_address` (through `kept` when it holds addresses alone), `sql`,
-    `head_terms`, `refuses` or `past_bound_only`, never the fields, so a field a later
+    `head_terms`, `refuses` or `ahead_of_legs`, never the fields, so a field a later
     change adds is honoured by every caller."""
 
     # (namespace, source id) of each source past the bound.
@@ -500,7 +500,7 @@ class Withheld:
             native and (namespace in self.unread_native or namespace in self.unread_clocks)
         )
 
-    def past_bound_only(self) -> Withheld:
+    def ahead_of_legs(self) -> Withheld:
         """What a read of candidates ahead of the search legs leaves out: the copies of
         sources past the bound or withheld for an acknowledgement, and the documents a
         native withhold leaves out, those of `tagged` and, where the withhold cards were

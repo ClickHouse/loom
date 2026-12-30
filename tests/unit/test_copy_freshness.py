@@ -590,7 +590,7 @@ def test_hides_follows_the_pair_and_the_unread_namespaces(
     assert held.hides_address(namespace, source_uri, tags=()) is hidden
 
 
-def test_past_bound_only_keeps_what_no_leg_serves() -> None:
+def test_ahead_of_legs_keeps_what_no_leg_serves() -> None:
     """Fails when the link filter's candidate read, ahead of the search legs, leaves out
     a copy of an unread namespace, which a leg that reads its stamps may serve, or when it
     keeps a document no leg serves: a copy of a source past the bound or withheld for an
@@ -614,7 +614,7 @@ def test_past_bound_only_keeps_what_no_leg_serves() -> None:
     assert all(getattr(held, f.name) for f in dataclasses.fields(held))
     # The copies of a source withheld for an acknowledgement and a native withhold's
     # documents are left out of the candidates too: no leg serves them.
-    assert held.past_bound_only() == copy_freshness.Withheld(
+    assert held.ahead_of_legs() == copy_freshness.Withheld(
         pairs=pairs,
         org="acme",
         tagged=frozenset({("docs", "source:wiki")}),
