@@ -1146,10 +1146,10 @@ describe("Decision labelling, admin", () => {
         "These figures also count 3 items and decisions your access admits that not every admin reads. The stored report, which other admins and the alert read, leaves them out.",
       ),
     ).toBeInTheDocument();
-    // It left out per-item items because a copy's access could not be checked now.
+    // It left out items because a copy's access could not be checked now.
     expect(
       screen.getByText(
-        "2 per-item items are left out because an access check could not be made now. Run the report again after the source syncs.",
+        "2 items are left out because an access check could not be made now. Run the report again after the source syncs.",
       ),
     ).toBeInTheDocument();
   });

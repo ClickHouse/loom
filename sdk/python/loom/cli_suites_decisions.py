@@ -383,7 +383,8 @@ def _report_line(answer: Mapping[str, Any]) -> str:
 
 def render_task(namespace: str, answer: Mapping[str, Any]) -> list[str]:
     """A task: its id, state and draw time, its rule as the server states it, each
-    origin's progress and its latest report."""
+    origin's progress, how many of its reviews an access check left unread, and its latest
+    report."""
     if answer.get("state") == "none":
         return [_none(namespace)]
     drawn = cli_output.utc_minute(answer.get("drawn_at"))
@@ -401,7 +402,22 @@ def render_task(namespace: str, answer: Mapping[str, Any]) -> list[str]:
             ),
         ]
         lines += [f"  {row}" for row in _table(cells)]
+    lines += [f"  {line}" for line in _unchecked(answer, "read the task again")]
     return [*lines, f"  report  {_report_line(answer)}"]
+
+
+def _unchecked(answer: Mapping[str, Any], again: str) -> list[str]:
+    """How many items the answer left out because a copy's access could not be checked now
+    (`caller_unchecked`): a report's from its figures, a task's reviews from its progress;
+    none when it left out none. `again`: what to do once the source syncs."""
+    left = answer.get("caller_unchecked") or 0
+    if not isinstance(left, int) or left <= 0:
+        return []
+    held = "item is" if left == 1 else "items are"
+    return [
+        f"{_line(left)} {held} left out because an access check could not be made now; "
+        f"{again} after the source syncs"
+    ]
 
 
 def _figure(name: str, figure: Mapping[str, Any]) -> tuple[str, ...]:
@@ -453,21 +469,11 @@ def render_report(namespace: str, answer: Mapping[str, Any]) -> list[str]:
         if isinstance(added, int) and added > 0
         else []
     )
-    left = answer.get("caller_unchecked") or 0
-    held = "item is" if left == 1 else "items are"
-    unchecked = (
-        [
-            f"{_line(left)} per-item {held} left out because an access check could not be "
-            "made now; run the report again after the source syncs"
-        ]
-        if isinstance(left, int) and left > 0
-        else []
-    )
     return [
         *lines,
         f"below the gate: {', '.join(below)}" if below else "no origin is below the gate",
         *caller,
-        *unchecked,
+        *_unchecked(answer, "run the report again"),
         f"Loom's public stratum passed: {', '.join(passed) or 'no origin'}",
     ]
 

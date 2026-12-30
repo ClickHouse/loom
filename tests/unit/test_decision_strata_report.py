@@ -1719,16 +1719,16 @@ async def test_a_per_item_copy_the_check_could_not_confirm_now_is_left_out_and_c
     assert (got.caller_counted, got.caller_unchecked) == (0, 0)
 
 
-async def test_caller_unchecked_counts_only_what_a_figure_might_count(world: World) -> None:
+async def test_caller_unchecked_counts_the_labelling_items_a_figure_might_count(
+    world: World,
+) -> None:
     """Fails when `caller_unchecked` counts a labelling item no figure would count once the
-    check answers, as `caller_counted` leaves it out: one whose settled gold holds no
-    decision recall counts (its own copy unchecked, or quoted by a per-item decision left
-    out unchecked), or a drifted one; or when it leaves out a labelling item with such
-    gold, or a precision item a copy left unchecked, its own or the one its decision
-    governs from where the mirror stores it, reviewed or not: its review there is not read.
-    Gold settles from the labels, so only whether an unchecked copy is live is not known.
-    An item quoted by a decision left out unchecked is read neither as found nor as missed,
-    though an admitted decision pairs with its gold."""
+    check answers, as `caller_counted` leaves it out: one whose labels settle no gold
+    decision recall counts however its names read (its own copy unchecked, or quoted by a
+    per-item decision left out unchecked), or a drifted one; or when it leaves out one
+    with such gold, one whose labels agree only once names its unread text holds are read
+    included. An item quoted by a decision left out unchecked is read neither as found nor
+    as missed, though an admitted decision pairs with its gold."""
     world.mirror = MIRROR
 
     def labelling(n: int, **fields: Any) -> dict[str, Any]:
@@ -1737,31 +1737,25 @@ async def test_caller_unchecked_counts_only_what_a_figure_might_count(world: Wor
             item_namespace=MIRROR, source_uri=f"doc://c{n}#src", per_item=1, **fields,
         )  # fmt: skip
 
-    def gold(item: str) -> list[ds.GoldDecision]:
-        return [ds.GoldDecision("d1", item, (ds.Span(0, 0, 9),))]
+    def gold(item: str, *, at: int = 0, owner: ds.Span | None = None) -> list[ds.GoldDecision]:
+        return [ds.GoldDecision("d1", item, (ds.Span(0, at, at + 9),), owner=owner)]
 
     empty_copy, quoted_empty, quoted_gold, gold_copy = (labelling(n) for n in (1, 2, 3, 4))
     drifted = labelling(5, state="drifted")
-    pending, reviewed = (
-        _precision(n, "document", "mirrored", per_item=1, item_namespace=MIRROR,
-                   source_uri=f"doc://p{n}#src")
-        for n in (1, 2)
-    )  # fmt: skip
-    # A decision of the namespace's own items that the mirror stores, governed from an
-    # item whose copy went unchecked.
-    moved = _precision(3, "meeting", "calls")
-    world.governs[moved["memory_key"]] = "doc://g3#src"
-    items = (empty_copy, quoted_empty, quoted_gold, gold_copy, drifted, pending, reviewed)
-    world.add(*items, moved)
-    world.reviews[(NS, reviewed["memory_id"])] = Review("correct")
+    named, apart = labelling(6), labelling(7)
+    world.add(empty_copy, quoted_empty, quoted_gold, gold_copy, drifted, named, apart)
     for item in (empty_copy, quoted_empty):
         world.rows += _labelled(item, {ANA: [], BO: []})
     for item in (quoted_gold, gold_copy, drifted):
         world.rows += _labelled(item, {ANA: gold(item["item_id"]), BO: gold(item["item_id"])})
-    world.copies = {
-        (MIRROR, f"doc://{n}#src") for n in ("c1", "c2", "c3", "c4", "c5", "p1", "p2", "g3")
-    }
-    world.unconfirmed = {(MIRROR, f"doc://{n}#src") for n in ("c1", "c4", "c5", "p1", "p2", "g3")}
+    # The labellers mark its owner at two spans: they agree only if both name one person.
+    world.rows += _labelled(
+        named, {ANA: gold("c6", owner=ds.Span(0, 0, 3)), BO: gold("c6", owner=ds.Span(0, 8, 11))}
+    )
+    # Their decisions share no support, so they disagree whatever the names read.
+    world.rows += _labelled(apart, {ANA: gold("c7"), BO: gold("c7", at=20)})
+    world.copies = {(MIRROR, f"doc://c{n}#src") for n in range(1, 8)}
+    world.unconfirmed = {(MIRROR, f"doc://c{n}#src") for n in (1, 4, 5, 6, 7)}
     world.mined += [
         MinedOn(MIRROR, "decision:k2", ((MIRROR, "doc://c2#src", 2, 6),)),
         MinedOn(MIRROR, "decision:k3", ((MIRROR, "doc://c3#src", 2, 6),)),
@@ -1771,11 +1765,49 @@ async def test_caller_unchecked_counts_only_what_a_figure_might_count(world: Wor
     world.unconfirmed_keys = {"decision:k2", "decision:k3"}
 
     out = await app.handle_decision_sample(_input("report"))
-    # The quoted item with gold, the copy with gold, and the three precision items.
-    assert out.caller_unchecked == 5
+    # The quoted item with gold, the copy with gold, and the one whose names were not read.
+    assert out.caller_unchecked == 3
     assert out.caller_counted == 0
     assert out.figures["document"].decision_recall.n == 0
-    assert out.figures == (await app.handle_decision_sample(_input("get"))).figures
+    assert [u for uris in world.texts_read for u in uris] == []
+    got = await app.handle_decision_sample(_input("get", task_id=TASK))
+    assert (got.figures, got.caller_unchecked) == (out.figures, 0)
+
+
+async def test_caller_unchecked_counts_each_precision_item_a_copy_left_unchecked(
+    world: World,
+) -> None:
+    """Fails when a report's or a get's `caller_unchecked` leaves out a precision item a
+    copy left unchecked, its own or the one its decision governs from where the mirror
+    stores it, reviewed or not, or counts one no check left out; or when the review the
+    mirror stores of such a decision is read, or counts in `precision_reviewed`, as if the
+    lists had admitted the caller. A get counts those whose review its progress left out,
+    so a count it did not take does not read as a refusal."""
+    world.mirror = MIRROR
+    pending, reviewed = (
+        _precision(n, "document", "mirrored", per_item=1, item_namespace=MIRROR,
+                   source_uri=f"doc://p{n}#src")
+        for n in (1, 2)
+    )  # fmt: skip
+    # A decision of the namespace's own items that the mirror stores, governed from an
+    # item whose copy went unchecked, with a standing review there; and one the namespace
+    # stores, which no check concerns.
+    moved, plain = _precision(3, "meeting", "calls"), _precision(4, "meeting", "calls")
+    world.governs[moved["memory_key"]] = "doc://g3#src"
+    world.add(pending, reviewed, moved, plain)
+    world.reviews[(NS, reviewed["memory_id"])] = Review("correct")
+    world.reviews[(MIRROR, moved["memory_id"])] = Review("correct")
+    world.copies = {(MIRROR, f"doc://{n}#src") for n in ("p1", "p2", "g3")}
+    world.unconfirmed = set(world.copies)
+
+    out = await app.handle_decision_sample(_input("report"))
+    assert out.caller_unchecked == 3
+    assert out.caller_counted == 0
+    assert out.origins["meeting"].precision_reviewed == 0
+    got = await app.handle_decision_sample(_input("get", task_id=TASK))
+    assert (got.caller_unchecked, got.origins) == (3, out.origins)
+    assert got.figures == out.figures
+    assert _mirror_reads(world) == []
 
 
 @pytest.mark.parametrize("action", ["report", "get"])

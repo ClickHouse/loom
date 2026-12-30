@@ -969,21 +969,28 @@ def test_a_report_that_counts_items_only_its_caller_is_admitted_to_says_so() -> 
     assert not any("also count" in line for line in stored)
 
 
-def test_a_report_that_left_out_per_item_items_it_could_not_check_says_so() -> None:
-    """Fails when a report that left out per-item items because a copy's access could not
-    be checked now prints as one that counted every item the caller may read."""
+def test_an_answer_that_left_out_items_it_could_not_check_says_so() -> None:
+    """Fails when a report that left out items because a copy's access could not be checked
+    now prints as one that counted every item the caller may read, or a task's progress
+    that left such reviews unread prints as if the lists had refused them."""
     lines = cli_suites_decisions.render_report("team", {**_report(), "caller_unchecked": 2})
     assert lines[-2] == (
-        "2 per-item items are left out because an access check could not be made now; run "
-        "the report again after the source syncs"
+        "2 items are left out because an access check could not be made now; run the report "
+        "again after the source syncs"
     )
     one = cli_suites_decisions.render_report("team", {**_report(), "caller_unchecked": 1})
     assert one[-2] == (
-        "1 per-item item is left out because an access check could not be made now; run the "
-        "report again after the source syncs"
+        "1 item is left out because an access check could not be made now; run the report "
+        "again after the source syncs"
     )
-    none = cli_suites_decisions.render_report("team", {**_report(), "caller_unchecked": 0})
-    assert not any("access check" in line for line in none)
+    task = cli_suites_decisions.render_task("team", _sample(caller_unchecked=1))
+    assert task[-2] == (
+        "  1 item is left out because an access check could not be made now; read the task "
+        "again after the source syncs"
+    )
+    for render in (cli_suites_decisions.render_report, cli_suites_decisions.render_task):
+        none = render("team", {**_report(), "caller_unchecked": 0})
+        assert not any("access check" in line for line in none)
 
 
 # --- every action -------------------------------------------------------------------------

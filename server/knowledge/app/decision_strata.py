@@ -45,9 +45,10 @@ the same figures for every admin whoever reported, and none counts what any admi
 list or label condition could refuse. A report's own answer adds, for its caller alone,
 the per-item items whose copy the caller's list admits now, the per-item decisions the
 caller is admitted to, and the items and decisions that carry a label the caller's label
-condition admits, and names how many in `caller_counted`. The per-item items whose
-copy's access could not be checked now, and those quoted by a per-item decision whose
-governing copy's could not, it leaves out and names in `caller_unchecked`.
+condition admits, and names how many in `caller_counted`. A copy whose access could not
+be checked now leaves out of it each per-item item drawn from it, each sampled decision
+governed from it and each per-item item a per-item decision governed from it quotes, and
+the answer names in `caller_unchecked` how many of those items a figure might count.
 
 A sampled decision's review is read where the decision is stored now: in the namespace
 for every caller, under the caller's label, and in the namespace's live mirror only for a
@@ -55,7 +56,9 @@ caller the current list of the item it governs from admits (and, for a per-item 
 list of the copy it was first said in), as private work (`caller_reviews`). So
 `precision_reviewed`, like the figures, counts a review of a decision the mirror stores,
 one drawn from a per-item item or one a narrowing moved there from the namespace, only
-for such a caller, and a caller its lists refuse reads what it would with no review.
+for such a caller, and a caller its lists refuse reads what it would with no review. A
+decision whose review a copy left unread, its access not checkable now, is counted in
+`caller_unchecked`, a get's included.
 
 Every write waits until every live process runs `DECISION_STRATA_MIGRATION`: an older
 process's erasure and privacy purge have no step for the table.
@@ -820,7 +823,9 @@ async def get(
     """The task `row` reads, its progress per origin, its stored latest report, which
     counts no per-item item or decision and none that carries a label, and, with
     `include_items`, a page of the items the caller's own read admits; from `read` when
-    one is given, else from one `_read`."""
+    one is given, else from one `_read`. `caller_unchecked` counts the sampled decisions
+    whose review in the mirror the progress left out because a copy's access could not be
+    checked now."""
     rule = rule_from_json(row["body"])
     task_id = str(row["task_id"])
     if read is None:
@@ -832,6 +837,7 @@ async def get(
         rule_text=rule_text(rule),
         drawn_at=_drawn_at(row),
         origins=_progress(rule, input.namespace, read),
+        caller_unchecked=read.reviews.unchecked,
         public_default_origins=list(RELEASED_DEFAULT_ORIGINS),
     )
     if read.report is not None:
@@ -994,7 +1000,8 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     and each item a per-item decision governed from it quotes; the answer says how many
     in `caller_unchecked`, of those a figure might count: a precision item whatever its
     review, which is read where the mirror stores its decision only for a caller the
-    lists admit, and a labelling item with a settled gold decision recall counts."""
+    lists admit, and a labelling item whose gold holds a decision recall counts, as it
+    settles or as it might once the names its unread text holds are read (`_scored`)."""
     await require_fleet()
     org, namespace, task_id = input.org, input.namespace, str(row["task_id"])
     rule = rule_from_json(row["body"])
@@ -1196,6 +1203,9 @@ class Reviews:
     namespace: str
     mirror: str = ""
     read: Mapping[tuple[str, str], decision_sample.Review] = field(default_factory=dict)
+    # The decisions whose review in the mirror was not read because a copy's access could
+    # not be checked now (`_Adding.unconfirmed`); each reads as with no review there.
+    unchecked: int = 0
 
     def of(self, row: Mapping[str, Any], *, stored: bool = False) -> decision_sample.Review:
         """The standing review of the precision item `row`'s decision: one namespace
@@ -1251,9 +1261,11 @@ async def caller_reviews(
     live mirror stores, a per-item one or one of the namespace's own items a narrowing
     moved there, has its review read only while the list of the item it governs from
     admits the caller now, and, for a per-item item, the copy it was first said in too.
-    Raises BackendUnavailableError when those lists could not be read."""
+    Those a copy left unchecked are counted in `Reviews.unchecked`. Raises
+    BackendUnavailableError when those lists could not be read."""
     adding = await _caller_items(org, namespace, precision)
-    return await read_reviews(org, namespace, precision, adding.mirror, adding.reads_in_mirror)
+    reviews = await read_reviews(org, namespace, precision, adding.mirror, adding.reads_in_mirror)
+    return replace(reviews, unchecked=sum(adding.unconfirmed(r) for r in precision))
 
 
 async def listed_reviews(
@@ -1401,11 +1413,13 @@ class _Settled:
         return [g for i in items for g in self.gold.get(i, ()) if g.ref not in self.unknown]
 
 
-def _settled(sets: Mapping[str, ds.SetRows], read: _ScoredSets, names: _Names) -> _Settled:
+def _settled(
+    sets: Mapping[str, ds.SetRows], read: _ScoredSets, person: Callable[[str, ds.Span], str]
+) -> _Settled:
     """The settled gold of every set of `sets` as a half that reads the items of `read`
-    settles it, naming a span of those items alone (`_Names.within`): an item it does not
-    read settles only where its labels agree without a name, or by its adjudication."""
-    person = names.within(read.read)
+    settles it, `person` naming a span. A half names a span of the items it reads alone
+    (`_Names.within`), so an item it does not read settles only where its labels agree
+    without a name, or by its adjudication."""
     every: dict[str, tuple[ds.GoldDecision, ...]] = {}
     for s in sets.values():
         settled = ds.settled_set(s.claims, s.labels, s.adjudications, person=person)
@@ -1441,10 +1455,11 @@ class _Scored:
     # settled gold decision recall counts, and a decision paired with one. None in the
     # stored half.
     added: int = 0
-    # The items with a settled gold decision recall counts that the half leaves out because
-    # a copy could not be checked now: their own (`_Adding.unchecked`), or the one a
-    # per-item decision that quotes them governs from (`PerItemOn.unchecked_on`). None in
-    # the stored half.
+    # The items the half leaves out because a copy could not be checked now whose gold
+    # holds a decision recall counts, or, for one left out by its own copy, whose names are
+    # not read, would hold one were every name its labels compare one person's. The copy
+    # is their own (`_Adding.unchecked`), or the one a per-item decision that quotes them
+    # governs from (`PerItemOn.unchecked_on`). None in the stored half.
     unchecked: int = 0
 
 
@@ -1508,10 +1523,12 @@ async def _scored(
     the caller's list refuses, or an item whose label the caller's condition leaves out,
     has no head here, so neither its turn map nor its text is read. A per-item item that a
     per-item decision quotes whose governing item's copy could not be checked now is left
-    out of the second half, its gold read neither as found nor as missed. Such an item,
-    and a per-item item whose own copy could not be checked now and that is not marked
-    drifted, is counted in the second half's `unchecked` when its settled gold holds a
-    decision recall counts."""
+    out of the second half, its gold read neither as found nor as missed. Such an item is
+    counted in the second half's `unchecked` when its settled gold holds a decision recall
+    counts. So is a per-item item whose own copy could not be checked now and that is not
+    marked drifted, whose names are not read: when its gold holds such a decision as it
+    settles, or as it would settle were every name its labels compare the same person's
+    (`ds.anyone`)."""
     per_item_at = {ds.item_address(r) for r in rows if r["per_item"]}
     stored_heads = {
         a: h for a, h in caller_heads.items() if a not in carrying and a not in per_item_at
@@ -1532,8 +1549,8 @@ async def _scored(
         {i: maps[k] for i, k in keys.items() if k in maps},
     )
     await names.read(set().union(*(ds.settling_people(s.claims, s.labels) for s in sets.values())))
-    stored_settled = _settled(sets, stored_sets, names)
-    caller_settled = _settled(sets, caller_sets, names)
+    stored_settled = _settled(sets, stored_sets, names.within(stored_sets.read))
+    caller_settled = _settled(sets, caller_sets, names.within(caller_sets.read))
     labelled = {
         i: ds.label_item(
             i,
@@ -1606,16 +1623,22 @@ async def _scored(
     stored_half = await half(
         stored_settled, stored_items, _placed(stored_found, by_item, stored_items, names)
     )
-    # A per-item item whose copy could not be checked now has no head here, but its gold
-    # settles from its labels: it is counted unless no figure would count it once the
-    # check answers. Whether its document is live is the one thing not known.
-    own_unchecked = {
+    # A per-item item whose copy could not be checked now has no head here, so neither
+    # whether its document is live nor any name it holds is read: its labels may settle
+    # once those names are read, as they settle when every name they compare is one
+    # person's. It is counted unless no figure would count it either way.
+    unread = {
         i
         for i, r in by_item.items()
-        if r["per_item"]
-        and ds.item_address(r) in adding.unchecked
-        and r["state"] != "drifted"
-        and caller_settled.recall_counted([i])
+        if r["per_item"] and ds.item_address(r) in adding.unchecked and r["state"] != "drifted"
+    }
+    alike = _settled(
+        {str(by_item[i]["set_id"]): sets[str(by_item[i]["set_id"])] for i in unread},
+        caller_sets,
+        ds.anyone,
+    )
+    own_unchecked = {
+        i for i in unread if caller_settled.recall_counted([i]) or alike.recall_counted([i])
     }
     labelled_found = [d for d in found if d.carries_label]
     if stored_heads.keys() == caller_heads.keys() and not labelled_found:

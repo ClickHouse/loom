@@ -134,9 +134,10 @@ the caller reads them (`precision_reviewed`): a review of a decision the namespa
 counts while the caller's label admits its row, and one of a decision its mirror stores
 only while the lists that admit the decision admit the caller, so an admin those lists
 refuse reads the count as with no review, as an admin whose label leaves a decision out
-does. A check of the lists that cannot read them answers 503 rather than count, and a
-draw, which reads its answer's progress before it stores the task, answers 503
-`mirror_unread` then and stores nothing.
+does. A review left unread because a copy's access could not be checked now is counted
+in `caller_unchecked`. A check of the lists that cannot read them answers 503 rather than
+count, and a draw, which reads its answer's progress before it stores the task, answers
+503 `mirror_unread` then and stores nothing.
 Progress also reads the documents drawn, the linked documents joined to sets,
 `short`, and `left`: the items of the namespace whose address holds no live document the
 caller's own read serves now, so a document the caller's label leaves out, or a copy the
@@ -420,12 +421,15 @@ read as a refusal. A copy past its source's recheck age that gets no live answer
 source is neither counted nor refused. The answer leaves out each per-item item drawn
 from it, each sampled decision governed from it, and each per-item item quoted by a
 per-item decision governed from it, whose gold then reads neither as found nor as missed.
-`caller_unchecked` counts the items a figure might count: a labelling item whose gold,
-settled from its labels, holds a decision recall counts and that is not marked drifted,
-whether or not its document is still live, since its head is not read; and a precision
-item whatever its review, since the review of a decision the mirror stores is read only
-for a caller the lists admit. `get` answers 0, and a report after the source syncs again
-counts them. No reply names a per-item item's address.
+`caller_unchecked` counts the items a figure might count: a precision item whatever its
+review, since the review of a decision the mirror stores is read only for a caller the
+lists admit; and a labelling item not marked drifted whose gold holds a decision recall
+counts, whether or not its document is still live. An item left out for its own copy has
+no name in its text read, so its labels settle as they would were every name they compare
+the same person's: two labels that mark its owner at different spans count it. A `get`
+counts in `caller_unchecked` the precision items whose review its progress left out, and
+a read after the source syncs again counts them all. No reply names a per-item item's
+address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose
 per-item decisions a read of the namespace folds in, and per-item decisions only from
