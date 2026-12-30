@@ -874,15 +874,18 @@ def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a list's mirror cursor shows its position, in its text or its length, or
-    reads back for another caller or under other filters, where the position would tell
-    how many decisions those filters matched, refused ones included; or when a page of
-    another size or offset cannot read it back."""
+    reads back for another caller (an operator of another org that shares a member's name
+    included) or under other filters, where the position would tell how many decisions
+    those filters matched, refused ones included; or when a page of another size or offset
+    cannot read it back."""
     import base64
 
     from server.core.errors import ValidationError
     from server.memory.app import query
 
-    monkeypatch.setattr(query, "current_auth", lambda: SimpleNamespace(subject="x"))
+    monkeypatch.setattr(
+        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
+    )
     asked = _list(prefix="decision:", mirror_cursor="")
     near, far = query._mirror_cursor(asked, 3), query._mirror_cursor(asked, 987_654)
     assert len(near) == len(far)
@@ -894,9 +897,16 @@ def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
             query._mirror_position(asked.model_copy(update={"mirror_cursor": near, **other}))
     with pytest.raises(ValidationError):
         query._mirror_position(asked.model_copy(update={"mirror_cursor": "not-a-cursor"}))
-    monkeypatch.setattr(query, "current_auth", lambda: SimpleNamespace(subject="r"))
+    member = SimpleNamespace(subject="r", wields_platform_admin=False)
+    monkeypatch.setattr(query, "current_auth", lambda: member)
     with pytest.raises(ValidationError):
         query._mirror_position(paged)
+    # In another org an operator is `platform:<subject>`, never the member sharing its name.
+    shared = asked.model_copy(update={"mirror_cursor": query._mirror_cursor(asked, 3)})
+    operator = SimpleNamespace(subject="r", org="ops", wields_platform_admin=True)
+    monkeypatch.setattr(query, "current_auth", lambda: operator)
+    with pytest.raises(ValidationError):
+        query._mirror_position(shared)
 
 
 def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
@@ -913,7 +923,9 @@ def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
     class NextBuild(MemoryListInput):
         newer_filter: str = ""
 
-    monkeypatch.setattr(query, "current_auth", lambda: SimpleNamespace(subject="x"))
+    monkeypatch.setattr(
+        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
+    )
     asked = _list(prefix="decision:", mirror_cursor="")
     sent = asked.model_dump(exclude_unset=True)
     older = query._mirror_cursor(asked, 3)

@@ -332,7 +332,9 @@ async def test_a_page_stops_at_its_scan_bound_with_a_cursor_that_tells_nothing(
     assert store.reads[:6] == [3, 5, 3, 5, 3, 5]
     for page in pages[:-1]:
         assert page.next_cursor is not None and _tells_of(page.next_cursor, hidden) == []
-        assert audit_pages.opened(handler.list_scope(_asked(limit=1)), page.next_cursor)
+        assert audit_pages.opened(
+            handler.list_scope(_asked(limit=1), "audit.list"), page.next_cursor
+        )
 
 
 async def test_a_page_reads_no_more_than_its_scan_bound(

@@ -31,7 +31,6 @@ def test_the_input_defaults_to_every_section_without_read_rows() -> None:
         "credentials",
         "governance",
         "residency",
-        "canaries",
     ]
     assert sent.sections == every and not sent.read_rows
     assert files_of(sent.sections, sent.read_rows) == tuple(every)

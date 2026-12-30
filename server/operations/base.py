@@ -385,9 +385,9 @@ class Operation:
     # not refused as having meant a field the key resembles (`arg_check.refusal`).
     discarded_args: frozenset[str] = frozenset()
     # Who makes this call, and where, as whole sentences: the role gate's refusal of a
-    # caller that reads the namespace ends with it (`gates.authorize`, which both transports
-    # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only
-    # what the gate says.
+    # caller that reads the namespace, or of any caller of an op checked on no namespace,
+    # ends with it (`gates.authorize`, which both transports run), and MCP's refusal of an
+    # op it keeps off names it too. "": the refusal says only what the gate says.
     refused_instead: str = ""
     # A function of (detail, status) applied to every coded error detail this op answers,
     # on both transports, before `category` and `retryable` are filled in. None: the

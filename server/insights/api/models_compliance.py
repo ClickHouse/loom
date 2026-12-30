@@ -1,7 +1,7 @@
 """`compliance.export`: the plan of one org's evidence pack for a window. The op answers the
 plan; the stream route it names (POST /v1/compliance/pack) writes the zip.
 
-Required role: ORG_ADMIN of the org, or platform admin for any org. Not on MCP.
+Required role: ORG_ADMIN of the org. Not on MCP.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ class ComplianceExportInput(BaseModel):
 
     The plan holds the window as covered, each file's size estimate, the role's fixed
     sentence and the body to post to the stream route. The pack holds what the caller's own
-    reads return. Platform admin for any org, org admin for its own; not on MCP."""
+    reads return. An org admin of the org; not on MCP."""
 
     org: str = Field(..., min_length=1, max_length=128)
     since: AwareDatetime = Field(..., description="Window start, inclusive.")
@@ -70,7 +70,7 @@ class ComplianceExportOutput(BaseModel):
     # The window as the pack covers it: since inclusive, until exclusive, clamped to now.
     since: datetime
     until: datetime
-    # `org_admin` or `platform_admin`: the reads the pack holds are this role's.
+    # `org_admin`: the reads the pack holds are an org admin's.
     role: str
     scope: str = SCOPE
     # The role's fixed sentence of what its reads leave out, as the manifest states it.
