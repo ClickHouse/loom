@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom import file_local_calls
 from loom.file_links import Link
-from loom.file_lookups import _assigned
+from loom.file_lookups import _assigned, _body
 from loom.file_passages import _eligible, questions
 from loom.file_selection import _locations
 from loom.file_subjects import _module_path, _scope, named_import
@@ -115,8 +115,11 @@ def _bind(fn: _Function, value: ast.expr | None) -> dict[str, ast.expr]:
     ):
         return {}
     positional = [a.arg for a in args.args]
-    if isinstance(call.func, ast.Attribute) and (not positional or positional.pop(0) != "self"):
-        return {}
+    if isinstance(call.func, ast.Attribute):
+        if not positional:
+            return {}
+        # Instance binding consumes the first argument regardless of its name.
+        positional.pop(0)
     names = set(positional) | {a.arg for a in args.kwonlyargs}
     bound = dict(zip(positional, call.args, strict=False))
     bound.update({kw.arg: kw.value for kw in call.keywords if kw.arg})
@@ -236,6 +239,8 @@ def _constructed(
         return False
     # A configurable factory needs an unambiguous class default as well as the annotation.
     attr = constructor.func.attr
+    if any(_bindings(tree)[attr] or attr in _scope(tree).redirected for tree in trees.values()):
+        return False
     assignments = [
         (path, cls, value)
         for path, tree in trees.items()
@@ -256,16 +261,18 @@ def _constructed(
     )
 
 
-def _rejection(fn: _Function, inputs: set[str], keywords: set[str]) -> tuple[str, bool] | None:
+def _rejection(
+    fn: _Function, inputs: set[str], keywords: Mapping[str, ast.expr]
+) -> tuple[str, bool] | None:
     """A check must reject the collection supplied to the guarded call."""
     if _bindings(fn)["len"] or not inputs:
         return None
     objects = set(inputs)
     checked: set[str] = set()
-    for step in fn.body:
+    for step in _body(fn):
         match step:
             case ast.Assign([ast.Name(alias)], ast.Attribute(ast.Name(source), _)) if (
-                source in inputs and alias not in objects | keywords
+                source in inputs and alias not in objects | keywords.keys()
             ):
                 objects.add(alias)
                 continue
@@ -284,10 +291,19 @@ def _rejection(fn: _Function, inputs: set[str], keywords: set[str]) -> tuple[str
                 case ast.UnaryOp(ast.Not(), ast.Name(key)) | ast.Compare(
                     ast.Name(key), [ast.Is()], [ast.Constant(None)]
                 ):
+                    value = keywords.get(key)
+                    if isinstance(value, ast.Constant) and (
+                        value.value is None or isinstance(test, ast.UnaryOp) and not value.value
+                    ):
+                        return None
                     if isinstance(action, ast.Return):
                         checked.add(key)
-                case ast.Compare(ast.Name(), [ast.Eq()], [ast.Constant(0)]) | ast.UnaryOp(
-                    ast.Not(), ast.Call(ast.Attribute(ast.Name("self"), _))
+                case ast.Compare(ast.Name(key), [ast.Eq()], [ast.Constant(0)]):
+                    value = keywords.get(key)
+                    if isinstance(value, ast.Constant) and value.value == 0:
+                        return None
+                case ast.UnaryOp(ast.Not(), ast.Call(ast.Attribute(ast.Name(receiver), _))) if (
+                    receiver == fn.args.args[0].arg
                 ):
                     continue
                 case ast.Compare(
@@ -302,7 +318,7 @@ def _rejection(fn: _Function, inputs: set[str], keywords: set[str]) -> tuple[str
                     obj in objects
                     and type(count) is int
                     and isinstance(action, ast.Raise)
-                    and keywords <= checked
+                    and keywords.keys() <= checked
                     and rejected is None
                 ):
                     if (isinstance(op, ast.Gt) and count == 1) or (
@@ -377,11 +393,12 @@ def _delegate(
     catalog: FileCatalog,
     trees: Mapping[str, ast.Module],
     method: _Function,
-    params: set[str],
+    arguments: Mapping[str, ast.expr],
     keys: set[str],
 ) -> tuple[_Declaration, str, bool] | None:
-    body = method.body
-    if isinstance(body[0], ast.If):
+    params = set(arguments)
+    body = _body(method)
+    if body and isinstance(body[0], ast.If):
         test = body[0].test
         subject = test.left if isinstance(test, ast.Compare) else test
         if not isinstance(subject, ast.Attribute) or _name(subject.value) not in params - keys:
@@ -394,7 +411,7 @@ def _delegate(
         match value:
             case ast.Call(ast.Name(), [ast.Name(arg)], []) if name == arg and name in keys:
                 continue
-        resolved = _resolve(catalog, trees, value, "self")
+        resolved = _resolve(catalog, trees, value, method.args.args[0].arg)
         if not resolved:
             return None
         row, cls, fn, bound = resolved
@@ -404,14 +421,14 @@ def _delegate(
             or any(k != _name(v) for k, v in bound.items())
         ):
             return None
-        rejection = _rejection(fn, params - keys, keys)
+        rejection = _rejection(fn, params - keys, {key: arguments[key] for key in keys})
         return (row, *rejection) if rejection else None
     return None
 
 
 def _routes(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
-) -> Iterator[tuple[_Declaration, _Declaration, _Declaration, ast.Call, ast.expr]]:
+) -> Iterator[tuple[_Declaration, _Declaration, _Declaration, _Function, _Function]]:
     functions = {
         row.name: row
         for rows in catalog._owners.values()
@@ -448,11 +465,8 @@ def _routes(
                 and _name(direct.returns) == target
                 and _declared(outer, wrapper)
                 and _declared(inner, direct)
-                and (route := _guard(wrapper, direct))
-                and _unique(tree, outer.name, inner.name)
-                and not _bindings(direct)[target]
             ):
-                yield outer, inner, owners[0], *route
+                yield outer, inner, owners[0], wrapper, direct
 
 
 def sites(
@@ -467,8 +481,19 @@ def sites(
     if sum(m.size_bytes or 0 for m in catalog._modules) > 1024 * 1024:
         return ()
     try:
-        routes = list(islice(_routes(catalog, sources, trees), 17))
-        if not 1 <= len(routes) <= 16 or sum(map(len, sources.values())) > 1024 * 1024:
+        # Failed wrappers can all lead to the same large body. Bound attempts
+        # before walking either function, and discard an incomplete search.
+        pairs = list(islice(_routes(catalog, sources, trees), 17))
+        if not 1 <= len(pairs) <= 16 or sum(map(len, sources.values())) > 1024 * 1024:
+            return ()
+        routes = [
+            (outer, inner, owner, *route)
+            for outer, inner, owner, wrapper, direct in pairs
+            if (route := _guard(wrapper, direct))
+            and _unique(trees[outer.path], outer.name, inner.name)
+            and not _bindings(direct)[owner.name]
+        ]
+        if not routes:
             return ()
         for path in sources:
             file_local_calls.source_tree(path, sources, trees)
@@ -498,7 +523,7 @@ def sites(
             or _bindings(trees[owner.path])["len"]
             or not _imports(trees, outer.path, owner)
             or not _constructed(trees, outer.path, owner, constructor)
-            or not (rejection := _delegate(catalog, trees, method, set(bound), keys))
+            or not (rejection := _delegate(catalog, trees, method, bound, keys))
         ):
             continue
         delegate, subject, empty = rejection

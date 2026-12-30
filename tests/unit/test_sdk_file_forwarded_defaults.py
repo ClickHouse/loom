@@ -5,7 +5,7 @@ from __future__ import annotations
 from unittest.mock import Mock, patch
 
 import pytest
-from loom import file_local_calls
+from loom import file_forwarded_defaults, file_local_calls
 
 from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
 from tests.unit.test_sdk_file_local_calls import _catalog as _omitted
@@ -361,3 +361,73 @@ def test_a_location_must_describe_the_reported_input() -> None:
     report = _REPORT.replace("manifest", "folder").replace("fail?", "fail in the folder case?")
     _verify(source=source, query=report, expected=_PAIR)
     _verify(source=source, query=report.replace("a folder", "a manifest"))
+
+
+@pytest.mark.parametrize("step", ["if order.ready:", "if not check_labels"])
+def test_a_method_docstring_does_not_change_its_checks(step: str) -> None:
+    receiver = _RECEIVER.replace(step, '"""Check the order."""\n        ' + step)
+    _verify(receiver=receiver, expected=_PAIR)
+
+
+def test_a_docstring_on_its_own_has_no_check() -> None:
+    receiver = _RECEIVER.split("        if order.ready:")[0] + '        """Check the order."""\n'
+    _verify(receiver=receiver)
+
+
+@pytest.mark.parametrize(
+    "argument,condition,expected",
+    [
+        ("None", "limit is None", ()),
+        ("0", "limit is None", _PAIR),
+        ("False", "not limit", ()),
+        ("0", "limit is None or limit == 0", ()),
+        ("1", "limit is None or limit == 0", _PAIR),
+    ],
+)
+def test_a_known_argument_must_reach_the_rejection(
+    argument: str, condition: str, expected: tuple[str, ...]
+) -> None:
+    source = _SOURCE.replace("limit=order.limit", "limit=" + argument)
+    receiver = _RECEIVER.replace("limit is None", condition)
+    _verify(source=source, receiver=receiver, expected=expected)
+
+
+def test_a_module_factory_can_conflict_with_a_class_default() -> None:
+    source = "from . import settings\n" + _SOURCE.replace("= Parcel(", "= settings.parcel_class(")
+    settings = """from .parcel import Parcel
+
+class Defaults:
+    parcel_class = Parcel
+
+class NoCheckParcel(Parcel):
+    inspect = lambda self, order, check_labels, limit: None
+
+parcel_class = NoCheckParcel
+"""
+    _verify(source=source, **{"shop/settings.py": settings})
+
+
+def test_the_receiver_name_does_not_choose_between_methods() -> None:
+    _verify(receiver=_RECEIVER.replace("self", "this"), expected=_PAIR)
+    receiver = _RECEIVER.replace("self, item, weight", "this, order, check_labels, limit")
+    _verify(receiver=receiver)
+
+
+def test_failed_wrappers_also_count_toward_the_analysis_limit() -> None:
+    prefix, direct = _SOURCE.split("def ship_order")
+    wrapper = prefix[prefix.index("def ship_by_manifest") :]
+    wrappers = "".join(wrapper.replace("manifest", suffix) for suffix in "abcdefghijklmnopq")
+    source = (
+        "from .parcel import Parcel\n"
+        + wrappers
+        + "def ship_order"
+        + direct.replace("    parcel =", "    if verify:\n        fees = []\n    parcel =")
+    )
+    files = {_PAIR[0]: source, _PAIR[1]: _RECEIVER}
+    catalog = _catalog(files, links=())
+    with patch.object(
+        file_forwarded_defaults, "_guard", wraps=file_forwarded_defaults._guard
+    ) as guard:
+        eager = catalog.with_sources(files, expected_commit=_REV)
+    assert eager and not eager._forwarded_defaults
+    guard.assert_not_called()
