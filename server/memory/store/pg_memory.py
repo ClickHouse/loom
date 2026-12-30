@@ -3353,12 +3353,13 @@ KEPT_KEYS_MAX: Final = 512
 # The journal partitions a kept heads statement reads: those whose hour starts before an
 # hour past the statement's transaction start. A commit and a carry-forward stamp a row
 # with their own transaction's start, so a row the statement sees is stamped before it, and
-# the empty partitions the worker adds ahead are left out when the plan starts, as a
-# link page leaves them out (`_STAMPED`). No lower bound is sound: an owed or parked
-# delivery's row stays in its commit's hour until a drop at the horizon carries it into the
-# current one, so any partition of the horizon may hold one, and the one bound narrower
-# than that, the commit time of the namespace's oldest unsettled delivery, would make the
-# partitions read depend on other people's pending deliveries.
+# the partitions starting an hour or more past the statement's start are left out when the
+# plan starts, as a link page leaves them out (`_STAMPED`). No lower bound is both sound
+# and independent of other people's deliveries: an owed or parked delivery's row stays in
+# its commit's hour until a drop at the horizon carries it into the current one, so any
+# partition of the horizon may hold one, and the one bound narrower than that, the commit
+# time of the namespace's oldest unsettled delivery, would make the partitions read depend
+# on other people's pending deliveries.
 _KEPT_JOURNAL_HOURS: Final = "j.committed_at < now() + interval '1 hour'"
 
 

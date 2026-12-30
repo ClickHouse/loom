@@ -137,9 +137,10 @@ The journal, numbering, runner directives and the rules for writing a migration 
   any of these holders without a limit. An online index on a partitioned table
   (`206_memory_journal_by_key.sql`, on the journal) builds each partition's index that
   way, then ends in a plain `CREATE INDEX` on the table, which waits as an ordinary
-  file's does: while a holder of the journal or of one of its partitions remains, it
-  fails the boot after its five tries, and the next boot keeps the partitions' indexes and
-  tries that step again
+  file's does: while one of those vacuums or an `ANALYZE` of the journal or of one of its
+  partitions runs, it fails the boot after its five tries, and the next boot keeps the
+  partitions' indexes and tries that step again. A `pg_dump` does not hold that step back:
+  it stalls the partitions' builds instead
   ([partitioned tables](../development/migrations.md#postgres-migrations)). Step 3 of the
   [upgrade procedure](#upgrade-procedure) checks for them before the deploy.
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays

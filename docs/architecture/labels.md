@@ -1251,12 +1251,13 @@ The other labelled tables follow the same placement:
   `pg_memory.KEPT_KEYS_MAX` (512) keys, and more keys take one statement for each 512: how
   many statements a request sends follows from its asked keys alone. A statement descends
   the index once a key in each journal partition whose hour starts before an hour past its
-  start, the horizon's and the current and next hours' and not the empty ones the worker
-  adds ahead, so a request's descents are its asked keys times those partitions. No
-  narrower bound is sound: an owed or parked delivery's row stays in its commit's hour
-  until a drop at the horizon carries it forward, so any partition of the horizon may hold
-  one, and the commit time of the namespace's oldest unsettled delivery, the one narrower
-  bound, would make the partitions read depend on other people's pending deliveries. A
+  start, the horizon's and the current and next hours', not those starting an hour or more
+  past the statement's start, so a request's descents are its asked keys times those
+  partitions. No narrower bound is both sound and independent of other people's
+  deliveries: an owed or parked delivery's row stays in its commit's hour until a drop at
+  the horizon carries it forward, so any partition of the horizon may hold one, and the
+  commit time of the namespace's oldest unsettled delivery, the one narrower bound, would
+  make the partitions a statement reads depend on other people's pending deliveries. A
   statement tests every revision it read against those heads by a hashed sub-select, which
   no plan skips as it can a join, and whose table holds a row that matches none beside
   them, so every row is hashed and looked up whether or not a head was found. Only the

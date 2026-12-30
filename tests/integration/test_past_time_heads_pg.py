@@ -12,15 +12,15 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.core import label_scope, naming, pg
+from server.core import hourly_partitions, label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.memory.store import past_time, pg_memory
+from server.memory.store import past_time, pg_journal, pg_memory
 from server.memory.store.rows import MemoryRow
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -652,23 +652,22 @@ _PAST_HOURS, _OTHER_ROWS, _OWED = 49, 1_000, 1_000
 
 @pytest.mark.parametrize("read", list(_KEPT_READS))
 async def test_a_kept_heads_statement_of_many_keys_reads_the_partitions_up_to_now(
-    heads: Any, monkeypatch: pytest.MonkeyPatch, read: str
+    heads: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: Callable[[str, object], None],
+    read: str,
 ) -> None:
     """With `KEPT_KEYS_MAX` asked keys over a journal of about a hundred hourly partitions,
     the current hour and the `_PAST_HOURS` before it holding rows and the 48 the worker adds
     ahead empty, a kept heads statement reads each partition that holds rows through its
     row key index, each asked key's one revision and no other row, and leaves out each
-    partition whose hour starts an hour or more past the statement's start. It prints the
-    plan, with the statement's planning and execution times and the partitions left out
-    when the plan starts (`Subplans Removed`): the measurement of what the asked keys'
-    descents cost a read (shown under `-s` or `-rP`); the time is not asserted. Fails when a
-    partition with rows is read by anything but that index, the deliveries by anything but
-    their primary key, or a partition ahead is read."""
-    from datetime import timedelta
-
-    from server.core import hourly_partitions
-    from server.memory.store import pg_journal
-
+    partition whose hour starts an hour or more past the statement's start. It records the
+    statement's planning and execution times, the journal rows and partitions it read and
+    the partitions left out when the plan starts (`Subplans Removed`) in the junit report,
+    a passing run's included (`record_property`): the measurement of what the asked keys'
+    descents cost a read. It also prints the plan (shown under `-s` or `-rP`). The time is
+    not asserted. Fails when a partition with rows is read by anything but that index, the
+    deliveries by anything but their primary key, or a partition ahead is read."""
     org = unique_org("past-time-many-keys-pg")
     keys = [f"k{n}" for n in range(pg_memory.KEPT_KEYS_MAX)]
     await _write(
@@ -748,6 +747,20 @@ async def test_a_kept_heads_statement_of_many_keys_reads_the_partitions_up_to_no
     after = await heads.fetchval("SELECT now()")
     print(f"{read} kept heads statement, {len(keys)} keys, {_PAST_HOURS + 1} hours with rows:")
     _print_plan(plan)
+    nodes = list(_nodes(plan["Plan"]))
+    journal = [n for n in nodes if n.get("Relation Name", "").startswith("memory_journal")]
+    read_partitions = {n["Relation Name"] for n in journal}
+    removed = sum(int(n.get("Subplans Removed", 0)) for n in nodes)
+    print(f"  partitions left out at the plan's start: {removed}")
+    for name, value in (
+        ("asked_keys", len(keys)),
+        ("planning_ms", plan["Planning Time"]),
+        ("execution_ms", plan["Execution Time"]),
+        ("journal_rows_read", sum(_read_rows(n) for n in journal)),
+        ("journal_partitions_read", len(read_partitions)),
+        ("journal_partitions_left_out", removed),
+    ):
+        record_property(f"kept_heads_{read.replace(' ', '_')}_{name}", value)
 
     partitions = {
         r[0]: hourly_partitions.hour_of(r[0])
@@ -761,15 +774,10 @@ async def test_a_kept_heads_statement_of_many_keys_reads_the_partitions_up_to_no
     # An hour starting between the two clock reads plus an hour may go either way.
     ahead = {p for p, hour in partitions.items() if hour >= after + timedelta(hours=1)}
     assert len(populated) == _PAST_HOURS + 1 and len(ahead) >= 46
-    nodes = list(_nodes(plan["Plan"]))
-    journal = [n for n in nodes if n.get("Relation Name", "").startswith("memory_journal")]
     row_key = await _row_key_indexes(heads)
-    read_partitions = {n["Relation Name"] for n in journal}
-    removed = sum(int(n.get("Subplans Removed", 0)) for n in nodes)
     behind = {p for p, hour in partitions.items() if hour < before + timedelta(hours=1)}
     assert populated <= behind <= read_partitions, read_partitions
     assert not read_partitions & ahead, read_partitions
-    print(f"  partitions left out at the plan's start: {removed}")
     for n in journal:
         if n["Relation Name"] in populated:
             assert _through(n, row_key), n
