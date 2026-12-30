@@ -1638,6 +1638,8 @@ export type MineRows = MyNamespaceEntry[] & {
   token_roles_read?: boolean;
   /** Denials already confirmed in this tab when a later list could not check roles. */
   denied?: ReadonlySet<string>;
+  /** A new direct grant on a previously restricted namespace limits any broader claim. */
+  grantOnly?: ReadonlySet<string>;
 };
 
 /** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:

@@ -32,7 +32,11 @@ async function settle(): Promise<void> {
 beforeEach(() => {
   invalidateShared();
   vi.mocked(listMine).mockReset();
-  useStore.setState({ identity: { org: "dev", namespace: "alerts", agent: "loom-ui" } });
+  useStore.setState({
+    identity: { org: "dev", namespace: "alerts", agent: "loom-ui" },
+    myNamespaces: null,
+    whoami: null,
+  });
 });
 afterEach(() => cleanup());
 
@@ -44,6 +48,28 @@ describe("PendingRequestBanner", () => {
     await settle();
     expect(withdraw()).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(withdraw()).toBeNull();
+  });
+
+  it("drops the old request after a membership refresh", async () => {
+    vi.mocked(listMine).mockResolvedValue([pending]);
+    render(<PendingRequestBanner />);
+    await settle();
+    expect(withdraw()).toBeVisible();
+    act(() => useStore.getState().setMyNamespaces([{ ...pending, role: "writer", pending_role: null }]));
+    expect(withdraw()).toBeNull();
+  });
+
+  it("uses the membership answer when another sign-in has a pending request", async () => {
+    vi.mocked(listMine).mockResolvedValue([]);
+    render(<PendingRequestBanner />);
+    await settle();
+    expect(withdraw()).toBeNull();
+    act(() => useStore.getState().setMyNamespaces([pending]));
+    expect(await screen.findByRole("button", { name: "Withdraw request" })).toBeVisible();
+    act(() => useStore.getState().setMyNamespaces(null));
+    expect(withdraw()).toBeNull();
+    await settle();
     expect(withdraw()).toBeNull();
   });
 

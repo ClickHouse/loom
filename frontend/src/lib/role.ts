@@ -180,6 +180,7 @@ export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry, mine: readonly My
   if ((mine as MineRows).denied?.has(row.namespace)) return "none";
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;
+  if ((mine as MineRows).grantOnly?.has(row.namespace)) return row.added || row.role === "jwt" ? "none" : row.role;
   const own = rolePerRow(whoami);
   const claim = own ? null : flatClaim(whoami);
   // The claim's role where a `*` claim covers the row's namespace.
@@ -249,7 +250,7 @@ export function heldRole(whoami: WhoAmI, mine: readonly MyNamespaceEntry[] | nul
   const row = mine?.find((m) => m.namespace === namespace);
   if (!row && (mine as MineRows | null)?.denied?.has(namespace)) return "none";
   const held = mine && row ? rowRole(whoami, row, mine) : null;
-  if (held && (held === "none" || row?.token_role)) return held;
+  if (held && (held === "none" || row?.token_role || (mine as MineRows).grantOnly?.has(namespace))) return held;
   return adminOn(whoami, namespace) ? "admin" : held;
 }
 

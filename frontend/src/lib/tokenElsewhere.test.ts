@@ -7,7 +7,8 @@ import { reloadPage } from "./navigation";
 import { recoverMemberships } from "./recoverMemberships";
 import { whoamiWhenReady } from "./session";
 import { heldRole, isNamespaceAdmin } from "./role";
-import { holdsAdminGrant } from "./namespaceUpdate";
+import { isMemoryNamespace, kindOf } from "./namespace";
+import { canSeeReads, holdsAdminGrant } from "./namespaceUpdate";
 import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 import { retrySignInCheck, tokenChangedElsewhere } from "./tokenElsewhere";
@@ -203,14 +204,14 @@ describe("tokenChangedElsewhere", () => {
         const allow = mode === "cached allow";
         if (allow) get.mockResolvedValueOnce(null);
         await recoverMemberships("dev");
-        expect(role()).toBe(allow ? "none" : "admin");
+        expect(role()).toBe(allow ? "none" : "viewer");
         const prior = useStore.getState().myNamespaces;
         if (!allow) get.mockResolvedValueOnce(null);
         const [reopened, joined] = await Promise.all([recoverMemberships("dev"), recoverMemberships("dev")]);
         expect(joined).toEqual(reopened);
         expect(get).toHaveBeenCalledTimes(3);
         expect(mine).toHaveBeenCalledTimes(1);
-        expect(role()).toBe(allow ? "admin" : "none");
+        expect(role()).toBe(allow ? "viewer" : "none");
         expect(heldRole(admin, reopened, "team")).toBe(role());
         expect(useStore.getState().myNamespaces).not.toBe(prior);
       } else {
@@ -292,7 +293,7 @@ describe("tokenChangedElsewhere", () => {
           invalidateShared();
           mine.mockResolvedValueOnce(direct());
           const allowed = await recoverMemberships("dev");
-          expect(heldRole(check.whoami!, allowed, "team")).not.toBe("none");
+          expect(heldRole(check.whoami!, allowed, "team")).toBe("viewer");
           expect(get).toHaveBeenCalledTimes(3);
         } else {
           if (result === "unavailable") {
@@ -393,6 +394,58 @@ describe("tokenChangedElsewhere", () => {
       useStore.setState(saved);
     }
   });
+
+  it.each(["code", "qa", "tracker", "memory"] as const)(
+    "protects %s while reviewing a replacement sign-in",
+    async (kind) => {
+      const saved = useStore.getState();
+      const viewer = { authenticated: true, subject: "ada", org: "dev", roles: ["USER"], ns_roles: { team: "viewer" } };
+      let finish!: (w: WhoAmI) => void;
+      const verify = vi.mocked(whoamiWhenReady).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const initial = { ...row("team", "viewer"), kind };
+      const mine = vi.mocked(listMine).mockRejectedValueOnce(new Error("offline"));
+      invalidateShared();
+      useStore.setState({
+        identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+        whoami: viewer,
+        myNamespaces: [initial],
+        sessionExpired: false,
+      });
+      const read = () => {
+        const s = useStore.getState();
+        return {
+          memory: isMemoryNamespace("team", s.myNamespaces),
+          kind: kindOf("team", s.myNamespaces),
+          audit: canSeeReads(s.whoami, s.myNamespaces),
+        };
+      };
+      try {
+        const check = tokenChangedElsewhere("same-person", null);
+        const during = read();
+        finish(viewer);
+        await check;
+        expect(useStore.getState().myNamespaces).toBeNull();
+        expect(during).toMatchObject({ memory: kind === "memory", audit: false });
+        if (kind !== "memory") expect(read().kind).toBe(kind);
+        useStore
+          .getState()
+          .setMyNamespaces(
+            Object.assign([{ ...row("team", "viewer"), token_role: "viewer" as const }], { token_roles_read: true }),
+          );
+        expect(read()).toEqual({ kind: "memory", memory: true, audit: false });
+      } finally {
+        useStore.getState().setMyNamespaces([]);
+        invalidateShared();
+        useStore.setState(saved);
+        verify.mockReset();
+        mine.mockReset();
+      }
+    },
+  );
 
   it("drops a repository grant from the previous token while checking a replacement", async () => {
     const saved = useStore.getState();

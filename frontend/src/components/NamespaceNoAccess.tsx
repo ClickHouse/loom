@@ -40,7 +40,7 @@ export function NamespaceNoAccess({ namespace }: { namespace: string }) {
     const row = s.myNamespaces?.find((m) => m.namespace === namespace);
     if (!s.whoami) return false;
     // A renewed token can reach the link without a direct grant.
-    if (!row || row.added)
+    if (!row || row.added || row.status === "pending")
       return (
         !refused &&
         heldRole(s.whoami, s.myNamespaces, namespace) !== "none" &&

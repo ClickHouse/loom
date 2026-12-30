@@ -67,7 +67,6 @@ import { Sidebar, policiesChecked } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { MobileNav } from "./layout/MobileNav";
 import { ToastViewport, toast, toastError } from "./components/Toast";
-import { PendingRequestBanner } from "./components/PendingRequestBanner";
 import {
   assistantAddress,
   assistantPopstate,
@@ -118,7 +117,12 @@ const LinkTokenConfirm = lazy(() => import("./flows/TokenGate").then((m) => ({ d
 const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
   default: () => null,
   tokenChangedElsewhere: reloadPage,
+  PendingRequestBanner: () => null,
 }));
+const PendingRequestBanner = optionalLazy(
+  () => sessionCard,
+  (m) => m.PendingRequestBanner,
+);
 const SessionExpiredBar = optionalLazy(
   () => sessionCard,
   (m) => m.default,
@@ -671,7 +675,9 @@ export default function App() {
               <Suspense fallback={null}>
                 <ProblemsBanner />
               </Suspense>
-              <PendingRequestBanner />
+              <Suspense fallback={null}>
+                <PendingRequestBanner />
+              </Suspense>
               {/* In-app navigation fades in. The first view paints immediately.
                 The no-access page has its own key so leaving it mounts the view afresh. `h-full`
                 gives a view that wants the page's height (the Explorer's

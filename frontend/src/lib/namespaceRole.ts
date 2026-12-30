@@ -112,6 +112,7 @@ const limits = new WeakMap<WhoAmI, { org: string; names: ReadonlySet<string> }>(
 
 function restricted(who: WhoAmI, rows: MineRows): Set<string> {
   const names = new Set(rows.denied);
+  for (const name of rows.grantOnly ?? []) names.add(name);
   for (const row of rows) {
     if (rowRole(who, row, rows) === "none" || row.token_role === "viewer" || row.token_role === "writer") {
       names.add(row.namespace);
@@ -128,13 +129,24 @@ export function keepRoleLimits(org: string, who: WhoAmI, rows: MineRows, confirm
   const prior = limits.get(who);
   const blocked = now.myNamespaces ? restricted(who, now.myNamespaces) : new Set(prior?.org === org ? prior.names : []);
   if (now.reachRefused) blocked.add(now.reachRefused);
+  const grantOnly = new Set(rows.grantOnly);
   for (const row of rows) {
     if (row.added || row.status === "pending") continue;
     const direct = row.role !== "jwt" && !rolePerRow(who) && rows.token_roles_read !== false;
-    if (row.token_role || (direct && (row.namespace !== now.reachRefused || confirmed === row.namespace)))
+    if (row.token_role) {
       blocked.delete(row.namespace);
+      grantOnly.delete(row.namespace);
+    } else if (
+      direct &&
+      (row.namespace !== now.reachRefused || confirmed === row.namespace) &&
+      blocked.delete(row.namespace)
+    ) {
+      // This grant permits access. It does not confirm an org-wide or wildcard role.
+      grantOnly.add(row.namespace);
+    }
   }
   if (blocked.size || rows.denied) rows.denied = blocked;
+  if (grantOnly.size || rows.grantOnly) rows.grantOnly = grantOnly;
   limits.set(who, { org, names: restricted(who, rows) });
 }
 

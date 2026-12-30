@@ -341,6 +341,29 @@ describe("useNamespaceRoleRead", () => {
     },
   );
 
+  it.each(["viewer", "writer"] as const)(
+    "limits a new grant to %s after the server refused a named namespace",
+    async (role) => {
+      signIn();
+      const admin = { ...user(["ORG_ADMIN"]), namespaces: ["sealed"], reads_org: true };
+      const sealed = { ...row("sealed", "jwt"), token_role: null };
+      useStore.setState({ whoami: admin, myNamespaces: listed([sealed], true) });
+      for (const grant of [role, role, "viewer"] as const) {
+        resetNamespaceRoleCache();
+        listMine.mockResolvedValueOnce(listed([row("sealed", grant)], true));
+        const answer = await recoverMemberships("dev");
+        expect(roleOnNamespace(admin, answer, "sealed")).toBe(grant);
+        expect(roleOnNamespace(admin, useStore.getState().myNamespaces, "sealed")).toBe(grant);
+      }
+      resetNamespaceRoleCache();
+      listMine.mockResolvedValueOnce(listed([], true));
+      expect(roleOnNamespace(admin, await recoverMemberships("dev"), "sealed")).toBe("none");
+      resetNamespaceRoleCache();
+      listMine.mockResolvedValueOnce(listed([{ ...sealed, token_role: "admin" as const }], true));
+      expect(roleOnNamespace(admin, await recoverMemberships("dev"), "sealed")).toBe("admin");
+    },
+  );
+
   it("checks again under a narrower token even before the same person's identity check answers", async () => {
     signIn();
     vi.mocked(storedToken).mockReturnValue("first");

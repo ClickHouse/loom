@@ -30,6 +30,7 @@ describe("NamespaceNoAccess", () => {
       myNamespaces: [],
       view: "memories",
       namespacePickerOpen: false,
+      reachedNamespaces: [],
       whoami: null,
       reachRefused: null,
     });
@@ -117,6 +118,21 @@ describe("NamespaceNoAccess", () => {
     act(() => useStore.getState().addReachedNamespace(reached));
     expect(screen.getByRole("button", { name: "Open original link" })).toBeVisible();
     act(() => useStore.getState().setWhoami({ authenticated: true, org: "dev", subject: "ada", roles: ["USER"] }));
+    expect(screen.queryByRole("button", { name: "Open original link" })).toBeNull();
+  });
+
+  it("reopens a link with a pending request and a confirmed reach unless the server refused it", () => {
+    const { namespace } = pending;
+    useStore.setState({
+      whoami: { authenticated: true, org: "dev", subject: "ada", roles: ["ORG_ADMIN"], reads_org: true },
+      myNamespaces: [pending],
+      reachedNamespaces: [],
+    });
+    render(<NamespaceNoAccess namespace={namespace} />);
+    expect(screen.queryByRole("button", { name: "Open original link" })).toBeNull();
+    act(() => useStore.getState().addReachedNamespace({ ...pending, status: "active", role: "jwt", added: true }));
+    expect(screen.getByRole("button", { name: "Open original link" })).toBeVisible();
+    act(() => useStore.getState().setMyNamespaces(Object.assign([pending], { denied: new Set([namespace]) })));
     expect(screen.queryByRole("button", { name: "Open original link" })).toBeNull();
   });
 

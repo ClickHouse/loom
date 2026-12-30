@@ -77,6 +77,16 @@ export function isSelectableNamespace(m: Pick<MyNamespaceEntry, "namespace" | "k
   return isReachableNamespace(m) && !isReferenceKind(m.kind) && !isCollectionName(m.namespace);
 }
 
+// A tab verifies a replacement sign-in in the same org with no grants.
+// Keep only the reference kinds so it asks no memory questions of a repository or tracker.
+const referenceKinds = new Map<string, MyNamespaceEntry["kind"]>();
+
+export function keepReferenceKinds(rows: readonly MyNamespaceEntry[] | null) {
+  if (!rows) return;
+  referenceKinds.clear();
+  for (const row of rows) if (isReferenceKind(row.kind)) referenceKinds.set(row.namespace, row.kind);
+}
+
 /** The server's `kind` for `namespace`, from the membership rows the app holds (list_mine's,
  *  plus the rows reach added: `reachedNamespaces`); undefined when the rows do not name it (or were
  *  never loaded). */
@@ -84,7 +94,7 @@ export function kindOf(
   namespace: string,
   mine: readonly MyNamespaceEntry[] | null,
 ): MyNamespaceEntry["kind"] | undefined {
-  return mine?.find((m) => m.namespace === namespace)?.kind;
+  return mine ? mine.find((m) => m.namespace === namespace)?.kind : referenceKinds.get(namespace);
 }
 
 /** True when `namespace` is a name a memory view may read from: non-empty
@@ -160,8 +170,8 @@ export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamesp
  *  (`MineRows`): every copy of stored rows goes through it, since a copy that dropped
  *  `token_roles_read` would read a role the server answered as none as unknown (`rowRole`). */
 export function sameAnswer(rows: readonly MyNamespaceEntry[], copy: MyNamespaceEntry[]): MineRows {
-  const { completes_registration, token_roles_read, denied } = rows as MineRows;
-  return Object.assign(copy, { completes_registration, token_roles_read, denied });
+  const { completes_registration, token_roles_read, denied, grantOnly } = rows as MineRows;
+  return Object.assign(copy, { completes_registration, token_roles_read, denied, grantOnly });
 }
 
 /** Whether a link may open `namespace`, from what the picker lists: a claim names it, or an

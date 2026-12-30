@@ -16,7 +16,14 @@ import type { ReviewWork } from "../api/reviewWork";
 import type { EarlierCheck } from "./earlierCheck";
 import { openedOrg } from "./openedOrg";
 import { invalidateOtherMemberships, invalidateReviewWork } from "./sharedReads";
-import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
+import {
+  NAMESPACE_NAME,
+  canReadNamespace,
+  isCollectionName,
+  keepReferenceKinds,
+  sameAnswer,
+  withReached,
+} from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
 import { HANDOFF_QUERY_KEYS, readSessionHandoff, type SessionHandoffRef } from "./sessionHandoff";
 import {
@@ -901,6 +908,7 @@ export const useStore = create<AppState>((set, get) => ({
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
   setMyNamespaces: (rows, source = rows) =>
     set((s) => {
+      keepReferenceKinds(rows ? [] : s.myNamespaces);
       invalidateOtherMemberships(s.identity?.org ?? openedOrg(s.whoami) ?? s.whoami?.org, source);
       return { myNamespaces: rows && withReached(rows, s.reachedNamespaces) };
     }),
