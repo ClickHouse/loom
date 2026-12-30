@@ -2212,6 +2212,18 @@ def admits(
     return removals_admit(scope, target, removed)
 
 
+def admits_reads_versions(scope: LabelScope) -> bool:
+    """Whether `admits` under `scope`, of a row of `loom.memory` (`table="loom.memory"`,
+    no `own_actor`, the request's mode), reads the row's writer (`actor`) or its version
+    (`row_version`: memory id and content hash) beside its namespace and label columns:
+    for a set read on the reader's own rows, a set whose label carries items while the
+    request reads such rows on its own rows alone, or a version an open publication
+    request names. Otherwise it answers on a row that carries only those columns as on
+    the whole row, so a read it judges can leave the rest out."""
+    own_items = bool(scope.per_item) and request_mode() == Rows.OWN
+    return bool(scope.own_only or scope.requested or own_items)
+
+
 def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> bool:
     """Whether a fetched row of `shadow` is of a label set the scope reads (`admits`). A
     set the term judges in SQL carries no items: its id is that of its entries alone

@@ -31,7 +31,6 @@ from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive
 from server.core.error_summary import error_summary
 from server.core.naming import key_names, target_of
 from server.core.past_time import record_bound_ns
-from server.core.per_item_scope import Rows
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
 from server.memory.domain.lock import assert_unlocked
@@ -1169,16 +1168,6 @@ _LABEL_COLUMNS = "input_namespaces, label_set_id, reach_removed"
 _VERSION_COLUMNS = "actor, toString(memory_id) AS memory_id, content_sha256"
 
 
-def _tests_versions(scope: label_scope.LabelScope) -> bool:
-    """Whether `label_scope.admits` under `scope`, of a row read as the key's versions are
-    (`table="loom.memory"`), reads the row's writer or version (`_VERSION_COLUMNS`): for a
-    set read on the reader's own rows, a set whose label carries items while the request
-    reads such rows on its own rows alone, or a version an open publication request
-    names. Without them it answers as it does on the label columns alone."""
-    own_items = bool(scope.per_item) and label_scope.request_mode() == Rows.OWN
-    return bool(scope.own_only or scope.requested or own_items)
-
-
 async def consolidated_dependents_of(
     org: str,
     namespace: str,
@@ -1192,14 +1181,15 @@ async def consolidated_dependents_of(
     shadow, as the authority holds them: each key with its row's tags and label columns
     (what `label_scope.admits` tests). On ClickHouse each row also carries its writer,
     memory id and content hash when the label scope `served` tests them
-    (`_tests_versions`): the scan reads those of every row of the namespace, so a scope
-    that does not test them leaves them out. Under Postgres every head carries them."""
+    (`label_scope.admits_reads_versions`): the scan reads those of every row of the
+    namespace, so a scope that does not test them leaves them out. Under Postgres every
+    head carries them."""
     names = key_names(namespace)
     if pg.enabled():
         heads = await pg_memory.consolidated_heads(org, names, source_key)
         return {identity_key(h): h for h in heads}
     ch = ch or _default_client()
-    versions = served is not None and _tests_versions(served)
+    versions = served is not None and label_scope.admits_reads_versions(served)
     columns = f"{_LABEL_COLUMNS}, {_VERSION_COLUMNS}" if versions else _LABEL_COLUMNS
     rows = await ch.query_all(
         f"""
@@ -1275,9 +1265,10 @@ async def served_source_keys(
 
 class ReaderSummaries(NamedTuple):
     """The summaries a person's delete of her kept version judges by the versions its
-    caller is served: those the caller reads (`served`) whose label holds one of
-    `entries`, her kept entries, so only her own readers read them. With `alone`, every
-    other summary is left as it is."""
+    caller is served: those the caller reads, under the label scope the judgement is
+    passed beside it (`downgrade_consolidated_dependents`'s `served`, which it needs),
+    whose label holds one of `entries`, her kept entries, so only her own readers read
+    them. With `alone`, every other summary is left as it is."""
 
     entries: frozenset[str]
     alone: bool
@@ -1314,12 +1305,11 @@ async def downgrade_consolidated_dependents(
     deletes: what a delete removes never depends on what its caller reads. `served`, the
     request's label scope of the target, picks the summaries counted: those it admits as
     a read of the key's versions does (`label_scope.admits` with `table="loom.memory"`).
-    With `leave_served` those are left as they are, so
-    the removal of a version that reads for nobody (`handlers.delete_unread_row`) changes
-    no row its caller reads. With `reader`, a person's delete of her kept version, the
-    summaries the caller reads that carry her kept entry are judged by the versions of
-    their sources the caller is served instead, and with `reader.alone` no other summary
-    is judged.
+    With `leave_served` those are left as they are, so the removal of a version that reads
+    for nobody (`handlers.delete_unread_row`) changes no row its caller reads. With
+    `reader`, a person's delete of her kept version, which needs `served`, the summaries
+    the caller reads that carry her kept entry are judged by the versions of their sources
+    the caller is served instead, and with `reader.alone` no other summary is judged.
     Returns (tombstoned, downgraded), the rows written (with `served`, those it keeps).
     Best effort; the caller never fails on it."""
     ch = ch or _default_client()
@@ -1371,7 +1361,7 @@ async def _judge_dependents(
     # other, so its outcome is never decided by what the caller is served.
     theirs = (
         set()
-        if reader is None or served is None
+        if reader is None
         else {k for k, row in found.items() if k in counted and reader.holds(row)}
     )
     judged = {
@@ -1386,7 +1376,8 @@ async def _judge_dependents(
     every = set().union(*(s for k, s in judged.items() if k not in theirs))
     live = await live_source_keys(org, namespace, sorted(every), ch=ch)
     read: set[str] = set()
-    if reader is not None and served is not None:
+    if reader is not None:
+        assert served is not None  # a person's own summaries are judged by her caller's scope
         held = set().union(*(s for k, s in judged.items() if k in theirs))
         read = await served_source_keys(org, namespace, sorted(held), served, ch=ch)
 

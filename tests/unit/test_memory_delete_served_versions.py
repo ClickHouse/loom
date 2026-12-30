@@ -715,25 +715,10 @@ async def test_a_kept_delete_judges_a_summary_its_caller_asked_for_as_one_it_rea
 _SOURCE = {"memory.delete": 0, **_DELETED}
 
 
-@pytest.mark.parametrize("op", sorted(_SOURCE))
-async def test_a_summary_of_the_callers_own_rows_is_one_it_reads(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str
-) -> None:
-    """Fails when a delete tests whether its caller reads a summary otherwise than a read
-    of the key's versions does: a summary of a set the caller reads on its own rows, one
-    it wrote, would count as unread, so `memory.delete` and `memory.delete_version` would
-    leave it out of the reply's count and note no label for it, and
-    `memory.delete_unreadable`, which leaves the summaries its caller reads as they are,
-    would tombstone it."""
-    monkeypatch.setattr(label_scope, "_loader", _loader(own_only=True))
-
-    async def own() -> str:
-        return writer_actor()
-
-    summary = _summary(MINE, actor=await _as(CALLER, own))
-    deleted = _row(label=_SOURCE[op], version=_OLD)
-    run = await _deleted(monkeypatch, tmp_path / "run", [deleted, summary], op=op)
-    assert run.after[(deleted["namespace"], "a", KEY)]["tombstoned_at"] is not None
+def _judged_as_read(run: _Run, op: str) -> None:
+    """The summary of the key, which the caller reads, after `op` deleted the key's
+    version: tombstoned, since none of its sources lives, counted and noted, or left as
+    stored by `memory.delete_unreadable`, which leaves the summaries its caller reads."""
     at = (SHADOW, "a", "summary")
     if op == "memory.delete_unreadable":
         assert run.out is True
@@ -743,6 +728,45 @@ async def test_a_summary_of_the_callers_own_rows_is_one_it_reads(
         gone = run.rewritten(at, _SUMMARY_TOMBSTONE_WRITES)
         assert gone["tombstoned_at"] is not None and gone["invalid_at"] is not None
         assert (ORG, NS, SUMMARY_ID) in run.work.row_labels
+
+
+@pytest.mark.parametrize("op", sorted(_SOURCE))
+async def test_a_summary_its_caller_asked_for_is_one_it_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str
+) -> None:
+    """Fails when a delete tests whether its caller reads a summary otherwise than a read
+    of the key's versions does: a summary of a set the caller does not read, whose
+    version an open publication request lets it read, would count as unread, so
+    `memory.delete` and `memory.delete_version` would leave it out of the reply's count
+    and note no label for it, and `memory.delete_unreadable`, which leaves the summaries
+    its caller reads as they are, would tombstone it."""
+    summary = _summary(OUTSIDE)
+    asked = RequestedRow(SUMMARY_ID, OUTSIDE, hash_text(summary["content_sha256"]), NS)
+    monkeypatch.setattr(label_scope, "_loader", _loader(requested=(asked,)))
+    deleted = _row(label=_SOURCE[op], version=_OLD)
+    run = await _deleted(monkeypatch, tmp_path / "run", [deleted, summary], op=op)
+    assert run.after[(deleted["namespace"], "a", KEY)]["tombstoned_at"] is not None
+    _judged_as_read(run, op)
+
+
+@pytest.mark.parametrize("op", ["memory.delete", "memory.delete_version"])
+async def test_a_summary_of_the_callers_own_rows_is_one_it_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str
+) -> None:
+    """Fails when a delete under a scope with a set read on its caller's own rows (an
+    in-process delete under a request that reads such sets) counts a summary of that set
+    the caller wrote as unread: it would leave it out of the reply's count and note no
+    label for it. `memory.delete_unreadable` loads its scope with no such set."""
+    monkeypatch.setattr(label_scope, "_loader", _loader(own_only=True))
+
+    async def own() -> str:
+        return writer_actor()
+
+    summary = _summary(MINE, actor=await _as(CALLER, own))
+    deleted = _row(label=_SOURCE[op], version=_OLD)
+    run = await _deleted(monkeypatch, tmp_path / "run", [deleted, summary], op=op)
+    assert run.after[(deleted["namespace"], "a", KEY)]["tombstoned_at"] is not None
+    _judged_as_read(run, op)
 
 
 @pytest.mark.parametrize("world", ["hidden", "none"])

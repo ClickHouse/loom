@@ -311,6 +311,10 @@ async def test_under_postgres_a_delete_beside_a_hidden_version_commits_the_serve
     hidden_world, none_world = seen["hidden"], seen["none"]
     assert hidden_world["answer"] == none_world["answer"]
     assert hidden_world["commits"] == none_world["commits"]
+    assert (hidden_world["noted"], hidden_world["touched"]) == (
+        none_world["noted"],
+        none_world["touched"],
+    )
     served_id = _served_beside({"version": 0})["memory_id"]
     assert hidden_world["commits"] == [
         (
@@ -380,12 +384,11 @@ async def _deleted_under_postgres(m: pytest.MonkeyPatch, *, hidden: bool) -> dic
     m.setattr(pg_publish, "_writer", lambda: "human:test")
     m.setattr(review_gate, "orgs_asked", lambda rows: [])
     m.setattr(review_gate, "rules_for", no_rules)
-    out = await mem.handle_memory_delete(
-        MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
-    )
+    out, told = await _told(MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO))
     if hidden:
         assert _live(store)[SHADOW] == before[SHADOW]
     return {
+        **told,
         "answer": out.model_dump(exclude={"version"}),
         "commits": [
             (
@@ -428,6 +431,12 @@ async def test_under_postgres_a_kind_record_stays_with_the_target_version_a_dele
     hidden_world, none_world = seen["hidden"], seen["none"]
     assert hidden_world["answer"] == none_world["answer"]
     assert hidden_world["commits"] == none_world["commits"]
+    assert (hidden_world["noted"], hidden_world["touched"]) == (
+        none_world["noted"],
+        none_world["touched"],
+    )
+    # The served version, in the shadow, is labelled: its label is noted in both worlds.
+    assert hidden_world["touched"] and hidden_world["noted"]
     assert hidden_world["commits"] == [([(SHADOW, LABELLED_ID, True)], [True])]
     assert hidden_world["retired"] == none_world["retired"] == [(NS, "requirement", [KEY])]
     assert (hidden_world["record_kept"], none_world["record_kept"]) == (True, False)
@@ -536,18 +545,28 @@ async def _kind_record_under_postgres(m: pytest.MonkeyPatch, *, hidden: bool) ->
     m.setattr(pg_records, "retire", retire)
     m.setattr(review_gate, "orgs_asked", lambda rows: [])
     m.setattr(review_gate, "rules_for", no_rules)
-    out = await mem.handle_memory_delete(
-        MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
-    )
+    out, told = await _told(MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO))
     assert await pg_publish.retire_kind_records(owing, send=_nothing) is None
     if hidden:
         assert _live(store) == {NS: before[NS]}
     return {
+        **told,
         "answer": out.model_dump(exclude={"version"}),
         "commits": commits,
         "retired": retired,
         "record_kept": record["kept"],
     }
+
+
+async def _told(body: MemoryDeleteInput) -> tuple[Any, dict[str, Any]]:
+    """memory.delete of `body` in a request of its own: its answer, and the labels the
+    request noted for its audit rows and whether it touched a labelled row."""
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        out = await mem.handle_memory_delete(body)
+        touched = request_work.touched_labelled()
+    noted = sorted(repr((k, v)) for k, v in work.row_labels.items())
+    return out, {"noted": noted, "touched": touched}
 
 
 async def _nothing(*_a: Any, **_kw: Any) -> None:

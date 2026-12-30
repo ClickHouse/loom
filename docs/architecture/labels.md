@@ -4730,22 +4730,23 @@ test fails any function under `server/` that calls `pair_of` without either.
   and stay as they are, and so do the summaries built from the key while the caller is
   served such a version. When it is served none, the summaries it reads that carry the
   person's kept entry, read as the key's versions are (its own rows of a set it reads on
-  them alone included), are judged by the versions of their sources it is served
-  (`handlers._judge_kept_summaries`, `lifecycle.ReaderSummaries`), so their outcome and
-  the reply's count of them are the same whether or not a version it cannot read keeps the
-  key live. A caller that reads as the person with a narrower reach than hers, such as a
-  bot outside one of her namespaces, so tombstones such a summary whose sources live only
-  in versions she reads and it does not (written or relabelled since the summary was
-  built), although she still holds its evidence: judging by the versions she is served
-  would instead tell the caller that such a version exists. Every other summary is judged
-  on every live version once no version of the key stays live, and left as it is while one
-  does. The cost is one bit: a summary the caller reads that does not carry her kept entry
-  is left as it is while a version the caller is not served keeps the key live, and
-  tombstoned or downgraded without one, so its state and the reply's counts tell the
-  caller that such a version exists. A summary the caller does not read, such as one that
-  also carries a namespace outside a bot's reach when the bot reads as the person, is
-  never judged by what the caller is served and never counted. Served the shared version,
-  or none, `memory.delete` and `knowledge.delete` leave the kept version live.
+  them alone and a version an open publication request names included), are judged by
+  the versions of their sources it is served (`handlers._judge_kept_summaries`,
+  `lifecycle.ReaderSummaries`), so their outcome and the reply's count of them are the
+  same whether or not a version it cannot read keeps the key live. A caller that reads
+  as the person with a narrower reach than hers, such as a bot outside one of her
+  namespaces, so tombstones such a summary whose sources live only in versions she reads
+  and it does not (written or relabelled since the summary was built), although she
+  still holds its evidence: judging by the versions she is served would instead tell the
+  caller that such a version exists. Every other summary is judged on every live version
+  once no version of the key stays live, and left as it is while one does. The cost is
+  one bit: a summary the caller reads that does not carry her kept entry is left as it
+  is while a version the caller is not served keeps the key live, and tombstoned or
+  downgraded without one, so its state and the reply's counts tell the caller that such
+  a version exists. A summary the caller does not read, such as one that also carries a
+  namespace outside a bot's reach when the bot reads as the person, is never judged by
+  what the caller is served and never counted. Served the shared version, or none,
+  `memory.delete` and `knowledge.delete` leave the kept version live.
 - **Cite.** A proposal or a correction item for the whole namespace may cite a shared
   document a person keeps a version of. `citations.first_unshared` reads the live row
   under both names whatever the request's scope admits, and refuses with 422

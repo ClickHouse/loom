@@ -3,8 +3,9 @@
 reader's own on a table that names its writer; a set a collection limit refuses is read
 on the reader's own rows alone there, under any mode but `none`; past the id bound the
 subquery reads only the sets that carry no items and the checked ones are bound beside it;
-a block's ceiling bounds every read inside it; and `admits` keeps exactly the rows the
-statement keeps."""
+a block's ceiling bounds every read inside it; `admits` keeps exactly the rows the
+statement keeps; and it reads a row's writer and version only where
+`admits_reads_versions` says."""
 
 from __future__ import annotations
 
@@ -13,12 +14,13 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from server.core import label_scope
+from server.core import label_scope, per_item_scope
+from server.core.hashing import hash_text
 from server.core.label_scope import AdmitContext, LabelScope
-from server.core.per_item_scope import Rows
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.domain.set_chunk_session import SESSION_PREFIX
 from tests.unit import clickhouse_local
 
@@ -399,3 +401,81 @@ def test_a_chunk_of_the_readers_own_row_is_read_in_either_spelling_and_by_its_ke
         params,
     )
     assert [int(r["chunk_index"]) for r in got] == [0, 1, 2, 3]
+
+
+def test_a_per_item_set_read_on_the_readers_own_rows_reads_their_writer() -> None:
+    """Fails when `admits_reads_versions` says a scope with a set that carries items needs
+    no writer while the request reads such rows on its own rows alone: `admits` then keeps
+    the reader's own row of that set only by its writer, so a read that leaves the writer
+    out would count it as unread."""
+    own = replace(_scope(), own_actor="sa:x")
+    row = {"namespace": SHADOW, "label_set_id": ITEMS, "reach_removed": [], "actor": "sa:x"}
+    bare = {k: v for k, v in row.items() if k != "actor"}
+    assert not label_scope.admits_reads_versions(own)
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.OWN)):
+        assert label_scope.admits_reads_versions(own)
+        assert label_scope.admits(row, own, table="loom.memory")
+        assert not label_scope.admits(bare, own, table="loom.memory")
+
+
+# A version an open publication request names in the shadow of a target: the row "m1" of
+# set 9 with the content "s1".
+_ASKED = label_scope.RequestedRow("m1", 9, hash_text("s1"), "c")
+
+
+def _asked_scope(base: LabelScope, writer: str, asked: bool) -> LabelScope:
+    """`base`, with `writer` as the request's writer where it names none, and with `_ASKED`
+    in each target's shadow when `asked`."""
+    shadows = [f"{t}~derived" for t in base.targets or ()]
+    return replace(
+        base,
+        own_actor=base.own_actor or writer,
+        requested=dict.fromkeys(shadows, (_ASKED,)) if asked else {},
+    )
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    rows=st.lists(
+        st.tuples(
+            st.sampled_from(["c", SHADOW, "d~derived"]),
+            st.sampled_from([0, 5, 9, 13]),
+            st.sampled_from(["sa:x", "sa:y"]),
+            st.sampled_from(["m1", "m2"]),
+            st.sampled_from(["s1", "s2"]),
+        ),
+        min_size=1,
+        max_size=12,
+    ),
+    scope=st.builds(_asked_scope, _SCOPES, st.sampled_from(["", "sa:x"]), st.booleans()),
+    mode=st.sampled_from(list(Rows)),
+)
+# The reader's own row of a set it reads on its own rows alone, and a requested version of
+# a set it does not read: each is kept only by the columns the function names.
+@example(
+    rows=[(SHADOW, 13, "sa:x", "m2", "s2")],
+    scope=_scope_of(("c",), [5], frozenset(), frozenset({13}), "sa:x"),
+    mode=Rows.ADMITTED,
+)
+@example(
+    rows=[(SHADOW, 9, "sa:y", "m1", "s1")],
+    scope=_asked_scope(_scope_of(("c",), [5], frozenset(), frozenset(), "sa:x"), "", True),
+    mode=Rows.ADMITTED,
+)
+def test_admits_reads_no_writer_or_version_where_it_says_so(
+    rows: list[tuple[str, int, str, str, str]], scope: LabelScope, mode: Rows
+) -> None:
+    """Fails when, under a scope and request mode for which `admits_reads_versions` is
+    false, `admits` of a row of loom.memory answers otherwise on its namespace and label
+    columns alone than on the whole row: a read that judges rows by it and leaves the
+    writer and version out (`lifecycle.consolidated_dependents_of`) would count a row its
+    caller reads as unread."""
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, mode)):
+        if label_scope.admits_reads_versions(scope):
+            return
+        for namespace, label, actor, memory_id, content in rows:
+            bare = {"namespace": namespace, "label_set_id": label, "reach_removed": []}
+            whole = {**bare, "actor": actor, "memory_id": memory_id, "content_sha256": content}
+            assert label_scope.admits(whole, scope, table="loom.memory") == label_scope.admits(
+                bare, scope, table="loom.memory"
+            )

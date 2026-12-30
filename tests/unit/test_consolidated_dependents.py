@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, rmt_carry
+from server.core import label_scope, per_item_scope, rmt_carry
 from server.memory import store as memory_repo
 from server.memory.domain import protection
 from server.memory.store import lifecycle, pg_memory, pg_publish, protection_gate
@@ -156,17 +156,28 @@ async def test_dependents_are_found_by_the_src_tag_with_their_sources() -> None:
     # A summary built from a key under either of its names is the key's.
     assert params["names"] == ["ns", "ns~derived"]
     # A scope with a set read on its reader's own rows, or a requested version, also reads
-    # what `label_scope.admits` tests of a summary its reader wrote or asked for; a scope
-    # with neither reads the label columns alone.
+    # what `label_scope.admits` tests of a summary its reader wrote or asked for, and so
+    # does one with a set whose label carries items while the request reads such rows on
+    # its own rows alone; a scope with none of them reads the label columns alone.
     own = label_scope.LabelScope(targets=("ns",), own_only={_SHADOW: frozenset({3})}, own_actor="a")
     requested = label_scope.LabelScope(
         targets=("ns",),
         requested={_SHADOW: (label_scope.RequestedRow("m1", 3, "h", "ns"),)},
     )
+    items = label_scope.LabelScope(
+        targets=("ns",),
+        shadows={_SHADOW: (3,)},
+        per_item={_SHADOW: frozenset({3})},
+        own_actor="a",
+    )
+    own_rows = per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, per_item_scope.Rows.OWN)
     versioned = "reach_removed, actor, toString(memory_id) AS memory_id, content_sha256"
-    for scope, reads in ((_SERVED, False), (own, True), (requested, True)):
+    for scope, reads in ((_SERVED, False), (own, True), (requested, True), (items, False)):
         await memory_repo.consolidated_dependents_of("o", "ns", "k1", ch=ch, served=scope)
         assert (versioned in ch.calls[-1][0]) is reads
+    with per_item_scope.bound(own_rows):
+        await memory_repo.consolidated_dependents_of("o", "ns", "k1", ch=ch, served=items)
+    assert versioned in ch.calls[-1][0]
 
 
 @pytest.mark.asyncio
