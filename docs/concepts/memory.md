@@ -1492,10 +1492,11 @@ A note is settled per edge or per row:
   is written under that author at every key that replaced the upstream except the
   dependent's own, unless the author holds a live row of the edge at that key or removed
   the edge there after writing its row at the old key, and every author's row at the old
-  key is removed, a moved one or not. A moved row is dated below the edge's newest live
-  row at the replacement unless its author removed the edge there later than that: it
-  then lands one second after that removal, becomes the edge's newest row there and
-  settles the notes on that key's changes before it, which `notes_settled` lists too.
+  key is removed, a moved one or not. A moved row is dated one second before the edge's
+  newest live row at the replacement, or one second after its author's own removal there
+  when that is later. Where it then outranks that newest row, by a later date or by the
+  author tie-break in the same second, it becomes the edge's newest row there, and the
+  notes on that key's changes before its date settle; `notes_settled` lists them too.
   Re-linking the edge settles it as well, and so does removing it (`tombstone: true`) once
   no other author's row holds it (`other_authors` is 0); a re-link of a live edge keeps
   its `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.
