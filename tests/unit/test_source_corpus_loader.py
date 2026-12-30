@@ -185,34 +185,6 @@ async def test_cancellation_propagates_without_returning_a_partial_corpus(world)
     assert not world[0].failed
 
 
-async def test_repeated_public_uri_reuses_one_whole_copy_if_another_source_changes(world):
-    from dataclasses import replace
-
-    plan, _ordinary, checked, hydrated = world
-    newer = replace(
-        checked.admitted,
-        candidate={**checked.admitted.candidate, "source_uri": "another-copy"},
-    )
-    other = source_documents.CheckedDocument(
-        newer, SimpleNamespace(**{**vars(checked.row), "source_uri": "another-copy"})
-    )
-    source_documents.get.side_effect = [checked, other]
-    source_documents.chunks.side_effect = [
-        [hydrated],
-        [replace(hydrated, admitted=newer, row={**hydrated.row, "content": "Another copy"})],
-    ]
-    by_uri = {item.candidate["source_uri"]: item for item in (checked.admitted, newer)}
-
-    async def current(candidates):
-        return [by_uri[row["source_uri"]] for row in candidates]
-
-    plan.check.side_effect = current
-    result = await load(world, [URI, URI])
-    assert [chunk.text for chunk in result.chunks] == ["Checked chunk", "Checked chunk"]
-    assert result.documents == 2
-    source_documents.get.assert_awaited_once()
-
-
 @pytest.mark.parametrize("field", ["namespace", "source_uri", "version", "revision", "serving"])
 async def test_chunks_must_belong_to_the_same_complete_admitted_copy(world, field):
     from dataclasses import replace

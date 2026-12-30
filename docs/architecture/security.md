@@ -2802,9 +2802,9 @@ in a handler's ask to the ones the call's ledger row is filed under, but for a d
 conversation: no exposure row carries it, so the session is then `-`. For user and session
 it is bound to the label without the white space around it, `-` when nothing is left, which
 is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call's
-exposure rows name none of what it read in a mirror, and it may file none, so the leaf's
-statement also reads whether the trace holds a marked call in the window under either
-label, the one the call's exposure rows carry or the ledger
+exposure rows name none of what it read in a mirror, and a call that served no other
+key files none, so the leaf's statement also reads whether the trace holds a marked call
+in the window under either label, the one the call's exposure rows carry or the ledger
 row's, and in a handler's ask under the ledger row's and the label the leaf counts under:
 that label, without the white space around it for a leaf keyed by user or session, and `-`
 where it is empty or nothing is left; where it does the leaf is unknown, and an enforcing

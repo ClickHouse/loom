@@ -135,13 +135,13 @@ async def _scope(
     org: str, model: str, keys: Sequence[ChunkKey] | Sequence[VersionKey], *, embedded_only: bool
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope of a read at admitted keys: the live chunks of the keys' namespaces under
-    one model, in the label scope's condition for them, embedded ones only unless a
-    document read asks for its stubs."""
+    one model, in the label scope's condition for their targets (`label_scope.where_stored`),
+    embedded ones only unless a document read asks for its stubs."""
     namespaces = sorted({key[0] for key in keys})
     params: dict[str, Any] = {"org": org, "nss": namespaces, "model": model}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=namespaces),
+        await label_scope.where_stored(params, org=org, stored=namespaces),
         "embedding_model = {model:String}",
     ]
     if embedded_only:

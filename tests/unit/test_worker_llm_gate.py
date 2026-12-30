@@ -79,7 +79,7 @@ def test_the_rows_that_need_an_llm() -> None:
     assert rows["extraction_queue"].needs_llm is False
     assert rows["entity_extractor"].needs_llm is False
     # The spec the supervisor runs carries it.
-    assert registry._spec_for(rows["conflict_resolver"]).needs_llm is True
+    assert registry.worker_spec("conflict_resolver").needs_llm is True
 
 
 async def _supervise(spec: WorkerSpec, slept: list[float], on_sleep: Any) -> None:
@@ -502,7 +502,7 @@ async def test_a_worker_not_held_at_boot_keeps_its_stagger(
 @pytest.mark.usefixtures("no_llm")
 async def test_every_held_row_looks_first_within_a_minute_of_boot(ch: _FakeCH) -> None:
     rows = [row for row in registry._WORKERS if row.needs_llm]
-    firsts = {row.name: (await sup._begin_loop(registry._spec_for(row)))[0] for row in rows}
+    firsts = {row.name: (await sup._begin_loop(registry.worker_spec(row.name)))[0] for row in rows}
     assert all(0 <= first < 60 for first in firsts.values()), firsts
     # Spread by name, so an LLM coming into force does not start them all in one second.
     assert len(set(firsts.values())) > len(rows) // 2, firsts
