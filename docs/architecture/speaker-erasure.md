@@ -792,9 +792,13 @@ of a removed turn's words reads the item's own text alone: a page a kept turn li
 holds its host's words, even where the person quoted them. A Slack channel's name is
 never rewritten: Slack owns it. A held document is listed and left: its wait row has the
 hold's release erase it
-([legal holds and release](#legal-holds-and-release)). When the head written since still
-has something to change, the rewrite's second try reads the holds and that head's source
-tags again, and lists and leaves a head a hold covers the same way.
+([legal holds and release](#legal-holds-and-release)). `speaker.rewrite` reads the holds
+beside each page of at most 20 documents it loads and beside each page of deleted
+documents it removes (`legal_holds.held_documents`), one keyed read of the namespace's
+active holds a page, after one registry read in a mirror, so a document a hold covers at
+its page's read is listed and left. When the head written since still has something to
+change, the rewrite's second try reads the holds and that head's source tags again, and
+lists and leaves a head a hold covers the same way.
 
 ### Versions below the head
 
@@ -2005,34 +2009,36 @@ since `speaker.decisions` changed one stored before the entry and the mining tha
 it one stored since ([suppression](#suppression)). The rewrite step judges a decision
 mined from a document's current text since `speaker.decisions` ran as that step does,
 purging or keeping and changing it. It then rewrites a live head that holds them and
-purges the versions below every live head. A deleted head that holds the person, by a
-turn, a participant or a title to neutralize, or the deleted document an `erased` record
-names, is removed for good with every version. Below any other deleted head every row is
-purged and the head stays, as below a live one: a document written at the address during
-the hold is not the one held. A live head the release is rewriting that is deleted or
-purged after it loaded the page waits for the next try, which judges what is there, and
-one written over after the load is judged at once by the rewrite's second try, which
-first reads the holds again: a head a hold covers waits for the next try. A deleted
-head written after the load waits for the next try only where the release was removing
-the deleted head it loaded (`remove_deleted` answers the address `moved`). Where it
-purges below a deleted head that stays, at the revision it loaded, or below a loaded
-live head, rewritten or not, at whatever head is there then, the address finishes
-without judging a head written since; the keep-out entry covers that later write. Every
-row of a document recorded `erased` with no head left is purged, once the decisions mined
-from any of its versions that quote the person, judged by the entry as below a head, are
-purged. The keys of the
-decisions it finds are written on the wait row (`decision_keys`) before the purge, which
-deletes their heads first: a key the purge leaves unconfirmed is found by no later read,
-so each pass purges the keys its row names as well as those it finds, and the document
-keeps its text and waits until every one is confirmed. A
-document that conflicts twice, whose removal a hold defers, or that still holds the
-person stays waiting. Under the Postgres authority a document whose head is at a version
-ClickHouse does not hold waits for the next try with its decisions and every row of its
-address, as `speaker.rewrite` fails for one ([steps](#steps)), until a reconcile
-publishes or deletes that head.
-When the entry is gone (a namespace erasure removed it with the
-namespace's documents), the runner rewrites nothing and still purges the keys its rows
-name, which may lie in other namespaces of the entry's reach.
+purges the versions below every live head. That purge runs in calls of at most 500
+addresses, each after a read of the holds by address (`legal_holds.held_documents`): an
+address a hold covers at that read keeps its versions and waits for the next try, and an
+`erased` document with no head left is read the same way before its rows go, by its
+address, the source its wait row names and the source tags of a head written at the
+address since. A deleted head that holds the person, by a turn, a participant or a title
+to neutralize, or the deleted document an `erased` record names, is removed for good with
+every version. Below any other deleted head every row is purged and the head stays, as
+below a live one: a document written at the address during the hold is not the one held.
+A live head the release is rewriting that is deleted or purged after it loaded the page
+waits for the next try, which judges what is there, and one written over after the load
+is judged at once by the rewrite's second try, which first reads the holds again: a head
+a hold covers waits for the next try. A deleted head written after the load waits for the
+next try only where the release was removing the deleted head it loaded (`remove_deleted`
+answers the address `moved`). Where it purges below a deleted head that stays, at the
+revision it loaded, or below a loaded live head, rewritten or not, at whatever head is
+there then, the address finishes without judging a head written since; the keep-out entry
+covers that later write. Every row of a document recorded `erased` with no head left is
+purged, once the decisions mined from any of its versions that quote the person, judged
+by the entry as below a head, are purged. The keys of the decisions it finds are written
+on the wait row (`decision_keys`) before the purge, which deletes their heads first: a
+key the purge leaves unconfirmed is found by no later read, so each pass purges the keys
+its row names as well as those it finds, and the document keeps its text and waits until
+every one is confirmed. A document that conflicts twice, whose removal a hold defers, or
+that still holds the person stays waiting. Under the Postgres authority a document whose
+head is at a version ClickHouse does not hold waits for the next try with its decisions
+and every row of its address, as `speaker.rewrite` fails for one ([steps](#steps)), until
+a reconcile publishes or deletes that head. When the entry is gone (a namespace erasure
+removed it with the namespace's documents), the runner rewrites nothing and still purges
+the keys its rows name, which may lie in other namespaces of the entry's reach.
 
 The purges of the saga and of the release runner delete an original or extraction
 artifact only where no stored version of a document under an active hold names it

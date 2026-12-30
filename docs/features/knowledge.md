@@ -13636,7 +13636,10 @@ same order, and is inferred again otherwise. A text write over the source, or
 ([datasets](../architecture/document-extraction.md#datasets)). A metadata edit takes
 the source's claim, so it waits while an ingest's publish or an approval of the source
 holds it, answers 503 `OVERLOADED` (`reason: "source_busy"`) after 10 seconds of that,
-and edits the document as it reads it under the claim.
+and edits the document as it reads it under the claim. The same answer after an edit with
+`reindex: true` whose message says the metadata was committed asks for `reindex: true` again
+after its `retry_after_s`, up to 60: a write of the edit that has no answer yet keeps the
+claim until then.
 
 `knowledge.query` (viewer) calculates over datasets with a typed plan, no model involved:
 up to four datasets of the namespace (`source_uri`, `dataset_id`, an `alias`), filters

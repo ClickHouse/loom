@@ -274,6 +274,13 @@ async def with_parent_classes(
     return await held_by_copied_turns(out, org=org, namespace=namespace, ch=ch)
 
 
+# A link that names a turn: the link of an imported chunk with no user names its chunk in
+# its place, the first half of the chunk's hash (`chunk_links.chunk_link_id`), and copies
+# no turn, so a read of turns leaves it out whether or not the caller reads its chunk.
+_NAMES_A_TURN = (
+    "evidence_id IS NOT NULL"
+    " AND replaceAll(toString(evidence_id), '-', '') != substring(toString(content_sha256), 1, 32)"
+)
 # The chunks among `{chunks}`, those whose own row stores no class, each with what the
 # read found of the turns its links name: whether the evidence row of one of them stores
 # the class memory.ask's probation holds (`held`), how many of its links name a turn
@@ -300,7 +307,7 @@ _COPIED_TURNS_SQL = f"""
           AND namespace IN {{nss:Array(String)}}
           AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
           AND tombstoned_at IS NULL
-          AND evidence_id IS NOT NULL
+          AND {_NAMES_A_TURN}
     ) AS s
     LEFT JOIN (
         SELECT namespace, evidence_id,
@@ -316,7 +323,7 @@ _COPIED_TURNS_SQL = f"""
               WHERE org = {{org:String}}
                 AND namespace IN {{nss:Array(String)}}
                 AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
-                AND evidence_id IS NOT NULL
+                AND {_NAMES_A_TURN}
           )
         GROUP BY namespace, evidence_id
     ) AS t
@@ -346,7 +353,7 @@ _COPIED_HELD_SQL = f"""
                 WHERE org = {{org:String}}
                   AND namespace IN {{nss:Array(String)}}
                   AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
-                  AND evidence_id IS NOT NULL
+                  AND {_NAMES_A_TURN}
             )
           GROUP BY evidence_id
           HAVING argMax(source_class, created_at) = '{probation.HELD_TURN_CLASS}'
@@ -402,11 +409,14 @@ async def held_by_copied_turns(
     class the same session's other requests wrote at its indexes, under any writer, and
     those cut again for requests of no session share the session `-`. That only adds
     holds, and the second read is theirs too: a link another writer's request stored
-    names a turn that is not under the row's own. A chunk whose row stores a class has
-    neither limit: its hold reads no link. A key whose last field is no `UInt32`, the
-    type of a chunk's index, names no chunk: its row is a memory row keyed as a chunk
-    is, which copies no turn and is held as a fact is, when it stores `external` and
-    nobody attested it (`probation.read_row_is_probationary`)."""
+    names a turn that is not under the row's own. The link of an import with no user names
+    its chunk in place of a turn and copies none, so both reads leave it out
+    (`_NAMES_A_TURN`): a chunk the caller may not read neither holds one nor brings on the
+    second read. A chunk whose row stores a class has neither limit: its hold reads no
+    link. A key whose last field is no `UInt32`, the type of a chunk's index, names no
+    chunk: its row is a memory row keyed as a chunk is, which copies no turn and is held
+    as a fact is, when it stores `external` and nobody attested it
+    (`probation.read_row_is_probationary`)."""
     if not probation.held_out():
         return rows
     known = probation.copied_turn_holds()

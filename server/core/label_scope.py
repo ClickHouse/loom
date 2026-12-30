@@ -125,12 +125,21 @@ TURN_PER_ITEM_MIGRATION: Final = 499
 # deletes those a fact it erases links. A capture drawn from per-item reads stores its
 # turns there only once every live build runs it, and none of them before.
 CAPTURE_TURNS_MIGRATION: Final = 507
+# The first build that erases the chunks an evidence import stores with no user in its
+# target's derived shadow (schemas/migrations/533_import_chunks_apart_gate.sql, no
+# statement): its user erasure deletes and counts such a chunk, and its links there, when
+# the user's row of the chunk's parent key lies in the target. It also names a chunk with
+# no user in the target by the links of the chunks there its caller admits, where an older
+# build takes every link at its session and index. An import that would store a chunk with
+# no user in the shadow, or in the target under a label that carries a removal, is refused
+# until every live build runs it.
+IMPORT_CHUNKS_MIGRATION: Final = 533
 # The migration that adds the label columns and `withheld` to the mark episodes
-# (schemas/migrations/533_document_mark_labels.sql). Its build stamps a derived shadow's
+# (schemas/migrations/534_document_mark_labels.sql). Its build stamps a derived shadow's
 # episodes with the label of the document version each describes and takes those a label
 # namespace's erasure reaches, so that erasure starts only once every live build runs it:
 # a saga an older build resumes would complete leaving them.
-EPISODE_LABEL_MIGRATION: Final = 533
+EPISODE_LABEL_MIGRATION: Final = 534
 # A row's label columns: its label set id and its removals (`label_set_id`,
 # `reach_removed`).
 RowLabel = tuple[int, tuple[str, ...]]

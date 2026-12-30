@@ -1352,19 +1352,38 @@ A caller told not to repeat a write must not lose what follows it, so an op that
   refusal does not say what the write stored, it reads its keys again and links those that
   hold their item. `knowledge.bulk_add` writes the batch's audit row and applies the links of
   the entries it left `unchanged`.
-
-Two things are still left out for a document that is not yet published, whether
-`knowledge.bulk_add` or a single write stored it: its own `derived_from` and `replaces` links,
-with the other effects of its write, and, when it is written alone for its label, its audit
-row and the retirement of the document it replaces under the other name.
+- Every write of a document (`knowledge.upsert`, `knowledge.add`, each entry of
+  `knowledge.bulk_add`, a metadata edit, the publish of a draft) runs the effects of the
+  revision it committed, its `derived_from` and `replaces` links among them: the pass that
+  publishes the row later repairs what the text says, and no text holds the links a call
+  sent. A document written alone for its label also gets its audit row and retires the
+  document it replaces under the other name, and a published draft is recorded `published`.
+  All that follows the commit under the source's claim, the retirement first, stops 3 s
+  before the claim's block ends: the claim's own cut would answer for a write that is
+  committed. Effects cut off with no link sent are left to the anchor reconcile. An edit's
+  audit rows are written after the claim.
+- The retirement is tried once. The older document stays live when the commit and its
+  publication used up the claim's time, when the cut comes before the tombstone is
+  committed, and on any error of the retirement, which is logged. A repeat that sends
+  `expected_revision`, `derived_from` or `replaces` answers `unchanged` and does not retire
+  it; one that sends none of them stores a new revision, and retires it. The older document
+  goes with the next labelled write that stores a revision at the address, or with a delete,
+  and until then a read answers the newer of the two that its caller is served. A tombstone
+  that is committed is a delivery of its own and can publish before the new row, so a
+  listing, which reads ClickHouse alone, can miss the address until that row is published.
 
 An entry written alone that fails with a 5xx answers its own error instead, since a retry
 runs the call again. `memory.bulk_set` then restates the committed entries, `memory.import`
 leaves them `unchanged`, and `knowledge.bulk_add` leaves them `unchanged` with `replace` and
-otherwise stores them again as new revisions. A `knowledge.bulk_add` that fails to apply the
-links of an `unchanged` entry answers that error too: the batch's audit row and the labelled
-entries are written first, and a repeat applies the links. Until ClickHouse holds the
-committed rows, a repeat is refused with 409 `head_unpublished`.
+otherwise stores them again as new revisions. A document write that fails to apply the
+links, or a metadata edit the `confirm`, it sent answers that error too, once the rest of
+the call is written (the batch's audit row, the labelled entries, the document replaced
+under the other name), and a repeat applies them. An edit that sent `reindex` too leaves the
+reindex to that repeat. The repeat does not wait for the publication: a head still owed to
+ClickHouse is read from Postgres. While a send of the first call has no answer, that call's
+claim on the source stays held, for up to 60 s, and the repeat answers 503 `source_busy`.
+So does an edit with `reindex` whose links and `confirm` applied: its metadata is committed,
+its reindex needs that claim, and the answer says to send `reindex` again and when.
 
 A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
 row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The
@@ -3053,10 +3072,11 @@ worklist, a finding on a lost value has no `evidence`, and no report holds a los
 or a lost version number. Its counts may include a row ClickHouse kept (a kind's
 `total`, the audit's summary, the inventory's sections). An audit finding lists a
 sample from the memory tables if the authority holds a live or deleted head for the
-key that the caller may read. The audit waits for publication in the target and its
-readable shadows. One statement checks the keys of all findings under the same label
-scope (`namespace_audit.drop_unheld_samples`). A key with no visible head leaves the
-sample list. The finding keeps its count and reports `samples_complete: false`.
+key that the caller may read. The audit and the validation wait for publication in the
+target and its readable shadows, the names their checks read. One statement checks the
+keys of all findings under the same label scope (`namespace_audit.drop_unheld_samples`).
+A key with no visible head leaves the sample list. The finding keeps its count and
+reports `samples_complete: false`.
 If Postgres cannot answer, the audit omits all such samples and lists `samples` in
 `skipped`. The hot keys of `exact_key_store` are keys callers read, taken
 from the call ledger, and are listed whatever the authority holds. `memory.get` answers
@@ -3484,10 +3504,10 @@ ClickHouse under either authority; then:
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
    the head's alone), then deletes the delivery under its token. A writer stopped after
-   the commit answers 503 `PUBLICATION_PENDING` ([a bulk add](#publication) once its other
-   entries are written); the `knowledge_pg_delivery` worker takes
-   the delivery once its lease ran out and publishes it from the stored row, parking it
-   after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
+   the commit answers 503 `PUBLICATION_PENDING` once its other work is done
+   ([publication](#publication)); the `knowledge_pg_delivery` worker takes the delivery
+   once its lease ran out and publishes it from the stored row, parking it after
+   `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);
    ClickHouse unavailable counts no attempt.
    Before its first send a pass reads the privacy removal records in state `purged` at
