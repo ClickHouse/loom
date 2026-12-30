@@ -353,7 +353,7 @@ async def test_the_shadows_statements_count_in_no_work_of_the_request(
     async def counted(shadow: set[str]) -> tuple[int, int, int, int]:
         world["heads"][SHADOW] = shadow
         bag = request_work.RequestWork()
-        with request_work.bind(bag):
+        with request_work.http_owner({}), request_work.bind(bag):
             await document_reads.readable_heads(ORG, NS, [OWN, ONE])
         return bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, bag.pg_statements
 

@@ -2203,8 +2203,8 @@ async def readable_heads(
     else the admitted copy of a mirror the namespace marks (`_admitted_copy_heads`); an
     address that holds neither is left out. So a document stored under a label passes that
     label on, and one the scope leaves out reads as a missing one. The shadow's heads are
-    read each time, without their text, as private work, as every read of a shadow's
-    heads by address is (`documents._newest`). Of the sets that carry items, the scope
+    read each time, without their text, apart from the request, as a request's every read
+    of a shadow through `documents._newest` is. Of the sets that carry items, the scope
     checks those the shadow's heads carry alone, and reads by id those of them the
     shadow's loaded copy lacks (`namespace_labels.citing`). Raises `StampsUnread` when
     what the namespace withholds could not be read (`copy_freshness.served` with

@@ -88,6 +88,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.ch import apart_from_request
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -2619,13 +2620,13 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     its id in `org` (`namespace_labels.sets_by_id`, one statement per such shadow), which
     the caller names, since a head may carry no org and an unread scope names none, and
     added to `kept` when its entries hold a kept entry (`label_scope.holds_kept`), so
-    `rules.on_kept_side` answers for every head as the head's own entries do. The reads
-    are private work (`diagnostics.private_work`): a head the request is not served may
-    carry such a set, and must add nothing to the request's counted work. A failed read
-    refuses the call (503 `label_state_unavailable`), with nothing written: a head is
-    neither removed in passing nor taken for a kept one, and so does a call that names no
-    org. A shadow read whole takes no statement. Every pair reader calls it before
-    `rules.pair_of`."""
+    `rules.on_kept_side` answers for every head as the head's own entries do. Inside a
+    request the reads run apart from it (`ch.apart_from_request`): a head the request is
+    not served may carry such a set, and must add nothing to the request's counted work.
+    A failed read refuses the call (503 `label_state_unavailable`), with nothing written:
+    a head is neither removed in passing nor taken for a kept one, and so does a call that
+    names no org. A shadow read whole takes no statement. Every pair reader calls it
+    before `rules.pair_of`."""
     unknown = _unknown_sets(scope, heads)
     if not unknown:
         return scope
@@ -2634,7 +2635,7 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
     more: dict[str, set[int]] = {}
     for shadow, ids in unknown.items():
         try:
-            with private_work():
+            with apart_from_request():
                 found = await namespace_labels.sets_by_id(org, shadow, ids)
         except Exception as e:  # any failure refuses the call: no head is taken for kept or shared
             raise LabelStateUnavailable(KEPT_SETS_UNREAD_TEXT) from e

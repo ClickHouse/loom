@@ -292,8 +292,8 @@ async def served_documents(
     are split as a write's pair is (`write_labels.served_by`), not by `label_scope.admits`
     as `served_document` chooses: a kept version is served to its person alone, none under
     the per-item mode `none`, and a capped shadow's sets the loader did not read are read
-    by id, which a failure refuses. The shadow's read and that read by id are private work
-    (`documents._newest`, `write_labels.with_capped_kept`). A read that judges heads by
+    by id, which a failure refuses. The shadow's read and that read by id run apart from
+    the request (`documents._newest`, `write_labels.with_capped_kept`). A read that judges heads by
     `label_scope.admits` uses `served_heads`. An address with no served document is
     absent. Each one served is noted for the request's audit rows that name its address
     (`audit_label.note`)."""
@@ -333,7 +333,7 @@ async def served_heads(
     deleted one. Each with its version, deletion, revision and label columns alone
     (`documents_repo.head_reach`, as an own write unless `own_write` is False): one read
     of each name for every address, the names read at once. The rows are judged in
-    process and no label set is read, and the shadows' reads are private work
+    process and no label set is read, and the shadows' reads run apart from the request
     (`documents._newest`), so the work the request counts is the same whatever a shadow
     holds at an address. An address with no head the scope admits is absent, as one that
     holds nothing. Each one served is noted for the request's audit rows that name its
