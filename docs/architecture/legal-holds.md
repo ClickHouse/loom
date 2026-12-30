@@ -175,7 +175,13 @@ that reports revoked access is recorded while the holds are unread: the copies i
 reports gone are retired with the source's other copies, a retirement that keeps every
 copy the holds might cover. The funnel refuses the tombstone with the same 503; the
 internal callers keep the document. A namespace with more than 200 active holds, which
-the server never writes, also reads as unreadable.
+the server never writes, also reads as unreadable. A `knowledge.upsert` over the wire, and
+each `knowledge.bulk_add` entry written alone, reads the target's holds whatever its
+address holds, so that a hold on a document its caller isn't served is decided after the
+statements of a write at an empty address
+([one current version per key](labels.md#one-current-version-per-key)): while the holds
+can't be read, more than 200 of them included, every such write answers 503 and stores
+nothing.
 
 ## What a hold defers
 

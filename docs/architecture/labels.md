@@ -3938,15 +3938,21 @@ tombstoned one included.
   422 `row_key_held`. So does a hold on a source tag the write drops from a head there
   the caller is not served, live or deleted, and a hidden kept version at the address:
   one answer for every version at the address the caller does not read and the write
-  may not land on or remove, so the answer never says which, nor names a hold. The
-  write reads the target's holds for every live head there the caller is not served
-  before it is judged against a kept version (`_refuse_held_unserved`, beside
-  `labels.refuse_over_other_side`) and before it embeds anything, so a hold and a kept
-  version refuse it after the same statements; the removal under the claim checks the
-  holds again, for one placed since. Holds that cannot be read refuse it 503
-  `HOLDS_UNREADABLE`, worded as the write's own hold check words it, and a head that
-  moved since the claim's read, or one ClickHouse does not hold, answers 409 as the
-  write's commit would (a `conflict` for a write that sends `expected_revision`). A
+  may not land on or remove, so the answer never says which, nor names a hold. Every
+  `knowledge.upsert` over the wire, and each `knowledge.bulk_add` entry written alone,
+  reads the target's holds first, whatever the address holds, once per request
+  (`writes._target_holds`; a bulk call reads them before any write), before it is
+  judged against a kept version (`labels.refuse_over_other_side`) and before it embeds
+  anything. What a hold decides over a head the caller is not served comes from that
+  held set and the head's own source tags, with no read of either name's heads, so a
+  write at an empty address, one over a hidden head and one over a held or kept one
+  send the same statements, whatever tags the write carries; the removal under the
+  claim reads the holds again, for one placed since. Holds that cannot be read refuse
+  every such write 503 `HOLDS_UNREADABLE`, worded as the write's own hold check words
+  it, and so does a target with more active holds than the build takes
+  (`MAX_ACTIVE_HOLDS`, [legal holds](legal-holds.md#fail-closed)). A head that moved
+  since the claim's read, or one ClickHouse does not hold, answers 409 as the write's
+  commit would (a `conflict` for a write that sends `expected_revision`). A
   hidden document an erasure took meanwhile is gone with its marks and edges, and the
   write lands above its tombstone. `knowledge.outline`, `knowledge.citations.check` and
   a proposal's document source read the address as `knowledge.get` serves it: the
