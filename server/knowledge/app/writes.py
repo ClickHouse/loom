@@ -2018,21 +2018,23 @@ async def _claim_rows(body: KnowledgeAddInput, head: DocumentRow, kept: bool) ->
 async def _head_after_removing_unserved(
     org: str, ns: str, uri: str, head: DocumentRow, held: HeldSet | None
 ) -> DocumentRow | None:
-    """Removes `head`, another label's live document at `uri`, unannounced with its effects
-    and chunks; returns the address re-read as an own write: the tombstone, or what an
-    erasure of the document since left (`_remove_unserved`: the erasure took it, its marks
-    and edges with it). A removal that cannot finish refuses the write, which stores
-    nothing: a row above a document that stays would leave that document's open marks and
-    edges under it, served to readers who cannot read the document. A hold covering it in
+    """Removes `head`, another label's live document at `uri`, unannounced with its
+    effects and chunks; returns the address re-read as an own write: the tombstone, or
+    what an erasure of the document since left (`_remove_unserved`: the erasure took it,
+    its marks and edges with it), never a live row. An erasure that refused the tombstone
+    while the address still reads the document live (its Postgres step ran, its ClickHouse
+    step not yet) is HeadMoved (409): the write neither ends what that document left nor
+    lands above it. A removal that cannot finish refuses the write, which stores nothing:
+    a row above a document that stays would leave that document's open marks and edges
+    under it, served to readers who cannot read the document. A hold covering it in
     `held`, the target's holds the write read under the claim (`_holds_under_claim`), or
     one placed since, which the store's tombstone check meets, is 422 `row_key_held`, the
-    one answer for every version at the address the caller does not read and the write
-    may not land on. Holds the store cannot read are 503 HOLDS_UNREADABLE as the write's
-    own hold check words it, and a head moved since the claim's read, or one ClickHouse
-    does not hold, HeadMoved (409) as raised. The removal and the read run as private
-    work, under the op's name (`ch.op_named`): a write at an address that holds nothing
-    sends neither, so the request's counted statements, spans and metrics leave them
-    out."""
+    one answer for every version at the address the caller does not read and the write may
+    not land on. Holds the store cannot read are 503 HOLDS_UNREADABLE as the write's own
+    hold check words it, and a head moved since the claim's read, or one ClickHouse does
+    not hold, HeadMoved (409) as raised. The removal and the read run as private work,
+    under the op's name (`ch.op_named`): a write at an address that holds nothing sends
+    neither, so the request's counted statements, spans and metrics leave them out."""
     # not served: the row a write's version and revision go above; the write serves no text
     with private_work(logs_after=True), op_named(), own_write_reads():
         try:
@@ -2041,7 +2043,10 @@ async def _head_after_removing_unserved(
             raise _row_key_held() from None
         except HoldsUnreadableError as e:
             raise HoldsUnreadableError(unreadable_message("retag")) from e
-        return await documents_repo.get_one(org, ns, uri, include_superseded=True)
+        now = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    if _live_id(now):  # an erasure under way: its ClickHouse step has yet to drop the row
+        raise HeadMoved(uri)
+    return now
 
 
 def _rules_changed(namespace: str) -> OverloadedError:
@@ -2297,8 +2302,10 @@ async def _after_text_row_in(
     """What follows a text write's stored row, published or not: its window counts, its
     turn map at the revision it landed as, and its screening's after-store step over
     `seen`, the head it decided over (`screening.after_stored`). `hidden`, a deleted
-    document at the address that its writer is not served, has the held rows of the
-    values the new text drops retired as private work (`screening.retire_unserved`)."""
+    document at the address that its writer is not served, has its held rows retired as
+    private work but those of the values the write's own screen held, whose rows the
+    write replaced (`screening.retire_unserved`): a value the new text only copied the
+    placeholder of loses its row too, since none was placed again (`_held_rows`)."""
     assert p.text is not None  # a write that stores a row has its text
     org, ns, uri = p.body.org, p.body.namespace, p.body.source_uri
     metrics.record_knowledge_windows(p.text.chunks[0].content_class, len(p.text.chunks))
@@ -2807,9 +2814,13 @@ async def _write_labelled(
     (`labels.record_write`); once it is published, the documents it replaces under the
     other name go (`_supersede_other_name`), as private work, under the op's name
     (`ch.op_named`), when its caller is served none of them: a write at an address that
-    holds none sends none of that removal's statements. A stored write is counted
-    (`labels.count_stored`) and leaves one audit row with the label's fields and the
-    documents it cites."""
+    holds none sends none of that removal's statements. That is decided from the pair read
+    before the claim (the body's `_replaced`), and the removal reads the other name again
+    under it, so a document there that changed between the two reads goes as the first
+    read found it: a hidden one that replaced a served one since is removed as counted
+    work, and a served one that replaced a hidden one, as private work. A stored write is
+    counted (`labels.count_stored`) and leaves one audit row with the label's fields and
+    the documents it cites."""
     org, target = w.body.org, naming.target_of(w.body.namespace)
 
     async def record() -> None:

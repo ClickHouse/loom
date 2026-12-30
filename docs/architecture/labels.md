@@ -4321,48 +4321,51 @@ tombstoned one included.
   the claim's read, or one ClickHouse does not hold, answers 409 as the write's commit
   would (a `conflict` for a write that sends `expected_revision`). A hidden document an
   erasure took meanwhile is gone with its marks and edges, and the write lands above its
-  tombstone. A head stored there since the write read the address is judged under the
-  claim as that read judges a head (`labels.over_other_side`), and one it refuses is never
-  removed or written over in passing: a person's kept version the caller is not served, a
-  shared version under a kept write, and the caller's own kept version under a write that
-  is not kept while the caller is served a newer version under the other name. A write of
-  the text the head holds, which applies its links to that head, judges it so too. The
-  write is refused 409, and its retry's read of the address refuses it (422 `row_key_held`
-  or `kept_beside_shared`). Once the write is decided, just before the store, what the
-  deleted document then at the address left there, the removed head or one deleted before,
-  ends, so the row takes none of its edges or marks (`document_effects.end_left_behind`):
-  its `derived_from` edges, which a delete leaves live for a restore, and what a delete
-  whose effects did not land or are still to publish leaves (open drafts, which it
-  outdates as that delete would, anchors, parse record, open marks, `replaces` and
-  `rests_on` edges). The end's own statements run as private work, so the request's
-  counted work, spans and metrics leave them out, and a failure of the end refuses the
-  write. A write that then stores nothing, its end failed or its store known not to have
-  landed with its head unmoved, writes those `derived_from` edges back live, as private
-  work too, holding the claim until they are back (`EndedLineage.take_back`), so a restore
-  of that document observes them again. A store that may have landed leaves them ended:
-  under the ClickHouse authority a document insert that was sent and answered by a
-  failure, under the Postgres authority a commit whose answer was lost, and a row in that
-  is still to publish or whose older chunks were not retired. So does a store a moved head
-  refused, since another version then holds the address. The write places none of that
-  document's held rows again: a placeholder of its text that the new text keeps is read as
-  at an address that holds none, and stays with no row (`screening.held_rows`' `carried`).
-  Once the row is in, that document's held rows are retired as private work but those of
-  the values the write's own screen held, whose rows the write replaced
-  (`screening.retire_unserved`), as a write over a served document retires the rows its
-  text drops in its counted work; a store that fails otherwise retires none, and they stay
-  until that document's purge. The end stores that document's parse record as one no later
-  parse carries on from (`document_parses.left_behind`), so whatever anchors the new
-  document reads it as none: the write's effects, a retry that applies its links, and the
-  reconcile of a row still to publish once it is published. So do a `marks.confirm` and a
-  `knowledge.move` before that reconcile: the confirm keys the text as at an empty
-  address, and the move carries no code state from the record. None carries its section
-  keys or reads an anchor row or edge because of it, and the record each writes goes past
-  that one's version. A write whose store is known not to have landed, its head unmoved,
-  puts the record back as one its document's next parse carries on from, with the
-  `derived_from` edges (`EndedLineage.take_back`). After a store that may have landed the
-  record stays so. It keeps the instant its delete tombstoned it at, so a restore of that
-  document within the revive window, a day inside the tombstone purge's horizon, finds
-  what that delete left and revives the record at the restored version
+  tombstone. One whose erasure has run under the Postgres authority but not yet in
+  ClickHouse, which the address still reads live, refuses the write 409, and the write
+  ends nothing it left. A head stored there since the write read the address is judged
+  under the claim as that read judges a head (`labels.over_other_side`), and one it
+  refuses is never removed or written over in passing: a person's kept version the caller
+  is not served, a shared version under a kept write, and the caller's own kept version
+  under a write that is not kept while the caller is served a newer version under the
+  other name. A write of the text the head holds, which applies its links to that head,
+  judges it so too. The write is refused 409, and its retry's read of the address refuses
+  it (422 `row_key_held` or `kept_beside_shared`). Once the write is decided, just before
+  the store, what the deleted document then at the address left there, the removed head or
+  one deleted before, ends, so the row takes none of its edges or marks
+  (`document_effects.end_left_behind`): its `derived_from` edges, which a delete leaves
+  live for a restore, and what a delete whose effects did not land or are still to publish
+  leaves (open drafts, which it outdates as that delete would, anchors, parse record, open
+  marks, `replaces` and `rests_on` edges). The end's own statements run as private work,
+  so the request's counted work, spans and metrics leave them out, and a failure of the
+  end refuses the write. A write that then stores nothing, its end failed or its store
+  known not to have landed with its head unmoved, writes those `derived_from` edges back
+  live, as private work too, holding the claim until they are back
+  (`EndedLineage.take_back`), so a restore of that document observes them again. A store
+  that may have landed leaves them ended: under the ClickHouse authority a document insert
+  that was sent and answered by a failure, under the Postgres authority a commit whose
+  answer was lost, and a row in that is still to publish or whose older chunks were not
+  retired. So does a store a moved head refused, since another version then holds the
+  address. The write places none of that document's held rows again: a placeholder of its
+  text that the new text keeps is read as at an address that holds none, and stays with no
+  row (`screening.held_rows`' `carried`). Once the row is in, that document's held rows
+  are retired as private work but those of the values the write's own screen held, whose
+  rows the write replaced (`screening.retire_unserved`), as a write over a served document
+  retires the rows its text drops in its counted work; a store that fails otherwise
+  retires none, and they stay until that document's purge. The end stores that document's
+  parse record as one no later parse carries on from (`document_parses.left_behind`), so
+  whatever anchors the new document reads it as none: the write's effects, a retry that
+  applies its links, and the reconcile of a row still to publish once it is published. So
+  do a `marks.confirm` and a `knowledge.move` before that reconcile: the confirm keys the
+  text as at an empty address, and the move carries no code state from the record. None
+  carries its section keys or reads an anchor row or edge because of it, and the record
+  each writes goes past that one's version. A write whose store is known not to have
+  landed, its head unmoved, or whose end failed, the marker perhaps in beside an events
+  insert that failed, puts the record back as one its document's next parse carries on
+  from, with the `derived_from` edges (`EndedLineage.take_back`). After a store that may
+  have landed the record stays so. It keeps the instant its delete tombstoned it at, so a
+  restore of that document within the revive window, a day inside the tombstone purge's
+  horizon, finds what that delete left and revives the record at the restored version
   (`anchoring.revive`). Past that window, or when that revive fails, the restored
   document's parse and its owner's next write over the deleted document both read the
   record as none and key every section anew. The count of the chunks the write supersedes

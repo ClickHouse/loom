@@ -1,12 +1,13 @@
-"""A labelled document write over a head its writer is not served sends, outside private
-work, the statements a write at the same address holding nothing sends, and answers and
-stores the same: what depends on the hidden document (its removal, under the write's name
-or the other one, the whole-row read of a head that names a person, its open drafts, the
-retirement of its held rows, the reads its parse record would add to the anchoring of the
-write, of a retry of it or of the reconcile of a row still to publish, the read of its
-label set by id) runs as private work or not at all, and none of its held values is placed
-again in the new document. A live document a hold keeps refuses the write 422
-`row_key_held`, which stores nothing. The `Server-Timing` of `knowledge.upsert` and
+"""A labelled document write over a head its writer is not served that stores its row
+sends, outside private work, the statements a write at the same address holding nothing
+sends, and answers and stores the same: what depends on the hidden document (its removal,
+under the write's name or the other one, the whole-row read of a head that names a person,
+its open drafts, the retirement of its held rows, the reads its parse record would add to
+the anchoring of the write, of a retry of it or of the reconcile of a row still to
+publish, the read of its label set by id) runs as private work or not at all, and none of
+its held values is placed again in the new document. A live document a hold keeps refuses
+the write 422 `row_key_held`, and one an erasure under way leaves live at the address
+refuses it 409; neither stores anything. The `Server-Timing` of `knowledge.upsert` and
 `knowledge.bulk_add` carries no store part, whatever the address holds.
 
 Statements are counted at the client seam (`_Seam`): each statement a store sends to the
@@ -29,13 +30,14 @@ document's parse record, or carries that record's section keys, and a `marks.con
 move before that reconcile that keys the text or carries code state from that record; an
 end that leaves that record at another instant than its delete's, so a restore finds none
 of the anchor rows, edges and marks that delete left; a write whose row is known not to
-have landed that leaves that record as one no parse carries on from, and a parse past the
-revive window or after a failed revive, or the owner's next write after a row that may
-have landed, that carries its section keys; one that places a hidden document's held row
-again, retires the write's own held row with the hidden document's, or retires held rows
-when its own row did not land; one over a live hidden document a hold keeps that stores a
-document row or a parse record; and an answer whose store part tells the statements or
-bytes a hidden document cost."""
+have landed, or whose end failed once that record landed, that leaves it as one no parse
+carries on from, and a parse past the revive window or after a failed revive, or the
+owner's next write after a row that may have landed, that carries its section keys; one
+that places a hidden document's held row again, retires the write's own held row with the
+hidden document's, or retires held rows when its own row did not land; one over a live
+hidden document a hold keeps, or an erasure under way leaves live, that stores a document
+row or a parse record; and an answer whose store part tells the statements or bytes a
+hidden document cost."""
 
 from __future__ import annotations
 
@@ -92,6 +94,7 @@ from server.knowledge.store import (
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentRow, ReconcileRow
+from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app import labels as write_labels
 from server.memory.domain.labels import LabelSet
 from server.settings import settings
@@ -768,6 +771,39 @@ async def test_a_write_over_a_live_head_a_hold_keeps_stores_nothing(
     assert _record(seam) == theirs and theirs["tombstoned_at"] is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects would run
+async def test_a_write_over_a_live_head_an_erasure_refuses_the_removal_of_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write over a live document its writer is not served, whose removal an
+    erasure of that document refuses (`DocumentErased` at the tombstone's commit under
+    the Postgres authority: the erasure's Postgres step ran, its ClickHouse step not yet,
+    so the address still reads the live row), lands above that row or ends what that
+    document left: the end would outdate its drafts and store versions of its record,
+    anchors, marks and edges for a document under erasure, and the row would land above
+    a document still live in ClickHouse. The write is refused 409 (`HeadMoved`) and
+    writes nothing."""
+    docs, seam = _world(monkeypatch, postgres=True)
+    await _their_parse(docs, seam, removed=True)
+    before = docs.documents[HIDDEN[1]]
+    stored = {table: len(rows) for table, rows in seam.tables.items() if rows}
+    committed = documents_repo.insert_one
+
+    async def erased(row: Any, **kw: Any) -> None:
+        if row["superseded_at"] is not None and row["source_uri"] == HIDDEN[1]:
+            raise DocumentErased()
+        await committed(row, **kw)
+
+    monkeypatch.setattr(documents_repo, "insert_one", erased)
+    written = len(docs.log)
+    with pytest.raises(HeadMoved):
+        await _write(seam)
+    assert "row written" not in docs.log[written:]
+    assert docs.documents[HIDDEN[1]] == before
+    assert {table: len(rows) for table, rows in seam.tables.items() if rows} == stored
+
+
 def _rows_pending(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """While the switch it returns holds True, each live row stored at the hidden
     document's address commits under the Postgres authority and is still to publish
@@ -1029,6 +1065,23 @@ async def _stored_nothing(monkeypatch: pytest.MonkeyPatch, seam: _Seam, *, sent:
     monkeypatch.setattr(writes.documents_repo, "insert_one", stored)
 
 
+async def _end_cut(monkeypatch: pytest.MonkeyPatch, seam: _Seam) -> None:
+    """The labelled write at the address, the end of the hidden document cut off once
+    its parse record insert landed, as when the events insert beside it fails: the end
+    refuses the write, which stores nothing."""
+    inserted = document_parses.insert
+
+    async def lands_then_fails(rows: Any, **kw: Any) -> None:
+        await inserted(rows, **kw)
+        if any(r["doc_version"] == document_parses.LEFT_BEHIND for r in rows):
+            raise RuntimeError("the events insert failed")
+
+    monkeypatch.setattr(document_parses, "insert", lands_then_fails)
+    with pytest.raises(RuntimeError, match="events insert failed"):
+        await _write(seam)
+    monkeypatch.setattr(document_parses, "insert", inserted)
+
+
 async def _first_keys(docs: DocumentWrites, seam: _Seam) -> list[str]:
     """The section keys a first write of the hidden document's text gives, the address
     then emptied."""
@@ -1123,22 +1176,30 @@ async def test_a_restore_after_a_write_that_did_not_land_finds_what_the_delete_l
 
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
-@pytest.mark.parametrize("sent", [False, True], ids=["known-not-landed", "may-have-landed"])
+@pytest.mark.parametrize(
+    "cut", ["known-not-landed", "may-have-landed", "end-after-its-parse-insert"]
+)
 async def test_the_owners_next_write_after_a_write_that_stored_nothing_keys_as_its_record_says(
-    monkeypatch: pytest.MonkeyPatch, sent: bool
+    monkeypatch: pytest.MonkeyPatch, cut: str
 ) -> None:
     """Fails when the next write at a hidden document's address by that document's own
     writer, once a write over the deleted document that stored nothing ended it, keys its
     text other than the record that end left says: a write whose row is known not to have
-    landed puts the record back as one a parse carries on from (`EndedLineage.take_back`),
-    so the owner's write carries its section keys; one whose row may have landed leaves
-    it as one no parse carries on from (`document_parses.left_behind`), so the owner's
-    write keys its text as a first write does. Its record is current, at its version."""
+    landed, its store cut off or its end failed once the record it stores as one no parse
+    carries on from landed, puts the record back as one a parse carries on from
+    (`EndedLineage.take_back`), so the owner's write carries its section keys; one whose
+    row may have landed leaves it as one no parse carries on from
+    (`document_parses.left_behind`), so the owner's write keys its text as a first write
+    does. Its record is current, at its version."""
     docs, seam = _world(monkeypatch)
     await _counting(docs, seam, monkeypatch)
     first = await _first_keys(docs, seam)
     theirs = await _their_parse(docs, seam, removed=False)
-    await _stored_nothing(monkeypatch, seam, sent=sent)
+    sent = cut == "may-have-landed"
+    if cut == "end-after-its-parse-insert":
+        await _end_cut(monkeypatch, seam)
+    else:
+        await _stored_nothing(monkeypatch, seam, sent=sent)
     left = _record(seam)
     await writes.handle_knowledge_upsert(_body(THEIRS))
     record = _record(seam)
