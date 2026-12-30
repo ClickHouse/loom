@@ -89,8 +89,15 @@ SITES = {
     "server/cli/deployment_move.py::check_direction": "a message",
     "server/cli/deployment_move.py::forget_moves": "a deployment move's own clients",
     "server/cli/doctor.py::_doctor_llm_provider_check": "a message",
+    "server/knowledge/store/content_metering.py::_table_bytes_sql": (
+        "a content shard's own tables, no mirror among them"
+    ),
     "server/cli/instance_absorb.py::_abandon_on": "an absorb's own clients",
     "server/cli/instance_absorb.py::_bucket_objects": "an absorb's own clients",
+    "server/erasure/store/org_scope.py::delete_content_keys": (
+        "deletes from a fixed set of Postgres tables in the org deletion transaction"
+    ),
+    "server/cli/instance_absorb.py::_check_rename": "an absorb's own clients",
     "server/cli/instance_absorb.py::_directory_states": "an absorb's own clients",
     "server/cli/instance_absorb.py::_forget_move": "an absorb's own clients",
     "server/cli/instance_absorb.py::_landed_rows": "an absorb's own clients",

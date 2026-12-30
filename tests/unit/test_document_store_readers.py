@@ -426,6 +426,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.consolidate._retiring": "count",
     # it splits a retiring copy's addresses, whose names go through `_name`'s bound
     "knowledge.app.consolidate._shown": "retirement and sync",
+    "knowledge.app.content_cutover._copy_page": "retirement and sync",
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
     "cli.ops._Rechunk._page": "offline",
@@ -847,6 +848,7 @@ TABLE_MODULES: dict[str, str] = {
     # it returns no row and names no document.
     "server/knowledge/store/chunk_vector_clear.py": "count",
     "server/knowledge/store/chunks.py": "store",
+    "server/knowledge/store/content_cutover.py": "retirement and sync, count",
     # A recording source's link legs and the turn backfill read its documents' addresses,
     # a confirm and inspect count its transcripts, and inspect reads the precision of the
     # documents it lists; a recording or Drive source's copies are never withheld.

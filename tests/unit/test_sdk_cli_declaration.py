@@ -344,6 +344,10 @@ _NO_NOTES = {
     "cli_live._confirm_refused": "prints a refusal, which has no answer",
     "cli_live._refused": "prints a refusal, which has no answer",
     "cli_ontology._using": "chooses the stream of a line that is not an answer",
+    "cli_lookup_batch.run": (
+        "prints paths from a file catalog, which the client refuses when its answer is "
+        "degraded, partial or names a field not applied"
+    ),
     "cli_pr_decisions._run": (
         "words each degraded part in its refusal line and prints the fields not applied "
         "with cli_output.ignored_line"

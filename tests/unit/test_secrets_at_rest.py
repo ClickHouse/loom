@@ -322,11 +322,15 @@ def test_every_handle_is_short_lived_and_never_a_stored_column() -> None:
     column seals under it."""
     from server.core.sealed_columns import STORED, STORED_PG
 
-    handles = {
-        purpose
-        for path in sorted(Path("server").rglob("*.py"))
-        for purpose in _purposes_passed(path, "seal_handle").values()
-    }
+    handles: set[object] = set()
+    for path in sorted(Path("server").rglob("*.py")):
+        calls = _purposes_passed(path, "seal_handle")
+        if path == Path("server/core/cursors.py"):
+            # seal_bound passes its caller's purpose to seal_handle.
+            assert calls.pop("purpose") is None
+        handles.update(calls.values())
+        if "seal_bound" in path.read_text(encoding="utf-8"):
+            handles.update(_purposes_passed(path, "seal_bound").values())
     assert handles and handles <= set(SHORT_LIVED), handles - set(SHORT_LIVED)
     assert not handles & {c.purpose for c in (*STORED, *STORED_PG)}
 
@@ -599,6 +603,13 @@ SHORT_LIVED: dict[str, str] = {
     "memory.list position": (
         "the position inside a memory.list cursor, which only the caller holds: nothing is "
         "stored to reseal, and a cursor sealed under a root no longer configured is refused "
+        "with VALIDATION_FAILED, so the list is started again"
+    ),
+    "audit-page-cursor": "the caller carries the position between audit pages",
+    "erasure-export-cursor": "the caller carries the position between export pages",
+    "memory.list mirror position": (
+        "the position inside a memory.list mirror cursor, which only the caller holds: nothing "
+        "is stored to reseal, and a cursor sealed under a root no longer configured is refused "
         "with VALIDATION_FAILED, so the list is started again"
     ),
     "memory.changes position": (

@@ -254,6 +254,7 @@ async def _copy_page(
     model, dims, served = _models(entry)
     uris = [h.source_uri for h in page]
     at = {h.source_uri: (h.version, h.owed) for h in page}
+    # not served: the cutover copies the stored revisions into the namespace on its shard.
     texts = await document_text.text_at(org, namespace, at, columns=_TEXT)
     kept = await store.chunks(org, namespace, served, uris)
     plans = {h.source_uri: _plan(h, kept.get(h.source_uri, {})) for h in page}
