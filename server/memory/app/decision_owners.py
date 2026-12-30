@@ -144,8 +144,8 @@ async def _read_inactive(org: str) -> InactiveOwners:
     caller's."""
     generation = _inactive.generation
     with uncounted_in_request():
-        # Every org of one SCIM scope reads the same users: under ClickHouse alone, the
-        # cell's.
+        # Every org of one SCIM scope reads the same users: under ClickHouse
+        # alone, the cell's.
         departed = await _departed_users(revocation.scim_org(org))
         keys = await _keys_of(org, [email for email, _ in departed.users])
     people = tuple(Inactive(keys[email], since) for email, since in departed.users if keys[email])

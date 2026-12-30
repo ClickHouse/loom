@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -230,11 +231,14 @@ async def test_restore_cannot_revive_a_value_blacklisted_after_delete(
         assert restored["restored"] is True
 
 
-async def _refused_observation(url: str, mint_test_token: Any) -> list[httpx.Response]:
+async def _refused_observation(
+    url: str, mint_test_token: Any, windows: list[tuple[str, float, float]] | None = None
+) -> list[httpx.Response]:
     """blacklist.add of a namespace pattern, then, once the check interval passed, an
     observe.record whose tool output holds it. The web process that served the add may
     serve the record too, so this shows the refusal reaches observe.record, not that it
-    crossed processes."""
+    crossed processes. Each request's op, and the times it was sent and answered, go to
+    `windows`."""
     ns = f"bl-observe-{uuid.uuid4().hex[:6]}"
     tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
     async with httpx.AsyncClient(
@@ -243,8 +247,11 @@ async def _refused_observation(url: str, mint_test_token: Any) -> list[httpx.Res
 
         async def send(op: str, **body: Any) -> httpx.Response:
             payload = {"org": ORG, "namespace": ns, **body}
+            sent = time.time()
             r = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=payload))
             assert r.status_code == 200, (op, r.text)
+            if windows is not None:
+                windows.append((op, sent, time.time()))
             return r
 
         added = await send("blacklist.add", pattern="glacier-vault-key", reason="no keys")
@@ -271,22 +278,32 @@ async def test_under_postgres_a_blacklist_change_and_check_send_no_watermark_sta
     control_plane_url, mint_test_token, ch_client
 ) -> None:
     """The add bumps its org's generation in Postgres, and the check compares generations:
-    neither request sends a statement on loom.blacklist_version."""
-    sent = await _refused_observation(control_plane_url, mint_test_token)
+    neither request sends a statement on loom.blacklist_version. A cache fill is the
+    request's private work and carries the op alone in `log_comment`, with no request id,
+    so the statements are matched by the op's word between each send and its answer."""
+    windows: list[tuple[str, float, float]] = []
+    sent = await _refused_observation(control_plane_url, mint_test_token, windows)
     assert sent[1].json()["skipped_reason"] == "blacklisted"
-    rids = [r.headers["X-Request-Id"] for r in sent]
     ch_client.command("SYSTEM FLUSH LOGS query_log")
-    rows = ch_client.query(
-        "SELECT splitByChar(' ', log_comment)[2] AS rid, count(),"
-        " countIf(has(tables, 'loom.blacklist_version'))"
-        " FROM system.query_log"
-        " WHERE event_date >= yesterday() AND type = 'QueryFinish'"
-        " AND rid IN {rids:Array(String)} GROUP BY rid",
-        parameters={"rids": rids},
-    ).result_rows
-    counted = {rid: (n, watermark) for rid, n, watermark in rows}
-    assert counted.get(rids[0], (0, 0))[0] > 0, "the add's pattern row carries its request id"
-    assert all(watermark == 0 for _, watermark in counted.values()), counted
+    counted = []
+    for op, started, answered in windows:
+        n, watermark = ch_client.query(
+            "SELECT count(), countIf(has(tables, 'loom.blacklist_version'))"
+            " FROM system.query_log"
+            " WHERE event_date >= yesterday() AND type = 'QueryFinish'"
+            " AND splitByChar(' ', log_comment)[1] = {op:String}"
+            " AND query_start_time_microseconds"
+            " BETWEEN fromUnixTimestamp64Micro({started:Int64})"
+            " AND fromUnixTimestamp64Micro({answered:Int64})",
+            parameters={
+                "op": op,
+                "started": int(started * 1_000_000),
+                "answered": int(answered * 1_000_000),
+            },
+        ).result_rows[0]
+        counted.append((op, n, watermark))
+    assert counted[0][1] > 0, f"the add's statements carry its op: {counted}"
+    assert all(watermark == 0 for _, _, watermark in counted), counted
 
 
 Call = Callable[..., Awaitable[dict[str, Any]]]

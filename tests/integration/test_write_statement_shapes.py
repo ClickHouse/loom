@@ -23,11 +23,14 @@ matched a request of one of them (`run_targets`). The server runs with
 refresh read is not flagged, and neither is a scan a process caches
 (`mode_shapes.CACHED_SCANS`). The reads that fill a process's cache of state past the
 caller's scope, such as the blacklist's patterns and watermark, are the request's private
-work (`ch.uncounted_in_request`): they carry no request id, so no request holds them.
-Under the ClickHouse authority `memory.set` must show its insert fences, the control that the rules see a
-KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in CI, so a
-Postgres statement on one of these paths fails its request, and every request must
-answer 200, an erasure with `status` `completed`.
+work (`ch.uncounted_in_request`): they carry no request id, only the first word of the tag
+current when they run. Under the request's own tag that is the op alone, which no request
+matches; after the request switched its tag it is that tag's word, so `_tagged` matches the
+fill between the send and the answer as it matches the switched tag's other statements.
+Under the ClickHouse authority `memory.set` must show its insert fences, the control that
+the rules see a KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in
+CI, so a Postgres statement on one of these paths fails its request, and every request
+must answer 200, an erasure with `status` `completed`.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.

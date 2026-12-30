@@ -393,6 +393,10 @@ READS: dict[str, _Read] = {
     "blacklist_postgres_orgs": _Read(
         "memory.set", lambda: _blacklist_check(), setup=_blacklist_orgs
     ),
+    # A write's check at the policy it captured, past what the process's checks covered.
+    "blacklist_postgres_write": _Read(
+        "memory.set", lambda: _blacklist_write(), setup=_blacklist_orgs
+    ),
     "departed_owners": _Read(
         "memory.search", lambda: decision_owners.inactive_keys(ORG), setup=_directory
     ),
@@ -407,6 +411,12 @@ READS: dict[str, _Read] = {
 
 async def _blacklist_check() -> None:
     assert await blacklist_guard.find_match(org=ORG, namespace="team-a", value="x") is None
+
+
+async def _blacklist_write() -> None:
+    policy = {(ORG, "*"): 1, ("", "*"): 1}
+    found = await blacklist_guard.find_match(org=ORG, namespace="team-a", value="x", policy=policy)
+    assert found is None
 
 
 def _cold(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -606,3 +616,35 @@ def test_a_failed_fill_leaves_its_note_and_its_logs_on_the_request(
     logged = [r.getMessage() for r in caplog.records]
     assert "state rows unread: timeout" in logged
     assert any(m.startswith("qa bindings: override refresh failed") for m in logged)
+
+
+class _PatternsUnread(_Store):
+    """A store whose blacklist patterns cannot be read."""
+
+    async def active_patterns(self, **_: Any) -> list[dict[str, Any]]:
+        self.read()
+        raise TimeoutError("timeout")
+
+
+@pytest.mark.parametrize("setup", [_blacklist, _blacklist_postgres], ids=["clickhouse", "postgres"])
+def test_a_blacklist_that_cannot_be_read_refuses_the_write_inside_a_request(
+    monkeypatch: pytest.MonkeyPatch, setup: Callable[[pytest.MonkeyPatch, _Store], None]
+) -> None:
+    """A write's check whose patterns cannot be read raises inside an HTTP request too, so
+    the write refuses, and the next check reads them again. The failed fill counts
+    nothing."""
+    store = _PatternsUnread(["team-a", "team-b"])
+    _stores(monkeypatch, store)
+    _cold(monkeypatch)
+    setup(monkeypatch, store)
+
+    async def check() -> None:
+        with pytest.raises(TimeoutError):
+            await blacklist_guard.enforce_on_insert(org=ORG, namespace="team-a", value="x")
+
+    work, _timing, _notes = asyncio.run(_one_request(store, "memory.set", check))
+    dirty = blacklist_guard._dirty
+    _cold(monkeypatch)
+    assert store.reads == 2  # the watermark or the generations, then the patterns
+    assert dirty
+    assert work == OWN_WORK

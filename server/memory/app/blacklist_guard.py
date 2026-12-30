@@ -534,8 +534,13 @@ async def _ensure_loaded(org: str, policy: Mapping[tuple[str, str], int] | None 
     scopes = [s for s in ((org, "*"), ("", "*")) if s in policy]
     behind = any(policy[s] > _covered.get(s, -1) for s in scopes)
     changed = any(_changed_since_read(o) for o in orgs)
-    if (behind or changed) and (due := _due(await _generations(orgs))):
-        await _load_orgs(due)
+    if behind or changed:
+        # Whether this read runs depends on what the process's other writes covered, so it
+        # is the request's private work, as the loads it starts are.
+        with uncounted_in_request():
+            generations = await _generations(orgs)
+        if due := _due(generations):
+            await _load_orgs(due)
     for s in scopes:
         _covered[s] = max(_covered.get(s, -1), policy[s])
 
