@@ -899,6 +899,9 @@ class MemorySetInput(
     # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
     # caller asks for the pin.
     _carried_pin: str | None = PrivateAttr(default=None)
+    # A reviewed decision can change owner without changing its statement. Check the
+    # id and version under the same lock as the hash.
+    _reviewed_head: tuple[str, int] | None = PrivateAttr(default=None)
     # Not on the wire: the write is a memory.pin (`handlers.handle_memory_pin`). One that
     # restates the live value keeps each of the row's source trace, class and resource id
     # its request does not change (`write._stored_source`).
@@ -1971,6 +1974,9 @@ class MemoryGetByIdOutput(
     # With include_review_text, the active record's text when the row still states it
     # and the caller may correct it. Omitted with a withheld value.
     review_text: DecisionReviewText | None = Field(default=None, exclude_if=operator.not_)
+    # With include_review_text, a digest of the active record's ID and version or "absent".
+    # A reviewer can send it as decision.review's if_record_version.
+    review_record_version: str | None = Field(default=None, exclude_if=operator.not_)
     # The id asked for; '' when not found.
     memory_id: str = ""
     namespace: str = ""

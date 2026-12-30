@@ -3556,6 +3556,11 @@ async def handle_memory_get_by_id(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
+        review_record_version=(
+            trust.fields.review_record_version
+            if input.include_review_text and not omit_value and trust.fields is not None
+            else None
+        ),
         review_text=(
             trust.fields.review_text
             if input.include_review_text and not omit_value and trust.fields is not None

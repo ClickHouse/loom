@@ -320,7 +320,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     the replaced value's list, pairs the names it mines from the new text, and removes no
     link of an unchanged value. `memory.get_by_id`'s `omit_high_value` does not hold there
     either: N-1 answers a `high` row with its value and hash, and audits that read as a
-    sensitive one. `memory.verify`'s `if_match_sha256`
+    sensitive one. N-1 can store a `decision.review` without checking `if_version`
+    or `if_record_version`. It names the skipped fields in `ignored_args`. Its text
+    hash check misses a change to the owner, decision maker or due date alone.
+    N-1 also writes a decision row and its record without holding the record key
+    across both writes. Its direct record writes can replace an assignment during
+    a review. The new editor needs both versions to open a correction. A file
+    saved from an older read checks only the fields it holds. Once every replica
+    holds the key and checks both versions, save a fresh file before reviewing.
+    A replica without `memory.get_by_id`'s `include_review_text` cannot open the
+    correction form. Such a replica can still save a correction from a newer form,
+    splitting stored alternatives into characters. Pause corrections until all
+    replicas can read the options as separate lines.
+    `memory.verify`'s `if_match_sha256`
     does not hold on an N-1 replica, which attests or revokes the row it reads.
     `namespace.register_category`'s `if_match_sha256` does not hold there either: N-1
     replaces the category unguarded and takes no claim on its name, so its write can also
@@ -28413,6 +28425,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 does not give. The change stores nothing, so a rollback needs no step.
       `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
       does not check this rule.
+
+1108. **An answer files each item's read receipt by the name the item is stored under**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `read_receipts._shares`). An answer that read no mirror and ran and noted nothing
+      under private work files an item under a reserved name (a code store's, a derived
+      shadow's or the org layer's) in `loom.read_receipts_private` and every other item
+      in `loom.read_receipts`, each receipt of an ordinary item with its content hash.
+      N-1 files every item of such an answer in `loom.read_receipts_private`, with no
+      content hash, once one item is under a reserved name. While both serve, an
+      ordinary row's receipts of answers that also carried a shadow's, a code store's or
+      the org layer's item are in the ordinary table when N served the read and in the
+      private store when N-1 did, so every reader of the ordinary table on either build
+      (`run.reliance`, `run.revision_runs`, `run.compare_revisions`, a copy rule's
+      `served_to`, the `pin` section of `curator.status`, the usage prior of
+      `search.query`'s catalogue section) counts the reads N served and misses those N-1
+      served, until retention drops them. A read `audit_reads_required` covers that N
+      serves commits up to two waited inserts, the private store's share first; N-1
+      commits one. Erasure, retention and the audit chain take both stores on both builds,
+      so a receipt is deleted and sealed wherever it is filed. A rollback needs no step:
+      N-1 reads the rows N filed in the ordinary table as any ordinary receipt.
+      `tests/unit/test_read_receipts.py` and `tests/unit/test_read_receipts_required.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1109. **A document read at a past time leaves out another person's kept revision** (no
+      migration, no setting, no wire field; `label_scope.unkept_and`). A person's kept
+      revision of a shared document lies in the namespace's derived shadow at the
+      document's address, live beside the shared one. `knowledge.get` with `known_as_of`
+      or `revision`, and the ingestions `knowledge.search` with `known_as_of` judges its
+      hits by, find a document's newest ingestion live then, or the newest that records
+      the revision asked, before they apply the caller's label condition. N leaves out
+      first the chunks of the shadow's kept sets the caller does not read. N-1 counts
+      them, so a kept revision the caller does not read hides the document where it is
+      newer than the shared one live then, or than the shared one that records the
+      revision asked (a kept revision is numbered from its own head, so it can record the
+      same number): N-1 answers `found: false` and drops the search hit where N serves the
+      shared passages. The builds answer differently for four kinds of caller: a reader
+      of another label set of the shadow; the kept set's holder, when the set carries
+      items, under per-item `none` and under per-item `own`, which renders as `none` on
+      `loom.chunks`, since neither mode reads the set there; and, on a shadow capped past
+      `SETS_READ_MAX` whose sets are stored in ClickHouse, any reader of the namespace,
+      since every read of such a shadow judges its sets in SQL and takes the term,
+      whether the caller reads a loaded set of it or none. The holder under `admitted`,
+      and a reader of no set of a shadow loaded whole, are answered alike on both
+      builds. The reads write nothing, so a rollback needs no step, and no operator
+      step is needed. `tests/unit/test_document_past_time.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 1108. **The upstream rule hands a row to the other name's alive line where a stated end
       or expiry passes on the version it serves** (no migration, no setting, no wire
