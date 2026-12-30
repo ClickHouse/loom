@@ -286,7 +286,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.set_chunks:_key_chunks",
             "server.memory.app.triple_follow:_rows_along_chains",
             "server.memory.store.conflicts:pair_still_held",
-            "server.memory.store.copy_rules:copies",
             "server.memory.store.decision_purge:delete_embeddings",
             "server.memory.store.decision_purge:delete_heads",
             "server.memory.store.decision_purge:identities_at",
@@ -310,7 +309,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.history:_status_before",
             "server.memory.store.history:fetch_version_rows",
             "server.memory.store.history:revision_by_client_op",
-            "server.memory.store.history:rollback_change_rows",
             "server.memory.store.learnings:rule_promoted",
             "server.memory.store.lifecycle:_clear_clickhouse_scope",
             "server.memory.store.lifecycle:_head_versions",
@@ -512,6 +510,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.search.sql:superseded_naming_sql",
             "server.memory.store.conflict_candidates:_peer_candidates_sql",
             "server.memory.store.conflict_candidates:pinned_peers_sql",
+            "server.memory.store.history:_change_statement",
+            "server.memory.store.history:rollback_change_rows",
+            "server.memory.store.history:rollback_incoming_labels",
             "server.memory.store.lexical_pool:level_nearest",
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
@@ -568,7 +569,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:namespace_vector_rows",
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.history:earliest_version_in_namespace",
-            "server.memory.store.past_time:before_retained_history",
             "server.memory.store.pg_memory:kept_head_count",
             "server.memory.store.profile_sources:sources_digest",
             "server.memory.store.reads:kept_row_count",
@@ -961,6 +961,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the scope it builds decides what is served, and it serves no row"
     ),
     "server.identity.app.namespace_validate:meaning": _DETAIL,
+    "server.identity.app.namespace_validate:_severity": (
+        "reads the severity kept beside each check's statement without running the statement"
+    ),
     "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
     **dict.fromkeys(
         (
@@ -1090,6 +1093,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.app.evidence_transfer:read_admitted": (
+        "reads the hashes of the chunks at a page's positions under the label condition "
+        "the export took from label_scope for its page (`where`); it serves no row, the "
+        "hashes only choose the links that name a served chunk and hold it back "
+        "(`_links_of`)"
+    ),
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
     "server.tracker.store.source.items:located": (
         "runs `store_loom.located_sql` under the label condition of the request's read scope "
@@ -1285,6 +1294,21 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.decision_moves:keys_of_ids",
+            "server.memory.store.decision_purge:ids_at_other_keys",
+            "server.memory.store.pg_memory:head_keys_by_ids",
+        ),
+        (
+            "the keys that hold a decision's memory or record ids, whatever their labels: a "
+            "narrowing removes every key a move of the decision whole wrote at "
+            "(`decision_narrowing._keys_moved_to`), and a purge by id leaves out an id a row "
+            "at another key holds (`decision_purge._own_ids`), so a row this read left out "
+            "would leave a copy of the decision behind or take what another decision holds; "
+            "it serves no row"
+        ),
+    ),
+    **dict.fromkeys(
+        (
             "server.memory.store.pg_memory:label_heads_by_identity_keys",
             "server.memory.store.reads:label_heads_by_identity_keys",
         ),
@@ -1408,7 +1432,20 @@ PLAIN_SCOPE: dict[str, str] = {
         "what a session sends to a team is compared with every note of its person and the "
         "matching sentences are cut, so a row it left out would reach the team; it serves none"
     ),
-    "server.memory.app.copy_rules:_evaluate": _WRITE,
+    "server.memory.app.copy_rules:_evaluate": (
+        "a copy rule decides each candidate on every row at its key, under the destination "
+        "and its derived shadow, so a run never writes over a copy blind; each row says "
+        "whether the request's scope admits it, and the answer tells the caller nothing of "
+        "a row it does not read"
+    ),
+    "server.memory.store.copy_rules:copies": (
+        "the bound of a rule's undecided proposals counts every one of them, under the "
+        "destination and its derived shadow, so a run never holds more than the bound: no "
+        "count of an answer serves it, though the outcomes show it when the bound is full, "
+        "as a write's draft limits do; the run record's count takes the destination's own "
+        "rows that carry no label set or removal entry, which every reader reads; the "
+        "counts and rows served take the request's scope"
+    ),
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
     "server.memory.app.move:_old_key_held": (

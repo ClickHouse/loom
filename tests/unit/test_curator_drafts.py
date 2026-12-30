@@ -22,6 +22,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.core import lease_writes
+from server.core.errors import ErasureUnfinished
 from server.knowledge.app import report_questions, source_windows
 from server.knowledge.app.gap_drafts import BuiltGap
 from server.knowledge.app.report_questions import ReportQuestion
@@ -43,7 +44,6 @@ from server.memory.domain import curator as codes
 from server.memory.domain import curator_prompts as prompts
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.store import learnings as learnings_store
-from server.memory.store import refusals
 from server.settings.catalog import LLM_MAX_TOKENS
 from server.tasks.domain.session_runs import PASS_AGENT, pass_run_id
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -1140,7 +1140,7 @@ async def test_a_dry_run_that_waits_for_an_erasure_ends_the_drafting_of_the_pass
     step would go on to the next question and spend its calls in a namespace an erasure
     may reach. The question ends `erasure`, as when the evidence read finds one."""
     gap, other = _gap(1), _gap(2)
-    world.dry_run = refusals.ErasureUnfinished("an erasure is unfinished")
+    world.dry_run = ErasureUnfinished("an erasure is unfinished")
     walked = world.walk((gap, [_hit()]), (other, [_hit()]))
     await world.step(walked)
     assert _codes(walked) == ["erasure", "draftable"] and walked.shown == {}
