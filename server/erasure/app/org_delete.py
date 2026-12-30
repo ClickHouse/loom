@@ -153,7 +153,7 @@ async def run(budget_s: float) -> dict[str, int]:
     await _wait(work)
     waiting = 0
     if not org_admins.local():
-        await _content_keys(work)
+        waiting += await _content_keys(work)
         await _pg_batches(work)
         waiting += await _content_shards(work)
         await _publish(work)
@@ -190,22 +190,35 @@ def _first_step() -> str:
     return ERASE if org_admins.local() else CONTENT_KEYS
 
 
-async def _content_keys(work: _Pass) -> None:
+async def _content_keys(work: _Pass) -> int:
     """Step 3's content key step for each org due (`org_delete_content.key_step`), which
-    moves it to its Postgres batches, or leaves it for the next pass once this one's time
-    runs out. A failure counts a round."""
+    moves it to its Postgres batches. Each org has an even share of the pass's time left
+    (`_share`): one for each org from it on, and one for the orgs at the later steps,
+    counting an org that finished its key step earlier in this pass. An org its share runs
+    out on goes on at the next pass from where it stopped, logged, with no round counted; a
+    failure counts a round. Returns the number of orgs left for the next pass."""
     from server.erasure.app import org_delete_content
 
-    for record in work.due(CONTENT_KEYS):
+    due = work.due(CONTENT_KEYS)
+    waiting = 0
+    for i, record in enumerate(due):
         if work.left_s() <= 0:
-            return
+            break
+        later = 1 if any(work.due(s) for s in (PG_BATCHES, CONTENT_SHARDS, ERASE, DELETE)) else 0
         try:
-            await org_delete_content.key_step(record, work.left_s)
+            if not await org_delete_content.key_step(record, _share(work, len(due) - i + later)):
+                log.info(
+                    "org_delete: the content key step of org %r goes on at the next pass: "
+                    "its time in this pass ran out",
+                    record.org,
+                )
+                waiting += 1
         except Exception as e:  # noqa: BLE001 — one org's failure must not stop the others
             log.warning("org_delete: the content key step of org %r failed: %s", record.org, e)
             why = caller_text(e)  # the log line above has the whole text
             _another_round(record, {"failed": why}, why)
             await store.save(record)
+    return waiting
 
 
 async def _content_shards(work: _Pass) -> int:
@@ -717,13 +730,17 @@ async def _close(work: _Pass) -> None:
 
 
 async def reopen(org: str) -> str:
-    """`loom org erase`: run org `org`'s deletion again from its erase step, its stop wait
-    already passed; refused for an org neither deleting nor deleted. What was done."""
+    """`loom org erase`: run org `org`'s deletion again from its first step after the stop
+    wait (`_first_step`), and leave one still in its stop wait to it; refused for an org
+    neither deleting nor deleted. What was done."""
     state = await store.org_state(org)
     if state not in ("deleting", "deleted"):
         raise ValueError(
             f"org {quoted_name(org)} is {state or 'unknown here'}: only a deleted org is erased"
         )
-    if await store.reopen(org, _first_step()):
-        return f"org {org!r}: its deletion runs again at the next org_delete pass"
-    return f"org {org!r}: the next org_delete pass starts its deletion, stop wait included"
+    step = await store.reopen(org, _first_step())
+    if step == WAIT:
+        return f"org {org!r}: its deletion's stop wait still runs; the org is erased once it ends"
+    if step is None:
+        return f"org {org!r}: the next org_delete pass starts its deletion, stop wait included"
+    return f"org {org!r}: its deletion runs again at the next org_delete pass"

@@ -4,8 +4,9 @@ databases registered as two pooled shards and a dedicated one in a Postgres of t
 own. The content key step deletes the org's keys after stopping its namespaces; the masking
 pass drops its namespace on a pooled shard; the shard step drops its dedicated database,
 keeps the ids, and deletes its directory rows; a deletion stopped after that drop resumes
-from its key step; a cluster name no service knows holds the step before that drop; the key
-step takes its leases with no take wait. Skips without LOOM_CH_HOST."""
+from its key step; a cluster name no service knows holds the step before that drop; a key
+step cut short goes on after the namespace its record keeps; the key step takes its leases
+with no take wait. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -207,6 +208,40 @@ async def test_a_cluster_the_service_does_not_know_holds_the_step_before_any_dro
     monkeypatch.setattr(settings, "ch_cluster", known)
     assert await org_delete_content.shard_step(record) is True
     assert shards.databases[2] not in await _databases(shards)
+
+
+async def test_a_key_step_cut_short_goes_on_after_the_namespace_its_record_keeps(
+    shards: Shards,
+) -> None:
+    """The cursor through Postgres and back, as the next pass reads the record. Fails when
+    that pass stops again a namespace a pass before stopped, which moves its `placement` row
+    a generation up again: an org whose namespaces outlast a pass would never reach its
+    commit."""
+    org = shards.dedicated_org
+    docs = await _place(org, "docs", shards.pooled[0])
+    ops = await _place(org, "ops", shards.pooled[0])
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    left = iter([1.0, 0.0])
+    assert not await org_delete_content.key_step(record, lambda: next(left))
+    c = await content_directory.writer_client(shards.pooled[0])
+    stopped = (await content_placement.rows(c, docs.org_id, [docs.ns_id]))[docs.ns_id]
+    assert stopped.state == "dropping"
+    assert await _state(shards.pooled[0], ops) == "active"
+
+    _, records, _ = await org_deletions.open_deletions()
+    [read] = [r for r in records if r.org == org]
+    assert (read.step, read.cursor) == (CONTENT_KEYS, {"stopped": "docs"})
+    assert await org_delete_content.key_step(read, _ample)
+    assert (read.step, read.cursor) == (PG_BATCHES, None)
+    again = (await content_placement.rows(c, docs.org_id, [docs.ns_id]))[docs.ns_id]
+    assert again.generation == stopped.generation
+    assert await _state(shards.pooled[0], ops) == "dropping"
 
 
 async def test_the_key_step_takes_its_leases_with_no_take_wait(

@@ -1614,7 +1614,9 @@ async def test_the_job_publishes_the_orgs_outbox_and_erases_it_from_both_stores(
 
 async def test_the_deletion_of_an_org_made_active_again_is_cancelled(first_cell: Any) -> None:
     """A deleting org a build before this one made active again after a rollback: its open
-    record is listed to cancel, and a later deletion starts a new record."""
+    record is listed to cancel, and a later deletion starts a new record. `loom org erase`
+    reopens neither the cancelled record nor one still in its stop wait, and a stuck one
+    from the step after the wait."""
     from server.erasure.store import org_deletions
     from server.identity.api.models_org import OrgDeleteInput
 
@@ -1631,12 +1633,24 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled(first_cell:
     assert (new, open_, [r.org for r in reactivated]) == ([], [], ["acme"])
     first.step, first.completed_at = org_deletions.CANCELLED, await org_deletions.clock()
     await org_deletions.save(first)
-    assert not await org_deletions.reopen("acme", org_deletions.ERASE)
+    assert await org_deletions.reopen("acme", org_deletions.ERASE) is None
     await pg.execute("UPDATE loom.orgs SET state = 'deleting' WHERE org = 'acme'")
     assert await org_deletions.open_deletions() == (["acme"], [], [])
     second = await org_deletions.start("acme", 7.0)
     assert (second.step, second.d_s, second.completed_at) == (org_deletions.WAIT, 7.0, None)
     assert second.stop_from > first.stop_from
+    # `loom org erase` leaves a deletion still in its stop wait to it.
+    assert await org_deletions.reopen("acme", org_deletions.CONTENT_KEYS) == org_deletions.WAIT
+    step = await pg.fetchval("SELECT step FROM loom.org_deletions WHERE org = 'acme'")
+    assert step == org_deletions.WAIT
+    # A stuck one runs again from the step after the wait.
+    second.step, second.rounds, second.cursor = org_deletions.STUCK, 3, {"left": {"t": 1}}
+    await org_deletions.save(second)
+    assert await org_deletions.reopen("acme", org_deletions.CONTENT_KEYS) == "content_keys"
+    row = await pg.fetchrow(
+        "SELECT step, rounds, cursor FROM loom.org_deletions WHERE org = 'acme'"
+    )
+    assert (row["step"], row["rounds"], row["cursor"]) == ("content_keys", 0, None)
     # Any other record is kept as it is.
     assert (await org_deletions.start("acme", 9.0)).d_s == 7.0
 

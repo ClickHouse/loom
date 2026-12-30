@@ -1196,9 +1196,10 @@ def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
     """The org's content steps with no content namespace: the key step moves it to its
     batches, and the shard step finds nothing to drop."""
 
-    async def _keys(record: Deletion, left_s: Callable[[], float]) -> None:
-        assert left_s() > 0  # the pass's own time left
+    async def _keys(record: Deletion, left_s: Callable[[], float]) -> bool:
+        assert left_s() > 0  # its share of the pass's time left
         record.step = "pg"
+        return True
 
     async def _shards(record: Deletion) -> bool:
         return True
@@ -1237,6 +1238,39 @@ async def test_on_a_cell_an_org_the_content_shard_step_waits_for_counts_as_waiti
     assert store.records["acme"].rounds == 0  # left as read, for a later pass
     assert store.records["beta"].step not in ("content_keys", "content_shards")
     assert (store.records["gamma"].step, store.records["gamma"].rounds) == ("content_shards", 1)
+
+
+async def test_on_a_cell_each_org_at_the_content_key_step_has_its_share_of_the_pass(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when an org at the content key step is given the whole pass, so one whose
+    namespaces outlast it holds every other org's deletion on the cell for good, or when
+    one its share runs out on counts a round, is not logged or is left out of the waiting
+    gauge. Each org's share is the time left over the orgs from it on, and one for the orgs
+    at the later steps, counting one that finished its key step earlier in the pass."""
+    store, _ = job
+    store.states = dict.fromkeys(("acme", "beta", "gamma"), "deleting")
+    _on_a_cell(monkeypatch, {})
+    shares: dict[str, float] = {}
+
+    async def _keys(record: Deletion, left_s: Callable[[], float]) -> bool:
+        shares[record.org] = left_s()
+        if record.org == "acme":
+            return False  # its share ran out before its last namespace
+        record.step = "pg"
+        return True
+
+    gauges: list[dict[str, int]] = []
+    monkeypatch.setattr(org_delete_content, "key_step", _keys)
+    monkeypatch.setattr(org_delete.metrics, "record_org_delete", lambda **kw: gauges.append(kw))
+    with caplog.at_level("INFO", logger=org_delete.log.name):
+        await _passes(store, 0, 4200)
+    # 600 s over acme, beta and gamma; then over beta and gamma; then over gamma and the
+    # later steps, which beta reached.
+    assert shares == pytest.approx({"acme": 200, "beta": 300, "gamma": 300}, abs=5)
+    assert (store.records["acme"].step, store.records["acme"].rounds) == ("content_keys", 0)
+    assert "the content key step of org 'acme' goes on at the next pass" in caplog.text
+    assert gauges[-1] == {"waiting": 1, "stuck": 0}
 
 
 def _on_a_cell(monkeypatch: pytest.MonkeyPatch, pg_left: dict[str, dict[str, int]]) -> None:
@@ -2081,14 +2115,17 @@ def test_the_job_runs_hourly_and_never_more_often_than_every_ten_minutes() -> No
 async def test_loom_org_erase_refuses_an_org_that_is_not_deleted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    states = {"acme": "suspended", "gone": "deleted", "new": "deleting", "waiting": "deleting"}
+
     async def _state(org: str) -> str:
-        return {"acme": "suspended", "gone": "deleted"}[org]
+        return states[org]
 
     reopened: list[tuple[str, str]] = []
+    found: dict[str, str | None] = {"gone": "content_keys", "new": None, "waiting": "wait"}
 
-    async def _reopen(org: str, step: str) -> bool:
+    async def _reopen(org: str, step: str) -> str | None:
         reopened.append((org, step))
-        return True
+        return found[org]
 
     monkeypatch.setattr(org_deletions, "org_state", _state)
     monkeypatch.setattr(org_deletions, "reopen", _reopen)
@@ -2098,7 +2135,14 @@ async def test_loom_org_erase_refuses_an_org_that_is_not_deleted(
     with pytest.raises(ValueError, match="suspended"):
         await org_delete.reopen("acme")
     assert "runs again" in await org_delete.reopen("gone")
-    assert reopened == [("gone", "content_keys")]
+    assert "stop wait included" in await org_delete.reopen("new")
+    # A deletion still in its stop wait is left to it, and the operator is told so.
+    assert "stop wait still runs" in await org_delete.reopen("waiting")
+    assert reopened == [
+        ("gone", "content_keys"),
+        ("new", "content_keys"),
+        ("waiting", "content_keys"),
+    ]
 
 
 async def test_a_carried_deletion_goes_only_to_a_router_that_answers_deleting_at(

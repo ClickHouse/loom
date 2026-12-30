@@ -260,10 +260,13 @@ async def raise_quiet(conn: Any, org: str, left_s: float | None) -> datetime:
     return value
 
 
-async def reopen(org: str, step: str) -> bool:
-    """Run org `org`'s deletion again from `step`, its stop wait already passed: completed
-    or stuck, its rounds back to 0. False when it has no record, or a cancelled one, which
-    the job's next pass replaces with a new deletion."""
+async def reopen(org: str, step: str) -> str | None:
+    """Run org `org`'s deletion again from `step`, the first step after its stop wait:
+    completed or stuck, its rounds back to 0. Its step afterwards: `step`, or WAIT for a
+    deletion still in its stop wait, which is left to it, since the steps after the wait
+    count on it. None when it has no record, or a cancelled one, which the job's next pass
+    replaces with a new deletion."""
+    found: str | None
     if org_admins.local():
         with sequential_reads():
             row = await get_client().query_one(
@@ -271,21 +274,27 @@ async def reopen(org: str, step: str) -> bool:
                 "WHERE org = {org:String}",
                 params={"org": org},
             )
-        if row is None or row["step"] == CANCELLED:
-            return False
-        record = _ch_row(row)
-        record.step, record.cursor, record.rounds = step, None, 0
-        record.quiet_at = record.completed_at = None
-        await save(record)
-        return True
-    done = await pg.fetchval(
-        "UPDATE loom.org_deletions SET step = $2, cursor = NULL, quiet_at = NULL, rounds = 0, "
-        "completed_at = NULL WHERE org = $1 AND step <> $3 RETURNING org",
-        org,
-        step,
-        CANCELLED,
-    )
-    return done is not None
+        found = None if row is None else str(row["step"])
+        if row is not None and found not in (CANCELLED, WAIT):
+            record = _ch_row(row)
+            record.step, record.cursor, record.rounds = step, None, 0
+            record.quiet_at = record.completed_at = None
+            await save(record)
+    else:
+        async with pg.transaction() as conn:
+            found = await conn.fetchval(
+                "SELECT step FROM loom.org_deletions WHERE org = $1 FOR UPDATE", org
+            )
+            if found not in (None, CANCELLED, WAIT):
+                await conn.execute(
+                    "UPDATE loom.org_deletions SET step = $2, cursor = NULL, quiet_at = NULL, "
+                    "rounds = 0, completed_at = NULL WHERE org = $1",
+                    org,
+                    step,
+                )
+    if found in (None, CANCELLED):
+        return None
+    return WAIT if found == WAIT else step
 
 
 async def reopen_completed_since(point: datetime) -> list[str]:

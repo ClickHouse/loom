@@ -3,11 +3,12 @@ which the org_delete job runs on a cell, the only place an org has a content nam
 ClickHouse-only and Loom Lite never import this module.
 
 1. The content key step, before the job's Postgres batches (`key_step`): each namespace's
-   writers are stopped and its rows left out of every read, then one Postgres transaction
-   deletes the org's source keys, hold keys and held source keys. From its commit no sealed
-   byte of the org opens, in a shard, a batch log or a backup, held versions included: org
-   deletion is outside hold scope. The org's wraps stay for main's key batch, since they
-   wrap its memory and journal keys too.
+   writers are stopped and its rows left out of every read, in name order, a pass that runs
+   out of time going on at the next, then one Postgres transaction deletes the org's source
+   keys, hold keys and held source keys. From its commit no sealed byte of the org opens,
+   in a shard, a batch log or a backup, held versions included: org deletion is outside
+   hold scope. The org's wraps stay for main's key batch, since they wrap its memory and
+   journal keys too.
 2. The content shard step, after the batches (`shard_step`): on pooled shards the masking
    pass drops the org's namespaces whole and turns their `placement` rows `dropped`, ids
    only, which the step waits for. Then it reads the Cloud backup configurations, and each
@@ -45,21 +46,28 @@ log = logging.getLogger(__name__)
 _PROBE_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
-async def key_step(record: Deletion, left_s: Callable[[], float]) -> None:
+async def key_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     """Step 1 for `record`'s org, which then moves to its Postgres batches: each namespace
-    stopped (`_stop`), then one transaction deletes the org's content keys, keeps its
-    content id on the record with, the first time, the commit's time as `unreadable_at`,
-    and moves the step. `record` takes the saved values once the transaction committed.
-    Once the pass has no time left (`left_s`) it stops before the next namespace and leaves
-    the record as it was: the next pass stops each namespace again, the stopped ones too."""
+    stopped (`_stop`) in name order, then one transaction deletes the org's content keys,
+    keeps its content id on the record with, the first time, the commit's time as
+    `unreadable_at`, and moves the step. `record` takes the saved values once the
+    transaction committed. The record's cursor keeps the last namespace stopped: once the
+    time `left_s` gives it runs out, the step saves the record and returns False before the
+    next namespace, and the next pass goes on after that one. True once moved."""
     org = record.org
     org_id, _ = await content_directory.org_places(org)
     registry = await content_directory.registry()
     dedicated = {s.shard for s in _dedicated(registry.shards.values(), org)}
-    for entry in await content_directory.org_entries(org):
+    stopped = (record.cursor or {}).get("stopped")
+    entries = sorted(await content_directory.org_entries(org), key=lambda e: e.namespace)
+    for entry in entries:
+        if stopped is not None and entry.namespace <= stopped:
+            continue  # a pass before stopped it: its directory row reads `dropping`
         if left_s() <= 0:
-            return
+            await store.save(record)
+            return False
         await _stop(entry, dedicated)
+        record.cursor = {"stopped": entry.namespace}
     moved = dataclasses.replace(record, step=PG_BATCHES, cursor=None)
     async with election_fence.transaction() as conn:
         await org_scope.delete_content_keys(conn, org)
@@ -70,6 +78,7 @@ async def key_step(record: Deletion, left_s: Callable[[], float]) -> None:
         await store.save(moved, conn)
     record.step, record.cursor = moved.step, moved.cursor
     record.content, record.unreadable_at = moved.content, moved.unreadable_at
+    return True
 
 
 async def _stop(entry: Entry, dedicated: set[int]) -> None:

@@ -219,15 +219,15 @@ async def test_the_key_step_stops_every_namespace_then_deletes_the_keys_in_one_c
     the content id and the step land in different transactions, or when a run again moves
     `unreadable_at`."""
     record = _record()
-    await odc.key_step(record, _ample)
+    assert await odc.key_step(record, _ample)
     assert world.calls == [
-        ("leases", "team", [0, 1, 2, 3]),
-        ("mark_dropping", "team", [1]),
-        ("set_state", "team", "dropping"),
-        # Its dedicated shard turns, and so does a move's target.
+        # In name order. Its dedicated shard turns, and so does a move's target.
         ("leases", "ops", [0, 1]),
         ("mark_dropping", "ops", [9, 2]),
         ("set_state", "ops", "dropping"),
+        ("leases", "team", [0, 1, 2, 3]),
+        ("mark_dropping", "team", [1]),
+        ("set_state", "team", "dropping"),
         ("begin",),
         ("delete_content_keys", "acme"),
         ("save", "pg", True),
@@ -256,12 +256,12 @@ async def test_a_key_step_run_again_leaves_out_the_dedicated_shards_the_shard_st
     ]
     await odc.key_step(_record(), _ample)
     assert world.calls == [
-        ("leases", "team", [0, 1, 2, 3]),
-        ("mark_dropping", "team", [1]),
-        # Its dedicated shard is left out; the move's pooled target is marked again.
+        # docs, on its dedicated shard alone: no lease taken, no shard written.
+        # ops: its dedicated shard is left out; the move's pooled target is marked again.
         ("leases", "ops", [0, 1]),
         ("mark_dropping", "ops", [2]),
-        # On its dedicated shard alone: no lease taken, no shard written.
+        ("leases", "team", [0, 1, 2, 3]),
+        ("mark_dropping", "team", [1]),
         ("begin",),
         ("delete_content_keys", "acme"),
         ("save", "pg", True),
@@ -269,29 +269,55 @@ async def test_a_key_step_run_again_leaves_out_the_dedicated_shards_the_shard_st
     ]
 
 
-async def test_a_key_step_out_of_time_stops_before_the_next_namespace_and_leaves_the_record(
+async def test_a_key_step_out_of_time_saves_the_last_namespace_it_stopped_and_goes_on_after_it(
     world: _World,
 ) -> None:
-    """Fails when the key step stops every namespace however long the pass has left, so an
-    org of many namespaces holds the pass past its deadline and the supervisor cancels it,
-    and every other org's deletion with it; or when a step cut short deletes the keys or
-    moves the record. The next pass stops each namespace again and goes on."""
+    """Fails when the key step stops every namespace however long its share of the pass, so
+    an org of many namespaces holds the pass past its deadline; when a step cut short
+    deletes the keys or moves the record; or when the next pass stops the first namespaces
+    again, so an org whose namespaces take longer than a pass never reaches its commit."""
     left = iter([1.0, 0.0])
     record = _record()
-    await odc.key_step(record, lambda: next(left))
+    assert not await odc.key_step(record, lambda: next(left))
     assert world.calls == [
+        ("leases", "ops", [0, 1]),
+        ("mark_dropping", "ops", [9, 2]),
+        ("set_state", "ops", "dropping"),
+        ("save", "content_keys", False),
+    ]
+    assert record.cursor == {"stopped": "ops"}
+    assert (record.step, record.content, record.unreadable_at) == ("content_keys", None, None)
+    world.calls.clear()
+    assert await odc.key_step(record, _ample)
+    assert [c[:2] for c in world.calls if c[0] == "leases"] == [("leases", "team")]
+    assert world.calls[-1] == ("commit",) and (record.step, record.cursor) == ("pg", None)
+
+
+async def test_a_key_step_that_fails_on_a_namespace_goes_on_from_that_one(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the cursor moves past a namespace before its stop returned, so a run after
+    the failure leaves it writable and readable when the keys go."""
+    marked = content_erasure.mark_dropping
+
+    async def mark_dropping(entry: Entry, shards: Any = None) -> None:
+        if entry.namespace == "team":
+            raise ConnectionError("the shard did not answer")
+        await marked(entry, shards)
+
+    monkeypatch.setattr(content_erasure, "mark_dropping", mark_dropping)
+    record = _record()
+    with pytest.raises(ConnectionError):
+        await odc.key_step(record, _ample)
+    assert record.cursor == {"stopped": "ops"}
+    monkeypatch.setattr(content_erasure, "mark_dropping", marked)
+    world.calls.clear()
+    assert await odc.key_step(record, _ample)
+    assert world.calls[:3] == [
         ("leases", "team", [0, 1, 2, 3]),
         ("mark_dropping", "team", [1]),
         ("set_state", "team", "dropping"),
     ]
-    assert (record.step, record.content, record.unreadable_at) == ("content_keys", None, None)
-    world.calls.clear()
-    await odc.key_step(record, _ample)
-    assert [c[:2] for c in world.calls if c[0] == "leases"] == [
-        ("leases", "team"),
-        ("leases", "ops"),
-    ]
-    assert world.calls[-1] == ("commit",) and record.step == "pg"
 
 
 async def test_a_key_step_whose_transaction_fails_leaves_the_record_as_it_was(
@@ -299,7 +325,8 @@ async def test_a_key_step_whose_transaction_fails_leaves_the_record_as_it_was(
 ) -> None:
     """Fails when a rolled-back transaction leaves the record at the batches with an
     `unreadable_at`, which the job's failure handler would then save: the keys would still
-    exist, and the first-time rule would keep that false time for good."""
+    exist, and the first-time rule would keep that false time for good. Its cursor keeps the
+    namespaces stopped, so the run after goes straight to the transaction."""
 
     class Conn:
         async def fetchval(self, sql: str) -> datetime:
@@ -315,6 +342,7 @@ async def test_a_key_step_whose_transaction_fails_leaves_the_record_as_it_was(
     with pytest.raises(ConnectionError):
         await odc.key_step(record, _ample)
     assert (record.step, record.content, record.unreadable_at) == ("content_keys", None, None)
+    assert record.cursor == {"stopped": "team"}
 
 
 async def test_an_org_with_no_content_namespace_deletes_its_keys_and_keeps_no_id(
@@ -322,7 +350,7 @@ async def test_an_org_with_no_content_namespace_deletes_its_keys_and_keeps_no_id
 ) -> None:
     world.org_id, world.entries = None, []
     record = _record()
-    await odc.key_step(record, _ample)
+    assert await odc.key_step(record, _ample)
     assert world.calls == [
         ("begin",),
         ("delete_content_keys", "acme"),
