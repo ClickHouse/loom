@@ -391,8 +391,9 @@ there costs a candidate number, not a final version.
    the release's own `install.sh` and bundle as the one-liner in clean Debian, Ubuntu
    and Alpine containers (install, round trip, re-run, a refused downgrade under each
    one's own `sh` and `awk`, and an upgrade over the previous final release's
-   installer, or, in a dry run of a commit after its version's release, over that
-   release's own; `scripts/gates/installer_rehearsal.py`);
+   installer on the ClickHouse release it shipped with, or, in a dry run of a commit
+   after its version's release, over that release's own;
+   `scripts/gates/installer_rehearsal.py`);
 8. `github-release` creates the GitHub Release once every image exists and is verified and
    `rust-package` has passed, with the
    reviewed [release notes](#release-notes) above notes generated from the commits since the

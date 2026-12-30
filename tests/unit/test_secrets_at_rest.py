@@ -325,7 +325,10 @@ def test_every_handle_is_short_lived_and_never_a_stored_column() -> None:
     handles = {
         purpose
         for path in sorted(Path("server").rglob("*.py"))
-        for purpose in _purposes_passed(path, "seal_handle").values()
+        # A sealed cursor's purpose is the one its caller passes `cursors.seal_bound`.
+        for function in ("seal_handle", "seal_bound")
+        for written, purpose in _purposes_passed(path, function).items()
+        if (path.as_posix(), written) != ("server/core/cursors.py", "purpose")
     }
     assert handles and handles <= set(SHORT_LIVED), handles - set(SHORT_LIVED)
     assert not handles & {c.purpose for c in (*STORED, *STORED_PG)}
@@ -596,9 +599,24 @@ SHORT_LIVED: dict[str, str] = {
         "a worker setup preview's evidence, which the caller holds and registration refuses "
         "after the 300-second evidence age"
     ),
+    "audit-page-cursor": (
+        "the position inside an audit listing's page cursor, which only the caller holds: "
+        "nothing is stored to reseal, and one that does not open is refused with "
+        "CURSOR_INVALID, so the listing is started again"
+    ),
+    "erasure-export-cursor": (
+        "the position inside an erasure export's cursor, which only the caller holds: nothing "
+        "is stored to reseal, and one that does not open is refused, so the export is started "
+        "again"
+    ),
     "memory.list position": (
         "the position inside a memory.list cursor, which only the caller holds: nothing is "
         "stored to reseal, and a cursor sealed under a root no longer configured is refused "
+        "with VALIDATION_FAILED, so the list is started again"
+    ),
+    "memory.list mirror position": (
+        "the position inside a memory.list mirror cursor, which only the caller holds: nothing "
+        "is stored to reseal, and a cursor sealed under a root no longer configured is refused "
         "with VALIDATION_FAILED, so the list is started again"
     ),
     "memory.changes position": (

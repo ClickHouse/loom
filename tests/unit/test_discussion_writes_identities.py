@@ -138,10 +138,11 @@ async def test_a_mirrored_sources_scope_is_its_registrations_namespace(
 async def test_a_held_items_participants_are_stamped_like_any_other(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    s = Suppressed(monkeypatch, holds=(4,))
+    # The write reads the holds itself: they name another source, and a hold covers its address.
+    s = Suppressed(monkeypatch, holds=(4,), sources={"other": (4,)})
     ident = Identified(monkeypatch)
     ident.capture(monkeypatch)
-    with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {"other://doc": (9,)})):
+    with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {})):
         await discussion_writes.write_item(SPEAKER_SRC, F, _item(ANA, BEN), ingested_format="t")
     assert ident.emails() == [["ana@acme.com", "ben@acme.com"]]
     [tm] = ident.written

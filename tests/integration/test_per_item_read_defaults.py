@@ -232,9 +232,14 @@ async def _search(
     mcp: bool = False,
 ) -> dict[str, Any]:
     """`who`'s `memory.search` of `eng` for `query`, sent with `headers` over HTTP, or with
-    `mcp` as a `loom_op` tool call."""
+    `mcp` as the assistant toolset's `loom_memory_search`, the one MCP tool that serves it."""
     body = {"namespace": ENG, "query": query, "read_scope": "namespace"}
-    return await w.call(who, "memory.search", body, headers, mcp=mcp)
+    if not mcp:
+        return await w.call(who, "memory.search", body, headers)
+    sent = {"org": w.org, **body}
+    result = await w.tool(who, "loom_memory_search", sent, headers, toolset="assistant")
+    assert result.get("isError") is not True, result
+    return dict(result["structuredContent"])
 
 
 async def _searched(
@@ -390,7 +395,7 @@ async def _deliberate(
 ) -> tuple[dict[str, bool], list[dict[str, Any] | None]]:
     """What `who`'s deliberate reads of `eng`, none sending `include_per_item`, serve of
     w's `pricing` (A), x's `kept-note` (B) and the copy `P`, sent with `headers` over HTTP
-    or, with `mcp`, as `loom_op` tool calls, which serve no download; and each read's
+    or, with `mcp`, as tool calls, which serve no download; and each read's
     per-item entry."""
 
     async def ok(op: str, **body: Any) -> dict[str, Any]:
@@ -695,8 +700,9 @@ async def test_a_delegated_workflows_pack_serves_a_copy_and_its_decision_only_wh
     assert not kept_entries(head["entries"]) and not head["item_set_id"], head
 
     asked = await run()
-    assert PRICE in await rendered(asked, w.p.content, include_per_item=True)
-    assert DECISION in await rendered(asked, DECISION, include_per_item=True)
+    prices = await rendered(asked, w.p.content, include_per_item=True)
+    decided = await rendered(asked, DECISION, include_per_item=True)
+    assert PRICE in prices and DECISION in decided
     held = (await wrote(asked, "after-asked"))["withheld"]
     assert (held["reason"], held["kept_in"]) == (
         "derived_from_mirror",
@@ -705,7 +711,9 @@ async def test_a_delegated_workflows_pack_serves_a_copy_and_its_decision_only_wh
     (head,) = await writes.heads("after-asked")
     assert (head["namespace"], head["user_id"]) == (SHADOW, "x"), head
     assert kept_entries(head["entries"]), head
-    assert await writes.items_of(int(head["item_set_id"])) == {w.item_p}
+    # The write carries every copy the run's packs served: `Q` too, when one ranked it.
+    carried = {w.item_p} | ({w.item_q} if "The plan." in prices + decided else set())
+    assert await writes.items_of(int(head["item_set_id"])) == carried
 
 
 # A file the repository below holds, the address of the copy in `P`'s mirror that covers it

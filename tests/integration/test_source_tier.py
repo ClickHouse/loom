@@ -371,7 +371,7 @@ async def _assigned(
     client: httpx.AsyncClient, mint_test_token: Any, ch_client: Any, org: str
 ) -> str:
     """`HOME`, the home of the agent whose subject is `WORKER`, holding the source
-    `notes` assigned to it; the token of a service account that administers `HOME`."""
+    `notes` assigned to it; the token of a person who administers `HOME`."""
     from server.core.ch import get_client
 
     seed_namespaces(
@@ -379,7 +379,11 @@ async def _assigned(
         [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
     await grant_rows(get_client(), [grant_row(org, HOME, WORKER, "admin")])
-    host = str(mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject="host"))
+    host = str(
+        mint_test_token(
+            org=org, namespaces=[HOME], roles=["admin"], subject="host", is_service_account=False
+        )
+    )
     made = await _post(
         client,
         host,
@@ -389,6 +393,7 @@ async def _assigned(
             "namespace": HOME,
             "name": "notes",
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": "notes-1",
             "generation": 1,

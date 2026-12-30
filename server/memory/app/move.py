@@ -380,11 +380,11 @@ async def _live_rows(
 ) -> set[_Row]:
     """The rows live at `now` at `keys`, under each name of `namespace`'s target that
     `names` pairs with the label it is read by, which reads that name alone. Each name is
-    read apart: a kept version and the shared one beside it can hold one identity, so read
-    together the newer of the two would stand for both (`upstream.live_identities`) and a
-    hidden one would cut the other (`upstream_reads.ladder_versions`). Only the versions'
-    liveness is read, no state; under the Postgres authority a head the history lacks yet
-    counts as live (`upstream.read_ladder`)."""
+    read apart: a kept version and the shared one beside it can hold one identity and one
+    memory id, so read together the newer of the two would stand for both
+    (`upstream.live_identities`). Only the versions' liveness is read, no state; under the
+    Postgres authority a head the history lacks yet counts as live
+    (`upstream.read_ladder`)."""
     reads = await asyncio.gather(
         *(
             upstream.read_ladder(

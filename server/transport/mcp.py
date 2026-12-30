@@ -292,18 +292,15 @@ def _call_outcome(response: dict[str, Any]) -> str:
 def _modern_refusal(payload: dict[str, Any], headers: Mapping[str, str]) -> dict[str, Any] | None:
     """A stateless request's refusal before its bearer is read, at HTTP 400: an id no
     answer can return, a `_meta` that names no revision or capabilities, a standard header
-    that differs from the body, then a revision this endpoint does not serve statelessly
-    (`server/discover` is exempt: it is answered before a revision is picked). None for
-    one that passes."""
+    that differs from the body, then a revision this endpoint does not serve statelessly,
+    on `server/discover` too: the error lists the served ones. None for one that passes."""
     if "id" in payload and invalid_request_id(payload):
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
     refused = meta_refusal(payload) or header_refusal(payload, headers)
     if refused is not None:
         return refused
     version = requested_meta_version(payload)
-    if payload.get("method") == "server/discover" or protocol_version_supported(
-        version, modern=True
-    ):
+    if protocol_version_supported(version, modern=True):
         return None
     return unsupported_version_error(payload.get("id"), version)
 
