@@ -674,6 +674,13 @@ def _kind_intro_with_no_order_sentence() -> str:
     return f"\n### The worklist\n\nThe kinds are {named}.\n"
 
 
+def _kind_intro_of_every_kind() -> str:
+    """A worklist section that names every kind before its sentence on their order,
+    wrapped as a page wraps it."""
+    named = ", ".join(f"`{kind.kind}`" for kind in KINDS)
+    return f"\n### The worklist\n\nThe kinds are {named}. The order of kinds is\nfixed.\n"
+
+
 def _kind_listing_one_short() -> str:
     """The sentence on who each kind is listed to, with one of the kinds listed to an
     admin left out."""
@@ -707,6 +714,16 @@ def test_the_counts_beside_a_kinds_total_are_read_back(tmp_path: Path) -> None:
     assert "\nnames_replaced: 3 waiting on 1 decision, settled by " in printed
     assert "\nconflict: 3 waiting in 2 conflicts, settled by " in printed
     assert not worklist_faults(page)
+
+
+def test_an_order_sentence_wrapped_across_a_line_ends_the_introduction(tmp_path: Path) -> None:
+    """Fails when the worklist section is read as its page wraps it: the sentence on the
+    order of kinds, split by a line break, is not found, and the section reads as one
+    with no such sentence."""
+    page = tmp_path / "page.md"
+    page.write_text(_kind_intro_of_every_kind(), encoding="utf-8")
+    assert "The order of kinds is\nfixed" in page.read_text(encoding="utf-8")
+    assert not kind_intro_faults(page)
 
 
 @pytest.mark.parametrize(

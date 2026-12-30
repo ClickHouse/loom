@@ -133,7 +133,7 @@ def _validate_schema_fields(fields: list[SchemaFieldInput]) -> None:
                 status_code=400,
                 detail={
                     "code": "BAD_FIELD_NAME",
-                    "message": f"invalid field name {field.name!r}",
+                    "message": f"invalid field name {quoted_name(field.name)}",
                 },
             )
         if field.name in seen:
