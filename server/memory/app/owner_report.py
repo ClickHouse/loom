@@ -56,18 +56,25 @@ LIMIT {{lim:UInt32}}
 """
 
 
-def _usage_sql(ns: str) -> str:
-    """The usage of the owner's live rows per namespace, the rows under `ns`."""
+def _usage_sql(names: str, ns: str) -> str:
+    """The usage of the owner's live rows per namespace: the totals under `names`
+    (` AND <names alone>`), joined to the rows under `ns` by name and id together, since
+    one id can be live under a target and in its shadow under labels the reader does not
+    hold."""
     return f"""
 SELECT m.namespace AS namespace,
        sum(u.recall_count) AS recalls, sum(u.used_count) AS used,
        sum(u.harm_count) AS harm, max(u.last_recalled_at) AS last_recalled
-FROM loom.memory_usage_totals AS u
+FROM (
+    SELECT namespace, memory_id, recall_count, used_count, harm_count, last_recalled_at
+    FROM loom.memory_usage_totals
+    WHERE org = {{org:String}}{names}
+) AS u
 INNER JOIN (
     SELECT memory_id, namespace FROM loom.memory FINAL
     WHERE org = {{org:String}} AND user_id = {{uid:String}}
       AND status = 'active' AND tombstoned_at IS NULL{ns}
-) AS m ON u.memory_id = m.memory_id
+) AS m ON u.namespace = m.namespace AND u.memory_id = m.memory_id
 GROUP BY m.namespace
 ORDER BY m.namespace
 """
@@ -90,7 +97,7 @@ def build_queries(
         [
             (_rows_sql(ns), params),
             (_reads_sql(scope.names_where, ns), params),
-            (_usage_sql(ns), params),
+            (_usage_sql(scope.names_where, ns), params),
         ],
         params,
     )

@@ -13,6 +13,7 @@ import server.memory.store as memory_repo
 from server.core import label_scope, naming
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import link_ends
 from server.memory.app.digest_chain import DIGEST_KEY_PREFIX
 from server.memory.app.search import pg_validation
@@ -103,7 +104,9 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
     served, since nothing tells whether the row retention or an erasure removed was
     labelled, nor is any key once a read fails. Under the Postgres authority the reads
     start once ClickHouse holds every revision committed in the namespace and its shadow,
-    or fail (`published_reads`). The chunks are read first, then the rest side by side,
+    or fail (`published_reads`). A session's digest is proved over the whole namespace
+    (`WHOLE_NAMESPACE`): every op that lists the keys refuses a request bound below it, and
+    run.complete names none. The chunks are read first, then the rest side by side,
     as private work (`diagnostics.private_work`): which reads run, and what they read,
     follow the kinds of key listed and the rows hidden from the request, so none of it
     reaches the request's `Server-Timing`. The label scope is taken before, where its
@@ -133,7 +136,7 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
                 chunk_parents(
                     org, namespace, {c.parent for c in found}, named | set(observed.values())
                 ),
-                link_ends.withheld_digests(org, namespace, named),
+                link_ends.withheld_digests(org, namespace, named, scope=WHOLE_NAMESPACE),
                 memory_repo.read_entity_summaries(org, namespace, set(entity_of.values())),
             )
             parents: ChunkParents

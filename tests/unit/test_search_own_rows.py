@@ -284,7 +284,7 @@ def _pg_reads() -> list[Any]:
             lambda: pg_memory.chunk_heads(ORG, [(SHADOW, "a", "u1", "k")]), id="chunk_heads"
         ),
         pytest.param(
-            lambda: pg_memory.parent_heads(ORG, NS, [("a", "u1", "s1", "k")], ["k"]),
+            lambda: pg_memory.parent_heads(ORG, NS, [row], ["k"]),
             id="parent_heads",
         ),
         pytest.param(lambda: pg_memory.usage_rows(ORG, [NS], ["k"]), id="usage_rows"),

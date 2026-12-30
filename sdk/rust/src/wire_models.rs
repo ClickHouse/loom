@@ -58845,6 +58845,8 @@ pub struct GrantsInviteOutput {
     pub expires_at: Option<String>,
     #[serde(default = "default_grants_invite_output_emailed")]
     pub emailed: bool,
+    #[serde(default = "default_grants_invite_output_signs_up")]
+    pub signs_up: bool,
 }
 impl std::fmt::Debug for GrantsInviteOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -58858,6 +58860,7 @@ impl std::fmt::Debug for GrantsInviteOutput {
             .field("invite_id", &self.invite_id)
             .field("expires_at", &self.expires_at)
             .field("emailed", &self.emailed)
+            .field("signs_up", &self.signs_up)
             .finish_non_exhaustive()
     }
 }

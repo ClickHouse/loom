@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from typing import Any
 
 import pytest
 
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import SearchTraceLogInput, SearchTraceLogOutput
 from server.memory.app.search import trace as ms
 from server.settings import settings
@@ -191,7 +193,10 @@ def _digests_withheld(monkeypatch: pytest.MonkeyPatch, withheld: set[str]) -> li
 
     asked: list[list[str]] = []
 
-    async def withheld_digests(org: str, namespace: str, keys) -> set[str]:
+    async def withheld_digests(org: str, namespace: str, keys, *, scope: Any) -> set[str]:
+        # A trace row's keys are judged over the whole namespace: its ops refuse a narrowed
+        # request, and run.complete names no key.
+        assert scope is WHOLE_NAMESPACE
         asked.append(sorted(keys))
         return withheld & set(keys)
 

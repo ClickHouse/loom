@@ -2557,7 +2557,7 @@ Resolve a memory's origin for user-facing provenance.
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `written_at` | `str` | The live version's `created_at`, as a string. |
 | `source_resource_id` | `str` | Caller-supplied pointer to the primary cited source (file/doc/URL). |
-| `links` | `list[MemoryProvenanceLink]` | Authored "derived_from"/etc. edges (memory.link) touching this memory. |
+| `links` | `list[MemoryProvenanceLink]` | The newest 50 authored links (memory.link) into or out of this key that the caller is served. |
 | `copied_from_namespace` | `str` | The namespace a copy wrote this key from (`memory.copy_to`, `memory.cross_promote`, a copy rule's run). |
 | `copied_from_memory_id` | `str` | The id of the memory the copy was made from; "" whenever `copied_from_namespace` is. |
 | `copied_from_key` | `str` | That memory's key while it is live there; "" otherwise. |
