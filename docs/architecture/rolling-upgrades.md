@@ -28010,12 +28010,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       under another user, is refused 422 `renamed_readers`
       (`labels.refuse_renamed_readers`), and so is a kind row's value whose label would
       store it in the shadow (422 `derived_from_mirror`, or `label_too_wide` with cause
-      `record`). Where the destination's label is narrower than the source's, the old
-      key's redirect takes it (`move._redirect_source`): under the shadow, the source's
-      version under the target is tombstoned with `labels.SUPERSEDED_TRACE` in the same
-      insert, and no webhook names the redirect, so a reader of the source who does not
-      read the destination finds the old key missing; beside a kept version of the old
-      key in the shadow, the old key holds no redirect (`redirected: false`). Its receipt names
+      `record`). Where the row the old key's redirect names, the destination or the row
+      a merge went into, is labelled more narrowly than the source, the redirect takes
+      that row's label columns (`move._redirect_source`): in the shadow, over the
+      identity's version there, a deleted one included, with the source's version under
+      the target tombstoned with `labels.SUPERSEDED_TRACE` in the same insert and no
+      webhook, so a reader of the source who does not read that row finds the old key
+      missing. Over a kept version of the old key in the shadow, a move whose own label
+      narrows the source is refused 422 `kept_beside_shared` or `row_key_held` before its
+      write; one the new key's version narrows deletes the source and answers
+      `redirected: false`, and a `no_delete` source is refused 423 before the write. Its receipt names
       the mover's writer rule, kind and declaration, the outcome is counted in
       `loom.write.derived_from_mirror`, and the stored label's counters name
       `memory.move`: an implicit declaration in `loom.write.label_declared_empty`, and a

@@ -1149,7 +1149,7 @@ async def test_a_move_that_keeps_a_redirect_announces_the_source_revised(
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", noop)
     monkeypatch.setattr(memory_repo, "embedding_mirror_for_keys", noop)
     monkeypatch.setattr(memory_repo, "restamp_embedding_rows", noop)
-    await move._redirect_source(_memory_row("old/key"), "dest-id", ch=None)
+    await move._redirect_source(_memory_row("old/key"), "dest-id", ch=None, dest=None)
     assert _events(announced) == {("memory.revised", "old/key")}
 
 

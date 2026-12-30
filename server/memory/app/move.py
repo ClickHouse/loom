@@ -95,7 +95,9 @@ from server.memory.store import operator_edges, protection_gate, upstream_reads
 from server.memory.store.rows import serves_unread_text, version_over
 
 if TYPE_CHECKING:
-    from server.memory.domain.labels import LabelSet
+    from collections.abc import Iterable
+
+    from server.memory.domain.labels import LabelSet, Pair
     from server.memory.store import MemoryRow
 
 log = logging.getLogger(__name__)
@@ -540,35 +542,135 @@ def _copies(
     return tuple(copies), tuple(carried.values()), tuple(refreshed.values())
 
 
-def _narrowed_to(source: MemoryRow, label: LabelSet | None) -> LabelSet | None:
-    """The destination's stored label `label` where the redirect takes it: one that adds
-    an entry or an item set to the source's and keeps every entry of it, so a reader of
-    the source who does not read the destination is not sent its id. The redirect carries
-    the source's text, so it never takes a label that drops one of the source's entries.
-    None where the redirect keeps the source's label."""
-    if label is None or label.label_set_id == source.label_set_id:
+# The label columns that say who reads a row, which a redirect takes from the row it names.
+_READ_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed")
+
+
+def _narrows(source: MemoryRow, entries: Iterable[str], label_set_id: int) -> bool:
+    """Whether a label of `entries`, stored as `label_set_id`, is read by fewer than the
+    source's: another label that keeps every entry of the source's, so it adds an entry
+    or an item set. The redirect carries the source's text, so it never takes a label that
+    drops one of the source's entries."""
+    if label_set_id == source.label_set_id:
+        return False
+    return set(source.input_namespaces or ()) <= {str(e) for e in entries}
+
+
+def _narrowed_home(source: MemoryRow, dest: Any) -> tuple[str, dict[str, Any]] | None:
+    """Where the redirect of `source` lives when `dest`, the row it names (a stored row,
+    a mapping or an object), is read by fewer than the source (`_narrows`): the name
+    `dest` is stored under and its read columns. None where the redirect keeps the
+    source's name and label: every reader of the source reads `dest`, or `dest` is
+    unknown."""
+    if dest is None:
         return None
-    return label if set(source.input_namespaces or ()) <= set(label.entries) else None
+    entries = label_rules.column(dest, "input_namespaces") or ()
+    if not _narrows(source, entries, int(label_rules.column(dest, "label_set_id") or 0)):
+        return None
+    namespace = str(label_rules.column(dest, "namespace"))
+    return namespace, {c: label_rules.column(dest, c) for c in _READ_COLUMNS}
 
 
-async def _redirect_source(
-    source: MemoryRow, dest_id: str, ch: Any, *, label: LabelSet | None = None
-) -> bool:
+async def _old_key_versions(
+    source: MemoryRow, *, deleted: bool = False
+) -> tuple[Pair[MemoryRow], list[MemoryRow]]:
+    """The old key's versions under the source's identity, under the target and its
+    derived shadow, a deleted one with `deleted` (`memory_repo.live_heads_of_key`), and the
+    live ones split by the request's label scope (`labels.split_key`), as memory.set reads
+    the key it writes."""
+    identity = memory_repo.Identity(
+        org=source.org,
+        namespace=naming.target_of(source.namespace),
+        agent=source.agent,
+        user_id=source.user_id,
+        session_id=source.session_id,
+    )
+    heads = await memory_repo.live_heads_of_key(
+        identity,
+        source.memory_key,
+        scope=request_scope(),
+        strong=True,
+        include_tombstoned=deleted,
+    )
+    pair = await labels.split_key(identity, [h for h in heads if h.tombstoned_at is None])
+    return pair, heads
+
+
+async def _refuse_redirect_beside(set_input: MemorySetInput, source: MemoryRow) -> None:
+    """Before the destination is written, the refusals of a redirect that would land on
+    another live version of the old key under the source's identity in the derived
+    shadow, where a redirect narrower than a source under the target is stored
+    (`_redirect_apart`). Where the destination's label narrows the source's (`_narrows`),
+    as memory.set refuses a write of that label at the old key
+    (`labels.refuse_over_other_side`): 422 `kept_beside_shared`, or `row_key_held` when
+    the request does not read that version, which confirms only that a version holds the
+    row key. Where only the version of the new key the destination is written over can
+    narrow it (`_new_key_narrows`), the move may leave the source deleted with no redirect,
+    so a source locked `no_delete` is refused first, as a move without a redirect is
+    (423 `LOCKED`), and nothing is stored."""
+    if naming.is_shadow(source.namespace):
+        return
+    pair, heads = await _old_key_versions(source)
+    shadow = naming.shadow_of(naming.target_of(source.namespace))
+    beside = next((h for h in heads if h.namespace == shadow), None)
+    if beside is None:
+        return
+    label = set_input._label
+    if label is not None and _narrows(source, label.entries, label.label_set_id):
+        labels.refuse_over_other_side(pair, beside, label)
+    elif pair.kept_version(beside) and await _new_key_narrows(set_input, source):
+        _lock.assert_unlocked(source, "delete", op=MEMORY_MOVE)
+
+
+async def _new_key_narrows(set_input: MemorySetInput, source: MemoryRow) -> bool:
+    """Whether the version of the new key the destination is written over can narrow its
+    label: the identity holds a live version there of another label set than the
+    source's."""
+    identity = memory_repo.Identity(
+        org=set_input.org,
+        namespace=set_input.namespace,
+        agent=set_input.agent,
+        user_id=set_input.user_id,
+        session_id=set_input.session_id,
+    )
+    heads = await memory_repo.live_heads_of_key(
+        identity, set_input.memory_key, scope=request_scope(), strong=True
+    )
+    return any(h.label_set_id != source.label_set_id for h in heads)
+
+
+async def _destination_row(set_out: Any, set_input: MemorySetInput, dest_id: str) -> Any:
+    """The row the redirect names, as stored: the row the write stored, or on a merge the
+    row it merged into, read under the request's scope, as the merge read it. None when
+    neither is known."""
+    if not set_out.noop:
+        return getattr(set_out, "_row", None) or None
+    return await memory_repo.get_by_id(
+        dest_id,
+        scope=request_scope(),
+        org=set_input.org,
+        namespace=set_input.namespace,
+        fresh=True,
+    )
+
+
+async def _redirect_source(source: MemoryRow, dest_id: str, ch: Any, *, dest: Any) -> bool:
     """The redirect: a new version of the SOURCE row with `status='duplicate'` and
     `duplicate_of` = the destination, every other column carried forward (the builder + the
     typed insert). The search mirror is re-emitted with the same status so the dense leg's own
     predicate hides the row before the sort (the `dedup_collapse` pattern); the source's
     verbatim chunks are tombstoned. Both fail-open: the loom.memory version is the record of
-    the move. Where the destination's label `label` is narrower than the source's
-    (`_narrowed_to`), the redirect takes it, and is written where a row of it is stored:
-    under another name, as memory.set leaves a key it stores there (`_redirect_apart`).
+    the move. Where `dest`, the row it names as stored, is read by fewer than the source
+    (`_narrowed_home`), the redirect takes its read columns, so only the destination's
+    readers are sent its id: under the source's name, its vectors relabelled with it, or
+    under the other name, as memory.set leaves a key it stores there (`_redirect_apart`).
     Returns whether the old key redirects."""
-    narrowed = _narrowed_to(source, label)
-    columns = labels.label_columns(narrowed) if narrowed is not None else {}
-    if narrowed is not None:
-        stored_in = labels.store_namespace(naming.target_of(source.namespace), narrowed)
+    home = _narrowed_home(source, dest)
+    columns: dict[str, Any] = {}
+    if home is not None:
+        stored_in, columns = home
         if stored_in != source.namespace:
-            return await _redirect_apart(source, dest_id, narrowed, stored_in, ch)
+            return await _redirect_apart(source, dest_id, stored_in, columns, ch)
     now = naive_utc_now()
     row = memory_repo.build_memory_version_row(
         source,
@@ -585,8 +687,11 @@ async def _redirect_source(
         mirror = await memory_repo.embedding_mirror_for_keys(
             source.org, source.namespace, [source.memory_key], ch=ch
         )
+        # A vector takes its head's label set and removals, so a redirect a search serves
+        # with `include_duplicates` reaches the readers memory.get serves it to.
+        relabel = {c: columns[c] for c in ("label_set_id", "reach_removed") if c in columns}
         mine = [
-            r
+            {**r, **relabel}
             for r in mirror
             if (str(r.get("agent")), str(r.get("user_id")), str(r.get("session_id")))
             == (source.agent, source.user_id, source.session_id)
@@ -604,33 +709,25 @@ async def _redirect_source(
 
 
 async def _redirect_apart(
-    source: MemoryRow, dest_id: str, label: LabelSet, stored_in: str, ch: Any
+    source: MemoryRow, dest_id: str, stored_in: str, columns: dict[str, Any], ch: Any
 ) -> bool:
-    """The redirect of `source` under `label`, stored in `stored_in`, the other name than
-    the source's. The source's version under its own name is tombstoned as memory.set
-    tombstones a key's version under the other name than the row it stores
-    (`labels.SUPERSEDED_TRACE`, its vectors and chunks with it, no webhook), and the
-    redirect is written above it under the label's name, in one insert: a reader who does
-    not read `label` finds the old key missing, as after memory.set, and the destination's
-    readers follow it. Another version the identity holds at the old key under that name,
-    such as a person's kept version beside the shared source, stays as it is, and the old
-    key then holds no redirect (False)."""
-    identity = memory_repo.Identity(
-        org=source.org,
-        namespace=naming.target_of(source.namespace),
-        agent=source.agent,
-        user_id=source.user_id,
-        session_id=source.session_id,
-    )
-    heads = await memory_repo.live_heads_of_key(
-        identity,
-        source.memory_key,
-        scope=WHOLE_NAMESPACE,
-        strong=True,
-        include_tombstoned=True,
-        ch=ch,
-    )
+    """The redirect of `source`, a row under the target, with the read columns `columns`,
+    stored in `stored_in`, the derived shadow. The source's version under the target is
+    tombstoned as memory.set tombstones a key's version under the other name than the row
+    it stores (`labels.SUPERSEDED_TRACE`, its vectors and chunks with it, no webhook), and
+    the redirect is written above it in the shadow, over the identity's version of the old
+    key there, a deleted one included, in one insert: a reader who does not read the
+    destination finds the old key missing, as after memory.set, and its readers follow the
+    redirect. No webhook names it: a derived shadow's change sends none. A kept version
+    there, which memory.set never writes over, was refused before the destination was
+    written (`_refuse_redirect_beside`), unless the new key's version narrowed the label
+    since: that version stays, the source is deleted once its `delete` lock allows, and
+    the old key holds no redirect (False)."""
+    pair, heads = await _old_key_versions(source, deleted=True)
     there = next((h for h in heads if h.namespace == stored_in), None)
+    kept = there is not None and there.tombstoned_at is None and pair.kept_version(there)
+    if kept:
+        _lock.assert_unlocked(source, "delete", op=MEMORY_MOVE)
     retired_at = version_over(source)
     tombstone = memory_repo.build_memory_version_row(
         source,
@@ -642,8 +739,7 @@ async def _redirect_apart(
     )
     rows: list[dict[str, Any]] = [tombstone]
     read: list[MemoryRow | None] = [source]
-    redirect: dict[str, Any] | None = None
-    if there is None or there.tombstoned_at is not None:
+    if not kept:
         redirect = memory_repo.build_memory_version_row(
             source,
             namespace=stored_in,
@@ -651,16 +747,12 @@ async def _redirect_apart(
             status="duplicate",
             duplicate_of=dest_id,
             updated_at=naive_utc_now(),
-            **labels.label_columns(label),
+            **columns,
         )
-        # Over no live head: a deleted version under that name is outranked.
-        rows, read = [tombstone, redirect], [source, None]
+        rows, read = [tombstone, redirect], [source, there]
     await memory_repo.insert_versions_over_heads(rows, read, ch=ch, exact=True)
-    if redirect is not None:
-        # Announced as the redirect under the source's name is: a derived shadow's sends none.
-        await webhooks.announce([("memory.revised", redirect)])
     await _mem._retire_searched(source, version=retired_at)
-    return redirect is not None
+    return not kept
 
 
 async def _tombstone_source(source: MemoryRow, dest_id: str) -> None:
@@ -769,6 +861,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._label, set_input._label_carried = await _destination_label(
             input, set_input, source
         )
+        if input.keep_redirect:
+            await _refuse_redirect_beside(set_input, source)
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.
         set_input._carried_pin = await app_provenance.carried_pin(source)
@@ -804,10 +898,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         await _ops.link_edge(*edges.copies)
     redirected = False
     if input.keep_redirect:
-        # Under the label the destination stored. A merge's is the label it was judged
-        # under: that of the row it merged into, or narrower than an unlabelled one.
-        stored = getattr(set_out, "_label", None) or set_input._label
-        redirected = await _redirect_source(source, dest_id, ch, label=stored)
+        dest = await _destination_row(set_out, set_input, dest_id)
+        redirected = await _redirect_source(source, dest_id, ch, dest=dest)
     else:
         await _tombstone_source(source, dest_id)
     if edges.removals:

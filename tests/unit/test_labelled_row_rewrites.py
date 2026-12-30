@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.auth import aliases, namespace_labels, reach
 from server.auth import context as auth_context
@@ -56,6 +57,7 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput
 from server.memory.api.models_temporal import MemoryHistoryInput
 from server.memory.app import (
+    conflicts,
     curation,
     handlers,
     labels,
@@ -70,13 +72,15 @@ from server.memory.app import (
 from server.memory.app import move as mv
 from server.memory.app import update as update_mod
 from server.memory.app.key_supersession import same_key_victims
+from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.delete_marks import move_trace, moved_from
 from server.memory.domain.labels import ItemEntry, ItemEvidence, LabelSet
 from server.memory.domain.run_reads import RunReads
 from server.memory.domain.upstream import Edge, Version
-from server.memory.store import operator_edges, pg_memory, upstream_reads
+from server.memory.store import lifecycle, operator_edges, pg_memory, upstream_reads
 from server.memory.store import reads as memory_reads
 from server.memory.store import webhooks as webhook_store
+from server.memory.store.rows import identity_key
 from server.observability import audit, metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
@@ -135,8 +139,9 @@ SETS = {
     )
 }
 KEPT_SETS = frozenset(i for i, s in SETS.items() if labels.is_kept(s))
-# The label columns a row stores.
+# The label columns a row stores, and those that say who reads it.
 LABEL_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed", "derived_from_run")
+READ_COLUMNS = LABEL_COLUMNS[:3]
 # The label fields of a write's audit receipt (`labels.audit_fields`).
 RECEIPT_LABEL_FIELDS = (
     "writer_rule",
@@ -1244,8 +1249,11 @@ def _redirected_apart(
         "duplicate",
         dest_id,
     )
-    assert {c: redirect[c] for c in LABEL_COLUMNS} == {c: dest[c] for c in LABEL_COLUMNS}
-    assert redirect["memory_id"] == source["memory_id"]
+    assert {c: redirect[c] for c in READ_COLUMNS} == {c: dest[c] for c in READ_COLUMNS}
+    assert (redirect["memory_id"], redirect["derived_from_run"]) == (
+        source["memory_id"],
+        source["derived_from_run"],
+    )
     if source["namespace"] == dest["namespace"]:
         return
     (*_, retired) = [
@@ -1313,19 +1321,32 @@ async def test_a_moves_value_leaves_the_old_key_missing_to_who_reads_its_row_alo
     _redirected_apart(store, source, dest, out.memory_id)
 
 
-async def test_a_moves_value_keeps_a_kept_version_beside_its_row_and_leaves_no_redirect(
+async def test_a_moves_value_redirects_over_a_deleted_version_of_its_key_in_the_shadow(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the redirect of a move whose new text took a narrower label is written
-    over another version its row's identity holds at the old key under the shadow, x's
-    kept version beside the shared row, or the shared row stays served to its readers
-    with a redirect they cannot follow: the kept version stays as it is, the shared row
-    is tombstoned as memory.set tombstones a version under the other name, and the old
-    key holds no redirect, as the answer says."""
+    """Fails when the redirect of a move whose new text took a narrower label is refused
+    503 `ADMISSION_CONTENDED` by the write check, which finds a deleted version of the old
+    key in the shadow under the row's identity where the redirect read none, or lands
+    below it: the key's labelled version was deleted before the row was written under the
+    target, and the redirect is written over the deleted version."""
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch, READ_S)
+    await _set("Freezes skip weekends.", key=OLD, label=LABELLED)
+    gone = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", memory_key=OLD)
+    assert (await handlers.handle_memory_delete_op(gone)).tombstoned
     await _set("Deploys freeze on Friday.", key=OLD, label=None)
     (source,) = _live(store, OLD).values()
+    (deleted,) = [r for k, r in store.final().items() if r["memory_key"] == OLD and k[1] == SHADOW]
+    assert deleted["tombstoned_at"] is not None
+    out = await mv.handle_memory_move(_move(value=REWRITTEN))
+    (dest,) = _live(store, NEW).values()
+    _redirected_apart(store, source, dest, out.memory_id)
+    assert _live(store, OLD)[SHADOW]["version"] > deleted["version"]
+
+
+def _kept_beside(store: MemoryStore, source: dict[str, Any]) -> dict[str, Any]:
+    """x's kept version of the source's key under its identity in the shadow, older than the
+    source, as memory.set stores a kept version beside the shared one."""
     kept = {
         **source,
         "namespace": SHADOW,
@@ -1336,9 +1357,79 @@ async def test_a_moves_value_keeps_a_kept_version_beside_its_row_and_leaves_no_r
         "version": source["version"] - 1,
     }
     store.versions.append(kept)
+    return kept
+
+
+async def test_a_moves_value_over_a_kept_version_beside_its_row_is_refused_as_memory_set_is(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a move whose new text takes a narrower label than its shared row is
+    stored while x's kept version of the old key is in the shadow under the row's
+    identity, where the redirect would be stored: memory.set of that label at the old key
+    is refused 422 `row_key_held` for a request that does not read the kept version, so
+    the move is refused the same before its destination is written, nothing stored."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    (source,) = _live(store, OLD).values()
+    kept = _kept_beside(store, source)
     # The bot reads the shared row alone.
     _reads(monkeypatch)
-    out = await mv.handle_memory_move(_move(value=REWRITTEN))
+    before = list(store.versions)
+    with pytest.raises(ValidationError) as moved:
+        await mv.handle_memory_move(_move(value=REWRITTEN))
+    assert store.versions == before
+    body = MemorySetInput(org=ORG, namespace=NS, agent="a", memory_key=OLD, value=REWRITTEN)
+    with pytest.raises(ValidationError) as written:
+        await write.handle_memory_set_op(body)
+    assert moved.value.to_detail()["reason"] == "row_key_held"
+    assert moved.value.to_detail() == written.value.to_detail()
+    assert _live(store, OLD) == {NS: source, SHADOW: kept}
+
+
+def _lock_no_delete(store: MemoryStore, row: dict[str, Any]) -> dict[str, Any]:
+    """A version of `row` that a `no_delete` lock holds."""
+    locked = {**row, "version": row["version"] + 1, "lock_mode": "no_delete", "locked_by": "u"}
+    store.versions.append(locked)
+    return locked
+
+
+async def test_a_move_without_a_value_onto_a_narrower_version_redirects_from_the_shadow(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a move that keeps its row's text, stored over a version of the new key
+    whose label carries an item, leaves the old key's redirect under the target, where
+    every reader of the row would be sent the id of a row the item's list hides from them:
+    the redirect is stored with the new row's label, where it is, the row's version under
+    the target tombstoned."""
+    await _set("Deploys freeze on Thursday.", key=NEW, label=ITEMS)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    (source,) = _live(store, OLD).values()
+    out = await mv.handle_memory_move(_move())
+    (dest,) = _live(store, NEW).values()
+    assert {c: dest[c] for c in READ_COLUMNS} == {
+        "input_namespaces": list(ITEMS.entries),
+        "label_set_id": ITEMS.label_set_id,
+        "reach_removed": [],
+    }
+    assert out.redirected
+    _redirected_apart(store, source, dest, out.memory_id)
+
+
+async def test_a_move_onto_a_narrower_version_beside_a_kept_version_leaves_no_redirect(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the redirect of a move whose label the new key's version narrowed is
+    written over x's kept version of the old key in the shadow, or the shared row stays
+    served with a redirect only that label's readers can follow: the kept version stays
+    as it is, the shared row is tombstoned as memory.set tombstones a version under the
+    other name, and the old key holds no redirect, as the answer says."""
+    await _set("Deploys freeze on Thursday.", key=NEW, label=ITEMS)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    (source,) = _live(store, OLD).values()
+    kept = _kept_beside(store, source)
+    _reads(monkeypatch, ITEMS.label_set_id)
+    out = await mv.handle_memory_move(_move())
     assert out.redirected is False
     assert _live(store, OLD) == {SHADOW: kept}
     retired = store.history(source["memory_id"])[-1]
@@ -1346,6 +1437,173 @@ async def test_a_moves_value_keeps_a_kept_version_beside_its_row_and_leaves_no_r
     assert retired["tombstoned_at"] is not None
     at_old = [r for r in store.versions if r["memory_key"] == OLD]
     assert out.memory_id not in json.dumps(at_old, default=str)
+
+
+async def test_a_no_delete_rows_move_onto_a_narrower_version_beside_a_kept_one_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row locked `no_delete`, moved with a redirect onto a key whose version
+    can narrow its label while x's kept version of its key is in the shadow, is stored, or
+    deleted with no redirect after the new key's write: such a move may delete the row,
+    so it is refused 423 `LOCKED` as a move without a redirect is, with nothing stored."""
+    await _set("Deploys freeze on Thursday.", key=NEW, label=ITEMS)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    (source,) = _live(store, OLD).values()
+    locked = _lock_no_delete(store, source)
+    kept = _kept_beside(store, source)
+    _reads(monkeypatch, ITEMS.label_set_id)
+    before = list(store.versions)
+    with pytest.raises(HTTPException) as refused:
+        await mv.handle_memory_move(_move())
+    assert refused.value.status_code == 423
+    assert store.versions == before
+    assert _live(store, OLD) == {NS: locked, SHADOW: kept}
+
+
+# The label of a move's value after its run read `s` alone, from a row with no label.
+READ_ALONE = LabelSet((READ_S,), (), "bot", "agent")
+
+
+@pytest.mark.parametrize("peer_label", [None, READ_ALONE], ids=["unlabelled", "labelled"])
+async def test_a_moves_value_merged_into_a_row_redirects_under_that_rows_label(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: Recorded,
+    peer_label: LabelSet | None,
+) -> None:
+    """Fails when a move whose value merges into a row the store holds redirects the old
+    key under a label no row was stored with, which no reader can follow, or under one
+    that sends a reader of the moved row alone the id of a row they cannot read: the
+    redirect takes the label of the row it names, where that row is read by fewer than
+    the moved row, and the moved row's own otherwise, since every reader of the moved row
+    reads an unlabelled row."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    peer = await _set("Freezes start Friday at noon.", key="deploy/peer", label=peer_label)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    (source,) = _live(store, OLD).values()
+    (merged,) = _live(store, "deploy/peer").values()
+    stored_sets = {s.label_set_id for s in recorded.labels}
+
+    async def merge(**_kw: Any) -> ConflictResult:
+        return ConflictResult(
+            verdict="merge", peers=[], existing_memory_id=peer, merge_scope="unscoped"
+        )
+
+    monkeypatch.setattr(conflicts, "check_on_commit", merge)
+    _reads(monkeypatch, READ_ALONE.label_set_id)
+    out = await mv.handle_memory_move(_move(value=REWRITTEN))
+    assert (out.memory_id, _live(store, NEW)) == (peer, {})
+    (redirect,) = _live(store, OLD).values()
+    assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", peer)
+    if peer_label is None:
+        assert redirect["namespace"] == NS
+        assert {c: redirect[c] for c in LABEL_COLUMNS} == {c: source[c] for c in LABEL_COLUMNS}
+    else:
+        _redirected_apart(store, source, merged, peer)
+        assert redirect["label_set_id"] in stored_sets
+    # A reader of the moved row alone follows it to an unlabelled row and learns no
+    # id of a labelled one; the merged row's readers follow it.
+    _reads(monkeypatch)
+    alone = await _get_old(follow=True)
+    assert (alone.found, alone.memory_id) == ((True, peer) if peer_label is None else (False, ""))
+    _reads(monkeypatch, READ_ALONE.label_set_id)
+    held = await _get_old(follow=True)
+    assert (held.found, held.memory_id, held.resolved_from) == (True, peer, OLD)
+
+
+async def test_a_redirect_in_the_shadow_relabels_its_vectors_with_the_row_it_names(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded
+) -> None:
+    """Fails when the redirect of a labelled row, stored in the shadow with the narrower
+    label of the new row it names, keeps its vectors under the row's own label set: a
+    search with `include_duplicates` would then serve it to readers of that label who do
+    not read the new row. Its vectors are restamped `duplicate` with the label set and
+    removals the redirect stores."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED)
+    (source,) = _live(store, OLD).values()
+    vector = {
+        **{c: source[c] for c in ("org", "namespace", "agent", "user_id", "session_id")},
+        "memory_key": OLD,
+        "label_set_id": source["label_set_id"],
+        "reach_removed": source["reach_removed"],
+    }
+    restamped: list[tuple[list[dict[str, Any]], str]] = []
+
+    async def mirror(org: str, namespace: str, keys: list[str], **_: Any) -> list[Any]:
+        return [dict(vector)] if (namespace, keys) == (SHADOW, [OLD]) else []
+
+    async def restamp(rows: list[dict[str, Any]], *, status: str, **_: Any) -> int:
+        restamped.append((rows, status))
+        return len(rows)
+
+    monkeypatch.setattr(mr, "embedding_mirror_for_keys", mirror)
+    monkeypatch.setattr(mr, "restamp_embedding_rows", restamp)
+    await mv.handle_memory_move(_move(value=REWRITTEN))
+    (redirect,) = _live(store, OLD).values()
+    ((rows, status),) = restamped
+    assert (status, redirect["namespace"]) == ("duplicate", SHADOW)
+    assert rows == [
+        {
+            **vector,
+            "label_set_id": redirect["label_set_id"],
+            "reach_removed": redirect["reach_removed"],
+        }
+    ]
+    assert redirect["label_set_id"] != source["label_set_id"]
+
+
+async def test_under_postgres_the_redirect_is_committed_over_a_deleted_version_in_the_shadow(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, under the Postgres authority, the redirect of a row under the target
+    into the shadow, over a deleted version of its key there, is not committed in one
+    commit with the row's tombstone, or its commit's check refuses the deleted version
+    the redirect was written over or admits a version written there since."""
+    await _set("Freezes skip weekends.", key=OLD, label=LABELLED)
+    gone = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", memory_key=OLD)
+    assert (await handlers.handle_memory_delete_op(gone)).tombstoned
+    await _set("Deploys freeze on Friday.", key=OLD, label=None)
+    identity = mr.Identity(org=ORG, namespace=NS, agent="a", user_id="-", session_id="-")
+    source = await mr.get_by_key(identity, OLD, scope=WHOLE_NAMESPACE)
+    assert source is not None
+    (deleted,) = [r for k, r in store.final().items() if r["memory_key"] == OLD and k[1] == SHADOW]
+    dest = {
+        "namespace": SHADOW,
+        "input_namespaces": [READ_S],
+        "label_set_id": READ_ALONE.label_set_id,
+        "reach_removed": [],
+    }
+    committed: list[tuple[list[dict[str, Any]], Any]] = []
+
+    async def commit(rows: list[dict[str, Any]], *, admission: Any, **_: Any) -> Any:
+        committed.append((rows, admission))
+        return SimpleNamespace()
+
+    async def published(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(lifecycle.pg_publish, "commit", commit)
+    monkeypatch.setattr(lifecycle.pg_publish, "publish", published)
+    _postgres(monkeypatch)
+    assert await mv._redirect_source(source, "dest-id", None, dest=dest)
+    ((rows, admission),) = committed
+    tombstone, redirect = rows
+    assert (tombstone["namespace"], tombstone["source_trace"]) == (NS, labels.SUPERSEDED_TRACE)
+    assert tombstone["tombstoned_at"] is not None
+    assert (redirect["namespace"], redirect["duplicate_of"]) == (SHADOW, "dest-id")
+    assert {c: redirect[c] for c in READ_COLUMNS} == {c: dest[c] for c in READ_COLUMNS}
+    assert redirect["version"] > max(tombstone["version"], deleted["version"])
+    source_key, redirect_key = identity_key(tombstone), identity_key(redirect)
+    assert set(admission.head_keys) == {source_key, redirect_key}
+    # Over the heads it read, the deleted version among them: the commit lands.
+    admission.recheck(source_key, _live(store, OLD)[NS])
+    admission.recheck(redirect_key, deleted)
+    pg_memory._refuse_deleted_copies(admission, {redirect_key: deleted})
+    with pytest.raises(pg_memory.HeadMoved):
+        admission.recheck(redirect_key, {**deleted, "version": deleted["version"] + 2})
 
 
 async def test_a_bots_move_with_a_value_after_no_recorded_read_keeps_its_rows_label(
