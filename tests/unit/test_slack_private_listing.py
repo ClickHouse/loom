@@ -609,6 +609,8 @@ def test_the_audit_row_of_a_follow_item_change_names_the_item_by_its_type(
     assert out.removed == [PLANS]
     subject = app.source_update_audit_subject(body, out.model_dump())
     assert (subject["added"], subject["removed"]) == ([], [{"type": "follow"}])
+    assert "plans-" not in json.dumps(subject)
+    assert app.source_update_audit_subject(body, arg_check.served(out)[1]) == subject
 
 
 @pytest.mark.parametrize("options", [NAMESPACE, MEMBERS], ids=["namespace", "members"])
@@ -625,15 +627,17 @@ def test_the_audit_row_of_an_add_names_the_follow_item_of_a_source_of_private_ch
     assert subject["items"][-1] == {"type": "follow"}
     assert len(subject["items"]) == len(out.items)
     assert "plans-" not in json.dumps(subject)
+    assert app.source_add_audit_subject(body, arg_check.served(out)[1]) == subject
 
 
+@pytest.mark.parametrize("options", [NAMESPACE, MEMBERS], ids=["namespace", "members"])
 def test_the_audit_row_of_a_dry_run_of_an_add_names_the_follow_item_by_its_type(
-    world: _World, seen: dict[str, Any]
+    world: _World, seen: dict[str, Any], options: dict[str, Any]
 ) -> None:
-    """A dry run of the add of a source of private channels has an audit row too, which
-    names the follow item by its type."""
+    """A dry run of the add of a source of private channels, of either access, has an
+    audit row too, which names the follow item by its type."""
     items = [{"type": "channel", "id": SECRET}, PLANS]
-    body = _private_add(NAMESPACE, items=items, dry_run=True)
+    body = _private_add(options, items=items, dry_run=True)
     out = asyncio.run(app.handle_knowledge_source_add(body))
     assert out.items[-1] == PLANS
     subject = app.source_add_audit_subject(body, out.model_dump())

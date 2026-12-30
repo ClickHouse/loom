@@ -61,6 +61,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.kinds.linear import team_held
 from server.knowledge.domain.sources import (
     CHAT_KIND,
+    ITEM_FIELDS,
     NAMESPACE_ACCESS,
     KnowledgeSource,
     channel_items,
@@ -316,8 +317,8 @@ def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dic
     return out
 
 
-# The items whose fields are name patterns (`domain.sources.ITEM_FIELDS`).
-_PATTERN_ITEMS = frozenset({"follow", "propose"})
+# The chat kind's items that are no channel item (`domain.sources.ITEM_FIELDS`).
+_PATTERN_ITEMS = frozenset(ITEM_FIELDS[CHAT_KIND]) - {"channel"}
 
 
 def audit_items(answer: Mapping[str, Any], key: str) -> list[dict[str, Any]]:

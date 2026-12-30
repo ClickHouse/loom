@@ -523,6 +523,8 @@ def test_an_audit_row_names_a_follow_item_of_a_source_of_private_channels_by_its
     propose = {"type": "propose", "include": ["plans-*"], "exclude": []}
     items = [channel, follow, propose]
     by_type = [channel, {"type": "follow"}, {"type": "propose"}]
+    # A later item type of the chat kind fails here: its author decides how a row names it.
+    assert source_items_view._PATTERN_ITEMS == {"follow", "propose"}
     for access in ("namespace", "members"):
         answer = {"kind_options": {"private_channels": {"access": access}}, "added": items}
         assert source_items_view.audit_items(answer, "added") == by_type
