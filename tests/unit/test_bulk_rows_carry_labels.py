@@ -242,7 +242,7 @@ async def test_a_relabelling_repeat_still_reinforces_the_row(monkeypatch) -> Non
     ):
         state, _plan = await _settled(monkeypatch, _stored(value), {}, entry)
         assert [s.outcome for s in state.steps] == [StepOutcome.RELABEL]
-        assert state.restated_ids == [STORED_ID]
+        assert state.restated == [("n", STORED_ID)]
 
 
 async def test_a_ttl_only_repeat_on_a_read_only_row_is_locked(monkeypatch) -> None:
@@ -254,7 +254,7 @@ async def test_a_ttl_only_repeat_on_a_read_only_row_is_locked(monkeypatch) -> No
         monkeypatch, stored, {"memory_key": "k", "value": value, "ttl_seconds": 60}
     )
     assert state.memory_rows == [] and state.skipped_locked == ["k"]
-    assert state.skipped_unchanged == 0 and state.restated_ids == []
+    assert state.skipped_unchanged == 0 and state.restated == []
     assert state.results[0].conflict_verdict == "locked"
 
 
@@ -393,7 +393,7 @@ async def test_a_repeat_after_a_value_that_did_not_land_keeps_the_stored_labels(
     state, plan = await _settled(monkeypatch, stored, merge, other, again)
     assert plan.memory_rows == [] and plan.embedding_rows == []
     assert [r.version for r in state.results] == [0, 0]
-    assert state.skipped_unchanged == 1 and state.restated_ids == [STORED_ID]
+    assert state.skipped_unchanged == 1 and state.restated == [("n", STORED_ID)]
     state, plan = await _settled(monkeypatch, stored, merge, other, {**again, "pinned": True})
     (row,) = plan.memory_rows
     assert row["sensitivity"] == "high" and "sensitivity:high" in row["tags"]

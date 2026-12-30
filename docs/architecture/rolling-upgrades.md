@@ -28445,11 +28445,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reports as `retained_from`, over the versions the caller's label condition admits,
       after `FINAL` when it reads a label column, less the versions of each active record
       whose writer's memory row carries a removal the caller does not hold, which the read
-      drops after it; N-1 reads it over every version of the namespace itself. So while
-      both builds serve, one request can get records, a gap or a start time from N that
-      N-1 does not give. The change stores nothing, so a rollback needs no step.
-      `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      drops after it; N-1 reads it over every version of the namespace itself. Under the
+      Postgres memory authority, for a caller whose label condition leaves out a removal,
+      N first waits at the namespace's delivery barrier for memory rows, and answers 503
+      `PROJECTION_BEHIND` when the wait runs out or a memory delivery of the namespace is
+      parked, where N-1 answers. So while both builds serve, one request can get records,
+      a gap, a start time or that 503 from N that N-1 does not give. The change stores
+      nothing, so a rollback needs no step. `tests/unit/test_record_query_per_writer.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 1108. **An answer files each item's read receipt by the name the item is stored under**
       (no migration, no setting, no wire field; no stored row changes shape;
@@ -28775,7 +28778,150 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1118. **`memory.delete` removes only the versions of a key its caller is served, and its
+1118. **A read of memory at a past time dates the namespace's history from the oldest
+      version the caller may read, and widens past an identity that holds none** (no
+      migration, no setting, no wire field; `past_time.oldest_version`,
+      `before_retained_history`, `_holds`). A read of memory at a past time,
+      `memory.changes` and `namespace.history_coverage` report `before_retained_history`,
+      and `retained_from` where they report it. N reads both over the versions of the
+      namespace and its readable derived shadow that the caller's label condition admits,
+      runs those statements as private work, and treats a read that found only versions
+      the condition leaves out at the time asked as one that found none. N-1 reads them
+      over every version under those names and counts them in `Server-Timing`. A
+      `memory.get` at a past time whose own identity's newest version at the record time
+      under each of the namespace's names is one the caller may not read widens on N to
+      another identity of the same user, as a read with no time field does; N-1 stays on
+      that identity and answers from its versions there, where a hidden version that
+      decides answers as a key never written. So while both builds serve, a caller who may
+      not read an older version gets a gap or a later start from N that N-1 does not give,
+      and may get another agent's version from N where N-1 answers from the caller's own
+      identity; a reader of every version gets the same answer from both.
+      `namespace.rollback` bounds `as_of` by the same version on both builds. The change
+      stores nothing, so a rollback needs no step.
+      `tests/unit/test_memory_history_start_readable.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1119. **A document, a working-memory block, a context offload and a conversation turn wait
+      for an unfinished erasure that may reach them, on N only** (no migration, no stored
+      form, no wire field; a write N-1 stores, N may answer 503). N reads the erasure
+      ledger right before it stores a document's row (under the Postgres authority its
+      head, on the commit's transaction), a working-memory block or its ClickHouse
+      tombstone, a context offload, and a conversation turn, its vector or its save's
+      head, and refuses the write with the retryable 503 `BACKEND_UNAVAILABLE`
+      (`ErasureUnfinished`) while an erasure of the target of the namespace it stores
+      under, of a list that names that target, of a scope type N cannot read, or of the
+      turn's own session is unfinished ([memory consent](memory-consent.md)). N's document
+      delete, bulk delete and move, and its ClickHouse working-memory delete, read the
+      ledger before they record a removal, and N's move reads it again under its claims
+      before it copies. A source sync file N holds back keeps the wait reason
+      `erasure_unfinished`, which N reads as class `dependency` and N-1 as `item`, so a
+      retry of dependency failures that N-1 serves leaves it given up until the next full
+      listing. N's save takes the namespace's conversation heads lock shared, and N's
+      erasure page of a namespace's or a session's heads takes it alone. Under the
+      Postgres authority N reads the ledger for a context offload, a turn and its vector
+      on a pooled connection, which no lock orders with the erasure's step, so such a
+      write whose read came before the erasure was recorded can land after that step, as
+      any write can on ClickHouse. N-1 reads no ledger on those paths and its save takes
+      no heads lock, so a write an N-1 replica admits while an erasure runs can land after
+      the step that erases its table too. The residue census counts such a row and the
+      saga does not complete while one is left, as beside every build. An N-1 erasure page
+      takes no heads lock, so an N save it does not wait for may commit a first head after
+      that page; the census counts it the same way. An N speaker run whose rewrite N's
+      funnel holds back gives its attempt back. No row changes shape, so a rollback needs
+      no step and no operator step is needed.
+      `tests/unit/test_erasure_hold_stored_rows.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1120. **A repository's instruction-file refs are read by the names each caller reads, up
+      to 5,000 a name** (no migration, no wire field, no stored row changes;
+      `instructions.refs_for_repo`). N's sync, plan and hide bind the names they read in
+      the refs read and keep at most 5,000 refs under each; N's plan binds the request's
+      read scope too. When it names at least one id, N's sync also reads the refs of those
+      ids in every namespace, first within each name, and every namespace's watermark row;
+      a sync that names no id reads its own names alone. N-1 reads the first 5,000 refs of
+      the repository across the org in sort-key order. The builds answer alike while the
+      repository holds at most 5,000 refs in all. Past that, refs of namespaces that sort
+      first push the caller's out of N-1's read: N-1's hide serves a memory whose ref was
+      cut, its sync locates the marker of such a ref again and writes it `present`, which
+      drops a decline or keep, and its plan can propose a declined line again. N reads the
+      caller's namespaces whole; past 5,000 under one name its sync leaves that namespace
+      out of the call, its plan proposes nothing of that namespace's memories and its hide
+      hides none of them, each noting a partial answer (`refs_over_cap`,
+      `instruction_refs_over_cap`). A ref N-1 rewrote stays as written: a line declined
+      before such a rewrite is proposed again until a review declines it again, and a line
+      kept before a rewrite from `kept` to `present` can be proposed for removal again
+      until a review keeps it again. A rollback needs no step.
+      `tests/unit/test_instruction_refs_store.py`, `tests/unit/test_instruction_hide.py`,
+      `tests/unit/test_instructions_sync.py` and `tests/unit/test_instructions_plan.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1121. **`namespace.audit` and `namespace.validate` answer `healthy: false` when a rule
+      the verdict rests on did not run** (no migration, no stored form; wire change): N
+      answers `healthy: false` on `namespace.audit` when `coverage.rules_skipped` names
+      `summary_live`, `summary_ledger`, `exact_key_store`, `double_encoded_values` or
+      `projection`, and on `namespace.validate` when it names a check of severity
+      `error`, with `strict` a check of severity `warning`, or `projection`, whatever the
+      findings say. N-1 answers the field from the findings of the rules that ran. A call
+      gets the answer of the replica it reaches, so during the overlap one replica may
+      answer `healthy: true` to a report another answers `false`. `skipped` and
+      `coverage` read the same on both builds, and a reader that needs one answer across
+      the overlap reads `coverage.rules_skipped`. Nothing is stored (the stored finding
+      counts hold no verdict), no gate holds the rollout and a rollback leaves nothing
+      behind. `tests/unit/test_namespace_audit.py` and
+      `tests/unit/test_namespace_validate.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1122. **A usage credit is recorded under the name its row is stored in** (no migration,
+      setting or wire field; a `loom.memory_usage_events` row of a labelled memory names
+      another namespace by build). N records each credit of `memory.outcome`,
+      `run.complete`, a batch's merge and restatement and a capture's dropped restatement
+      under the name of the row it credits, a labelled row's under its namespace's derived
+      shadow, as both builds record the recall touch and the usage fold's `acted`;
+      `memory.set`'s merge and `memory.outcome_run` record under the namespace's name on
+      both builds, since the rows they credit are stored there. N-1 records those credits
+      under the namespace's name. N counts a credit for the row of its id stored under
+      the name it was recorded under and for no other, so on N a credit N-1 recorded for
+      a labelled row counts for the namespace's row of its id, if one holds it. A kept
+      version keeps the shared row's id, and so does a person's labelled revision of
+      their kept version, so N-1's credit of either counts on N for the shared row, as
+      N-1 counts it. A credit of any other labelled row, whose id no row of the
+      namespace holds, counts for no row: an undercount while N-1 serves, and no leak.
+      N-1's reads of a credit N recorded under the shadow: a search hit's counters
+      (`include_usage`) take it on the labelled row's hit and on the hit of the
+      namespace's row of the same id, as N-1 takes the recall and `acted` credits there;
+      `memory.get` and the usage fold take it for the labelled row, and `memory.bulk_get`
+      and `memory.list` for a page whose first row is in the shadow; the stack,
+      `memory.list` by score, `memory.outcome`'s answer, `memory.proposals`, the namespace
+      worklist, team promotion and the curator read the namespace's name, so N-1 shows no
+      count of it on the labelled row (team promotion can promote a labelled row whose
+      harm N recorded); `memory.health` and the owner report match a row's totals by its
+      name and id on both builds, so both show it on the labelled row alone. N-1's
+      `run.retract_credit` reads the namespace's name alone: it leaves N's labels of
+      labelled rows standing, and a retraction on N, which reads both names and writes each
+      compensation under its label's name, cancels them. A report sent again labels a
+      memory once more only across builds: N reads a row's labels under its stored name
+      and a kept version's under the namespace's name too, so a report N-1 labelled is not
+      labelled again on N for a kept version and is labelled once under the shadow for any
+      other labelled row; N-1 reads the namespace's name alone, so a report N labelled is
+      labelled again on N-1 under the namespace's name, which counts on N as any credit
+      N-1 recorded, and N's retraction of the run cancels both. N-1's quarantine counts
+      the rejections recorded under the namespace's name and rejects the namespace's rows
+      of the reported row's identity and key, so a report of a labelled row it serves can
+      quarantine the namespace's row of that key and never the labelled row; N counts the
+      served row's rejections under its stored name and, in a shadow, rejects that row
+      alone, by its id and label set, so it counts none N-1 recorded for a labelled row.
+      An OKF import's check for an evidence event it already recorded reads the
+      namespace's name on N-1 and the row's stored name on N, so a batch served by the
+      other build can add one event to a row of the shadow it merged into or restated.
+      Every count differs by build only in which rows it names, and no reader is served a
+      count of a row it cannot read that N-1 alone would not serve. A rollback keeps the
+      credits N recorded: N-1 then reads them as above, and a later N reads them as its
+      own. No operator step is needed.
+      `tests/unit/test_usage_credit_stored_names.py`,
+      `tests/unit/test_search_usage_copies.py` and `tests/unit/test_negative_escalation.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1123. **`memory.delete` removes only the versions of a key its caller is served, and its
       answers name no store figures** (no migration, no setting, no stored form, no wire
       field; `handlers.handle_memory_delete`, `handlers._removable`). N leaves live every
       version of the key the caller is not served: one stored in the derived shadow under

@@ -254,8 +254,10 @@ class _BulkWriteState:
     identity_duplicates: dict[str, str] = field(default_factory=dict)
     identity_dup_ids: list[str] = field(default_factory=list)
     # A byte-identical restatement of the SAME key is the frequency signal: it reinforces the
-    # live row instead of vanishing. These are the rows to reinforce.
-    restated_ids: list[str] = field(default_factory=list)
+    # live row instead of vanishing. These are the rows to reinforce, each as (the name it
+    # is stored in, its memory id), where its evidence is recorded: a kept version in the
+    # derived shadow keeps the id of the shared row beside it.
+    restated: list[tuple[str, str]] = field(default_factory=list)
     # Whether the rows store the evidence class each entry states (`evidence_stored`), read
     # once a pass with the live rows (`bulk_set._bulk_existing_lookup`).
     states_evidence: bool = False
@@ -509,10 +511,11 @@ class _LockView:
         self.lock_until = cols.get("lock_until")
 
 
-def _note_restatement(state: _BulkWriteState, memory_id: str) -> None:
-    """Reinforce `memory_id` once for a byte-identical restatement of its value."""
-    if memory_id and memory_id not in state.restated_ids:
-        state.restated_ids.append(memory_id)
+def _note_restatement(state: _BulkWriteState, namespace: str, memory_id: str) -> None:
+    """Reinforce the row of `memory_id` stored under `namespace` once for a byte-identical
+    restatement of its value."""
+    if memory_id and (namespace, memory_id) not in state.restated:
+        state.restated.append((namespace, memory_id))
 
 
 def _refuse_entry(state: _BulkWriteState, memory_key: str, verdict: str) -> None:
@@ -591,7 +594,9 @@ def _bulk_skip_gate(
     if latest is None and restated and _restates_stored_row(state, entry):
         state.skipped_unchanged += 1
         state.unchanged[entry.memory_key] = (own_id, entry_sha)
-        _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
+        live = state.existing_rows.get(entry.memory_key)
+        if live is not None:
+            _note_restatement(state, live.namespace, str(live.memory_id or ""))
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
         return True
     # The same bytes already live under this identity, in another session or under another
@@ -1072,7 +1077,7 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             res.version, res.memory_id = 0, ""
         if step.outcome in (StepOutcome.UNCHANGED, StepOutcome.RELABEL):
             # The same bytes again: a restatement, whether or not it changes a label.
-            _note_restatement(state, str(row["memory_id"]))
+            _note_restatement(state, str(row["namespace"]), str(row["memory_id"]))
         if step.outcome is StepOutcome.UNCHANGED:
             state.skipped_unchanged += 1
             if step.repeats is None:  # a repeat's entry, the same, typed the row it repeats
@@ -1166,7 +1171,7 @@ def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) ->
     res.pinned_blocker_id = src.pinned_blocker_id
     if src.conflict_verdict == "merge":
         plan.merged.append(res.memory_key)
-        _note_restatement(state, plan.merged_into.get(id(repeated.row), ""))
+        _note_restatement(state, *plan.merged_into.get(id(repeated.row), ("", "")))
     elif src.conflict_verdict == "rejected":
         plan.rejected_pinned.append(res.memory_key)
 

@@ -42,7 +42,7 @@ from server.memory.app.decision_trust import (
     trust_fields,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
-from server.memory.app.instruction_hide import drop_stated_rows, present_refs
+from server.memory.app.instruction_hide import drop_stated_rows, present_refs, row_targets
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.search import dispute_mark, user_contradicted
 from server.memory.app.serve_line import (
@@ -2128,7 +2128,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         drop_unsettled(found, _repo_tags(input), surface="for_file")
     # Nor a row the request's repository already carries in an instruction file its
     # client loads: the agent has that line in its context.
-    refs = await present_refs(input.org, op="memory.for_file")
+    refs = await present_refs(input.org, row_targets([*rows, *notes]), op="memory.for_file")
     rows, stated = drop_stated_rows(rows, refs)
     notes, _stated = drop_stated_rows(notes, refs)
     served = rows + notes

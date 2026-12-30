@@ -54,7 +54,7 @@ from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.trust import hash_is_set
 from server.memory.store import proposals as proposals_repo
-from server.memory.store.usage import usage_totals
+from server.memory.store.usage import usage_totals_of
 from server.observability import degradations
 from server.settings import settings
 
@@ -303,7 +303,7 @@ async def _read_proposals(
     )
     policy = await _p.policy_for(input.org, input.namespace, ch=ch)
     rows, counts, left_over = await _page_rows(ch, input, located, policy, scope)
-    usage = await _usage_counts(ch, input.org, input.namespace, [str(r["mid"]) for r in rows])
+    usage = await _usage_counts(ch, input.org, input.namespace, rows)
     expiring_cut = _expiring_cutoff(input)
     # Each proposal beside the version its row was located at.
     kept: list[tuple[MemoryProposal, int]] = []
@@ -316,7 +316,7 @@ async def _read_proposals(
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
         c = counts.get(key, _p.GradedCounts())
-        used, harm, evidence = (usage or {}).get(mid, (0, 0, 0))
+        used, harm, evidence = (usage or {}).get(_stored_id(r), (0, 0, 0))
         sensitivity = str(r.get("sensitivity") or "")
         copied_from, copy_rule = _copy_origin(r)
         stored[mid] = hash_text(r.get("content_sha256"))
@@ -619,13 +619,20 @@ async def _name_same_text(
         p.same_text_total = max(count - 1, len(p.same_text_keys))
 
 
+def _stored_id(row: dict[str, Any]) -> tuple[str, str]:
+    """(the name a page row is stored in, a labelled row's derived shadow, its memory id):
+    the pair its usage credits are recorded under."""
+    return str(row["namespace"]), str(row["mid"])
+
+
 async def _usage_counts(
-    ch: Any, org: str, namespace: str, memory_ids: list[str]
-) -> dict[str, tuple[int, int, int]] | None:
-    """(used, harm, evidence) per memory id from the usage totals; None when unreadable
-    (the listing never fails on a counter, and an unread counter is not a zero)."""
+    ch: Any, org: str, namespace: str, rows: list[dict[str, Any]]
+) -> dict[tuple[str, str], tuple[int, int, int]] | None:
+    """(used, harm, evidence) per row (`_stored_id`) from its own usage totals
+    (`usage_totals_of`); None when unreadable (the listing never fails on a counter, and an
+    unread counter is not a zero)."""
     try:
-        return await usage_totals(org, namespace, memory_ids, ch=ch)
+        return await usage_totals_of(org, [_stored_id(r) for r in rows], ch=ch)
     except Exception as e:  # noqa: BLE001 — proposals list without usage
         degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)

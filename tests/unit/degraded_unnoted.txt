@@ -592,11 +592,11 @@ server/knowledge/app/vector_training.py::run::1                                 
 server/knowledge/app/writer_listener.py::Listener.stop::1                              logged_only_nonanswer  # the writer listener's stop at shutdown: logged, and the shutdown goes on
 server/knowledge/app/writer_listener.py::_hand_over::1                                 answer  # a handover whose stop failed answers 500, which the operation reads as no token and waits the row out (writer_client.ask_hand_over)
 server/knowledge/app/writer_listener.py::_held::1                                      answer  # a forward the writer failed answers 500, which the sender raises as OutcomeUnknown (writer_client.error)
+server/knowledge/app/writes.py::_beside::1                                            write  # a step after a commit not yet published: the call answers that refusal, or the failure of the links or confirm it sent
 server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers each entry to write `refused` with MODEL_CALL_REFUSED, which put_batch answers over_budget as a put does; nothing is written
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
 server/knowledge/app/writes.py::_remove_hidden::1                                      write  # a hidden document's removal; the delete answers as without it
-server/knowledge/app/writes.py::_store_bulk_under_claim::1                             write  # the links of an `unchanged` entry beside a pending batch: the call raises the failure once the rest is written
 server/knowledge/app/writes.py::_supersede_other_name::1                               write  # the published revision stands; reads resolve the two names by the served document
 server/knowledge/app/writes.py::handle_knowledge_bulk_add_op::gather::1                answer  # a failed entry's error is raised first (`_raise_failed`); what is left is refusals of rows that are committed, one of which the call raises
 server/llm/anthropic.py::_refusal::1                                                   noted_by_caller  # None sends the 400 on: AnthropicLLMClient._read raises it in _raise_for_status

@@ -142,7 +142,13 @@ async def test_an_embedding_row_in_a_flush_another_width_failed_is_sent_alone(
                 raise RuntimeError("Code: 190. Elements of the vector have a different width")
 
     ch = FlushRefused()
-    row: Any = {"org": "o", "msg_id": "m-1", "embedding": [0.1] * 4}
+    row: Any = {
+        "org": "o",
+        "namespace": "ns",
+        "thread_id": "t-1",
+        "msg_id": "m-1",
+        "embedding": [0.1] * 4,
+    }
     await conversations.insert_embedding(row, ch=ch)
     assert [s for _, _, s in ch.insert_calls] == [
         batched_insert_settings(),
@@ -165,7 +171,13 @@ async def test_a_batched_embedding_row_that_failed_for_another_reason_is_not_res
             raise RuntimeError("Code: 252. Too many parts")
 
     ch = TooManyParts()
-    row: Any = {"org": "o", "msg_id": "m-1", "embedding": [0.1] * 4}
+    row: Any = {
+        "org": "o",
+        "namespace": "ns",
+        "thread_id": "t-1",
+        "msg_id": "m-1",
+        "embedding": [0.1] * 4,
+    }
     with pytest.raises(RuntimeError, match="Code: 252"):
         await conversations.insert_embedding(row, ch=ch)
     assert [s for _, _, s in ch.insert_calls] == [batched_insert_settings()]
@@ -186,7 +198,13 @@ async def test_a_committed_embedding_row_another_width_failed_is_not_resent(
             raise RuntimeError("Code: 190. Elements of the vector have a different width")
 
     ch = WidthRefused()
-    row: Any = {"org": "o", "msg_id": "m-1", "embedding": [0.1] * 4}
+    row: Any = {
+        "org": "o",
+        "namespace": "ns",
+        "thread_id": "t-1",
+        "msg_id": "m-1",
+        "embedding": [0.1] * 4,
+    }
     with pytest.raises(RuntimeError):
         await conversations.insert_embedding(row, ch=ch)
     assert [s for _, _, s in ch.insert_calls] == [committed_insert_settings()]

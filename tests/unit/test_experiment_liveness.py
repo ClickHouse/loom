@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from server.core import pg_lease
+from server.core.errors import ErasureUnfinished
 from server.core.paths import REPO_ROOT
 from server.memory import store as memory_repo
 from server.memory.app import kind_status
@@ -831,7 +832,7 @@ def test_the_erasure_step_waiting_for_another_erasure_runs_again(
     from server.erasure.app import saga
     from server.erasure.app.saga_steps import ErasureStepError
 
-    waits = refusals.ErasureUnfinished("Memory intake waits for an unfinished erasure")
+    waits = ErasureUnfinished("Memory intake waits for an unfinished erasure")
     recomputed, raised = _erasure_step(
         monkeypatch, {"a": waits, "b": BackendUnavailableError("ClickHouse is down")}
     )
