@@ -12,6 +12,7 @@ from the statements."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import inspect
 import json
@@ -31,7 +32,7 @@ from pydantic import ValidationError
 
 from server.assistant.app import feedback as feedback_app
 from server.assistant.store import feedback as feedback_store
-from server.auth import agents, namespace_labels
+from server.auth import agents, field_access, namespace_labels
 from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
@@ -60,6 +61,7 @@ from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain.drafts import OpenCounts, OpenDraft, OpenRow
 from server.knowledge.domain.link_audits import serving_of
 from server.knowledge.domain.reports import ReportPage
+from server.knowledge.domain.section_split import detect_sections
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import reports as reports_store
@@ -2042,11 +2044,13 @@ def test_a_stale_sections_label_masks_the_values_of_a_class_the_request_does_not
     monkeypatch: pytest.MonkeyPatch, stale_marks: _StaleMarks, waiting_drafts: _WaitingDrafts
 ) -> None:
     """Fails when the label of a stale section, which spells its document's headings,
-    or the change note or a cleared section of one of its open drafts, holds a value of
+    or the change note or a cleared section of any of its open drafts, holds a value of
     a field class the request does not read; when a request that reads the class is
-    served them masked; when the label of a mark on the whole document is changed; or
-    when field classes that cannot be read serve a heading or fail the call: each text
-    then reads `masked` whole and `degraded` says so."""
+    served them masked; when the label of a mark on the whole document is changed, or
+    an open draft of that document fails the call or keeps a value in its note; or when
+    field classes that cannot be read serve a heading, in a label that fills
+    `LABEL_CHARS` too, or fail the call: each text then reads `masked` whole and
+    `degraded` says so."""
 
     def mark(n: int, key: str, *path: str) -> dict[str, Any]:
         return {
@@ -2058,50 +2062,79 @@ def test_a_stale_sections_label_masks_the_values_of_a_class_the_request_does_not
             "since": AT,
         }
 
-    stale_marks.rows = [mark(1, "k", "Plans", "ACME-7 renewal"), mark(2, "")]
+    # The third address fills LABEL_CHARS and holds no value.
+    filled, whole = "a" * knowledge_worklist.LABEL_CHARS, knowledge_worklist.WHOLE_DOCUMENT
+    stale_marks.rows = [mark(1, "k", "Plans", "ACME-7 renewal"), mark(2, ""), mark(3, "k", filled)]
     monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", _no_index)
     world = classed_world(
         monkeypatch, [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
     )
     world.value("guides/1.md", "ACME-7", ns="n")
+    world.value("guides/2.md", "ACME-9", ns="n")
     _ch([]).install(monkeypatch)
     _as(monkeypatch, "viewer")
 
     def labels() -> list[str]:
         return [e.label for e in _run().entries if e.kind == "stale_section"]
 
-    assert labels() == ["Plans > masked renewal", knowledge_worklist.WHOLE_DOCUMENT]
+    assert labels() == ["Plans > masked renewal", whole, filled]
     assert world.counted == [("customer_id", "outline", 1)]
     world.held["n"] = Held(False, frozenset({"customer_id"}))
-    assert labels() == ["Plans > ACME-7 renewal", knowledge_worklist.WHOLE_DOCUMENT]
+    assert labels() == ["Plans > ACME-7 renewal", whole, filled]
 
-    # A writer is served the document's open drafts, masked the same way.
+    def draft(n: int, doc: int, note: str, *clears: tuple[str, str]) -> OpenDraft:
+        return OpenDraft(
+            namespace="n",
+            source_uri=f"guides/{doc}.md",
+            draft_id=str(uuid.UUID(int=n)),
+            author="process:ci-bot",
+            drafted_from="",
+            session_id="s-1",
+            age_s=7200,
+            base_revision=6,
+            change_note=note,
+            bytes_delta=312,
+            clears=clears,
+        )
+
+    # A writer is served each document's open drafts, masked the same way: two of the
+    # first document, one of which clears two sections, and one of the second, whose
+    # mark is on the whole document.
+    renewal, terms = ("m-1", "Plans > ACME-7 renewal"), ("m-4", "Plans > ACME-7 terms")
     waiting_drafts.open_drafts = {
         ("n", "guides/1.md"): [
-            OpenDraft(
-                namespace="n",
-                source_uri="guides/1.md",
-                draft_id=str(uuid.UUID(int=1)),
-                author="process:ci-bot",
-                drafted_from="",
-                session_id="s-1",
-                age_s=7200,
-                base_revision=6,
-                change_note="Renames the ACME-7 plan",
-                bytes_delta=312,
-                clears=(("m-1", "Plans > ACME-7 renewal"),),
-            )
-        ]
+            draft(1, 1, "Renames the ACME-7 plan", renewal, terms),
+            draft(2, 1, "Drops the ACME-7 tier", renewal),
+        ],
+        ("n", "guides/2.md"): [draft(3, 2, "Adds the ACME-9 plan")],
     }
     _as(monkeypatch, "writer")
 
-    def drafts() -> list[tuple[str, list[str]]]:
-        (stale, _whole) = [e for e in _run().entries if e.kind == "stale_section"]
-        return [(d.change_note, d.clears_marks) for d in stale.open_drafts or []]
+    def drafts() -> list[list[tuple[str, list[str]]]]:
+        return [
+            [(d.change_note, d.clears_marks) for d in e.open_drafts or []]
+            for e in _run().entries
+            if e.kind == "stale_section"
+        ]
 
-    assert drafts() == [("Renames the ACME-7 plan", ["Plans > ACME-7 renewal"])]
+    assert drafts() == [
+        [
+            ("Renames the ACME-7 plan", ["Plans > ACME-7 renewal", "Plans > ACME-7 terms"]),
+            ("Drops the ACME-7 tier", ["Plans > ACME-7 renewal"]),
+        ],
+        [("Adds the ACME-9 plan", [])],
+        [],
+    ]
     del world.held["n"]
-    assert drafts() == [("Renames the masked plan", ["Plans > masked renewal"])]
+    assert drafts() == [
+        [
+            ("Renames the masked plan", ["Plans > masked renewal", "Plans > masked terms"]),
+            ("Drops the masked tier", ["Plans > masked renewal"]),
+        ],
+        [("Adds the masked plan", [])],
+        [],
+    ]
+    assert labels() == ["Plans > masked renewal", whole, filled]
 
     async def unread(org: str) -> Any:
         raise field_masking.FieldClassesUnavailable()
@@ -2109,8 +2142,65 @@ def test_a_stale_sections_label_masks_the_values_of_a_class_the_request_does_not
     monkeypatch.setattr(field_masking, "org_classes", unread)
     with degradations.scoped():
         found, noted = (labels(), drafts()), degradations.current()
-    assert found == (["masked", knowledge_worklist.WHOLE_DOCUMENT], [("masked", ["masked"])])
+    assert found == (
+        ["masked", whole, "masked"],
+        [[("masked", ["masked", "masked"]), ("masked", ["masked"])], [("masked", [])], []],
+    )
     assert noted == ["namespace.worklist: field_classes_unread (field_classes_unavailable)"]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param("ACME\u00a0Corp", id="no-break space"),
+        pytest.param("ACME  Corp", id="run of spaces"),
+        pytest.param("ACME\tCorp", id="tab"),
+        pytest.param(
+            "\uff21\uff23\uff2d\uff25\u00a0Corp", id="full-width letters and a no-break space"
+        ),
+    ],
+)
+def test_a_stale_sections_label_masks_a_value_as_a_cleaned_heading_spells_it(
+    monkeypatch: pytest.MonkeyPatch, stale_marks: _StaleMarks, stored: str
+) -> None:
+    """A section path holds headings as the splitter cleans them, each run of whitespace
+    one space. Fails when a mask does not find that form of a value of a field class the
+    request does not read in the label of a stale section, whole or as the part of it a
+    label that fills `LABEL_CHARS` ends with, when a label is not counted once, or when a
+    request that reads the class is served one masked."""
+    path = detect_sections(f"# Plans\n\n## {stored} renewal\n\nText.\n")[-1].path
+    form = " ".join(stored.split())
+    heading = f"{form} renewal"
+    assert path == ("Plans", heading) and stored not in heading
+    # The second address is cut inside the form, two characters short of its end.
+    filler = "a" * (knowledge_worklist.LABEL_CHARS - len(f"Plans >  {form[:-2]}"))
+    stale_marks.rows = [
+        {
+            "source_uri": "guides/1.md",
+            "mark_id": f"m-{n}",
+            "worst_state": "changed",
+            "section_key": "k",
+            "section_path": ["Plans", title],
+            "since": AT,
+        }
+        for n, title in enumerate((heading, f"{filler} {heading}"), 1)
+    ]
+    monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", _no_index)
+    world = classed_world(
+        monkeypatch, [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
+    )
+    world.value("guides/1.md", stored, ns="n")
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "viewer")
+
+    def labels() -> list[str]:
+        return [e.label for e in _run().entries if e.kind == "stale_section"]
+
+    assert labels() == ["Plans > masked renewal", f"Plans > {filler} masked"]
+    # The cut label and the whole one are masked in a read each.
+    assert world.counted == [("customer_id", "outline", 1)] * 2
+    world.held["n"] = Held(False, frozenset({"customer_id"}))
+    assert labels() == [f"Plans > {heading}", f"Plans > {filler} {form[:-2]}"]
 
 
 def test_a_stale_sections_whole_text_keeps_a_word_that_begins_a_hidden_value(
@@ -2119,9 +2209,10 @@ def test_a_stale_sections_whole_text_keeps_a_word_that_begins_a_hidden_value(
     """Fails when a text of a stale section that is served whole (a label shorter than
     `LABEL_CHARS`, an open draft's change note or cleared section) reads `masked` where
     it ends with the first word of a value of a field class the request does not read,
-    which the document's outline serves in a heading; when a label that fills
-    `LABEL_CHARS`, which may end inside a value, serves the fragment it ends with; or
-    when a call that lists no such label reads its documents' values twice."""
+    which the document's outline serves in a heading, also in a label one character
+    short of `LABEL_CHARS`; when a label that fills `LABEL_CHARS`, which may end inside
+    a value, serves the fragment it ends with; or when a call that lists no such label
+    reads its documents' values twice."""
 
     def mark(n: int, *path: str) -> dict[str, Any]:
         return {
@@ -2133,14 +2224,21 @@ def test_a_stale_sections_whole_text_keeps_a_word_that_begins_a_hidden_value(
             "since": AT,
         }
 
-    # The second address is cut after `ACME`, inside the value.
+    # The second address is cut after `ACME`, inside the value. The third is whole, one
+    # character short of LABEL_CHARS, and ends with the same word.
     filler = "a" * (knowledge_worklist.LABEL_CHARS - len("Plans >  ACME"))
-    stale_marks.rows = [mark(1, "Plans", "ACME"), mark(2, "Plans", f"{filler} ACME-7 renewal")]
+    short = f"Plans > {filler[1:]} ACME"
+    assert len(short) == knowledge_worklist.LABEL_CHARS - 1
+    stale_marks.rows = [
+        mark(1, "Plans", "ACME"),
+        mark(2, "Plans", f"{filler} ACME-7 renewal"),
+        mark(3, "Plans", f"{filler[1:]} ACME"),
+    ]
     monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", _no_index)
     world = classed_world(
         monkeypatch, [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
     )
-    for n in (1, 2):
+    for n in (1, 2, 3):
         world.value(f"guides/{n}.md", "ACME-7", ns="n")
     waiting_drafts.open_drafts = {
         ("n", "guides/1.md"): [
@@ -2169,19 +2267,15 @@ def test_a_stale_sections_whole_text_keeps_a_word_that_begins_a_hidden_value(
             if e.kind == "stale_section"
         ]
 
-    assert served() == [
-        ("Plans > ACME", [("Renames the plan for ACME", ["Plans > ACME"])]),
-        (f"Plans > {filler} masked", []),
-    ]
+    first = ("Plans > ACME", [("Renames the plan for ACME", ["Plans > ACME"])])
+    assert served() == [first, (f"Plans > {filler} masked", []), (short, [])]
     # The label cut at its end takes a read of its own.
-    assert [items for items, _pairs, _limit in world.reads] == [
-        [("n", "guides/2.md")],
-        [("n", "guides/1.md")],
-    ]
-    stale_marks.rows.pop()
+    whole = [("n", "guides/1.md"), ("n", "guides/3.md")]
+    assert [items for items, _pairs, _limit in world.reads] == [[("n", "guides/2.md")], whole]
+    del stale_marks.rows[1]
     world.reads.clear()
-    assert served() == [("Plans > ACME", [("Renames the plan for ACME", ["Plans > ACME"])])]
-    assert [items for items, _pairs, _limit in world.reads] == [[("n", "guides/1.md")]]
+    assert served() == [first, (short, [])]
+    assert [items for items, _pairs, _limit in world.reads] == [whole]
 
 
 def test_skill_drafts_are_listed_oldest_first_then_by_name(
@@ -3459,6 +3553,110 @@ def test_the_notes_of_a_shared_read_that_fails_are_dropped_with_it(
     for out, notes in asyncio.run(scenario()):
         assert [(n.kind, n.cause) for n in out.not_listed] == [("report", "unavailable")]
         assert notes == ["namespace.worklist: kind_unavailable (report)"]
+
+
+class _Gated(_Lister):
+    """A stale-section lister that answers every read the one list `listed`, after the
+    read has started (`reading`) and `gate` is open."""
+
+    def __init__(self, listed: list[Entry]) -> None:
+        super().__init__("stale_section")
+        self.listed = listed
+        self.reading, self.gate = asyncio.Event(), asyncio.Event()
+
+    async def __call__(
+        self, org: str, namespace: str, limit: int, caller: Caller
+    ) -> tuple[int, bool, list[Entry]]:
+        await super().__call__(org, namespace, limit, caller)
+        self.reading.set()
+        await self.gate.wait()
+        return len(self.listed), False, self.listed
+
+
+def test_each_call_a_shared_read_answers_is_masked_for_its_own_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the masked label of a stale section, or the masked change note or
+    cleared section of its open draft, is written into the entries a shared read holds,
+    which are no longer as the lister read them once the call that masks is answered, or
+    when the call of a request that reads the field class, which the same read answers,
+    is served one of them `masked`."""
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "viewer")
+    world = classed_world(
+        monkeypatch, [Declaration("n", "customer", "customer_id", "facet:plans/customer")]
+    )
+    world.value("guides/1.md", "ACME-7", ns="n")
+    # Whether a call's request reads the class, which the call sets. The classes of the
+    # one that does are read once the other call is answered.
+    reads_class: contextvars.ContextVar[bool] = contextvars.ContextVar("reads_class")
+    answered = asyncio.Event()
+
+    async def held(org: str, namespace: str) -> Held:
+        if not reads_class.get():
+            return Held(False)
+        await answered.wait()
+        return Held(False, frozenset({"customer_id"}))
+
+    monkeypatch.setattr(field_access, "held", held)
+    # The entry the read answers holds an open draft, with a change note and a cleared
+    # section that spell the value.
+    label, note = "Plans > ACME-7 renewal", "Renames the ACME-7 plan"
+    draft = OpenDraft(
+        namespace="n",
+        source_uri="guides/1.md",
+        draft_id=str(uuid.UUID(int=1)),
+        author="process:ci-bot",
+        drafted_from="",
+        session_id="s-1",
+        age_s=7200,
+        base_revision=6,
+        change_note=note,
+        bytes_delta=312,
+        clears=(("m-1", label),),
+    )
+    entry = dataclasses.replace(
+        _entry("stale_section", 1), target_key="guides/1.md", label=label, open_drafts=(draft,)
+    )
+    listed = [entry]
+
+    def as_read() -> bool:
+        drafts = [(d is draft, d.change_note, d.clears) for d in entry.open_drafts or ()]
+        return [(e is entry, e.label) for e in listed] == [(True, label)] and drafts == [
+            (True, note, (("m-1", label),))
+        ]
+
+    async def call(reads: bool) -> list[list[str]]:
+        """The texts of each entry the call is served: its label, then the change note
+        and the cleared section of its open draft."""
+        reads_class.set(reads)
+        return [
+            [e.label, *(t for d in e.open_drafts or [] for t in (d.change_note, *d.clears_marks))]
+            for e in (await _call()).entries
+        ]
+
+    async def scenario() -> tuple[_Gated, list[list[list[str]]]]:
+        (lister,) = _table(
+            monkeypatch, _kind("stale_section"), stale_section=_Gated(listed)
+        ).values()
+        hidden, read = (asyncio.create_task(call(reads)) for reads in (False, True))
+        await lister.reading.wait()
+        # Both calls wait for the one read.
+        assert list(worklist_app._waiting.values()) == [2]
+        lister.gate.set()
+        masked = await hidden
+        # The other call is still in flight, and the entries it shares are as read.
+        assert not read.done() and as_read()
+        answered.set()
+        return lister, [masked, await read]
+
+    lister, texts = asyncio.run(scenario())
+    assert len(lister.limits) == 1
+    shown = "Plans > masked renewal"
+    assert texts == [[[shown, "Renames the masked plan", shown]], [[label, note, label]]]
+    assert as_read()
+    # The call that masks counts its three texts.
+    assert world.counted == [("customer_id", "outline", 3)]
 
 
 def test_a_kind_with_no_lister_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:

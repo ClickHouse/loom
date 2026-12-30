@@ -1708,9 +1708,11 @@ def _current(r: dict[str, Any], now: datetime) -> bool:
     )
 
 
-def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
+def _kind_head(r: dict[str, Any]) -> record_kinds.KindHead:
+    """A row read at a namespace's keys, under the namespace it is stored in, a derived
+    shadow's with its label set: a read that serves it notes both for its run's record."""
     return record_kinds.KindHead(
-        namespace=namespace,
+        namespace=str(r["namespace"]),
         agent=str(r["agent"]),
         user_id=str(r["user_id"]),
         session_id=str(r["session_id"]),
@@ -1726,6 +1728,7 @@ def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
         text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
         reach_removed=tuple(r.get("reach_removed") or ()),
         source_class=str(r["source_class"]),
+        label_set_id=int(r.get("label_set_id") or 0),
     )
 
 
@@ -1740,13 +1743,15 @@ async def kind_heads(
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
     tags, writer, creation time, removal entries, class and the first 400 characters of
-    their value. At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id,
-    session_id); the row of the identity `first` names leads its key, so the cut never
-    drops it. A row the namespace's label scope leaves out is not read; a write that
-    derives what it sets from the rows it reads calls `kind_heads_for_write`. Under the
-    Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered the same
-    way. A caller that writes after reading wraps it in `sequential_reads()`. Each row
-    served is noted for the request's audit rows that name it (`audit_label.note`)."""
+    their value, each under the namespace it is stored in, a derived shadow's row with its
+    label set, which a read that serves it notes for its run's record. At most
+    `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of the
+    identity `first` names leads its key, so the cut never drops it. A row the namespace's
+    label scope leaves out is not read; a write that derives what it sets from the rows it
+    reads calls `kind_heads_for_write`. Under the Postgres authority, the heads it holds
+    (`pg_memory.live_key_heads`), filtered the same way. A caller that writes after reading
+    wraps it in `sequential_reads()`. Each row served is noted for the request's audit rows
+    that name it (`audit_label.note`)."""
     return await _kind_heads(
         org,
         namespace,
@@ -1839,7 +1844,7 @@ async def _kind_heads(
     if served:
         for r in rows:
             audit_label.note({**r, "org": org})
-    return [_kind_head(namespace, r) for r in rows]
+    return [_kind_head(r) for r in rows]
 
 
 # not settings: a user's experiment keys read in one namespace, and the namespaces read
@@ -2336,6 +2341,74 @@ async def label_heads_by_keys(
             columns=", ".join(_LABEL_HEAD_COLUMNS),
         )
         return await _located(ch or _default_client(), body, params, memory_keys, strong=True)
+
+
+# The key, version and label columns of each head of the cited keys in a derived shadow,
+# under every identity the request reads and under any label.
+_CITED_ROWS_SQL = """
+        SELECT DISTINCT namespace, memory_key, version, label_set_id, input_namespaces,
+               reach_removed
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND namespace = {shadow:String}
+          AND memory_key IN {keys:Array(String)}
+          AND tombstoned_at IS NULL
+          AND label_set_id != 0
+          /*scope*/
+        LIMIT {lim:UInt32}
+    """
+# The cited heads' rows one write's label reads in one shadow. More raise: a row left out
+# could be a head whose label the write must carry.
+_CITED_ROWS_MAX = 20_000  # not a setting: a scale bound
+
+
+async def label_rows_by_keys(
+    org: str,
+    shadow: str,
+    memory_keys: list[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The distinct key, version and label columns (`namespace`, `memory_key`, `version`,
+    `label_set_id`, `input_namespaces`, `reach_removed`) of the heads of `memory_keys` in
+    the derived shadow `shadow`, under any identity `scope` reads and under any label: the
+    cited heads whose sets a write's label checks, and whose removals decide whether it
+    reads them (`namespace_labels.citing`), and by key and version whether a head was
+    stored since. Located with sequential consistency in a decision statement, as
+    `label_heads_by_keys` locates the heads; under the Postgres authority from the
+    authority's heads. Raises `RuntimeError` past `_CITED_ROWS_MAX` rows, which the write
+    refuses as unread."""
+    if not memory_keys:
+        return []
+    with query_step_tag("cited_label_rows"), decision_reads():
+        if pg.enabled():
+            return await pg_memory.cited_label_rows(
+                org, shadow, memory_keys, scope=scope, cap=_CITED_ROWS_MAX
+            )
+        params: dict[str, Any] = {
+            "org": org,
+            "shadow": shadow,
+            "keys": memory_keys,
+            "lim": _CITED_ROWS_MAX + 1,
+        }
+        sql = _CITED_ROWS_SQL.replace("/*scope*/", scope_and(scope, params))
+        if read_your_writes_enabled():
+            sql = _sequential(sql)
+        rows = await (ch or _default_client()).query_all(sql, params=params)
+    if len(rows) > _CITED_ROWS_MAX:
+        raise RuntimeError(f"the cited keys hold more than {_CITED_ROWS_MAX} heads in a shadow")
+    return [
+        {
+            "namespace": str(r["namespace"]),
+            "memory_key": str(r["memory_key"]),
+            "version": int(r["version"]),
+            "label_set_id": int(r["label_set_id"]),
+            "input_namespaces": [str(e) for e in r["input_namespaces"] or ()],
+            "reach_removed": [str(e) for e in r["reach_removed"] or ()],
+        }
+        for r in rows
+    ]
 
 
 def _keys_locate(

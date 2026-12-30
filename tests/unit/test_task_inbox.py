@@ -551,6 +551,27 @@ def test_list_projection_reads_the_question_columns() -> None:
 
 
 @pytest.mark.asyncio
+async def test_imported_claim_needs_review_even_from_the_owner(fake: FakeRepo) -> None:
+    await _register(fake)
+    incoming = wire.TaskCreateInput(
+        **_caller("private", "private-bot"),
+        inbox="private-bot",
+        kind="todo",
+        title="Pending work",
+        idempotency_key="same-work",
+    )
+    first = await transitions.submit_task(incoming, require_review=True)
+    assert first.created and first.task.status == "triage"
+    assert not first.task.owner and first.task.lease_until is None
+    assert first.task.attempt == 0 and first.task.fence == 0
+    assert fake.events[-1]["to_status"] == "triage"
+    retry = await transitions.submit_task(incoming, require_review=True)
+    assert not retry.created and retry.task.task_id == first.task.task_id
+    pull = wire.TaskPullInput(**_caller("private", "private-bot"), inbox="private-bot")
+    assert not (await transitions.handle_task_pull(pull)).tasks
+
+
+@pytest.mark.asyncio
 async def test_a_foreign_poster_lands_in_triage_and_the_owner_lands_in_todo(fake: FakeRepo) -> None:
     await _register(fake)
     out = await _post(fake)
