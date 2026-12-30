@@ -123,6 +123,7 @@ _REPORT = (
         _REPORT.replace("Why does the invoice skip transfer?", "Which invoice skips transfer?"),
         _REPORT.replace("Why does the invoice skip", "Why is the invoice skipping"),
         _REPORT.replace("applied?", "applied when the account is active?"),
+        _REPORT.replace("applied?", "applied when a balance is omitted from search results?"),
         _REPORT.replace("applied?", "reduced by half?"),
         _REPORT.replace("applied?", "grouped by account?"),
         _REPORT.replace(
@@ -277,6 +278,10 @@ async def test_a_search_exclusion_cannot_add_the_excluded_file(phrase: str) -> N
         "; keep ledger off the list",
         " — keep ledger off the list",
         " [pass over ledger]",
+        " with ledger omitted from this search",
+        " with ledger left out of the review",
+        " with ledger set aside",
+        " only under billing",
     ],
 )
 async def test_a_separate_instruction_cannot_add_a_file(aside: str) -> None:
@@ -288,6 +293,11 @@ async def test_a_separate_instruction_cannot_add_a_file(aside: str) -> None:
     [
         "(remove control from the search)",
         "— keep control off the list",
+        "with control omitted from this search",
+        "with control left out of this review",
+        "with control removed from consideration",
+        "with control set aside",
+        "only under billing",
         "ignoring the control module",
         "disregarding the control module",
         "leaving out the control module",
@@ -424,7 +434,7 @@ async def test_a_scope_before_the_observation_prevents_a_read(prefix: str) -> No
     assert not await _compare(prefix.replace("control", "ledger") + _QUERY.replace("A ", "a "))
 
 
-@pytest.mark.parametrize("actor", ["Ledger", "Carrier"])
+@pytest.mark.parametrize("actor", ["Ledger", "Carrier", "class Carrier", "class called Carrier"])
 async def test_a_named_actor_in_a_passive_question_also_needs_a_binding(actor: str) -> None:
     index = _catalog(text=_LOCAL, linked=False)
     question = _REPORT.replace("applied?", f"applied by {actor}?")
@@ -447,7 +457,21 @@ async def test_a_condition_marker_can_also_be_the_verb_of_the_action() -> None:
 
 
 @pytest.mark.parametrize(
-    "actor", ["Ledger", "Carrier", "'Carrier'", "our Carrier", "‘Carrier’", "my “Carrier”"]
+    "actor",
+    [
+        "Ledger",
+        "Carrier",
+        "'Carrier'",
+        "our Carrier",
+        "‘Carrier’",
+        "my “Carrier”",
+        "the class named Carrier",
+        "the class called Carrier",
+        "the class Carrier",
+        "a function named collect",
+        "the interface Shipper",
+        "the method called 'apply'",
+    ],
 )
 async def test_a_named_actor_cannot_be_replaced_by_an_unrelated_file(actor: str) -> None:
     index = _catalog(text=_LOCAL, linked=False)

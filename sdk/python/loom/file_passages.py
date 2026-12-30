@@ -232,8 +232,10 @@ def _omits_scope(query: str) -> bool:
 # A missing search result is a symptom. A restriction names the reader's
 # search or qualifies a specific location.
 _REPORT_TARGET = re.compile(
-    r"\b(?:your (?:[\w-]+ ){0,3}"
-    r"(?:search(?:es)?|lookups?|reviews?|investigations?|inspections?|analysis|consideration)|"
+    r"\b(?:(?:your|this|(?:from|of) the) (?:[\w-]+ ){0,3}"
+    r"(?:search(?:es)?|lookups?|reviews?|investigations?|inspections?|analysis|consideration)"
+    r"(?! (?:results?|outputs?)\b)|"
+    r"(?:only|just|solely|exclusively) (?:under|within|inside|outside|from)|"
     r"your (?:answers?|results?|recommendations?|suggestions?|responses?)|"
     r"out of (?:bounds|scope|consideration)|(?:anywhere|everywhere|anything) but)\b",
     re.I,
@@ -273,6 +275,11 @@ def _qualifies_location(query: str, context: str) -> bool:
     # They do not cancel an independently established declaration match.
     if _REPORT_TARGET.search(query):
         return True
+    # A passive qualification can restrict either question using just a
+    # filename stem. Keep runtime symptoms such as missing search results.
+    for phrase in re.findall(r"\bwith [^?.!]+", query[len(context) :], re.I):
+        if _QUALIFIED_SOURCE.search(phrase):
+            return True
     # A separate prefix may name a file by its stem alone. Accept a
     # circumstance or a continuation of the observation.
     prefix, comma, rest = context.partition(",")
@@ -407,6 +414,11 @@ _REPORT_ACTOR = re.compile(
     r"(?:(?:an?|the|our|my|your|its|their|this|that)\s+)?[^\w\s]*(\w+)",
     re.I,
 )
+_DECLARATION_NAME = re.compile(
+    r"(?i:\b(?:class|struct|type|interface|trait|enum|function|method|constructor|"
+    r"field|property|variable|constant|parameter|attribute)\s+)"
+    r"(?:(?i:named|called)\s+\S|[^\w\s]*[A-Z]\w*)"
+)
 
 
 def _named_actor(part: str) -> bool:
@@ -451,7 +463,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or _OTHER_OWNER.search(query)
         or _ONE_LOCATION.search(query)
         or _requested_count(query)
-        or (not preview_only and _ASIDE.search(query))
+        or (not preview_only and (_ASIDE.search(query) or _DECLARATION_NAME.search(query)))
         or _SEARCH_SCOPE.search(query)
         or _limited(query)
         # A circumstance such as "outside Europe" can describe the
