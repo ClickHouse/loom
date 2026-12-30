@@ -271,6 +271,7 @@ async def test_conditional_update_rereads_the_head_under_the_lock(
 
     async def get_by_id(memory_id: str, **kw: Any) -> Any:
         held_during_read.append(len(locks))
+        assert kw["at_key"] == _IDENT[2:]
         return head
 
     async def write_revision(
@@ -311,9 +312,16 @@ def _set_input(value: str, if_match_sha256: str, pinned: bool = False) -> Memory
     )
 
 
-def _row(*, version: int) -> Any:
-    return SimpleNamespace(
+def _row(*, version: int) -> memory_repo.MemoryRow:
+    return memory_repo.MemoryRow(
         memory_id=_ROW_ID,
+        org="org",
+        memory_type="semantic",
+        value="current",
+        confidence=1.0,
+        pinned=False,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        expires_at=None,
         namespace="ns",
         agent="agent",
         user_id="-",

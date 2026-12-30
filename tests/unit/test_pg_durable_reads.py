@@ -159,8 +159,9 @@ _CALLERS = {
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
-    "server/memory/app/projection_failures.py": "a vector a delivery still owes keeps a "
-    "search mirror's repair open for a later pass; sends nothing",
+    "server/memory/app/projection_failures.py": "a live head keeps a belief-source failure, "
+    "and a vector a delivery still owes a search mirror's repair, open for a later pass; "
+    "sends nothing",
     "server/memory/app/dedup.py": "the barrier only withholds a duplicate group's bulk "
     "review while ClickHouse trails the heads; a preview to the caller, sends nothing",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
