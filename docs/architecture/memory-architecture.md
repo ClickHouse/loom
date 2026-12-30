@@ -3052,9 +3052,18 @@ run. A tombstone the fence refuses leaves neither, and a check is never owed wit
 record a retry or the worker finishes it under ([governance
 journal](governance-journal.md#the-write-rule)). A protection placed since the call's
 own check refuses the tombstone in its checks, and that refusal is the call's answer,
-not a 503, since nothing is owed. A pending proposal that replaced the head since the
-read is refused there too (403), and the delete reconciles the key as for a head that
-moved. If the check's insert fails, the call
+not a 503, since nothing is owed. An org move's refusal before the tombstone is the
+answer too (`ORG_MOVING`): of the record or the check row on ClickHouse, or of the
+tombstone's commit under Postgres, which takes the record and the check's job with it.
+No tombstone was sent and no check is owed, though on ClickHouse the record may stand
+when the move refused the check row. A move's refusal of the ClickHouse tombstone itself
+comes once the check is owed, so the call answers the 503. A pending proposal that
+replaced the head since the read is refused there too (403), and the delete reconciles
+the key as for a head that moved. The tombstone the reconciliation writes answers the
+same way: a refusal of it in its checks (423, 403), of its record, or by an org move of
+its record, its check row or its commit, is the call's answer, since no tombstone of the
+call went. A refusal met later in the reconciliation, once its tombstone may stand,
+answers the 503. If the check's insert fails, the call
 answers the same 503 as below: nothing is deleted unless the insert committed anyway, and
 then a retry or the worker finishes the delete. If the tombstone's insert or the read
 after it fails, the delete answers 503 and retires nothing. The transport audits only a

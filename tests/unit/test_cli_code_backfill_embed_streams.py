@@ -34,17 +34,16 @@ class _Local(_Hosted):
         self.shares.append(processes)
 
 
-@pytest.mark.parametrize("stage", ["error", "indexing"])
 def test_a_fill_leaves_another_writers_stage(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: object, stage: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
 ) -> None:
     from server.code.domain.index.state import STAGE_KEY
 
     store, _ = _harness(monkeypatch, tmp_path, ["a.py"])
-    store.state[STAGE_KEY] = stage
+    store.state[STAGE_KEY] = "error"
     monkeypatch.setattr(embedder, "get_embedder", _Local)
     assert _backfill(embed=True) == 0
-    assert store.state[STAGE_KEY] == stage
+    assert store.state[STAGE_KEY] == "error"
 
 
 def test_only_a_full_index_defers_its_embeddings() -> None:

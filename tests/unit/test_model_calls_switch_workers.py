@@ -663,6 +663,7 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
         org="acme",
         namespace="code-a",
         git_dir="/g",
+        label="code",
         git_branch="main",
         path_prefixes=("",),
         embed_reuse_from="",
