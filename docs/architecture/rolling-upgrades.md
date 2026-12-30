@@ -28030,7 +28030,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a row N stored keeps its label on N-1; no operator step is needed. `tests/unit/test_labelled_row_rewrites.py` checks
       N's side; the mixed-version gate does not check this rule.
 
-1097. **A revision that sends content stores the writer's label joined with its row's**
+1098. **A revision that sends content stores the writer's label joined with its row's**
       (no migration, setting or wire field; the label a revised row stores, the audit
       receipt and the refusals of `memory.update`, `memory.update_by_id`, `memory.amend`
       and `memory.move` differ by build). On N a revision that sends content, and an
@@ -28044,7 +28044,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `person_entry_user` over another user's row), and as `memory.set` refuses a label
       (503 `derivation_pending`). A move that overrides `tags` or `entities` without a
       `value` takes the mover's label and refusals as one with a `value` does (rule
-      1096), and a move's dry run answers the label refusal its move would give. N-1
+      1097), and a move's dry run answers the label refusal its move would give. N-1
       stores no label of the writer's reads for these: beside N, a revision or such a
       move that N-1 serves stores the writer's text under the row's label, and N-1's dry
       run previews a move N refuses, as before the upgrade. Either build reads the rows
