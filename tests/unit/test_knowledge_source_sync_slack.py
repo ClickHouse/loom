@@ -2896,16 +2896,17 @@ def test_a_moved_day_a_hold_covers_at_its_purge_stays_queued(
 
 
 def _moved_days(
-    docs: _Docs, group: str, count: int, oldest: float, *names: str
+    docs: _Docs, group: str, count: int, newest: float, *names: str
 ) -> dict[str, list[Any]]:
-    """`count` queued moved days of one group, the first queued `oldest` minutes ago and
-    each next one a second later, their stored heads tagged with the sources `names`."""
+    """`count` queued moved days of one group, the first queued `newest` minutes ago and
+    each next one a second earlier, so the queued order is neither the address order nor
+    the state's; their stored heads tagged with the sources `names`."""
     tags = tuple(f"source:{n}" for n in names)
     queue: dict[str, list[Any]] = {}
     for i in range(count):
         uri = f"{group}{i:03d}"
         docs.heads[uri] = document_state.HeadFacts(0, False, None, "-", f"d-{uri}", 1, {}, tags)
-        queue[uri] = [f"d-{uri}", _ago(oldest - i / 60)]
+        queue[uri] = [f"d-{uri}", _ago(newest + i / 60)]
     return queue
 
 
@@ -2925,9 +2926,9 @@ def test_the_whole_purge_sends_the_oldest_moved_days_no_hold_covers_at_its_read(
     asked = _holds_now(monkeypatch, held)
     asyncio.run(source_sync_slack._purge_queued(t))
     (purge,) = docs.purges
-    assert purge["uris"] == list(free)
+    assert purge["uris"] == list(reversed(free))
     assert purge["removed_doc_ids"] == {u: {f"d-{u}"} for u in free}
-    assert list(purge["removed_at"]) == list(free)
+    assert list(purge["removed_at"]) == list(reversed(free))
     assert list(t.purge_whole) == list(kept)
     assert asked == [("acme", "b")] and docs.tags_asked == [("acme", "b", 105)]
 
@@ -2947,11 +2948,11 @@ def test_a_full_queue_of_moved_days_costs_one_read_and_one_call_of_a_hundred(
     asked = _holds_now(monkeypatch, held)
     asyncio.run(source_sync_slack._purge_queued(t))
     (purge,) = docs.purges
-    sent = list(free)[:100]
+    sent = list(reversed(free))[:100]
     assert purge["uris"] == sent
     assert purge["removed_doc_ids"] == {u: {f"d-{u}"} for u in sent}
     assert list(purge["removed_at"]) == sent
-    assert sorted(t.purge_whole) == sorted([*own, *kept, *list(free)[100:]])
+    assert sorted(t.purge_whole) == sorted([*own, *kept, *list(free)[:50]])
     assert asked == [("acme", "b")] and docs.tags_asked == [("acme", "b", 300)]
 
 
@@ -2970,8 +2971,8 @@ def test_holds_unread_beside_the_whole_purge_keep_every_queued_day(
     assert list(t.purge_below) == ["u1"] and t.purge_whole == days
     _holds_now(monkeypatch, held_set_of([]))
     asyncio.run(source_sync_slack._purge_queued(t))
-    assert [p["uris"] for p in docs.purges] == [["u1"], list(days)[:100]]
-    assert t.purge_below == {} and list(t.purge_whole) == list(days)[100:]
+    assert [p["uris"] for p in docs.purges] == [["u1"], list(reversed(days))[:100]]
+    assert t.purge_below == {} and list(t.purge_whole) == list(days)[:50]
 
 
 def test_a_queue_of_moved_days_younger_than_an_hour_reads_no_holds(
@@ -2988,7 +2989,7 @@ def test_a_queue_of_moved_days_younger_than_an_hour_reads_no_holds(
     assert asked == [] and docs.purges == [] and t.purge_whole == days
     t.now = T0 + timedelta(hours=1)
     asyncio.run(source_sync_slack._purge_queued(t))
-    assert asked == [("acme", "b")] and [p["uris"] for p in docs.purges] == [list(days)]
+    assert asked == [("acme", "b")] and [p["uris"] for p in docs.purges] == [list(reversed(days))]
     assert t.purge_whole == {}
 
 
