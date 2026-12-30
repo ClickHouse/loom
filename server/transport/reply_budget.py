@@ -1103,6 +1103,7 @@ async def _fit_items(fit: _Fit) -> Fitted:
         k = 1
     while True:
         if clip is None and k >= 1:
+            # The first pass alone: each later one holds a clip.
             k, payload, cut, size = await _most_whole(fit, lists, is_live, flat, k)
         else:
             items, kept = ([clip[0], *flat[1:]], clip[1]) if clip is not None else (flat, None)

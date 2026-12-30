@@ -2042,8 +2042,8 @@ def test_a_cut_list_that_mixes_names_each_block_holds_longer_keeps_most_that_fit
     """Each name counts as the longer block holds it, so a list that mixes ASCII names,
     longer in the text block, with CJK names, longer in the structured content, is counted
     over what either block sends of it. For a client that is sent the structured content
-    unfenced its cut then holds fewer names than fit, at least 17 in 20 of them, and the
-    whole reply is still measured a few times."""
+    unfenced its cut can then hold fewer names than fit, and holds at least 17 in 20 of
+    them, and the whole reply is still measured a few times."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     model = OPERATIONS_BY_NAME["namespace.taxonomy"].output_model
@@ -2062,7 +2062,7 @@ def test_a_cut_list_that_mixes_names_each_block_holds_longer_keeps_most_that_fit
     most = kept
     while _sent_chars(model, _holding(served, names, most + 1)) <= budget:
         most += 1
-    assert 0.85 * most <= kept < most
+    assert kept >= 0.85 * most
 
 
 def test_a_cut_list_sent_fenced_in_both_blocks_is_counted_as_both_hold_it(

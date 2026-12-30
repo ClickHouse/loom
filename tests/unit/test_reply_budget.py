@@ -2016,9 +2016,9 @@ async def test_a_park_that_fails_after_the_kept_cut_was_parked_leaves_that_cut_w
 async def test_a_park_that_fails_before_any_cut_fits_leaves_the_step_back_to_go_on():
     """A parker that fails before any try of a step back fits stores no page for the tries
     after it, so none of them can lose one: the search goes on to the most items that
-    fit, and the reply names neither continuation, which its `degraded` names. Fails
-    when the search ends on the first count that fits after the failure, an item under
-    the most that fit."""
+    fit among the counts no earlier try ruled out, and the reply names neither
+    continuation, which its `degraded` names. Fails when the search ends on the first
+    count that fits after the failure, an item under that."""
     parkers = _Parkers(_NEXT_LIVE)
     tries: list[int] = []
 
