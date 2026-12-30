@@ -859,8 +859,8 @@ class Runner:
     async def quiesce(self) -> None:
         await self.wl.stop()
         # Past this, a delivery is waited for only until it is published (`owed_sql`). A
-        # server may still commit a request its client gave up on, up to DEADLINE_S after it
-        # admitted it.
+        # server may still commit a request its client gave up on, up to
+        # server.core.write_deadline.DEADLINE_S after it admitted it.
         stopped = time.time() + TIMEOUT_S
         bound = await self.quiesce_bound()
         start = time.monotonic()

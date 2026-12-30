@@ -16711,9 +16711,9 @@ def _same_as_an_id_that_never_existed(
     assert held.status_code in {200, 401, 403, 404}, held.text[:300]
     for secret in (_RUN_TEXT, *secrets):
         assert secret not in held.text, held.text[:300]
-    assert _without_timing(dict(held.json())) == _without_timing(dict(never.json())), held.text[
-        :300
-    ]
+    held_answer = _without_timing(dict(held.json()))
+    never_answer = _without_timing(dict(never.json()))
+    assert held_answer == never_answer, held.text[:300]
     return held
 
 
