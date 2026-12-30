@@ -824,6 +824,13 @@ async def test_a_projection_behind_is_said_and_the_repeat_writes_it(op: _Op) -> 
     assert not again.changed and op.head.verified_by == ""
 
 
+async def test_a_review_cannot_follow_a_restored_copy_under_the_lease(op: _Op) -> None:
+    op.under_lease = [_decision(version=101, agent="another")]
+    with pytest.raises(NotFoundError):
+        await _review(BEN)
+    assert op.world.records == [] and op.writes == []
+
+
 async def test_a_busy_lease_answers_overloaded(op: _Op) -> None:
     op.world.busy = True
     with pytest.raises(OverloadedError) as e:

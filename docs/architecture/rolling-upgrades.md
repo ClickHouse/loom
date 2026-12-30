@@ -28648,6 +28648,53 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_catalog_cards.py` and `tests/unit/test_memory_types.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1114. **`memory.delete_version`'s check answers a version its caller is not served as no
+      version** (no migration, no setting, no stored form, no wire field;
+      `handlers._strong_head`, `handlers._key_moved_on`, `handlers._caller_served`).
+      When the key the call deletes moved on after the call's read, N judges the key's
+      newest version, and the head its recovery reads, by the request's label scope of
+      the target: a version stored in a derived shadow of a label set the caller does
+      not read, or a version of the namespace itself that carries a removal the caller
+      does not hold, answers `found: false` and notes neither its label nor its removal
+      entries for the call's audit rows. N-1 reads the recovery's head of a shadow key
+      under the bare shadow, which reads every label set there, and judges neither row:
+      it answers `version_changed` over a live one and notes the row's label or removal
+      entries, so its audit row of the call is served only to readers of them. N holds
+      the store figures back on every answer of a key that moved on and of every
+      recovery that reads the head: its `Server-Timing` and its ledger row carry no
+      statement count, rows or bytes read. N-1 sends them in `Server-Timing` and writes
+      them to the ledger row. On both builds the response time, the ledger row's timings
+      (`latency_ms`, the stage timings and `out_ch_share_wait_ms`) and the CPU
+      `cost.summary` joins per request can still tell a hidden version from another
+      remover's tombstone, and a recovery's hidden head from no head. Both builds write
+      back the same version above the tombstone, close the same check and retire
+      nothing, and the `delete_version_check` worker, which has no caller, answers alike
+      on both. So during the upgrade a call that races another writer's write it is not
+      served answers by the build that serves it. A rollback needs no step, and the
+      upgrade needs no operator step. `tests/unit/test_delete_version_hidden_head.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1115. **A write over a document its writer is not served takes none of that document's
+      edges or marks** (no migration, no setting, no wire field;
+      `document_effects.end_left_behind`). A labelled `knowledge.upsert`, or a
+      `knowledge.bulk_add` entry written alone, over a document at its address that the
+      writer's label scope does not admit writes over it as none. Right before the row
+      is stored, N ends what the deleted document then at the address left there, the
+      one the write removed or one deleted before: its `derived_from` edges, which a
+      delete leaves live and inert for a restore, and what a delete whose effects did not
+      land or are still to publish leaves (its live anchors and parse record, its open
+      marks, its `replaces` and `rests_on` edges). A write that then stores nothing, its
+      end failed or its store known not to have landed with its head unmoved, writes those
+      `derived_from` edges back live, so a restore of that document observes them again.
+      N-1 stores the row over that state, so the new document keeps the hidden document's
+      `derived_from` edges: its readers are served those sources, a change of one opens a
+      source mark on it, and the write's answer can name that document's open marks. A
+      document N-1 wrote so keeps those edges after the rollout: no pass ends them, and a
+      later write by a writer served that document keeps them as its own. Both builds
+      write and read the same edge and mark rows, so a rollback needs no step.
+      `tests/unit/test_link_effects.py` and `tests/unit/test_label_one_document.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 1114. **A document, a working-memory block, a context offload and a conversation turn wait
       for an unfinished erasure that may reach them, on N only** (no migration, no stored
       form, no wire field; a write N-1 stores, N may answer 503). N reads the erasure
